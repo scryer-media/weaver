@@ -98,7 +98,11 @@ impl Pipeline {
             self.db.create_active_job(&crate::ActiveJob {
                 job_id: id,
                 nzb_hash: request.job_hash,
-                nzb_path: request.working_dir.join("restore-fixture.nzb"),
+                nzb_path: request
+                    .working_dir
+                    .join("restore-fixture.nzb")
+                    .into_local()
+                    .unwrap(),
                 nzb_zstd: sample_nzb_zstd(),
                 output_dir: request.working_dir.clone(),
                 created_at: 0,
@@ -223,8 +227,8 @@ impl TestHarness {
             16 * 1024 * 1024,
             profile,
             data_dir.clone(),
-            intermediate_dir,
-            complete_dir,
+            Location::local(intermediate_dir),
+            Location::local(complete_dir),
             total_connections,
             4,
             vec![],
@@ -383,7 +387,7 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
         delivery_left_behind: Vec::new(),
         delivery_source: None,
         delivery_recovery_named: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         downloaded_bytes: 0,
         checkpointed_download_bytes: 0,
         restored_download_floor_bytes: 0,
@@ -729,8 +733,8 @@ pub async fn new_direct_pipeline_on_machine(
         backlog_base_bytes,
         profile,
         data_dir,
-        intermediate_dir.clone(),
-        complete_dir.clone(),
+        Location::from_text(&intermediate_dir.display().to_string()),
+        Location::from_text(&complete_dir.display().to_string()),
         total_connections,
         4,
         vec![],
@@ -1881,7 +1885,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         .create_active_job(&crate::ActiveJob {
             job_id,
             nzb_hash: [0; 32],
-            nzb_path: working_dir.join(&nzb_file_name),
+            nzb_path: working_dir.join(&nzb_file_name).into_local().unwrap(),
             nzb_zstd,
             output_dir: working_dir.clone(),
             created_at: 0,
@@ -1956,7 +1960,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
     );
     pipeline.job_order.push(job_id);
     pipeline.report_all_for_test();
-    working_dir
+    working_dir.into_local().unwrap()
 }
 
 // A job of one plain file, `filename`, whose one article carries all of

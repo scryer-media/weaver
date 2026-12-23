@@ -9,8 +9,10 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
@@ -106,7 +108,7 @@ struct DiskWait {
     capacity: Option<Arc<StorageCapacity>>,
     reserve: u64,
     roots: HashMap<StorageRoot, RootWait>,
-    paths: HashMap<PathBuf, PathWait>,
+    paths: HashMap<Location, PathWait>,
 }
 
 // The wait on one root's disk, and whether the walk under way kept a job
@@ -297,7 +299,7 @@ struct Walk {
     fresh: Option<Option<u64>>,
     started: VecDeque<StartedQueued>,
     started_end: bool,
-    keys: Vec<(PathBuf, Option<Disk>)>,
+    keys: Vec<(Location, Option<Disk>)>,
     refusals: Vec<(Disk, StartRefused)>,
 }
 
@@ -373,13 +375,13 @@ impl Walk {
     // The disk the folder holding `staging` lies on, looked up once per
     // walk; `None` while that is not known.
     async fn key(&mut self, capacity: &StorageCapacity, staging: &str) -> Option<DiskKey> {
-        let staging = Path::new(staging);
+        let staging = Location::from_text(staging);
         let folder = staging.parent().unwrap_or(staging);
-        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| held == folder) {
+        if let Some((_, disk)) = self.keys.iter().find(|(held, _)| *held == folder) {
             return disk.clone().map(DiskKey);
         }
-        let disk = Disk::look_up(capacity, folder).await;
-        self.keys.push((folder.to_path_buf(), disk.clone()));
+        let disk = Disk::look_up(capacity, &folder).await;
+        self.keys.push((folder, disk.clone()));
         disk.map(DiskKey)
     }
 
@@ -429,7 +431,7 @@ impl DiskKey {
     fn job_disk(&self, staging: &str) -> Disk {
         match &self.0 {
             Disk::Root(root) => Disk::Root(*root),
-            Disk::Path(_) => Disk::Path(PathBuf::from(staging)),
+            Disk::Path(_) => Disk::Path(Location::from_text(staging)),
         }
     }
 }
@@ -440,9 +442,12 @@ impl DiskKey {
 async fn staging_disk(capacity: &StorageCapacity, staging: Option<&Path>) -> Disk {
     match staging {
         None => Disk::Root(StorageRoot::Intermediate),
-        Some(dir) => Disk::look_up(capacity, dir)
-            .await
-            .unwrap_or_else(|| Disk::Path(dir.to_path_buf())),
+        Some(dir) => {
+            let dir = Location::local(dir);
+            Disk::look_up(capacity, &dir)
+                .await
+                .unwrap_or(Disk::Path(dir))
+        }
     }
 }
 

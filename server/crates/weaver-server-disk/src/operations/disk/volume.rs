@@ -2,19 +2,18 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::io;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use super::StorageKind;
 use super::host_share::HostShare;
 use super::reader::VolumeReads;
-use crate::store::DiskFile;
+use crate::store::{DiskFile, Location};
 
 // How a volume's writer starts the write-out of what it wrote to an open
 // file and waits for the write-out it started before
 // (`Volume::write_out`), given the file's path and handle.
-pub(crate) type WriteOut = Arc<dyn Fn(&Path, &DiskFile) -> io::Result<()> + Send + Sync>;
+pub(crate) type WriteOut = Arc<dyn Fn(&Location, &DiskFile) -> io::Result<()> + Send + Sync>;
 
 // The write-out of a volume whose first opened file is `file`: one where
 // the storage piles up unwritten pages.
@@ -421,7 +420,7 @@ impl Volume {
     pub(crate) fn of(place: Option<&super::Place>, label: String) -> Self {
         Self {
             disk: place.map(|place| place.disk.clone()),
-            device: place.map(|place| place.device),
+            device: place.and_then(|place| place.device),
             label,
             written_bytes: AtomicU64::new(0),
             write_nanos: AtomicU64::new(0),
@@ -485,11 +484,11 @@ impl Volume {
     // A write-out on the volume failed with `error`, at `path`: none is
     // started on it again, and the first failure is logged. The write it
     // followed stands; nothing fails because of it.
-    pub(crate) fn write_out_failed(&self, path: &Path, error: &io::Error) {
+    pub(crate) fn write_out_failed(&self, path: &Location, error: &io::Error) {
         if !self.write_out_off.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 volume = %self.label,
-                path = %path.display(),
+                path = %path,
                 %error,
                 "a volume's writer could not start the write-out of a file on a share; it starts none on the volume again"
             );
@@ -501,7 +500,7 @@ impl Volume {
     #[cfg(test)]
     pub(crate) fn write_out_for_test(
         &self,
-        write_out: impl Fn(&Path, &DiskFile) -> io::Result<()> + Send + Sync + 'static,
+        write_out: impl Fn(&Location, &DiskFile) -> io::Result<()> + Send + Sync + 'static,
     ) {
         let set = self.write_out.set(Some(Arc::new(write_out)));
         assert!(set.is_ok(), "a volume's write-out is set once");

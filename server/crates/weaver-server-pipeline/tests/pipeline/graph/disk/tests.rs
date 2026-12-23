@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use super::JobDisk;
 use crate::pipeline::graph::checkpoint::Pending;
@@ -242,14 +243,14 @@ fn a_read_waits_for_the_writes_of_its_range() {
     let through = writers();
     let hold = through.hold();
     let to = through.writers.test_submitter(&through.volume, 1);
-    let mut leaf = Leaf::at(dir.path(), "a.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "a.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap();
     leaf.write(LoopSite::LeafWrite, 7, b"light", None, false)
         .unwrap();
     assert!(leaf.settled().is_some_and(|barrier| !barrier.passed()));
     hold.wait_held();
-    assert!(!leaf.path().exists(), "nothing is on disk yet");
+    assert!(!leaf.location().exists(), "nothing is on disk yet");
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let mut read = Vec::new();
@@ -272,7 +273,7 @@ fn the_loop_reads_an_open_file_through_one_handle_until_it_closes() {
     let through = writers();
     let to = through.writers.test_submitter(&through.volume, 1);
     let reads = || through.volume.writer.loop_reads.load(Ordering::Relaxed);
-    let mut leaf = Leaf::at(dir.path(), "a.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "a.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lanternlight", None, false)
         .unwrap();
     assert!(!leaf.holds_reader(), "nothing was read yet");
@@ -301,7 +302,7 @@ fn the_loop_reads_an_open_file_through_one_handle_until_it_closes() {
     leaf.release_handle();
     assert!(!leaf.holds_reader(), "the handle goes before the release");
     to.barrier().wait_aside();
-    assert_eq!(std::fs::read(leaf.path()).unwrap(), b"lanternlight!");
+    assert_eq!(std::fs::read(leaf.location()).unwrap(), b"lanternlight!");
 }
 
 // A file whose later write failed is shorter on disk than what was sent to
@@ -313,7 +314,7 @@ fn the_length_of_a_file_whose_write_failed_is_an_error() {
     let through = writers();
     let hold = through.hold();
     let to = through.writers.test_submitter(&through.volume, 1);
-    let mut leaf = Leaf::at(dir.path(), "a.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "a.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap();
     leaf.write(LoopSite::LeafWrite, 7, b"light", None, false)
@@ -328,7 +329,7 @@ fn the_length_of_a_file_whose_write_failed_is_an_error() {
     let error = leaf.len(LoopSite::LeafWrite).unwrap_err();
 
     assert!(error.to_string().contains("failed"), "{error}");
-    assert_eq!(std::fs::metadata(leaf.path()).unwrap().len(), 7);
+    assert_eq!(std::fs::metadata(leaf.location()).unwrap().len(), 7);
 }
 
 // A file's move to the name it wants follows its last write.
@@ -338,7 +339,7 @@ fn a_move_follows_the_last_write_of_its_file() {
     let through = writers();
     let hold = through.hold();
     let to = through.writers.test_submitter(&through.volume, 1);
-    let mut leaf = Leaf::at(dir.path(), "from.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "from.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap();
     leaf.write(LoopSite::LeafWrite, 7, b"light", None, false)
@@ -523,7 +524,7 @@ fn a_job_on_two_volumes_waits_for_both() {
     let disk = JobDisk::new(
         through.writers.test_submitter(&through.volume, 1),
         Some((
-            output_dir.clone(),
+            Location::local(output_dir.clone()),
             through.writers.test_submitter(&other, 1),
         )),
     );
@@ -600,7 +601,7 @@ fn a_volume_is_probed_once_when_a_job_first_writes_to_it() {
         &through.volume,
         &weaver_server_disk::store::Location::local(&working_dir.join("one")),
     );
-    assert_eq!(probed.recv().unwrap(), (None, dir.path().to_path_buf()));
+    assert_eq!(probed.recv().unwrap(), (None, Location::local(dir.path())));
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
@@ -614,7 +615,10 @@ fn a_volume_is_probed_once_when_a_job_first_writes_to_it() {
         &other,
         &weaver_server_disk::store::Location::local(&output_dir),
     );
-    assert_eq!(probed.recv().unwrap(), (Some(2), dir.path().to_path_buf()));
+    assert_eq!(
+        probed.recv().unwrap(),
+        (Some(2), Location::local(dir.path()))
+    );
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
@@ -647,16 +651,16 @@ fn the_probe_writes_outside_every_job_folder() {
 
     // Not made yet, nor its root: the nearest directory there.
     beside(
-        &compute_working_dir(&intermediate, JobId(1), "lantern"),
+        &compute_working_dir(&Location::local(&intermediate), JobId(1), "lantern"),
         dir.path(),
     );
-    let plain = claim_working_dir(&intermediate, JobId(1), "lantern").unwrap();
+    let plain = claim_working_dir(&Location::local(&intermediate), JobId(1), "lantern").unwrap();
     beside(&plain.path, &intermediate);
-    let suffixed = claim_working_dir(&intermediate, JobId(2), "lantern").unwrap();
+    let suffixed = claim_working_dir(&Location::local(&intermediate), JobId(2), "lantern").unwrap();
     assert_ne!(suffixed.path, plain.path);
     beside(&suffixed.path, &intermediate);
     beside(
-        &compute_working_dir(&intermediate, JobId(3), "lantern later"),
+        &compute_working_dir(&Location::local(&intermediate), JobId(3), "lantern later"),
         &intermediate,
     );
 
@@ -666,12 +670,12 @@ fn the_probe_writes_outside_every_job_folder() {
         .join(crate::jobs::working_dir::STAGING_DIR_NAME)
         .join("4");
     beside(&staging, &complete);
-    make_job_staging_dir(&staging, JobId(4)).unwrap();
+    make_job_staging_dir(&Location::local(&staging), JobId(4)).unwrap();
     beside(&staging, staging.parent().unwrap());
 
     // Where the intermediate root is the complete root, the jobs' folders
     // are still its children.
-    let shared = claim_working_dir(&complete, JobId(5), "lantern").unwrap();
+    let shared = claim_working_dir(&Location::local(&complete), JobId(5), "lantern").unwrap();
     beside(&shared.path, &complete);
 }
 
@@ -830,7 +834,7 @@ fn a_released_file_is_released_again_only_after_another_operation() {
     let through = writers();
     let hold = through.hold();
     let to = through.writers.test_submitter(&through.volume, 1);
-    let mut leaf = Leaf::at(dir.path(), "a.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "a.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap();
     leaf.release_handle();
@@ -858,7 +862,7 @@ fn a_released_file_is_released_again_only_after_another_operation() {
     hold.open();
     again.wait(LoopSite::LeafWrite);
     assert!(again.passed());
-    assert_eq!(std::fs::read(leaf.path()).unwrap(), b"lanternlight");
+    assert_eq!(std::fs::read(leaf.location()).unwrap(), b"lanternlight");
 }
 
 // A fold asks nothing of the disk the loop would stand still for. A check
@@ -875,7 +879,7 @@ fn a_fold_never_waits_for_the_file_s_operations() {
     let through = writers();
     let hold = through.hold();
     let to = through.writers.test_submitter(&through.volume, 1);
-    let mut leaf = Leaf::at(dir.path(), "a.bin").through(Some(&to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "a.bin").through(Some(&to));
     leaf.write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap();
     leaf.release_handle();

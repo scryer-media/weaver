@@ -7,6 +7,7 @@
 // run is built.
 
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 use super::disk_room::{NEVER, disk_env};
 use super::*;
@@ -136,13 +137,13 @@ async fn staged(plain: &[u8], seeding: Arc<Session>, seeds: tempfile::TempDir) -
     };
 
     let read = Arc::new(AtomicU64::new(ROOM));
-    let probe = move |_: &Path| {
+    let probe = move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 41,
             available_bytes: read.load(Ordering::Acquire),
         })
     };
-    let roots = [0, 1, 2].map(|_| seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);

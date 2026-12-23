@@ -49,6 +49,7 @@ use crate::torrents::{
 use weaver_server_base::clock::{Clock, SystemClock};
 use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity};
 use weaver_server_disk::scratch::ScratchLedger;
+use weaver_server_disk::store::Location;
 
 pub mod fingerprint;
 pub mod listing;
@@ -309,17 +310,17 @@ impl JobEnv {
             limits: budget.limits,
             decode: budget.decode,
             window_ledger: budget.window_ledger,
-            data_dir: Some(budget.data_dir),
             mail: budget.mail,
             written: budget.written,
             outside: budget.outside,
-            work: budget.work,
+            work: work_folder(&budget.work, &budget.data_dir.0),
+            data_dir: Some(budget.data_dir),
             repairs: Arc::default(),
             alone: Arc::default(),
             script_dirs: ScriptDirs {
                 data: Some(pipeline.script_data_dir.clone()),
-                intermediate: Some(pipeline.intermediate_dir.clone()),
-                complete: Some(pipeline.complete_dir.clone()),
+                intermediate: Some(PathBuf::from(pipeline.intermediate_dir.to_string())),
+                complete: Some(PathBuf::from(pipeline.complete_dir.to_string())),
             },
         }
     }
@@ -1783,12 +1784,19 @@ fn held_by(error: SessionError) -> Held {
     }
 }
 
+// Where torrents unpack and keep their side stores: the intermediate root,
+// or Weaver's data folder when that root is on a network share, which a
+// torrent does not write to.
+fn work_folder(intermediate: &Location, data_dir: &Path) -> PathBuf {
+    intermediate.local_path().unwrap_or(data_dir).to_path_buf()
+}
+
 // Give back a directory claimed for a torrent that was not added, when
 // nothing went into it.
 async fn give_back(dir: &str, job_id: JobId) {
     let path = PathBuf::from(dir);
     let removed = tokio::task::spawn_blocking(move || {
-        crate::jobs::working_dir::remove_emptied_output_dir(&path, job_id)
+        crate::jobs::working_dir::remove_emptied_output_dir(&Location::local(&path), job_id)
     })
     .await;
     match removed {
@@ -1811,10 +1819,10 @@ pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
         use crate::jobs::working_dir::{
             OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
         };
-        if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
+        if output_dir_owner(&Location::local(&path)) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }
-        remove_emptied_output_dir(&path, job_id)
+        remove_emptied_output_dir(&Location::local(&path), job_id)
     })
     .await;
     match removed {

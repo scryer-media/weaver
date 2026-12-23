@@ -62,6 +62,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use crate::args::{Cli, Command};
 use crate::logging::{JsonRecord, JsonSpanFields, LogColor, LogFormat};
+use weaver_server_disk::store::Location;
 
 const LOG_FILE_ENV: &str = "WEAVER_LOG_FILE";
 const DOTENV_FILE: &str = ".env";
@@ -519,15 +520,24 @@ async fn async_main() {
         std::process::exit(1);
     }
 
-    let intermediate_dir = PathBuf::from(config.intermediate_dir());
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let intermediate_dir = Location::from_text(&config.intermediate_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
     // Only the data folder is required to serve: a saved download folder on a
     // drive that is gone must not stop Weaver from starting, or it could never
     // be pointed at another one. A one-shot download needs them up front.
     let mut required_directories = vec![("data_dir", data_dir.as_path())];
     if matches!(command, Command::Download { .. }) {
-        required_directories.push(("intermediate_dir", intermediate_dir.as_path()));
-        required_directories.push(("complete_dir", complete_dir.as_path()));
+        // A folder on a share is made and written by the job itself, off
+        // this thread.
+        let on_this_machine = [
+            ("intermediate_dir", intermediate_dir.local_path()),
+            ("complete_dir", complete_dir.local_path()),
+        ];
+        required_directories.extend(
+            on_this_machine
+                .into_iter()
+                .filter_map(|(label, dir)| Some((label, dir?))),
+        );
     }
     if let Err(error) = bootstrap::ensure_runtime_directories(&required_directories) {
         error!("{error}");

@@ -96,8 +96,11 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
             .filter(|path| is_file(path))
             .map(|path| (path.clone(), false));
         let work = deletion.work.as_ref().and_then(|(root, work, job_id)| {
-            let owned = weaver_server_jobs::jobs::working_dir::working_dir_owner(root, work)
-                .is_ok_and(|owner| owner == Some(*job_id));
+            let owned = weaver_server_jobs::jobs::working_dir::working_dir_owner(
+                &Location::local(root),
+                &Location::local(work),
+            )
+            .is_ok_and(|owner| owner == Some(*job_id));
             owned.then(|| (work.clone(), true))
         });
         listed
@@ -216,7 +219,8 @@ fn spare_held(deletion: &mut Deletion, held: &LiveHeld, job_id: JobId) {
     use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let dir = deletion.dir.clone();
     let linked = entry(&dir).is_ok_and(|found| found.is_link());
-    let unowned = deletion.own && output_dir_owner(&dir) != Some(OutputDirOwner::Job(job_id));
+    let unowned = deletion.own
+        && output_dir_owner(&Location::local(&dir)) != Some(OutputDirOwner::Job(job_id));
     if linked || unowned {
         deletion.paths.clear();
         deletion.made.clear();
@@ -480,7 +484,7 @@ pub fn remove_history_files(
         }
         _ => {}
     }
-    if weaver_server_jobs::jobs::working_dir::output_dir_owner(dir)
+    if weaver_server_jobs::jobs::working_dir::output_dir_owner(&Location::local(dir))
         != Some(weaver_server_jobs::jobs::working_dir::OutputDirOwner::Job(
             job_id,
         ))
@@ -509,7 +513,7 @@ pub fn remove_history_files(
             && !swept.contains(folder)
         {
             swept.insert(folder.to_path_buf());
-            weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, folder);
+            weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, &Location::local(folder));
         }
         let Ok(found) = entry(&path) else {
             continue;
@@ -542,7 +546,10 @@ pub fn remove_history_files(
     for (_, folder) in folders.iter().rev() {
         let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
     }
-    match weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(dir, job_id) {
+    match weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(
+        &Location::local(dir),
+        job_id,
+    ) {
         Ok(true) => removal.removed += 1,
         Ok(false) => {}
         Err(error) => {
@@ -563,7 +570,11 @@ pub fn remove_history_files(
 // directory (`Links`), on a live removal as at a start.
 pub fn delete_written(deletion: &Deletion) {
     if let Some((root, work, job_id)) = &deletion.work {
-        match weaver_server_jobs::jobs::working_dir::remove_job_working_dir(root, work, *job_id) {
+        match weaver_server_jobs::jobs::working_dir::remove_job_working_dir(
+            &Location::local(root),
+            &Location::local(work),
+            *job_id,
+        ) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -586,7 +597,7 @@ pub fn delete_written(deletion: &Deletion) {
         if let (true, Some(owner), Some(folder)) = (made, deletion.owner, path.parent())
             && swept.insert(folder)
         {
-            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
+            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, &Location::local(folder));
         }
         let removed = match entry(path) {
             Ok(found) if found.is_folder() => {
@@ -639,8 +650,10 @@ pub fn delete_written(deletion: &Deletion) {
             (deletion.own && *folder == deletion.dir) || deletion.claimed.as_ref() == Some(folder);
         match deletion.owner.filter(|_| marked) {
             Some(owner) => {
-                let _ =
-                    weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(folder, owner);
+                let _ = weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(
+                    &Location::local(folder),
+                    owner,
+                );
             }
             None => {
                 let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
@@ -654,8 +667,8 @@ pub fn delete_written(deletion: &Deletion) {
         use weaver_server_jobs::jobs::working_dir::{
             OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
         };
-        if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
-            && let Err(error) = remove_emptied_output_dir(dir, owner)
+        if output_dir_owner(&Location::local(dir)) == Some(OutputDirOwner::Job(owner))
+            && let Err(error) = remove_emptied_output_dir(&Location::local(dir), owner)
         {
             tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
         }
@@ -669,8 +682,10 @@ pub fn delete_written(deletion: &Deletion) {
 // keeps (`own_named_dir`).
 pub fn unpacking_dir(work: &Path, job_id: JobId) -> PathBuf {
     weaver_server_jobs::jobs::working_dir::own_named_dir(
-        work,
+        &Location::local(work),
         &format!("torrent-{}", job_id.0),
         job_id,
     )
+    .into_local()
+    .unwrap_or_else(|_| work.join(format!("torrent-{}", job_id.0)))
 }

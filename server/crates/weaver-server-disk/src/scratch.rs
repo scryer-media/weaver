@@ -71,13 +71,18 @@ impl ScratchLedger {
     }
 }
 
-// The data folder's subfolder of scratch files. Nothing else is put there.
+// The data folder's subfolder of scratch files: decode windows, and the
+// repeated-article caches of jobs whose own folder is on a share. Nothing
+// else is put there.
 // The names are the ones decode windows first had, kept so a file a past
 // process left is still swept.
 pub const SPARE_DIR: &str = ".weaver-windows";
 
 const PREFIX: &str = "graph-window-";
 const SUFFIX: &str = ".scratch";
+
+// The name every repeated-article cache's folder starts with.
+pub const ARTICLE_CACHE_PREFIX: &str = "article-cache-";
 
 // A lease's file, under the job's working directory, for `owner`, the part
 // of the job it was lent to (a graph node's id).
@@ -94,9 +99,9 @@ pub(crate) fn spare_name(job: u64, owner: u32, serial: u64) -> String {
 }
 
 // Remove every scratch file a past process left in the data folder's
-// window subfolder, and nothing else: only names a window takes, only in
-// that subfolder, and nothing through a link. Run at startup, before any
-// job can lend one.
+// window subfolder, and nothing else: only names a window or an article
+// cache takes, only in that subfolder, and nothing through a link. Run at
+// startup, before any job can lend one.
 pub fn sweep_spare(data_dir: &Path) {
     let disk = Disk::local();
     let dir = store::Location::local(data_dir).join(SPARE_DIR);
@@ -108,15 +113,17 @@ pub fn sweep_spare(data_dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let is_window = entry
-            .name
-            .to_str()
-            .is_some_and(|name| name.starts_with(PREFIX) && name.ends_with(SUFFIX));
-        let is_file = entry
-            .kind_blocking()
-            .is_ok_and(|kind| kind == EntryKind::File);
-        if is_window && is_file {
-            remove(disk, &entry.at);
+        let named = |fits: fn(&str) -> bool| entry.name.to_str().is_some_and(fits);
+        let is_window = named(|name| name.starts_with(PREFIX) && name.ends_with(SUFFIX));
+        let is_cache = named(|name| name.starts_with(ARTICLE_CACHE_PREFIX));
+        match entry.kind_blocking() {
+            Ok(EntryKind::File) if is_window => remove(disk, &entry.at),
+            Ok(EntryKind::Folder) if is_cache => {
+                if let Err(error) = disk.remove_dir_all_blocking(&entry.at) {
+                    tracing::warn!(path = %entry.at, %error, "could not remove a past article cache");
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -284,22 +291,27 @@ impl fmt::Debug for Scratch {
 impl Scratch {
     // Scratch under `working_dir`, the job's folder, on the disk
     // `free_disk` reads, whose leases every job's are charged to in
-    // `ledger`.
+    // `ledger`. A folder on a share holds none: scratch is mapped memory,
+    // which only this machine's own disks have.
     pub fn new(
-        working_dir: PathBuf,
+        working_dir: &store::Location,
         free_disk: CapacityReader,
         ledger: ScratchLedger,
         accountant: Arc<HoldsAccountant>,
         ceiling: u64,
     ) -> Self {
         Self {
-            places: vec![Place {
-                root: working_dir,
-                job: None,
-                free_disk,
-                ledger,
-                lent: AtomicU64::new(0),
-            }],
+            places: working_dir
+                .local_path()
+                .map(|root| Place {
+                    root: root.to_path_buf(),
+                    job: None,
+                    free_disk,
+                    ledger,
+                    lent: AtomicU64::new(0),
+                })
+                .into_iter()
+                .collect(),
             accountant,
             ceiling,
             serial: AtomicU64::new(0),
@@ -625,7 +637,12 @@ fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Ste
         let step = match error.cause() {
             Cause::Unsupported => Step::PreallocateUnsupported,
             Cause::NoSpace | Cause::Quota => Step::NoSpace,
-            _ => Step::Preallocate,
+            Cause::NotFound
+            | Cause::Exists
+            | Cause::Permission
+            | Cause::CrossDevice
+            | Cause::Offline
+            | Cause::Other(_) => Step::Preallocate,
         };
         (step, error)
     })?;
@@ -633,7 +650,14 @@ fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Ste
     let mapping = file.map(len).map_err(|error| {
         let step = match error.cause() {
             Cause::Unsupported => Step::MapUnsupported,
-            _ => Step::Map,
+            Cause::NotFound
+            | Cause::Exists
+            | Cause::NoSpace
+            | Cause::Quota
+            | Cause::Permission
+            | Cause::CrossDevice
+            | Cause::Offline
+            | Cause::Other(_) => Step::Map,
         };
         (step, error)
     })?;

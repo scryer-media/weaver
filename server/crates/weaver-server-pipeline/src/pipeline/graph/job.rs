@@ -17,7 +17,6 @@ pub use runs::discard_unheard;
 pub mod works;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_server_disk::store::Location;
 
@@ -141,7 +140,7 @@ pub struct Storage {
     // Weaver's data folder and the free space of its disk: where a decode
     // window goes when the working directory cannot hold it.
     pub data_dir: Option<(
-        PathBuf,
+        std::path::PathBuf,
         CapacityReader,
         weaver_server_disk::scratch::ScratchLedger,
     )>,
@@ -156,7 +155,7 @@ impl Storage {
     // holds keep.
     pub fn scratch(&self, scope: u64) -> weaver_server_disk::scratch::Scratch {
         let scratch = weaver_server_disk::scratch::Scratch::new(
-            super::leaf::path_of(&self.working_dir).to_path_buf(),
+            &self.working_dir,
             self.free_disk.clone(),
             self.window_ledger.clone(),
             Arc::clone(&self.accountant),
@@ -1298,17 +1297,17 @@ impl GraphJob {
     // volumes alike, with the path it is written at. A member bound to an
     // object that places its bytes elsewhere has none.
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn member_files(&self) -> Vec<(MemberId, PathBuf)> {
+    pub fn member_files(&self) -> Vec<(MemberId, Location)> {
         self.writer
             .files(NodeId::ROOT)
-            .map(|(member, path)| (member, path.to_path_buf()))
+            .map(|(member, path)| (member, path.clone()))
             .collect()
     }
 
     // Hand storage to completion. The graph only classifies what was
     // consumed; its adapter releases every handle before returning paths
     // completion may remove. A logical volume close is not an OS close.
-    pub fn release_delivery_files(&mut self) -> Result<Vec<PathBuf>, &'static str> {
+    pub fn release_delivery_files(&mut self) -> Result<Vec<Location>, &'static str> {
         self.refresh_coming();
         if self.work_pending() || self.runs.live() || self.moves_waiting() {
             return Err("graph storage is still in use before delivery");
@@ -1325,13 +1324,13 @@ impl GraphJob {
                 .kept_nodes()
                 .filter_map(|kept| self.tree.home(kept)),
         );
-        let mut files: Vec<PathBuf> = Vec::new();
+        let mut files: Vec<Location> = Vec::new();
         for home in homes {
             files.extend(
                 self.writer
                     .files(home)
                     .filter(|(member, _)| self.tree.spends(home, *member))
-                    .map(|(_, path)| path.to_path_buf()),
+                    .map(|(_, path)| path.clone()),
             );
             let Some(namespace) = self.tree.namespace(home) else {
                 continue;
@@ -1522,7 +1521,7 @@ impl GraphJob {
     }
 
     // The device a file at `path` lies on, as a write there would say.
-    pub(crate) fn device_of(&self, path: &std::path::Path) -> Device {
+    pub(crate) fn device_of(&self, path: &Location) -> Device {
         self.writer.device_of(path)
     }
 
@@ -1576,7 +1575,7 @@ impl GraphJob {
     }
 
     // What the job waits for room for, and the folder it waits on.
-    pub fn disk_wait(&self) -> Option<(super::limits::DiskWait, std::path::PathBuf)> {
+    pub fn disk_wait(&self) -> Option<(super::limits::DiskWait, Location)> {
         self.writer.disk_wait()
     }
 

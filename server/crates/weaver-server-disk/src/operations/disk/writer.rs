@@ -30,7 +30,6 @@
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -55,7 +54,7 @@ use verb::{Verb, answer};
 // How a file that is not open is opened, made when it is not there, at the
 // length it is declared to reach when one is given, and under the folder it
 // must not leave when one is given (`Create::within`).
-pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&Path>) -> io::Result<Opened>;
+pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&Location>) -> io::Result<Opened>;
 
 // A file an `OpenFn` opened, and the length it left the file at when the
 // opener knows it without another call to the file system; `None` when it
@@ -89,13 +88,13 @@ const SLOW_OPEN: Duration = Duration::from_millis(100);
 
 // A file to open before an operation that needs it open.
 pub struct Create {
-    pub path: PathBuf,
+    pub path: Location,
     pub length: Option<u64>,
     pub open: OpenFn,
     // The folder `path` lies under and must resolve inside, links and all,
     // for an opener that holds it there (`super::beneath`); None for one
     // whose path is its own.
-    pub within: Option<Arc<Path>>,
+    pub within: Option<Arc<Location>>,
 }
 
 // Whoever writes through the volumes' writers: a caller obtains its
@@ -295,7 +294,7 @@ impl DiskOwner for Reporting {
 pub struct Failure {
     pub key: u64,
     pub file: Option<u64>,
-    pub path: PathBuf,
+    pub path: Location,
     pub error: io::Error,
     // The file could not be opened or made, so nothing of it was written.
     pub creating: bool,
@@ -1535,7 +1534,7 @@ impl Submitter {
     // its key. A thread that is not the queuing thread waits with
     // `Barrier::wait_aside` and reads the file itself.
     #[cfg(test)]
-    pub(crate) fn read(&self, path: PathBuf, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: Location, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         self.read_after(
             self.key.submitted.load(Ordering::Acquire),
             path,
@@ -1552,7 +1551,7 @@ impl Submitter {
     pub(crate) fn read_after(
         &self,
         seq: u64,
-        path: PathBuf,
+        path: Location,
         offset: u64,
         len: usize,
     ) -> io::Result<Vec<u8>> {
@@ -2099,14 +2098,14 @@ impl Op {
     }
 
     // The path the operation is about, to name a failure.
-    fn path(&self) -> PathBuf {
+    fn path(&self) -> Location {
         match self {
-            Op::Write { create, .. } => {
-                create.as_ref().map_or_default(|create| create.path.clone())
-            }
+            Op::Write { create, .. } => create
+                .as_ref()
+                .map_or_else(nowhere, |create| create.path.clone()),
             Op::Truncate { create, .. } | Op::Close { create, .. } => create.path.clone(),
             Op::Make { verb, .. } => verb.at(),
-            Op::Release { .. } | Op::AfterWrites(_) | Op::Forget => PathBuf::new(),
+            Op::Release { .. } | Op::AfterWrites(_) | Op::Forget => nowhere(),
         }
     }
 
@@ -2128,7 +2127,7 @@ impl Op {
 struct Open {
     file: DiskFile,
     // Where it was opened, to name a failure.
-    path: PathBuf,
+    path: Location,
     // Where the last write to it ended; `None` before its first.
     end: Option<u64>,
     // The file's length as this handle left it: what the opener said, grown
@@ -2229,11 +2228,7 @@ impl Held {
             // Timed, failed or not: an open on some systems stands behind
             // what the file system is writing out.
             let began = now();
-            let opened = (create.open)(
-                &Location::local(&create.path),
-                create.length,
-                create.within.as_deref(),
-            );
+            let opened = (create.open)(&create.path, create.length, create.within.as_deref());
             let took = nanos_since(began);
             counts.opened(took);
             break_span();
@@ -2244,7 +2239,7 @@ impl Held {
             if took > SLOW_OPEN.as_nanos() as u64 {
                 let micros = |step: Option<u64>| step.map(|nanos| nanos / 1_000);
                 tracing::warn!(
-                    path = %create.path.display(),
+                    path = %create.path,
                     declared_length = ?create.length,
                     length = ?opened.length,
                     open_us = took / 1_000,
@@ -2335,7 +2330,7 @@ fn write_out_due(volume: &Volume, open: &mut Open, wrote: u64) {
 // call over the whole file. It waits for no write-out it starts, and no
 // metadata is written: it is no sync, and no byte is on disk because it
 // returned.
-pub(super) fn start_write_out(_: &Path, file: &DiskFile) -> io::Result<()> {
+pub(super) fn start_write_out(_: &Location, file: &DiskFile) -> io::Result<()> {
     Ok(file.start_write_out()?)
 }
 
@@ -2790,7 +2785,7 @@ impl Thread {
                     Failure {
                         key: key.id,
                         file: None,
-                        path: PathBuf::new(),
+                        path: nowhere(),
                         error: io::Error::other("a file operation panicked on the volume's writer"),
                         creating: false,
                     },
@@ -3030,7 +3025,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         _ => tally.operations += 1,
     }
     let mut creating = false;
-    let mut failed_at = PathBuf::new();
+    let mut failed_at = nowhere();
     // What is no write runs with the key's files let go.
     let mut after = None;
     let mut held = key.held();
@@ -3074,7 +3069,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         // path the operation carries, or the one its file was opened at.
         _ if forced.is_some() => {
             failed_at = op.path();
-            if failed_at.is_empty()
+            if failed_at == nowhere()
                 && let Some(open) = file.and_then(|file| held.open.get(&file))
             {
                 failed_at.clone_from(&open.path);
@@ -3263,16 +3258,19 @@ fn tell(failures: Vec<(Owner, Failure)>) {
     }
 }
 
+// What a failure of no file names.
+fn nowhere() -> Location {
+    Location::local("")
+}
+
 // Whether something is at `path`, or may be.
-fn exists(path: &Path) -> bool {
-    Disk::local()
-        .exists_blocking(&Location::local(path))
-        .unwrap_or(true)
+fn exists(path: &Location) -> bool {
+    Disk::local().exists_blocking(path).unwrap_or(true)
 }
 
 #[cfg(test)]
-fn read_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-    let file = Disk::local().open_blocking(&Location::local(path), crate::store::OpenMode::Read)?;
+fn read_at(path: &Location, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let file = Disk::local().open_blocking(path, crate::store::OpenMode::Read)?;
     let mut bytes = vec![0; len];
     file.read_exact_at(offset, &mut bytes)?;
     Ok(bytes)

@@ -19,6 +19,7 @@ use crate::torrents::{
     TorrentRecord, TorrentSource, TrackerEntry,
 };
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::Location;
 
 pub(crate) use super::test_fixture::torrent;
 
@@ -2382,7 +2383,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         nzb_hash: [0xBC; 32],
         nzb_path: std::path::PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: std::path::PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(std::path::PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata,

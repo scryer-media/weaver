@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::holds::{HoldBudgets, ScratchHold};
 
@@ -2080,7 +2081,9 @@ fn a_member_closes_exactly_when_covered_at_its_length() {
     let length = std::fs::metadata(job.dir.path().join("video.mkv"))
         .unwrap()
         .len();
-    let sized = weaver_server_disk::pipeline::graph::sparse::sizes_files_in(job.dir.path());
+    let sized = weaver_server_disk::pipeline::graph::sparse::sizes_files_in(&Location::local(
+        job.dir.path(),
+    ));
     assert_eq!(length, if sized { 9 } else { 3 });
     job.send(member, 6, b"end", Provenance::Fresh);
     assert!(job.is_open(NodeId::ROOT, member));
@@ -2435,7 +2438,7 @@ fn a_name_a_discarded_file_sat_at_is_free_once_its_checkpoint_commits() {
 fn a_discarded_leaf_with_no_file_takes_no_newer_file_at_its_path() {
     let mut job = Job::new(PLENTY);
     let name = crate::pipeline::graph::envelope::envelope_name(NodeId(2), 1);
-    let leaf = Leaf::at(job.dir.path(), &name);
+    let leaf = Leaf::at(&Location::local(job.dir.path()), &name);
     job.writer.discard(leaf).expect("discard");
     let path = job.dir.path().join(&name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2450,7 +2453,7 @@ fn a_discarded_leaf_with_no_file_takes_no_newer_file_at_its_path() {
 fn a_discarded_leaf_with_no_file_leaves_a_newer_file_already_at_its_path() {
     let mut job = Job::new(PLENTY);
     let name = crate::pipeline::graph::envelope::envelope_name(NodeId(2), 1);
-    let leaf = Leaf::at(job.dir.path(), &name);
+    let leaf = Leaf::at(&Location::local(job.dir.path()), &name);
     let path = job.dir.path().join(&name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"next").unwrap();
@@ -2598,7 +2601,7 @@ fn a_committed_leaf_move_rejects_an_unowned_destination() {
 fn an_exclusive_leaf_move_preserves_case_only_renaming() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("BEACON.BIN"), b"owned").unwrap();
-    let mut leaf = Leaf::found(directory.path(), "BEACON.BIN").unwrap();
+    let mut leaf = Leaf::found(&Location::local(directory.path()), "BEACON.BIN").unwrap();
     // The name ledger intentionally keeps an already-equivalent spelling.
     // Exercise the filesystem operation with an actual leaf move intent.
     leaf.intend("beacon.bin");
@@ -2627,7 +2630,7 @@ fn a_file_waits_off_a_name_another_file_still_sits_at() {
     let (first, second) = (MemberId(1), MemberId(2));
     for (member, name, bytes) in [(first, "x.bin", b"alpha"), (second, "y.bin", b"bravo")] {
         std::fs::write(job.dir.path().join(name), bytes).expect("file");
-        let leaf = Leaf::found(job.dir.path(), name).unwrap();
+        let leaf = Leaf::found(&Location::local(job.dir.path()), name).unwrap();
         job.writer
             .files_mut(NodeId::ROOT)
             .leaves
@@ -2660,12 +2663,12 @@ fn delivery_releases_partial_and_retired_files_without_changing_their_bytes() {
     let mut job = Job::new(PLENTY);
     let member = job.member("partial.bin", Some(10));
     job.send(member, 0, b"front", Provenance::Fresh);
-    let mut retired = Leaf::at(job.dir.path(), "retired.bin");
+    let mut retired = Leaf::at(&Location::local(job.dir.path()), "retired.bin");
     retired
         .write(LoopSite::LeafWrite, 0, b"old", None, false)
         .unwrap();
     job.writer.discard(retired).unwrap();
-    let mut scratch = Leaf::at(job.dir.path(), ".weaver-chunks/scratch");
+    let mut scratch = Leaf::at(&Location::local(job.dir.path()), ".weaver-chunks/scratch");
     scratch
         .write(LoopSite::LeafWrite, 0, b"held", None, false)
         .unwrap();
@@ -2725,7 +2728,7 @@ fn a_name_a_waiting_move_wants_is_held_for_it() {
     job.writer
         .files_mut(NodeId::ROOT)
         .leaves
-        .insert(first, Leaf::at(job.dir.path(), "x.bin"));
+        .insert(first, Leaf::at(&Location::local(job.dir.path()), "x.bin"));
     job.writer.intend(NodeId::ROOT, first, "y.bin");
     let leaf = job.writer.new_leaf(
         (NodeId::ROOT, second),
@@ -2751,10 +2754,10 @@ fn a_left_name_and_the_names_under_it_stay_shut_until_recorded() {
     let mut job = Job::new(PLENTY);
     let first = MemberId(1);
     std::fs::write(job.dir.path().join("box"), b"alpha").expect("file");
-    job.writer
-        .files_mut(NodeId::ROOT)
-        .leaves
-        .insert(first, Leaf::found(job.dir.path(), "box").unwrap());
+    job.writer.files_mut(NodeId::ROOT).leaves.insert(
+        first,
+        Leaf::found(&Location::local(job.dir.path()), "box").unwrap(),
+    );
     job.writer.intend(NodeId::ROOT, first, "crate.bin");
     job.writer.recorded(1);
     assert!(job.writer.commit_moves(&mut job.tree, 1).expect("commit"));
@@ -3156,7 +3159,7 @@ fn give_back_retains_the_unreplayed_leaf_without_adopting_sparse_holes() {
             )
             .unwrap();
         let original = job.writer.files[&NodeId::ROOT].leaves[&member]
-            .path()
+            .location()
             .to_path_buf();
         let record = job
             .tree
@@ -3195,7 +3198,11 @@ fn give_back_retains_the_unreplayed_leaf_without_adopting_sparse_holes() {
         assert_eq!(record.coverage.covered(ByteRange::new(HEADER, 10)), !sparse);
         assert_eq!(record.closed, !sparse);
         let leaf = &job.writer.files[&NodeId::ROOT].leaves[&member];
-        assert_eq!(leaf.path(), original, "handover keeps the recorded source");
+        assert_eq!(
+            *leaf.location(),
+            original,
+            "handover keeps the recorded source"
+        );
         let mut actual = Vec::new();
         leaf.read(LoopSite::LeafWrite, 0, 12, &mut actual).unwrap();
         assert_eq!(&actual[..HEADER as usize], SIGNATURE);
@@ -3230,7 +3237,7 @@ fn give_back_does_not_retain_a_truncated_leaf_tail() {
     leaf.close(LoopSite::LeafWrite, 12, false).unwrap();
     std::fs::OpenOptions::new()
         .write(true)
-        .open(leaf.path())
+        .open(leaf.location())
         .unwrap()
         .set_len(9)
         .unwrap();
@@ -3282,7 +3289,7 @@ fn give_back_reports_a_missing_recorded_leaf_without_discarding_the_source_recor
         .get_mut(&member)
         .unwrap();
     leaf.close(LoopSite::LeafWrite, 12, false).unwrap();
-    std::fs::remove_file(leaf.path()).unwrap();
+    std::fs::remove_file(leaf.location()).unwrap();
 
     assert!(
         job.writer

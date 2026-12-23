@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +13,8 @@ use tracing::{debug, info, warn};
 use crate::operations::instrumentation::DiskSpaceSnapshot;
 use crate::runtime::StartupDiskGate;
 use crate::runtime::system_profile::{FilesystemType, StorageClass};
-use crate::store::Stat;
+pub use crate::store::DiskProbeError;
+use crate::store::{Disk, Location, Stat};
 
 pub mod beneath;
 mod disk_id;
@@ -55,230 +56,17 @@ impl DiskSpace {
     }
 }
 
-// Why a capacity probe produced no reading.
-#[derive(Debug)]
-pub enum DiskProbeError {
-    // The operating system rejected the query (missing path, permission,
-    // unmounted or unreachable filesystem, ...).
-    Io(io::Error),
-    // The path cannot be handed to the operating system (interior NUL).
-    InvalidPath,
-    // The filesystem answered with fields no reading can be built from.
-    InvalidReading,
-    // This platform has no capacity query.
-    Unsupported,
-}
-
-impl DiskProbeError {
-    // True when the failure means the path does not exist (yet), which is the
-    // only failure a probe may recover from by asking an ancestor instead.
-    pub fn is_not_found(&self) -> bool {
-        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::NotFound)
-    }
-}
-
-impl fmt::Display for DiskProbeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(f, "{error}"),
-            Self::InvalidPath => f.write_str("path contains an interior NUL byte"),
-            Self::InvalidReading => f.write_str("filesystem reported a zero fragment size"),
-            Self::Unsupported => f.write_str("capacity queries are unsupported on this platform"),
-        }
-    }
-}
-
-impl std::error::Error for DiskProbeError {}
-
-// Query total/available capacity for the filesystem backing `path`
-// (`statfs` on Apple platforms, `statvfs` on other unix,
-// `GetDiskFreeSpaceExW` on Windows).
-//
-// Apple's `statvfs` keeps block counts in 32 bits, so a volume with more
-// than 2^32 blocks — a 22 TB share counted in 1 KiB blocks — reads as a
-// small disk with more free space than total. Its `statfs` counts in 64 bits.
-//
-// Fails when the path cannot be stat'd (e.g. it does not exist yet), when the
-// filesystem returns an unusable reading, or on unsupported platforms. The
-// error carries the operating-system reason so callers can log it and decide
-// between failing open, holding a stale reading, and refusing.
-fn probe_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
+// The space of the filesystem `at` is on, as the store reads it.
+fn probe_disk_space(at: &Location) -> Result<DiskSpace, DiskProbeError> {
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
-    #[cfg(target_vendor = "apple")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-
-        let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| DiskProbeError::InvalidPath)?;
-        // SAFETY: `statfs` fills a zeroed `libc::statfs` for a valid C string path;
-        // we check the return code before reading any fields.
-        unsafe {
-            let mut stat: libc::statfs = std::mem::zeroed();
-            if libc::statfs(path_cstr.as_ptr(), &mut stat) != 0 {
-                return Err(DiskProbeError::Io(io::Error::last_os_error()));
-            }
-            // `f_bsize` is the unit `f_blocks` and `f_bavail` are counted in.
-            let unit = u64::from(stat.f_bsize);
-            reading_from_blocks(stat.f_blocks, stat.f_bavail, unit, unit)
-        }
-    }
-
-    // Android's `statvfs` counts blocks in a `c_ulong`, 32 bits wide on a
-    // 32-bit target; its `statfs` counts them in 64 bits on every target.
-    #[cfg(target_os = "android")]
-    {
-        use std::os::unix::ffi::OsStrExt;
-
-        let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| DiskProbeError::InvalidPath)?;
-        // SAFETY: `statfs` fills a zeroed `libc::statfs` for a valid C string path;
-        // we check the return code before reading any fields.
-        unsafe {
-            let mut stat: libc::statfs = std::mem::zeroed();
-            if libc::statfs(path_cstr.as_ptr(), &mut stat) != 0 {
-                return Err(DiskProbeError::Io(io::Error::last_os_error()));
-            }
-            #[allow(clippy::unnecessary_cast)]
-            let frsize = stat.f_frsize as u64;
-            #[allow(clippy::unnecessary_cast)]
-            let bsize = stat.f_bsize as u64;
-            let blocks: u64 = stat.f_blocks;
-            let bavail: u64 = stat.f_bavail;
-            reading_from_blocks(blocks, bavail, frsize, bsize)
-        }
-    }
-
-    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    {
-        use std::os::unix::ffi::OsStrExt;
-
-        let path_cstr = std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| DiskProbeError::InvalidPath)?;
-        // SAFETY: `statvfs` fills a zeroed `libc::statvfs` for a valid C string path;
-        // we check the return code before reading any fields.
-        unsafe {
-            let mut stat: libc::statvfs = std::mem::zeroed();
-            if libc::statvfs(path_cstr.as_ptr(), &mut stat) != 0 {
-                return Err(DiskProbeError::Io(io::Error::last_os_error()));
-            }
-            #[allow(clippy::unnecessary_cast)]
-            let frsize = stat.f_frsize as u64;
-            #[allow(clippy::unnecessary_cast)]
-            let bsize = stat.f_bsize as u64;
-            #[allow(clippy::unnecessary_cast)]
-            let blocks = stat.f_blocks as u64;
-            #[allow(clippy::unnecessary_cast)]
-            let bavail = stat.f_bavail as u64;
-            reading_from_blocks(blocks, bavail, frsize, bsize)
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-
-        // Relative paths are resolved against the current directory before the
-        // query so a very long or UNC path can be handed to the API verbatim.
-        let absolute = std::path::absolute(path).map_err(DiskProbeError::Io)?;
-        let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-        if wide.contains(&0) {
-            return Err(DiskProbeError::InvalidPath);
-        }
-        wide = windows_probe_path(&wide);
-        wide.push(0);
-        let mut free_bytes_available = 0u64;
-        let mut total_bytes = 0u64;
-        let mut total_free_bytes = 0u64;
-        // SAFETY: `wide` is a NUL-terminated UTF-16 path and the out-pointers
-        // are valid u64 slots for the duration of the call.
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_bytes_available,
-                &mut total_bytes,
-                &mut total_free_bytes,
-            )
-        };
-        if ok == 0 {
-            return Err(DiskProbeError::Io(io::Error::last_os_error()));
-        }
-        Ok(DiskSpace {
-            total_bytes,
-            available_bytes: free_bytes_available,
-        })
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        Err(DiskProbeError::Unsupported)
-    }
-}
-
-// Build a reading from `statvfs` block counts.
-//
-// `f_frsize` is the unit the block counts are expressed in; a few
-// filesystems and emulation layers leave it zero and only fill `f_bsize`, so
-// that is used as the fallback unit. Both zero means no reading can be built.
-#[cfg_attr(not(unix), allow(dead_code))]
-fn reading_from_blocks(
-    blocks: u64,
-    available_blocks: u64,
-    fragment_size: u64,
-    block_size: u64,
-) -> Result<DiskSpace, DiskProbeError> {
-    let unit = if fragment_size != 0 {
-        fragment_size
-    } else if block_size != 0 {
-        block_size
-    } else {
-        return Err(DiskProbeError::InvalidReading);
-    };
+    let space = Disk::local()
+        .space_blocking(at)
+        .map_err(|error| DiskProbeError::Io(error.into()))?;
     Ok(DiskSpace {
-        total_bytes: blocks.saturating_mul(unit),
-        available_bytes: available_blocks.saturating_mul(unit),
+        total_bytes: space.total,
+        available_bytes: space.free,
     })
-}
-
-// Shape an absolute UTF-16 path for `GetDiskFreeSpaceExW`.
-//
-// The API wants directories to end in a separator (a UNC root without one is
-// rejected) and only accepts paths beyond the classic length limit through
-// the verbatim `\\?\` prefix. UNC paths take `\\?\UNC\server\share` rather
-// than a bare prefix. Already-verbatim and device paths pass through
-// untouched; short drive paths stay short so the usual normalization rules
-// keep applying to them.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn windows_probe_path(absolute: &[u16]) -> Vec<u16> {
-    const MAX_CLASSIC_PATH: usize = 260;
-    const BACKSLASH: u16 = b'\\' as u16;
-    let starts_with = |prefix: &str| {
-        let prefix: Vec<u16> = prefix.encode_utf16().collect();
-        absolute.starts_with(&prefix)
-    };
-
-    let mut shaped: Vec<u16> = if starts_with("\\\\?\\") || starts_with("\\\\.\\") {
-        absolute.to_vec()
-    } else if starts_with("\\\\") {
-        if absolute.len() + "\\\\?\\UNC\\".len() >= MAX_CLASSIC_PATH {
-            let mut shaped: Vec<u16> = "\\\\?\\UNC\\".encode_utf16().collect();
-            shaped.extend_from_slice(&absolute[2..]);
-            shaped
-        } else {
-            absolute.to_vec()
-        }
-    } else if absolute.len() + "\\\\?\\".len() >= MAX_CLASSIC_PATH {
-        let mut shaped: Vec<u16> = "\\\\?\\".encode_utf16().collect();
-        shaped.extend_from_slice(absolute);
-        shaped
-    } else {
-        absolute.to_vec()
-    };
-    if shaped.last() != Some(&BACKSLASH) {
-        shaped.push(BACKSLASH);
-    }
-    shaped
 }
 
 // Probe `path`, falling back to its nearest existing ancestor when the path
@@ -286,12 +74,12 @@ fn windows_probe_path(absolute: &[u16]) -> Vec<u16> {
 // estimates: a missing path may also mean a disconnected storage root, and
 // its parent's capacity does not establish that the target is available.
 // Permission and I/O errors are returned unchanged.
-fn probe_nearest_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
-    let mut candidate = path;
+fn probe_nearest_disk_space(path: &Location) -> Result<DiskSpace, DiskProbeError> {
+    let mut candidate = path.clone();
     loop {
-        match probe_disk_space(candidate) {
+        match probe_disk_space(&candidate) {
             Err(error) if error.is_not_found() => match candidate.parent() {
-                Some(parent) if !parent.is_empty() => candidate = parent,
+                Some(parent) if !is_no_folder(&parent) => candidate = parent,
                 _ => return Err(error),
             },
             result => return result,
@@ -301,7 +89,7 @@ fn probe_nearest_disk_space(path: &Path) -> Result<DiskSpace, DiskProbeError> {
 
 // Query total/available capacity, discarding the failure reason.
 #[cfg(test)]
-fn disk_space(path: &Path) -> Option<DiskSpace> {
+fn disk_space(path: &Location) -> Option<DiskSpace> {
     probe_disk_space(path).ok()
 }
 
@@ -309,7 +97,12 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
 // one not yet made will be made there: its device, and the disk that device
 // is. `None` when the device cannot be read, or the platform has none to
 // read.
-fn nearest_device(path: &Path) -> Option<Place> {
+fn nearest_device(at: &Location) -> Option<Place> {
+    // A share is known by its name: nothing is asked of it.
+    if let Some(key) = at.share_key() {
+        return Some(Place::on_share(key.clone()));
+    }
+    let path = at.local_path()?;
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
     #[cfg(any(test, feature = "test-support"))]
@@ -322,7 +115,7 @@ fn nearest_device(path: &Path) -> Option<Place> {
     }
     let existing = path
         .ancestors()
-        .find(|at| look(at).is_some_and(|found| found.is_folder()))?;
+        .find(|at| look(&Location::local(*at)).is_some_and(|found| found.is_folder()))?;
     let device = directory_device(existing)?;
     Some(place_of(existing, device))
 }
@@ -340,30 +133,40 @@ fn place_of(_existing: &Path, device: u64) -> Place {
     Place::on_device(device)
 }
 
-// The kind of storage `path` lies on, read at the nearest of its ancestors
-// that exists.
-fn read_storage_kind(path: &Path) -> StorageKind {
+// The kind of storage `at` lies on, read at the nearest of its ancestors
+// that exists. A share is one over the network, and is not looked at.
+fn read_storage_kind(at: &Location) -> StorageKind {
+    let Some(path) = at.local_path() else {
+        return StorageKind::Network;
+    };
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
     storage_kind::storage_kind(path)
 }
 
-// The class of storage and the filesystem `path` lies on.
-fn read_classification(path: &Path) -> Classification {
+// The class of storage and the filesystem `at` lies on. A share is one, and
+// is not looked at.
+fn read_classification(at: &Location) -> Classification {
+    let Some(path) = at.local_path() else {
+        return (StorageClass::Network, FilesystemType::Smb);
+    };
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
     crate::runtime::system_probe::classify_storage(path)
 }
 
-fn look(path: &Path) -> Option<Stat> {
-    crate::store::Disk::local()
-        .stat_blocking(&crate::store::Location::local(path))
-        .ok()
+fn look(at: &Location) -> Option<Stat> {
+    Disk::local().stat_blocking(at).ok()
+}
+
+// The empty path a relative one ends in: it names no folder.
+fn is_no_folder(at: &Location) -> bool {
+    at.local_path().is_some_and(Path::is_empty)
 }
 
 #[cfg(unix)]
 fn directory_device(path: &Path) -> Option<u64> {
-    look(path)
+    look(&Location::local(path))
         .filter(Stat::is_folder)
         .and_then(|found| found.id)
         .map(|id| id.volume)
@@ -378,7 +181,7 @@ fn directory_device(path: &Path) -> Option<u64> {
 fn directory_device(path: &Path) -> Option<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
 
-    if !look(path)?.is_folder() {
+    if !look(&Location::local(path))?.is_folder() {
         return None;
     }
     let root = storage_kind::volume_root(path)?;
@@ -426,7 +229,7 @@ fn directory_device(_path: &Path) -> Option<u64> {
 // directory that cannot be read counts as one filesystem. Read on the spot,
 // for tests.
 #[cfg(any(test, feature = "test-support"))]
-pub fn same_device_now(a: &Path, b: &Path) -> bool {
+pub fn same_device_now(a: &Location, b: &Location) -> bool {
     disk_id::one_filesystem(nearest_device(a).as_ref(), nearest_device(b).as_ref())
 }
 
@@ -530,7 +333,7 @@ impl Capacity {
     }
 }
 
-type ProbeFn = dyn Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync;
+type ProbeFn = dyn Fn(&Location) -> Result<DiskSpace, DiskProbeError> + Send + Sync;
 
 // Per-path capacity sampler shared by every admission check that gates work
 // on free space.
@@ -542,7 +345,7 @@ type ProbeFn = dyn Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync;
 // with the operating-system reason. Callers keep it under their own lock;
 // nothing here blocks beyond the syscall.
 struct CapacitySampler {
-    path: PathBuf,
+    path: Location,
     ttl: Duration,
     probe: Box<ProbeFn>,
     last_good: Option<CapacityReading>,
@@ -569,13 +372,13 @@ impl CapacitySampler {
     // stays unavailable rather than borrowing its parent's capacity.
     // No probe runs until the first `sample`.
     #[cfg(test)]
-    pub fn new(path: PathBuf, ttl: Duration) -> Self {
+    pub fn new(path: Location, ttl: Duration) -> Self {
         Self::with_probe(path, ttl, Box::new(probe_disk_space))
     }
 
     // Like [`Self::new`] with a caller-supplied probe (tests, injected
     // accounting).
-    pub fn with_probe(path: PathBuf, ttl: Duration, probe: Box<ProbeFn>) -> Self {
+    pub fn with_probe(path: Location, ttl: Duration, probe: Box<ProbeFn>) -> Self {
         Self {
             path,
             ttl,
@@ -587,7 +390,7 @@ impl CapacitySampler {
         }
     }
 
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &Location {
         &self.path
     }
 
@@ -648,7 +451,7 @@ impl CapacitySampler {
                 self.last_error = None;
                 if let Some(since) = self.failing_since.take() {
                     info!(
-                        path = %self.path.display(),
+                        path = %self.path,
                         unavailable_for_ms = now.saturating_duration_since(since).as_millis() as u64,
                         available_bytes = space.available_bytes,
                         "filesystem capacity readings recovered"
@@ -666,7 +469,7 @@ impl CapacitySampler {
                 if self.failing_since.is_none() {
                     self.failing_since = Some(now);
                     warn!(
-                        path = %self.path.display(),
+                        path = %self.path,
                         error = %error,
                         last_good_available_bytes = self.last_good.map(|r| r.available_bytes),
                         "filesystem capacity reading unavailable; holding the last good reading"
@@ -806,7 +609,7 @@ pub fn disk_looks_for_test() -> u64 {
 // One look at `path`'s filesystem, made here, for other crates' tests to
 // compare an answer with.
 #[cfg(feature = "test-support")]
-pub fn read_space_for_test(path: &Path) -> Result<DiskSpace, DiskProbeError> {
+pub fn read_space_for_test(path: &Location) -> Result<DiskSpace, DiskProbeError> {
     probe_disk_space(path)
 }
 
@@ -1570,7 +1373,7 @@ pub type SharedProbeFn = Arc<ProbeFn>;
 
 #[derive(Debug)]
 pub struct RootState {
-    path: PathBuf,
+    path: Location,
     refresh_requested: bool,
     stopped: bool,
     begun_probes: u64,
@@ -1654,7 +1457,7 @@ fn on_demand_wait() -> Duration {
 // out is kept until its look returns.
 #[derive(Debug, Default)]
 struct PathCache {
-    entries: std::collections::HashMap<PathBuf, PathEntry>,
+    entries: std::collections::HashMap<Location, PathEntry>,
     // Counts asks, so the path asked after longest ago is told apart even
     // when two asks read one instant.
     asks: u64,
@@ -1827,21 +1630,20 @@ enum Unsettled {
 // `path` when it is a folder that exists, else the nearest folder above it
 // that does. A file on the way is passed over: Windows reads free space only
 // at a folder.
-fn nearest_existing_ancestor(path: &Path) -> PathBuf {
+fn nearest_existing_ancestor(path: &Location) -> Location {
     path.ancestors()
-        .find(|candidate| !candidate.is_empty() && candidate.is_dir())
-        .unwrap_or(path)
-        .to_path_buf()
+        .find(|at| !is_no_folder(at) && look(at).is_some_and(|found| found.is_folder()))
+        .unwrap_or_else(|| path.clone())
 }
 
 // The free space a look reads at `path`: the path's own filesystem, and the
 // filesystem of the nearest folder that exists, the path itself or one above
 // it, whatever kept the path from being reached. That is the one a folder
 // not made yet would be made on, and the kind of storage is read there too.
-fn space_at(probe: &ProbeFn, clock: &Clock, path: &Path) -> SpaceLook {
+fn space_at(probe: &ProbeFn, clock: &Clock, path: &Location) -> SpaceLook {
     let ancestor = nearest_existing_ancestor(path);
     let exact = probe(path).map_err(|error| error.to_string());
-    let nearest = if ancestor == path {
+    let nearest = if ancestor == *path {
         exact.clone()
     } else {
         probe(&ancestor).map_err(|error| error.to_string())
@@ -1872,7 +1674,7 @@ fn lock_paths(cache: &Mutex<PathCache>) -> std::sync::MutexGuard<'_, PathCache> 
 fn spawn_look(
     probe: SharedProbeFn,
     clock: Arc<Clock>,
-    path: PathBuf,
+    path: Location,
     cache: Option<Arc<Mutex<PathCache>>>,
     volumes: Option<Arc<volumes::Volumes>>,
 ) -> LookWatch {
@@ -1916,7 +1718,7 @@ fn spawn_look(
 // pool, stored and handed out as [`spawn_look`] does.
 fn spawn_class_look(
     clock: Arc<Clock>,
-    path: PathBuf,
+    path: Location,
     cache: Option<Arc<Mutex<PathCache>>>,
     classify: SharedClassifyFn,
 ) -> ClassWatch {
@@ -2096,7 +1898,7 @@ impl PublishedCapacity {
 // from the first wait on it to the end of the last.
 #[derive(Debug)]
 struct HeldPath {
-    path: PathBuf,
+    path: Location,
     holds: usize,
     // The probes of the path begun, and which of them took `free`.
     begun: u64,
@@ -2191,12 +1993,12 @@ impl HeldPaths {
     // One pass over the listed paths: each is probed with no lock held.
     // Whoever waits hears that the paths were read.
     fn sample(&self, probe: &ProbeFn, ledger: &DiskLedger) {
-        let paths: Vec<(PathBuf, Option<u64>)> = self
+        let paths: Vec<(Location, Option<Place>)> = self
             .lock()
             .iter_mut()
             .map(|held| {
                 held.begun += 1;
-                (held.path.clone(), held.device.as_ref().map(|at| at.device))
+                (held.path.clone(), held.device.clone())
             })
             .collect();
         for (path, known) in paths {
@@ -2210,9 +2012,9 @@ impl HeldPaths {
                     .ancestors()
                     .skip(1)
                     .find_map(|at| {
-                        probe(at)
+                        probe(&at)
                             .ok()
-                            .map(|space| (Some(space), nearest_device(at)))
+                            .map(|space| (Some(space), nearest_device(&at)))
                     })
                     .unwrap_or((None, None)),
             };
@@ -2222,7 +2024,8 @@ impl HeldPaths {
             // would deliver under the mount point. It is a failed reading,
             // and the job waits on, shown waiting. A path no device was yet
             // read for takes the first that answers.
-            let other = matches!((known, &device), (Some(known), Some(now)) if known != now.device);
+            let other =
+                matches!((&known, &device), (Some(known), Some(now)) if !known.same_device(now));
             let free = space.filter(|_| !other).map(|space| space.available_bytes);
             let mut list = self.lock();
             if let Some(held) = list.iter_mut().find(|held| held.path == path) {
@@ -2316,7 +2119,7 @@ pub struct StorageCapacity {
 
 // What a class look reads: [`read_classification`], unless a test stands
 // in for it.
-type SharedClassifyFn = Arc<dyn Fn(&Path) -> Classification + Send + Sync>;
+type SharedClassifyFn = Arc<dyn Fn(&Location) -> Classification + Send + Sync>;
 
 impl fmt::Debug for StorageCapacity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2334,9 +2137,9 @@ impl StorageCapacity {
     // `startup_disk_work` opens. Until then every reading is unknown, which
     // readers already allow for before a root's first probe.
     pub fn start(
-        data: PathBuf,
-        intermediate: PathBuf,
-        complete: PathBuf,
+        data: Location,
+        intermediate: Location,
+        complete: Location,
         startup_disk_work: StartupDiskGate,
     ) -> Self {
         Self::with_probe_after(
@@ -2352,14 +2155,14 @@ impl StorageCapacity {
     // tests: everything else reads the real filesystems through
     // [`Self::start`].
     #[cfg(any(test, feature = "test-support"))]
-    pub fn with_probe(roots: [PathBuf; 3], interval: Duration, probe: SharedProbeFn) -> Self {
+    pub fn with_probe(roots: [Location; 3], interval: Duration, probe: SharedProbeFn) -> Self {
         Self::with_probe_after(roots, interval, probe, StartupDiskGate::opened())
     }
 
     // Like [`Self::with_probe`], with each root's first probe held until
     // `startup_disk_work` opens.
     pub fn with_probe_after(
-        roots: [PathBuf; 3],
+        roots: [Location; 3],
         interval: Duration,
         probe: SharedProbeFn,
         startup_disk_work: StartupDiskGate,
@@ -2505,7 +2308,7 @@ impl StorageCapacity {
     // path whose look does not return by then answers `TimedOut`, and the
     // others still answer. Without an owner (no pipeline) each path gets a
     // look of its own that nothing keeps.
-    pub async fn spaces(storage: Option<&Self>, asks: &[(PathBuf, Reach)]) -> Vec<OnDemandSpace> {
+    pub async fn spaces(storage: Option<&Self>, asks: &[(Location, Reach)]) -> Vec<OnDemandSpace> {
         let deadline = tokio::time::Instant::now()
             + storage.map_or_else(on_demand_wait, StorageCapacity::on_demand_timeout);
         let tickets: Vec<Ticket> = asks
@@ -2538,7 +2341,7 @@ impl StorageCapacity {
 
     // The free space of `path`, or of the nearest folder above it that
     // exists, as [`Self::spaces`] answers it.
-    pub async fn path_space(storage: Option<&Self>, path: PathBuf) -> OnDemandSpace {
+    pub async fn path_space(storage: Option<&Self>, path: Location) -> OnDemandSpace {
         Self::spaces(storage, &[(path, Reach::Nearest)])
             .await
             .pop()
@@ -2553,7 +2356,7 @@ impl StorageCapacity {
     // does not return within [`ON_DEMAND_TIMEOUT`] answers one filesystem: a
     // job then delivers from its working directory, and its final move
     // copies across devices.
-    pub async fn same_filesystem(&self, a: &Path, b: &Path) -> bool {
+    pub async fn same_filesystem(&self, a: &Location, b: &Location) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         SAME_FILESYSTEM_ASKS.fetch_add(1, Ordering::Relaxed);
         let deadline = tokio::time::Instant::now() + self.on_demand_timeout();
@@ -2566,11 +2369,11 @@ impl StorageCapacity {
             match ticket.settle(Want::Device, deadline).await {
                 Ok(settled) => *device = settled.device(),
                 Err(Unsettled::Lost) => {
-                    debug!(path = %path.display(), "the device look was lost; counted as one filesystem");
+                    debug!(path = %path, "the device look was lost; counted as one filesystem");
                     return true;
                 }
                 Err(Unsettled::TimedOut) => {
-                    debug!(path = %path.display(), "the device look did not answer in time; counted as one filesystem");
+                    debug!(path = %path, "the device look did not answer in time; counted as one filesystem");
                     return true;
                 }
             }
@@ -2581,10 +2384,10 @@ impl StorageCapacity {
     // A root's current reading of its own directory `path`: read without a
     // failure since, and no older than two intervals, which a root that
     // keeps looking never is.
-    fn root_space(&self, path: &Path) -> Option<DiskSpace> {
+    fn root_space(&self, path: &Location) -> Option<DiskSpace> {
         for slot in &self.slots {
             let state = slot.lock();
-            if state.path != path {
+            if state.path != *path {
                 continue;
             }
             if !state.probed || state.error.is_some() {
@@ -2619,10 +2422,10 @@ impl StorageCapacity {
 
     // The device a root's directory `path` lay on at its latest look, when
     // that look could read it.
-    fn root_device(&self, path: &Path) -> Option<Option<Place>> {
+    fn root_device(&self, path: &Location) -> Option<Option<Place>> {
         self.slots.iter().find_map(|slot| {
             let state = slot.lock();
-            (state.path == path)
+            (state.path == *path)
                 .then(|| state.device.clone())
                 .flatten()
                 .filter(Option::is_some)
@@ -2632,10 +2435,10 @@ impl StorageCapacity {
     // What a root whose directory is `path` says of the disk under it:
     // `None` when no root lies there, and `Some(None)` while the root's
     // device is not read, or could not be.
-    fn root_device_at(&self, path: &Path) -> Option<Option<DiskId>> {
+    fn root_device_at(&self, path: &Location) -> Option<Option<DiskId>> {
         self.slots.iter().find_map(|slot| {
             let state = slot.lock();
-            (state.path == path).then(|| {
+            (state.path == *path).then(|| {
                 state
                     .device
                     .as_ref()
@@ -2651,7 +2454,7 @@ impl StorageCapacity {
     // folder above it, which a mount below may not share a disk with. No
     // look is started and none is waited on; a path whose own device was
     // never read answers `None`.
-    pub fn known_root_of(&self, path: &Path) -> Option<StorageRoot> {
+    pub fn known_root_of(&self, path: &Location) -> Option<StorageRoot> {
         let place = self.root_device(path).flatten().or_else(|| {
             lock_paths(&self.paths)
                 .entries
@@ -2671,7 +2474,7 @@ impl StorageCapacity {
     // the look was lost or did not answer within [`ON_DEMAND_TIMEOUT`], or
     // it matches no root while a root has not been looked at since it was
     // pointed where it is.
-    pub(crate) async fn root_of_path(&self, path: &Path) -> Option<Option<StorageRoot>> {
+    pub(crate) async fn root_of_path(&self, path: &Location) -> Option<Option<StorageRoot>> {
         #[cfg(any(test, feature = "test-support"))]
         self.root_looks.fetch_add(1, Ordering::Relaxed);
         let deadline = tokio::time::Instant::now() + self.on_demand_timeout();
@@ -2681,11 +2484,11 @@ impl StorageCapacity {
         let place = match ticket.settle(Want::Device, deadline).await {
             Ok(settled) => settled.device(),
             Err(Unsettled::Lost) => {
-                debug!(path = %path.display(), "the device look was lost; the disk stays unknown");
+                debug!(path = %path, "the device look was lost; the disk stays unknown");
                 None
             }
             Err(Unsettled::TimedOut) => {
-                debug!(path = %path.display(), "the device look did not answer in time; the disk stays unknown");
+                debug!(path = %path, "the device look did not answer in time; the disk stays unknown");
                 None
             }
         }?;
@@ -2726,7 +2529,7 @@ impl StorageCapacity {
 
     // The entry for `path`, made when there is none. Past the cap, the
     // entry asked after longest ago with no look out is dropped first.
-    fn entry<'a>(cache: &'a mut PathCache, path: &Path) -> &'a mut PathEntry {
+    fn entry<'a>(cache: &'a mut PathCache, path: &Location) -> &'a mut PathEntry {
         cache.asks += 1;
         let asked = cache.asks;
         if !cache.entries.contains_key(path)
@@ -2740,14 +2543,14 @@ impl StorageCapacity {
         {
             cache.entries.remove(&oldest);
         }
-        let entry = cache.entries.entry(path.to_path_buf()).or_default();
+        let entry = cache.entries.entry(path.clone()).or_default();
         entry.asked = asked;
         entry
     }
 
     // Ask `want` of `path`: a current reading that did not fail, else the
     // look out for it, else a new one. Never waits.
-    fn begin(&self, path: &Path, want: Want) -> Ticket {
+    fn begin(&self, path: &Location, want: Want) -> Ticket {
         let mut cache = lock_paths(&self.paths);
         let entry = Self::entry(&mut cache, path);
         match want {
@@ -2786,7 +2589,7 @@ impl StorageCapacity {
         let flight = spawn_look(
             Arc::clone(&self.probe),
             Arc::clone(&self.clock),
-            path.to_path_buf(),
+            path.clone(),
             Some(Arc::clone(&self.paths)),
             // A device is asked after for a directory a job will write to;
             // free space is asked of any folder a user names.
@@ -2803,7 +2606,7 @@ impl StorageCapacity {
     // gets a look of its own that nothing keeps.
     pub async fn classifications(
         storage: Option<&Self>,
-        paths: &[PathBuf],
+        paths: &[Location],
     ) -> Vec<Option<Classification>> {
         let deadline = tokio::time::Instant::now()
             + storage.map_or_else(on_demand_wait, StorageCapacity::on_demand_timeout);
@@ -2827,7 +2630,7 @@ impl StorageCapacity {
     // One ask of `path`'s class of this owner: a current classification
     // that read something, else the look out for it, else a new one. Never
     // waits.
-    fn class_ticket(&self, path: &Path) -> Result<Arc<ClassLook>, ClassWatch> {
+    fn class_ticket(&self, path: &Location) -> Result<Arc<ClassLook>, ClassWatch> {
         let mut cache = lock_paths(&self.paths);
         let entry = Self::entry(&mut cache, path);
         if let Some(look) = &entry.class
@@ -2843,7 +2646,7 @@ impl StorageCapacity {
         }
         let flight = spawn_class_look(
             Arc::clone(&self.clock),
-            path.to_path_buf(),
+            path.clone(),
             Some(Arc::clone(&self.paths)),
             Arc::clone(&self.classify),
         );
@@ -2857,7 +2660,7 @@ impl StorageCapacity {
     // had not returned by then is handed back late, holding the look still
     // out, for [`LateClassification::settle`] once the owner exists.
     pub async fn startup_classification(
-        path: PathBuf,
+        path: Location,
     ) -> Result<Classification, LateClassification> {
         let flight = spawn_class_look(
             Arc::new(Clock::new()),
@@ -2870,7 +2673,7 @@ impl StorageCapacity {
 
     // Share the start-up look still out for `path` with this owner's own
     // asks, unless one of its own is already out.
-    fn adopt_class_flight(&self, path: &Path, flight: &ClassWatch) {
+    fn adopt_class_flight(&self, path: &Location, flight: &ClassWatch) {
         let mut cache = lock_paths(&self.paths);
         let entry = Self::entry(&mut cache, path);
         if !entry
@@ -2883,7 +2686,7 @@ impl StorageCapacity {
     }
 
     // Keep `look`, made without this owner, as its answer for `path`.
-    fn keep_class(&self, path: &Path, look: &Arc<ClassLook>) {
+    fn keep_class(&self, path: &Location, look: &Arc<ClassLook>) {
         let mut cache = lock_paths(&self.paths);
         let entry = Self::entry(&mut cache, path);
         entry.class = Some(Arc::clone(look));
@@ -2901,7 +2704,7 @@ impl StorageCapacity {
 // and the look still out for it, if one is.
 #[derive(Debug)]
 pub struct LateClassification {
-    path: PathBuf,
+    path: Location,
     flight: Option<ClassWatch>,
 }
 
@@ -2950,7 +2753,7 @@ impl LateClassification {
 // What the start-up look answers by `deadline`: its class when it read
 // something, else the classification handed back late.
 async fn settle_startup(
-    path: PathBuf,
+    path: Location,
     mut flight: ClassWatch,
     deadline: tokio::time::Instant,
 ) -> Result<Classification, LateClassification> {
@@ -2995,10 +2798,10 @@ impl StorageCapacity {
     // The kind of storage `path` lies on, as the owner holds it: a root's,
     // read once after each retarget, or a folder's, from its latest look.
     // Unknown when neither is held. Never looks.
-    pub fn kind(&self, path: &Path) -> StorageKind {
+    pub fn kind(&self, path: &Location) -> StorageKind {
         for slot in &self.slots {
             let state = slot.lock();
-            if state.path == path
+            if state.path == *path
                 && let Some(kind) = state.kind
             {
                 return kind;
@@ -3050,7 +2853,7 @@ impl StorageCapacity {
 
     // The paths held, in no order.
     #[cfg(test)]
-    fn held_paths(&self) -> Vec<PathBuf> {
+    fn held_paths(&self) -> Vec<Location> {
         lock_paths(&self.paths).entries.keys().cloned().collect()
     }
 
@@ -3059,18 +2862,18 @@ impl StorageCapacity {
     // the samplers: start-up limits, a standalone extraction, the
     // application upgrade's free-space check. Blocks the calling thread for
     // one look per missing level; never call it on the async runtime.
-    pub fn read_nearest_now(path: &Path) -> Result<DiskSpace, DiskProbeError> {
+    pub fn read_nearest_now(path: &Location) -> Result<DiskSpace, DiskProbeError> {
         probe_nearest_disk_space(path)
     }
 
     // Block until `root` is pointed at `path` and a look at it finished.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn wait_for_root_read(&self, root: StorageRoot, path: &Path) {
+    pub fn wait_for_root_read(&self, root: StorageRoot, path: &Location) {
         let slot = self.slot(root);
         let state = slot.lock();
         drop(
             slot.wake
-                .wait_while(state, |state| state.path != path || !state.probed)
+                .wait_while(state, |state| state.path != *path || !state.probed)
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
     }
@@ -3078,7 +2881,7 @@ impl StorageCapacity {
     // Block until the pipeline told `folder` as a configured folder and its
     // device was read: that read looks at the disk off the samplers.
     #[cfg(feature = "test-support")]
-    pub fn wait_for_folder_read_for_test(&self, folder: &Path) {
+    pub fn wait_for_folder_read_for_test(&self, folder: &Location) {
         self.volumes.wait_folder_read(folder);
     }
 
@@ -3153,7 +2956,7 @@ impl StorageCapacity {
 
     // Point `root` at a new directory. The old directory's reading is
     // dropped and the new one is probed as soon as the thread is free.
-    pub fn retarget(&self, root: StorageRoot, path: PathBuf) {
+    pub fn retarget(&self, root: StorageRoot, path: Location) {
         {
             let slot = self.slot(root);
             let mut state = slot.lock();
@@ -3212,14 +3015,14 @@ impl StorageCapacity {
     // for want of room, and a job waits on it: the path is read with the
     // complete root from here, and a reading is asked for now. What the
     // path showed as the write failed.
-    pub fn hold_path(&self, path: &Path) -> DiskLook {
+    pub fn hold_path(&self, path: &Location) -> DiskLook {
         let look = {
             let mut list = self.held.lock();
-            let at = match list.iter().position(|held| held.path == path) {
+            let at = match list.iter().position(|held| held.path == *path) {
                 Some(at) => at,
                 None => {
                     list.push(HeldPath {
-                        path: path.to_path_buf(),
+                        path: path.clone(),
                         holds: 0,
                         begun: 0,
                         published: 0,
@@ -3243,10 +3046,10 @@ impl StorageCapacity {
     // The device a held path lay on at its latest probe, and the device a
     // root's directory lay on at its latest look: what is held already,
     // with no look started. `None` until one could read it.
-    pub(crate) fn held_path_device(&self, path: &Path) -> Option<DiskId> {
+    pub(crate) fn held_path_device(&self, path: &Location) -> Option<DiskId> {
         let list = self.held.lock();
         list.iter()
-            .find(|held| held.path == path)
+            .find(|held| held.path == *path)
             .and_then(|held| held.device.as_ref())
             .map(|place| place.disk.clone())
     }
@@ -3261,18 +3064,18 @@ impl StorageCapacity {
     }
 
     // What a held path shows now, as `look` tells of a root.
-    pub fn path_look(&self, path: &Path) -> Option<DiskLook> {
+    pub fn path_look(&self, path: &Location) -> Option<DiskLook> {
         let list = self.held.lock();
         list.iter()
-            .find(|held| held.path == path)
+            .find(|held| held.path == *path)
             .map(HeldPath::look)
     }
 
     // A job no longer waits on `path`: the path leaves the list with its
     // last wait.
-    pub fn release_path(&self, path: &Path) {
+    pub fn release_path(&self, path: &Location) {
         let mut list = self.held.lock();
-        let Some(at) = list.iter().position(|held| held.path == path) else {
+        let Some(at) = list.iter().position(|held| held.path == *path) else {
             return;
         };
         let held = &mut list[at];
@@ -3308,7 +3111,7 @@ impl StorageCapacity {
                     .reading()
                     .map(|reading| DiskSpaceSnapshot {
                         role: slot.root.label(),
-                        path: state.path.display().to_string(),
+                        path: state.path.to_string(),
                         total_bytes: reading.total_bytes,
                         available_bytes: reading.available_bytes,
                     })
@@ -3430,7 +3233,7 @@ fn run_root_sampler(
         };
         if sampler
             .as_ref()
-            .is_none_or(|sampler| sampler.path() != path)
+            .is_none_or(|sampler| *sampler.path() != path)
         {
             let probe = Arc::clone(&probe);
             sampler = Some(CapacitySampler::with_probe(
@@ -3649,8 +3452,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let device = std::fs::metadata(dir.path()).unwrap().dev();
-        let place = nearest_device(&dir.path().join("not/yet/made")).unwrap();
-        assert_eq!((place.disk, place.device), (DiskId::Device(device), device));
+        let place = nearest_device(&Location::local(&dir.path().join("not/yet/made"))).unwrap();
+        assert_eq!(
+            (place.disk, place.device),
+            (DiskId::Device(device), Some(device))
+        );
         // Its mount is read where there is a mount table, and only there.
         assert_eq!(place.mount.is_some(), cfg!(target_os = "linux"));
     }
@@ -3659,71 +3465,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().collect()
-    }
-
-    fn narrow(w: &[u16]) -> String {
-        String::from_utf16(w).unwrap()
-    }
-
-    #[test]
-    fn statvfs_reading_prefers_fragment_size_and_falls_back_to_block_size() {
-        let reading = reading_from_blocks(100, 40, 4096, 512).unwrap();
-        assert_eq!(reading.total_bytes, 409_600);
-        assert_eq!(reading.available_bytes, 163_840);
-
-        let reading = reading_from_blocks(100, 40, 0, 512).unwrap();
-        assert_eq!(reading.total_bytes, 51_200);
-        assert_eq!(reading.available_bytes, 20_480);
-
-        assert!(matches!(
-            reading_from_blocks(100, 40, 0, 0),
-            Err(DiskProbeError::InvalidReading)
-        ));
-
-        let reading = reading_from_blocks(u64::MAX, u64::MAX, 4096, 4096).unwrap();
-        assert_eq!(reading.total_bytes, u64::MAX, "block math saturates");
-    }
-
-    #[test]
-    fn windows_probe_path_keeps_short_paths_and_adds_a_trailing_separator() {
-        assert_eq!(
-            narrow(&windows_probe_path(&wide(r"C:\weaver\tmp"))),
-            r"C:\weaver\tmp\"
-        );
-        assert_eq!(narrow(&windows_probe_path(&wide(r"C:\"))), r"C:\");
-        assert_eq!(
-            narrow(&windows_probe_path(&wide(r"\\server\share"))),
-            r"\\server\share\"
-        );
-        assert_eq!(
-            narrow(&windows_probe_path(&wide(r"\\?\C:\already\verbatim"))),
-            r"\\?\C:\already\verbatim\"
-        );
-        assert_eq!(
-            narrow(&windows_probe_path(&wide(r"\\.\PhysicalDrive0\"))),
-            r"\\.\PhysicalDrive0\"
-        );
-    }
-
-    #[test]
-    fn windows_probe_path_uses_verbatim_prefixes_only_for_long_paths() {
-        let long_tail = "a".repeat(300);
-        let drive = format!(r"C:\{long_tail}");
-        let shaped = narrow(&windows_probe_path(&wide(&drive)));
-        assert!(shaped.starts_with(r"\\?\C:\"), "{shaped}");
-        assert!(shaped.ends_with('\\'));
-
-        let unc = format!(r"\\server\share\{long_tail}");
-        let shaped = narrow(&windows_probe_path(&wide(&unc)));
-        assert!(shaped.starts_with(r"\\?\UNC\server\share\"), "{shaped}");
-        assert!(
-            !shaped.contains(r"\\?\\\"),
-            "the UNC prefix replaces the leading slashes"
-        );
-    }
 
     #[test]
     fn out_of_space_recognizes_platform_codes_and_error_kinds() {
@@ -3756,17 +3497,18 @@ mod tests {
     fn probe_reports_a_reason_and_the_nearest_ancestor_fallback_only_covers_missing_paths() {
         let dir = tempfile::tempdir().expect("temp dir");
         let missing = dir.path().join("not").join("created").join("yet");
-        let error = probe_disk_space(&missing).unwrap_err();
+        let error = probe_disk_space(&Location::local(&missing)).unwrap_err();
         assert!(error.is_not_found(), "{error}");
         assert!(!error.to_string().is_empty());
 
-        let reading = probe_nearest_disk_space(&missing).expect("ancestor reading");
+        let reading =
+            probe_nearest_disk_space(&Location::local(&missing)).expect("ancestor reading");
         assert!(reading.total_bytes > 0);
-        let direct = probe_disk_space(dir.path()).expect("direct reading");
+        let direct = probe_disk_space(&Location::local(dir.path())).expect("direct reading");
         assert_eq!(reading.total_bytes, direct.total_bytes);
 
         assert!(
-            disk_space(&missing).is_none(),
+            disk_space(&Location::local(&missing)).is_none(),
             "the lossy wrapper does not walk up"
         );
     }
@@ -3777,7 +3519,7 @@ mod tests {
         calls: Arc<AtomicUsize>,
     ) -> CapacitySampler {
         CapacitySampler::with_probe(
-            PathBuf::from("/scripted"),
+            Location::local("/scripted"),
             ttl,
             Box::new(move |_| {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -3828,7 +3570,7 @@ mod tests {
         let ttl = Duration::from_millis(10);
         let probe_delay = ttl * 2;
         let mut sampler = CapacitySampler::with_probe(
-            PathBuf::from("/scripted"),
+            Location::local("/scripted"),
             ttl,
             Box::new(move |_| {
                 probe_calls.fetch_add(1, Ordering::SeqCst);
@@ -3856,7 +3598,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("storage");
         std::fs::create_dir(&root).unwrap();
-        let mut sampler = CapacitySampler::new(root.clone(), Duration::ZERO);
+        let mut sampler = CapacitySampler::new(Location::local(root.clone()), Duration::ZERO);
         let first = sampler.sample().reading().unwrap();
         std::fs::remove_dir(&root).unwrap();
         let missing = sampler.sample().reading().unwrap();
@@ -3917,7 +3659,10 @@ mod tests {
     #[test]
     fn sampler_probes_the_real_filesystem_by_default() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut sampler = CapacitySampler::new(dir.path().join("pending"), Duration::from_secs(1));
+        let mut sampler = CapacitySampler::new(
+            Location::local(dir.path().join("pending")),
+            Duration::from_secs(1),
+        );
         assert_eq!(sampler.sample(), Capacity::Unknown);
         std::fs::create_dir(dir.path().join("pending")).unwrap();
         let reading = sampler
@@ -3932,9 +3677,12 @@ mod tests {
     // every probe a test counts is one it asked for.
     const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-    fn counting_probe(calls: Arc<Mutex<Vec<PathBuf>>>) -> SharedProbeFn {
-        Arc::new(move |path: &Path| {
-            calls.lock().unwrap().push(path.to_path_buf());
+    fn counting_probe(calls: Arc<Mutex<Vec<Location>>>) -> SharedProbeFn {
+        Arc::new(move |path: &Location| {
+            calls
+                .lock()
+                .unwrap()
+                .push(Location::local(path.to_path_buf()));
             if path.ends_with("unmounted") {
                 return Err(DiskProbeError::Io(io::Error::from(io::ErrorKind::NotFound)));
             }
@@ -3945,11 +3693,11 @@ mod tests {
         })
     }
 
-    fn roots() -> [PathBuf; 3] {
+    fn roots() -> [Location; 3] {
         [
-            PathBuf::from("/data"),
-            PathBuf::from("/intermediate"),
-            PathBuf::from("/unmounted"),
+            Location::local("/data"),
+            Location::local("/intermediate"),
+            Location::local("/unmounted"),
         ]
     }
 
@@ -3962,7 +3710,7 @@ mod tests {
         let probe: SharedProbeFn = {
             let gate = gate.clone();
             let opened_at_probe = Arc::clone(&opened_at_probe);
-            Arc::new(move |_: &Path| {
+            Arc::new(move |_: &Location| {
                 opened_at_probe.lock().unwrap().push(gate.is_open());
                 Ok(DiskSpace {
                     total_bytes: 1000,
@@ -4088,7 +3836,7 @@ mod tests {
             let in_flight = in_flight.clone();
             let most_in_flight = most_in_flight.clone();
             let probes = probes.clone();
-            Arc::new(move |path: &Path| {
+            Arc::new(move |path: &Location| {
                 if path != Path::new("/data") {
                     return Ok(DiskSpace {
                         total_bytes: 1,
@@ -4136,7 +3884,7 @@ mod tests {
             Some(5)
         );
 
-        storage.retarget(StorageRoot::Data, PathBuf::from("/moved/data"));
+        storage.retarget(StorageRoot::Data, Location::local("/moved/data"));
         storage.wait_for_probes(StorageRoot::Data, 2);
         assert_eq!(
             storage.current(StorageRoot::Data).fresh_available_bytes(),
@@ -4146,7 +3894,7 @@ mod tests {
             calls
                 .lock()
                 .unwrap()
-                .contains(&PathBuf::from("/moved/data"))
+                .contains(&Location::local("/moved/data"))
         );
     }
 
@@ -4232,17 +3980,17 @@ mod tests {
     async fn ask(storage: &StorageCapacity, paths: &[&str]) -> Vec<OnDemandSpace> {
         let asks: Vec<_> = paths
             .iter()
-            .map(|path| (PathBuf::from(path), Reach::Exact))
+            .map(|path| (Location::local(path), Reach::Exact))
             .collect();
         StorageCapacity::spaces(Some(storage), &asks).await
     }
 
-    fn probes_of(calls: &Mutex<Vec<PathBuf>>, path: &str) -> usize {
+    fn probes_of(calls: &Mutex<Vec<Location>>, path: &str) -> usize {
         calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|called| called.as_path() == Path::new(path))
+            .filter(|called| called.local_path() == Some(Path::new(path)))
             .count()
     }
 
@@ -4251,20 +3999,20 @@ mod tests {
     // waits for one release. Dropping the release sender lets every held
     // look go on.
     fn holding_probe(
-        calls: Arc<Mutex<Vec<PathBuf>>>,
+        calls: Arc<Mutex<Vec<Location>>>,
         held: &'static str,
     ) -> (
         SharedProbeFn,
-        tokio::sync::mpsc::UnboundedReceiver<PathBuf>,
+        tokio::sync::mpsc::UnboundedReceiver<Location>,
         std::sync::mpsc::Sender<()>,
     ) {
         let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let release_rx = Mutex::new(release_rx);
         let counting = counting_probe(calls);
-        let probe: SharedProbeFn = Arc::new(move |path: &Path| {
+        let probe: SharedProbeFn = Arc::new(move |path: &Location| {
             if path == Path::new(held) {
-                let _ = entered_tx.send(path.to_path_buf());
+                let _ = entered_tx.send(path.clone());
                 let _ = release_rx.lock().unwrap().recv();
             }
             counting(path)
@@ -4332,7 +4080,7 @@ mod tests {
         let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let probe: SharedProbeFn = {
             let failing = Arc::clone(&failing);
-            Arc::new(move |path: &Path| {
+            Arc::new(move |path: &Location| {
                 if path == Path::new("/data") && failing.load(Ordering::SeqCst) {
                     return Err(DiskProbeError::Io(io::Error::from(
                         io::ErrorKind::PermissionDenied,
@@ -4381,9 +4129,12 @@ mod tests {
     async fn space_follows_a_retarget() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let storage = StorageCapacity::with_probe(roots(), NEVER, counting_probe(calls.clone()));
-        storage.wait_for_root_read(StorageRoot::Data, Path::new("/data"));
-        storage.retarget(StorageRoot::Data, PathBuf::from("/moved/data"));
-        storage.wait_for_root_read(StorageRoot::Data, Path::new("/moved/data"));
+        storage.wait_for_root_read(StorageRoot::Data, &Location::local(Path::new("/data")));
+        storage.retarget(StorageRoot::Data, Location::local("/moved/data"));
+        storage.wait_for_root_read(
+            StorageRoot::Data,
+            &Location::local(Path::new("/moved/data")),
+        );
         let answers = ask(&storage, &["/moved/data", "/data"]).await;
         assert_eq!(read_space(answers[0].clone()), (1000, 11));
         assert_eq!(read_space(answers[1].clone()), (1000, 5));
@@ -4422,7 +4173,7 @@ mod tests {
             2,
             "an old look is not served"
         );
-        assert_eq!(storage.held_paths(), vec![PathBuf::from("/folders/tv")]);
+        assert_eq!(storage.held_paths(), vec![Location::local("/folders/tv")]);
     }
 
     // Many askers of one path whose look is out share that look: one probe
@@ -4495,10 +4246,12 @@ mod tests {
         let probe = counting_probe(calls);
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::clone(&probe));
         let gone = Path::new("/folders/tv/unmounted");
-        storage.hold_path(gone);
+        storage.hold_path(&Location::local(gone));
         let ledger = Arc::clone(&storage.slot(StorageRoot::Complete).ledger);
         storage.held.sample(&*probe, &ledger);
-        let look = storage.path_look(gone).expect("the path is held");
+        let look = storage
+            .path_look(&Location::local(gone))
+            .expect("the path is held");
         assert!(look.good, "the folder above answered");
         assert_eq!(look.shown, Some("/folders/tv".len() as u64));
     }
@@ -4511,20 +4264,20 @@ mod tests {
     #[test]
     fn a_folder_above_a_held_path_is_taken_only_on_the_paths_own_device() {
         for (name, above_device, taken) in [("same", 41, true), ("other", 42, false)] {
-            let mount = PathBuf::from(format!("/t4-{name}/mount"));
+            let mount = Location::local(format!("/t4-{name}/mount"));
             let held_path = mount.join("tv");
             crate::runtime::fs::test_devices::assign(&mount, above_device);
             crate::runtime::fs::test_devices::assign(&held_path, 41);
             let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let probe: SharedProbeFn = {
                 let (gone, held_path) = (Arc::clone(&gone), held_path.clone());
-                Arc::new(move |path: &Path| {
-                    if path == held_path && gone.load(Ordering::Acquire) {
+                Arc::new(move |path: &Location| {
+                    if *path == held_path && gone.load(Ordering::Acquire) {
                         return Err(DiskProbeError::Io(io::Error::from(io::ErrorKind::NotFound)));
                     }
                     Ok(DiskSpace {
                         total_bytes: 1000,
-                        available_bytes: if path == held_path { 5 } else { 900 },
+                        available_bytes: if *path == held_path { 5 } else { 900 },
                     })
                 })
             };
@@ -4562,13 +4315,16 @@ mod tests {
         }
         let held = storage.held_paths();
         assert_eq!(held.len(), PATH_CACHE_MAX);
-        assert!(!held.contains(&PathBuf::from("/asked/0")), "oldest dropped");
+        assert!(
+            !held.contains(&Location::local("/asked/0")),
+            "oldest dropped"
+        );
     }
 
     // Devices for the same-filesystem tests, on directories no other test
     // names.
-    fn device_layout(tag: &str) -> ([PathBuf; 3], PathBuf, PathBuf) {
-        let base = PathBuf::from(format!("/device-layout-{tag}"));
+    fn device_layout(tag: &str) -> ([Location; 3], Location, Location) {
+        let base = Location::local(format!("/device-layout-{tag}"));
         let data = base.join("data");
         let intermediate = base.join("intermediate");
         let complete = base.join("complete");
@@ -4587,7 +4343,7 @@ mod tests {
     // once: the roots are one disk's peers. One mount takes the rename.
     #[tokio::test(start_paused = true)]
     async fn two_mounts_of_one_disk_take_no_rename_but_count_as_one_disk() {
-        let base = PathBuf::from("/device-layout-two-mounts");
+        let base = Location::local("/device-layout-two-mounts");
         let [data, intermediate, complete, tv] =
             ["data", "intermediate", "complete", "complete/tv"].map(|name| base.join(name));
         let mounts = [(&data, 40), (&intermediate, 41), (&complete, 42), (&tv, 42)];
@@ -4630,7 +4386,7 @@ mod tests {
     async fn one_filesystem_is_the_answer_when_a_look_does_not_return() {
         let ([data, intermediate, complete], movies, _) = device_layout("held");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let shows = PathBuf::from("/device-layout-held/shows");
+        let shows = Location::local("/device-layout-held/shows");
         crate::runtime::fs::test_devices::assign(&shows, 4);
         let (release, mut entered) = crate::runtime::fs::test_devices::hold(&shows);
         let storage = Arc::new(StorageCapacity::with_probe(
@@ -4667,18 +4423,19 @@ mod tests {
         let storage = StorageCapacity::with_probe(roots(), NEVER, counting_probe(calls.clone()));
         storage.wait_for_probes(StorageRoot::Data, 1);
         assert_eq!(
-            read_space(StorageCapacity::path_space(Some(&storage), PathBuf::from("/data")).await),
+            read_space(StorageCapacity::path_space(Some(&storage), Location::local("/data")).await),
             (1000, 5)
         );
         assert_eq!(probes_of(&calls, "/data"), 1, "answered by the root");
 
         let real = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
         let missing = dir.path().join("not/made/yet");
-        let OnDemandSpace::Read(space) = StorageCapacity::path_space(Some(&real), missing).await
+        let OnDemandSpace::Read(space) =
+            StorageCapacity::path_space(Some(&real), Location::local(missing)).await
         else {
             panic!("the nearest existing folder's disk");
         };
-        let direct = probe_disk_space(dir.path()).expect("direct reading");
+        let direct = probe_disk_space(&Location::local(dir.path())).expect("direct reading");
         assert_eq!(space.total_bytes, direct.total_bytes);
     }
 
@@ -4742,7 +4499,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let later = dir.path().join("later");
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
-        let asks = [(later.clone(), Reach::Exact)];
+        let asks = [(Location::local(later.clone()), Reach::Exact)];
         assert!(matches!(
             StorageCapacity::spaces(Some(&storage), &asks).await[0],
             OnDemandSpace::Failed(_)
@@ -4754,7 +4511,7 @@ mod tests {
         else {
             panic!("the folder made since is read");
         };
-        let direct = probe_disk_space(&later).expect("direct reading");
+        let direct = probe_disk_space(&Location::local(&later)).expect("direct reading");
         assert_eq!(space.total_bytes, direct.total_bytes);
     }
 
@@ -4768,22 +4525,24 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, b"x").unwrap();
         let through = file.join("sub");
-        probe_disk_space(&through).expect_err("a path through a file");
+        probe_disk_space(&Location::local(&through)).expect_err("a path through a file");
         // More than a folder not made yet: the climb over missing folders
         // ends at the file, and does not answer for the path. Either way
         // the folder above answers for the look.
-        let error = probe_nearest_disk_space(&through).expect_err("no folder to climb to");
+        let error = probe_nearest_disk_space(&Location::local(&through))
+            .expect_err("no folder to climb to");
         assert!(!error.is_not_found(), "{error}");
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
         let OnDemandSpace::Read(space) =
-            StorageCapacity::path_space(Some(&storage), through.clone()).await
+            StorageCapacity::path_space(Some(&storage), Location::local(through.clone())).await
         else {
             panic!("the nearest existing folder's disk");
         };
-        let direct = probe_disk_space(dir.path()).expect("direct reading");
+        let direct = probe_disk_space(&Location::local(dir.path())).expect("direct reading");
         assert_eq!(space.total_bytes, direct.total_bytes);
         assert!(matches!(
-            StorageCapacity::spaces(Some(&storage), &[(through, Reach::Exact)]).await[0],
+            StorageCapacity::spaces(Some(&storage), &[(Location::local(through), Reach::Exact)])
+                .await[0],
             OnDemandSpace::Failed(_)
         ));
     }
@@ -4800,26 +4559,32 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let storage = StorageCapacity::with_probe(
             [
-                root.clone(),
-                PathBuf::from("/intermediate"),
-                PathBuf::from("/unmounted"),
+                Location::local(root.clone()),
+                Location::local("/intermediate"),
+                Location::local("/unmounted"),
             ],
             NEVER,
             Arc::new(probe_disk_space),
         );
         storage.wait_for_probes(StorageRoot::Data, 1);
         let looks = DISK_LOOKS.load(Ordering::Relaxed);
-        assert_eq!(storage.kind(&root), storage_kind::storage_kind(&root));
         assert_eq!(
-            storage.kind(&folder),
+            storage.kind(&Location::local(&root)),
+            storage_kind::storage_kind(&root)
+        );
+        assert_eq!(
+            storage.kind(&Location::local(&folder)),
             StorageKind::Unknown,
             "nothing held for it yet"
         );
         assert_eq!(DISK_LOOKS.load(Ordering::Relaxed), looks, "no look");
 
-        let _ = StorageCapacity::path_space(Some(&storage), folder.clone()).await;
+        let _ = StorageCapacity::path_space(Some(&storage), Location::local(folder.clone())).await;
         let looks = DISK_LOOKS.load(Ordering::Relaxed);
-        assert_eq!(storage.kind(&folder), storage_kind::storage_kind(&folder));
+        assert_eq!(
+            storage.kind(&Location::local(&folder)),
+            storage_kind::storage_kind(&folder)
+        );
         assert_eq!(DISK_LOOKS.load(Ordering::Relaxed), looks, "no look");
     }
 
@@ -4830,7 +4595,7 @@ mod tests {
     async fn a_classification_is_read_by_the_owner_and_held() {
         let dir = tempfile::tempdir().expect("temp dir");
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
-        let paths = [dir.path().to_path_buf()];
+        let paths = [Location::local(dir.path())];
         let direct = crate::runtime::system_probe::classify_storage(dir.path());
         let kept = !(direct.0 == StorageClass::Unknown
             && direct.1 == FilesystemType::Unknown(String::new()));
@@ -4856,7 +4621,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_classification_without_an_owner_is_a_look_nothing_keeps() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let paths = [dir.path().to_path_buf()];
+        let paths = [Location::local(dir.path())];
         let direct = crate::runtime::system_probe::classify_storage(dir.path());
         let looks = DISK_LOOKS.load(Ordering::Relaxed);
         for asked in 1..=2 {
@@ -4891,7 +4656,7 @@ mod tests {
         let looks = Arc::new(AtomicU64::new(0));
         let classify: SharedClassifyFn = {
             let looks = Arc::clone(&looks);
-            Arc::new(move |_: &Path| {
+            Arc::new(move |_: &Location| {
                 let at = looks.fetch_add(1, Ordering::Relaxed) as usize;
                 answers[at.min(answers.len() - 1)].clone()
             })
@@ -4912,7 +4677,7 @@ mod tests {
     // it is held nothing more is asked.
     #[tokio::test(start_paused = true)]
     async fn the_late_answer_of_the_start_up_look_is_kept_and_no_other_look_is_made() {
-        let path = PathBuf::from("/data/late");
+        let path = Location::local("/data/late");
         let (out, flight) = tokio::sync::watch::channel(None);
         let Err(late) = settle_startup(
             path.clone(),
@@ -4965,7 +4730,7 @@ mod tests {
     // kept and nothing more is asked.
     #[tokio::test(start_paused = true)]
     async fn a_failed_look_is_asked_again_an_interval_later_until_it_reads_something() {
-        let path = PathBuf::from("/data/failed");
+        let path = Location::local("/data/failed");
         let (out, flight) = tokio::sync::watch::channel(None);
         out.send_replace(Some(Arc::new(ClassLook {
             class: failed_class(),
@@ -5006,7 +4771,7 @@ mod tests {
     // answer) is asked again by the owner at once, as no look is out.
     #[tokio::test(start_paused = true)]
     async fn a_lost_start_up_look_is_asked_again_by_the_owner() {
-        let path = PathBuf::from("/data/lost");
+        let path = Location::local("/data/lost");
         let (out, flight) = tokio::sync::watch::channel(None);
         drop(out);
         let Err(late) = settle_startup(path.clone(), flight, tokio::time::Instant::now()).await

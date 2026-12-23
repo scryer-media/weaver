@@ -324,6 +324,7 @@ impl Reading {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::Location;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::channel;
@@ -510,7 +511,7 @@ mod tests {
         fn open(
             at: &crate::store::Location,
             _length: Option<u64>,
-            _: Option<&std::path::Path>,
+            _: Option<&crate::store::Location>,
         ) -> std::io::Result<Opened> {
             Ok(Opened {
                 file: crate::store::Disk::local()
@@ -520,7 +521,7 @@ mod tests {
             })
         }
         let create = || Create {
-            path: path.clone(),
+            path: Location::local(path.clone()),
             length: None,
             open,
             within: None,
@@ -543,7 +544,12 @@ mod tests {
         assert!(submitter.barrier_at(seq).passed());
         assert_eq!(read, b"cdefghij");
         // The writer's own read after the same writes reads the same bytes.
-        assert_eq!(submitter.read_after(seq, path, 2, 8).unwrap(), read);
+        assert_eq!(
+            submitter
+                .read_after(seq, Location::local(path), 2, 8)
+                .unwrap(),
+            read
+        );
         assert_eq!(reads.turns().available_permits(), SPINNING_READERS);
     }
 }

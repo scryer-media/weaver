@@ -314,7 +314,7 @@ impl Database {
                 nzb_hash: [0; 32], // hash not stored in journal entries after creation
                 nzb_path: job.nzb_path.clone(),
                 nzb_zstd,
-                output_dir: job.output_dir.clone(),
+                output_dir: weaver_server_disk::store::Location::local(&job.output_dir),
                 created_at: job.created_at,
                 category: job.category.clone(),
                 metadata: job.metadata.clone(),

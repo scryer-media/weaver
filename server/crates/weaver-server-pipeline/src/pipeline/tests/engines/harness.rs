@@ -1569,7 +1569,112 @@ async fn try_run_then(
     scenario: &Scenario,
     after: impl AsyncFnOnce(&mut Pipeline, &Path),
 ) -> Result<Outcome, Stall> {
-    let (_temp_dir, mut pipeline, complete_dir) = admit(scenario).await;
+    let (_temp_dir, pipeline, complete_dir) = admit(scenario).await;
+    drive_out(scenario, pipeline, &complete_dir, after).await
+}
+
+// Where a run keeps its things: the two roots, each as a setting names it,
+// and on this machine the folder of the database and the data folder.
+pub struct Roots<'a> {
+    pub beside: &'a Path,
+    pub intermediate: std::path::PathBuf,
+    pub complete: std::path::PathBuf,
+}
+
+impl Roots<'_> {
+    async fn pipeline(&self, scenario: &Scenario) -> Pipeline {
+        let (mut pipeline, _, _) = super::super::new_direct_pipeline_at_roots(
+            self.beside.join("data"),
+            self.intermediate.clone(),
+            self.complete.clone(),
+            self.beside.join("weaver.db"),
+            16 * 1024 * 1024,
+            1,
+            None,
+        )
+        .await;
+        scenario.prepare(&mut pipeline);
+        pipeline
+    }
+
+    // The job admitted and activated as the queue does it, folder, marker
+    // and all.
+    async fn admitted(&self, scenario: &Scenario) -> Pipeline {
+        let mut pipeline = self.pipeline(scenario).await;
+        let spec = scenario.spec();
+        let nzb_zstd = super::super::nzb_zstd_for(&spec);
+        pipeline
+            .add_job(
+                JOB,
+                spec,
+                std::path::PathBuf::from("lantern.nzb"),
+                nzb_zstd,
+                crate::jobs::AddJobOptions::default(),
+            )
+            .await
+            .unwrap();
+        super::super::activate_job(&mut pipeline, JOB).await;
+        pipeline
+    }
+}
+
+// A run on `roots`. Each volume writes on a thread of its own, as a running
+// server's do.
+pub async fn run_at(scenario: &Scenario, roots: Roots<'_>) -> Outcome {
+    let _threads = crate::pipeline::graph::disk::threads::real();
+    let pipeline = roots.admitted(scenario).await;
+    drive_out(scenario, pipeline, &roots.complete, async |_, _| {})
+        .await
+        .unwrap_or_else(|stall| panic!("job stalled at {:?}: {}", stall.status, stall.state))
+}
+
+// [`run_at`], the server shut down once `served` articles arrived and
+// started again over the same roots. Also the articles served before it.
+pub async fn run_restarted_at(
+    scenario: &Scenario,
+    roots: Roots<'_>,
+    served: usize,
+) -> (Outcome, Vec<(u32, u32)>) {
+    let _threads = crate::pipeline::graph::disk::threads::real();
+    let mut pipeline = roots.admitted(scenario).await;
+    let mut before = Vec::new();
+    while before.len() < served {
+        let work = super::restart_fixtures::next_work(&mut pipeline, scenario)
+            .expect("an article is still queued");
+        serve_work(&mut pipeline, scenario, &work).await;
+        before.push((
+            work.segment_id.file_id.file_index,
+            work.segment_id.segment_number,
+        ));
+    }
+    pipeline.drain().await;
+    let intermediate_dir = pipeline.intermediate_dir.clone();
+    retire_pipeline_database(pipeline).await;
+
+    let mut pipeline = roots.pipeline(scenario).await;
+    let recovered = crate::operations::recover_server_state(
+        &pipeline.db,
+        &roots.beside.join("data"),
+        &intermediate_dir,
+    )
+    .await
+    .unwrap();
+    for candidate in recovered.to_restore {
+        pipeline.restore_job(candidate.request).await.unwrap();
+    }
+    super::super::hear_rewalks(&mut pipeline, JOB).await;
+    let outcome = drive_out(scenario, pipeline, &roots.complete, async |_, _| {})
+        .await
+        .unwrap_or_else(|stall| panic!("job stalled at {:?}: {}", stall.status, stall.state));
+    (outcome, before)
+}
+
+async fn drive_out(
+    scenario: &Scenario,
+    mut pipeline: Pipeline,
+    complete_dir: &Path,
+    after: impl AsyncFnOnce(&mut Pipeline, &Path),
+) -> Result<Outcome, Stall> {
     // Events the run sends are heard from admission on; nothing sent before
     // the job was admitted belongs to it.
     let (heard, kept) = hear(pipeline.event_tx.subscribe());
@@ -1691,15 +1796,13 @@ async fn try_run_then(
         .unwrap()
         .and_then(|row| row.error_message);
     let mut files = BTreeMap::new();
-    collect(&complete_dir, &complete_dir, &mut files);
+    collect(complete_dir, complete_dir, &mut files);
     let mut retained_files = BTreeMap::new();
-    collect(
-        &pipeline.intermediate_dir,
-        &pipeline.intermediate_dir,
-        &mut retained_files,
-    );
+    if let Some(intermediate_dir) = pipeline.intermediate_dir.local_path() {
+        collect(intermediate_dir, intermediate_dir, &mut retained_files);
+    }
     let mut empty = BTreeSet::new();
-    collect_empty(&complete_dir, &complete_dir, &mut empty);
+    collect_empty(complete_dir, complete_dir, &mut empty);
     let claims = scenario
         .posts
         .iter()
@@ -1731,7 +1834,7 @@ async fn try_run_then(
         Some(finished) => Some(finished),
         None => pipeline.job_report(JOB),
     };
-    after(&mut pipeline, &complete_dir).await;
+    after(&mut pipeline, complete_dir).await;
     retire_pipeline_database(pipeline).await;
     Ok(Outcome {
         status,
@@ -2293,13 +2396,18 @@ pub(in crate::pipeline::tests) fn observe(
     };
     view.looked = Some((key, members));
     view.offered = job.passwords_offered();
-    view.scratch = view.scratch.max(tree_bytes(&state.working_dir));
+    view.scratch = view
+        .scratch
+        .max(state.working_dir.local_path().map_or(0, tree_bytes));
     view.shelved = view.shelved.max(job.writer().kept_bytes());
     for (node, kept, files) in job.writer().kept_by_node() {
         let kind = tree.kind(node).map_or_default(|kind| kind.to_string());
         let entry = view.shelved_by.entry(node).or_insert((kind, 0));
         entry.1 = entry.1.max(kept);
-        view.shelf_files.entry(node).or_default().extend(files);
+        view.shelf_files
+            .entry(node)
+            .or_default()
+            .extend(files.into_iter().map(|file| file.into_local().unwrap()));
     }
     let mut look = ShelfLook::default();
     for node in job.writer().kept_nodes() {

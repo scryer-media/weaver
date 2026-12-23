@@ -9,6 +9,8 @@ use std::io;
 
 use crate::operations::{is_out_of_space, is_quota_exceeded};
 
+use super::shares::{self, ShareError, ShareUnavailable};
+
 pub type Result<T> = std::result::Result<T, DiskError>;
 
 // What a caller may do something about.
@@ -25,11 +27,33 @@ pub enum Cause {
     // to having failed at it.
     Unsupported,
     CrossDevice,
+    // The share holding it cannot be reached now. The same call may do once
+    // it is back.
+    Offline,
     Other(io::ErrorKind),
 }
 
 impl Cause {
+    // The kind an `io::Error` of this cause is made with.
+    fn kind(self) -> io::ErrorKind {
+        match self {
+            Self::NotFound => io::ErrorKind::NotFound,
+            Self::Exists => io::ErrorKind::AlreadyExists,
+            Self::NoSpace => io::ErrorKind::StorageFull,
+            Self::Quota => io::ErrorKind::QuotaExceeded,
+            Self::Permission => io::ErrorKind::PermissionDenied,
+            Self::Unsupported => io::ErrorKind::Unsupported,
+            Self::CrossDevice => io::ErrorKind::CrossesDevices,
+            Self::Offline => io::ErrorKind::NotConnected,
+            Self::Other(kind) => kind,
+        }
+    }
+
     fn of(error: &io::Error) -> Self {
+        // A share says more than a kind of error can.
+        if let Some(cause) = shares::cause_in(error) {
+            return cause;
+        }
         // A quota is out of space too, so it is told first.
         if is_quota_exceeded(error) {
             return Self::Quota;
@@ -96,6 +120,27 @@ impl From<io::Error> for DiskError {
         Self {
             cause: Cause::of(&source),
             source,
+        }
+    }
+}
+
+// The share's own error stays inside the `io::Error`, as itself.
+impl From<ShareError> for DiskError {
+    fn from(error: ShareError) -> Self {
+        let cause = Cause::from(&error);
+        Self {
+            cause,
+            source: io::Error::new(cause.kind(), error),
+        }
+    }
+}
+
+impl From<ShareUnavailable> for DiskError {
+    fn from(why: ShareUnavailable) -> Self {
+        let cause = Cause::from(why);
+        Self {
+            cause,
+            source: io::Error::new(cause.kind(), why),
         }
     }
 }

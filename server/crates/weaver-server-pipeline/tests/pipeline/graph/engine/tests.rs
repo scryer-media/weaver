@@ -4,6 +4,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant, HoldsNamespace};
@@ -639,7 +640,7 @@ fn forgetting_the_node_stops_a_waiting_read() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     // The file stays for its owner to remove once no checkpoint names it.
     assert_eq!(files.len(), 1);
-    assert!(files[0].path().exists());
+    assert!(files[0].location().exists());
 }
 
 #[test]
@@ -2581,7 +2582,7 @@ fn an_inner_run_reserved_first_never_holds_back_the_outer_run_it_waits_on() {
 fn scratch(dir: &Path) -> Arc<crate::pipeline::graph::window::Windows> {
     Arc::new(crate::pipeline::graph::window::Windows::new(Arc::new(
         weaver_server_disk::scratch::Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             CapacityReader::unknown(),
             Default::default(),
             holds(u64::MAX),
@@ -2619,7 +2620,7 @@ fn scratch_up_to(
     }));
     Arc::new(crate::pipeline::graph::window::Windows::new(Arc::new(
         weaver_server_disk::scratch::Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             free,
             Default::default(),
             accountant,

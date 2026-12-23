@@ -450,8 +450,8 @@ async fn table_over(
 #[derive(Clone)]
 struct ConfiguredDirs {
     data: PathBuf,
-    intermediate: PathBuf,
-    complete: PathBuf,
+    intermediate: Location,
+    complete: Location,
     watch: Option<PathBuf>,
 }
 
@@ -460,8 +460,8 @@ impl ConfiguredDirs {
         let config = config.read().await;
         Self {
             data: PathBuf::from(&config.data_dir),
-            intermediate: PathBuf::from(config.intermediate_dir()),
-            complete: PathBuf::from(config.complete_dir()),
+            intermediate: Location::from_text(&config.intermediate_dir()),
+            complete: Location::from_text(&config.complete_dir()),
             watch: config
                 .watch_folder
                 .path
@@ -474,8 +474,8 @@ impl ConfiguredDirs {
     fn local_names(self, volumes: Vec<String>) -> sanitize::LocalNames {
         sanitize::LocalNames::current(
             self.data,
-            self.intermediate,
-            self.complete,
+            PathBuf::from(self.intermediate.to_string()),
+            PathBuf::from(self.complete.to_string()),
             self.watch,
             volumes,
         )
@@ -487,19 +487,15 @@ impl ConfiguredDirs {
 async fn collect_host(disk_space: Option<&StorageCapacity>, dirs: &ConfiguredDirs) -> Component {
     let host_dirs = (
         dirs.data.clone(),
-        dirs.intermediate.clone(),
-        dirs.complete.clone(),
+        PathBuf::from(dirs.intermediate.to_string()),
+        PathBuf::from(dirs.complete.to_string()),
     );
     let host_paths = [
-        dirs.data.clone(),
+        Location::local(&dirs.data),
         dirs.intermediate.clone(),
         dirs.complete.clone(),
     ];
-    let host_asks = [
-        (dirs.data.clone(), Reach::Exact),
-        (dirs.intermediate.clone(), Reach::Exact),
-        (dirs.complete.clone(), Reach::Exact),
-    ];
+    let host_asks = host_paths.clone().map(|dir| (dir, Reach::Exact));
     let (host_spaces, host_classes) = tokio::join!(
         StorageCapacity::spaces(disk_space, &host_asks),
         StorageCapacity::classifications(disk_space, &host_paths),

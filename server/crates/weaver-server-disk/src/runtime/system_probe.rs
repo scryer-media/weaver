@@ -21,13 +21,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::system_profile::*;
 use crate::operations::{LateClassification, StorageCapacity};
+use crate::store::Location;
 use tracing::{debug, info, warn};
 
 // Probe the running system and return a fully measured [`SystemProfile`].
 //
 // Detection is best-effort: any individual probe that fails silently
 // falls back to a safe default rather than aborting startup.
-pub async fn detect(output_dir: &Path) -> (SystemProfile, Option<LateClassification>) {
+pub async fn detect(output_dir: &Location) -> (SystemProfile, Option<LateClassification>) {
     let (mut profile, late) = detect_startup_profile(output_dir).await;
     let measured = startup_disk_measurement(output_dir);
     profile.disk.random_read_iops = measured.random_read_iops;
@@ -68,11 +69,11 @@ pub fn detect_cpu_and_memory() -> (CpuProfile, MemoryProfile) {
 // nothing, is unknown, and comes back as the classification to settle once
 // the disk owner exists.
 pub async fn detect_startup_profile(
-    output_dir: &Path,
+    output_dir: &Location,
 ) -> (SystemProfile, Option<LateClassification>) {
     let (cpu, memory) = detect_cpu_and_memory();
     let ((storage_class, filesystem), late) =
-        match StorageCapacity::startup_classification(output_dir.to_path_buf()).await {
+        match StorageCapacity::startup_classification(output_dir.clone()).await {
             Ok(class) => (class, None),
             Err(late) => (
                 (
@@ -673,13 +674,20 @@ const PROBE_READ_COUNT: usize = 200;
 // benchmark and e2e runs neither wait on it nor read a stored result. Other-
 // wise a measurement stored within the last seven days is used as is, and a
 // missing, unreadable or older one is measured again and stored.
-pub fn startup_disk_measurement(dir: &Path) -> DiskMeasurement {
+pub fn startup_disk_measurement(dir: &Location) -> DiskMeasurement {
     if let Some(pinned) = startup_iops_override() {
         debug!(iops = pinned, "disk probe skipped: WEAVER_STARTUP_IOPS");
         return DiskMeasurement {
             random_read_iops: pinned,
         };
     }
+    // A share is not measured, and answers as a disk whose probe could not
+    // run.
+    let Some(dir) = dir.local_path() else {
+        return DiskMeasurement {
+            random_read_iops: DISK_PROBE_FALLBACK_IOPS,
+        };
+    };
     stored_or_measured_disk_profile(dir, SystemTime::now, measure_disk_profile)
 }
 

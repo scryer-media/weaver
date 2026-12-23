@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+
+use weaver_server_disk::store::Location;
 
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
@@ -619,8 +620,8 @@ pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn history_job_is_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError>;
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError>;
 }
 
 impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
@@ -699,14 +700,14 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     // the list's key.
     fn listed_history_dirs(
         &self,
-        dirs: &[(JobId, PathBuf)],
-    ) -> Result<std::collections::HashSet<PathBuf>, StateError> {
+        dirs: &[(JobId, Location)],
+    ) -> Result<std::collections::HashSet<Location>, StateError> {
         if dirs.is_empty() {
             return Ok(Default::default());
         }
         let pairs = dirs
             .iter()
-            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string_lossy().into_owned())))
+            .map(|(job_id, dir)| Ok((stored(job_id.0)?, dir.to_string())))
             .collect::<Result<Vec<_>, StateError>>()?;
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
@@ -728,7 +729,7 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 )
                 .await?;
                 for row in rows {
-                    listed.insert(PathBuf::from(row.text("path")?));
+                    listed.insert(Location::from_text(&row.text("path")?));
                 }
             }
             Ok(listed)

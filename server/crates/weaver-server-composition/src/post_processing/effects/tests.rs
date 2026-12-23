@@ -4,6 +4,7 @@
 use super::*;
 use crate::post_processing::model::PipelineOutcome;
 use crate::post_processing::runner::CompatibilityFacts;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
@@ -99,7 +100,11 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
     let relocated = category.join("relocated-job");
     std::fs::create_dir(&current).unwrap();
     std::fs::write(current.join("job.bin"), b"job").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&current, crate::JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(
+        &Location::local(&current),
+        crate::JobId(1),
+    )
+    .unwrap();
     let mut context = context;
     context.working_directory = current.clone();
     context.final_directory = current.clone();
@@ -131,7 +136,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         relocated.canonicalize().unwrap()
     );
     assert_eq!(
-        crate::jobs::working_dir::output_dir_owner(&relocated),
+        crate::jobs::working_dir::output_dir_owner(&Location::local(&relocated)),
         Some(crate::jobs::working_dir::OutputDirOwner::Job(crate::JobId(
             1
         )))

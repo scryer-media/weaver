@@ -27,10 +27,11 @@ use super::error::{self, Result};
 use super::folder::Names;
 use super::location::Location;
 use super::mapping::Mapping;
+use super::space::{self, Space};
 
 pub(crate) struct LocalBackend;
 
-// The path of `at`: every location there is lies on this machine.
+// The path of `at`: only locations on this machine are asked about here.
 fn path(at: &Location) -> Result<&Path> {
     Ok(at.on_this_machine()?)
 }
@@ -81,7 +82,7 @@ fn stat_of(metadata: &Metadata) -> Stat {
     Stat {
         kind: kind_of(metadata.file_type()),
         len: metadata.len(),
-        permissions: metadata.permissions(),
+        permissions: Some(metadata.permissions()),
         id,
         owner,
         allocated,
@@ -126,6 +127,10 @@ impl Backend for LocalBackend {
     #[cfg(not(any(unix, windows)))]
     fn identity(&self, _at: &Location) -> Result<FileId> {
         Ok(FileId { volume: 0, file: 0 })
+    }
+
+    fn space(&self, at: &Location) -> Result<Space> {
+        Ok(space::of(path(at)?)?)
     }
 
     fn list(&self, at: &Location) -> Result<Listing> {

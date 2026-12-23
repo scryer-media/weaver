@@ -116,6 +116,10 @@ impl Backend for Recording {
         LocalBackend.identity(at)
     }
 
+    fn space(&self, at: &Location) -> Result<super::Space> {
+        LocalBackend.space(at)
+    }
+
     fn list(&self, at: &Location) -> Result<Listing> {
         LocalBackend.list(at)
     }

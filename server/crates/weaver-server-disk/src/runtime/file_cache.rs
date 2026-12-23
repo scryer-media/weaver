@@ -11,20 +11,19 @@ pub(crate) const LARGE_FILE_CACHE_ADVICE_MIN_BYTES: u64 = 64 * 1024 * 1024;
 
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
-pub fn copy_large_file(src: &Path, dst: &Path) -> io::Result<u64> {
+pub fn copy_large_file(src: &Location, dst: &Location) -> io::Result<u64> {
     copy_large_file_with_progress(src, dst, |_| Ok(()))
 }
 
-pub fn copy_large_file_with_progress<F>(src: &Path, dst: &Path, on_copied: F) -> io::Result<u64>
+pub fn copy_large_file_with_progress<F>(
+    src: &Location,
+    dst: &Location,
+    on_copied: F,
+) -> io::Result<u64>
 where
     F: FnMut(u64) -> io::Result<()>,
 {
-    copy_on(
-        Disk::local(),
-        &Location::local(src),
-        &Location::local(dst),
-        on_copied,
-    )
+    copy_on(Disk::local(), src, dst, on_copied)
 }
 
 pub(crate) fn copy_on(
@@ -56,11 +55,13 @@ pub(crate) fn copy_on(
             // there discards the copy as a failed write does.
             on_copied(read as u64)?;
         }
-        super::fs::apply_metadata_change(
-            dst,
-            "copied mode",
-            output.set_permissions(source.permissions.clone()),
-        )?;
+        if let Some(permissions) = source.permissions.clone() {
+            super::fs::apply_metadata_change(
+                dst,
+                "copied mode",
+                output.set_permissions(permissions),
+            )?;
+        }
         drop_open_file_cache(&input, src, 0, copied);
         drop_open_file_cache(&output, dst, 0, copied);
         Ok(copied)
@@ -74,9 +75,9 @@ pub(crate) fn copy_on(
 // Cleanup belongs to the operation that exclusively created the file.
 // Closing before unlink also avoids NFS silly-renames. If a mount cannot
 // identify the entry, retain the partial copy rather than delete a stranger.
-pub fn discard_created_file(file: File, path: &Path) {
+pub fn discard_created_file(file: File, at: &Location) {
     let disk = Disk::local();
-    discard_on(disk, disk.adopt(file), &Location::local(path));
+    discard_on(disk, disk.adopt(file), at);
 }
 
 fn discard_on(disk: &Disk, file: DiskFile, at: &Location) {

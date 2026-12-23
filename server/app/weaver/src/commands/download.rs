@@ -29,20 +29,27 @@ pub(crate) async fn run(
     report_ack_path: Option<&Path>,
     force: bool,
     data_dir: &Path,
-    intermediate_dir: &Path,
-    complete_dir: &Path,
+    intermediate_dir: &Location,
+    complete_dir: &Location,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if report_ack_path.is_some() && report_path.is_none() {
         return Err("--report-ack requires --report".into());
     }
-    let effective_intermediate_dir = output.unwrap_or(intermediate_dir);
+    let effective_intermediate_dir = output.map_or_else(
+        || intermediate_dir.clone(),
+        |named| {
+            named
+                .to_str()
+                .map_or_else(|| Location::local(named), Location::from_text)
+        },
+    );
 
     let mut nzb_bytes = Vec::new();
     super::open(nzb_path)?.read_to_end(&mut nzb_bytes)?;
     info!(path = %nzb_path.display(), force, "starting standalone NZB submission");
 
     let (profile, late_classification) =
-        weaver_server_core::runtime::detect_system_profile(data_dir).await;
+        weaver_server_core::runtime::detect_system_profile(&Location::local(data_dir)).await;
     let wiring::RuntimeContext { profile, backlog } = wiring::build_runtime_context(profile);
 
     // Build the NNTP client from capability values validated when servers were saved.
@@ -143,8 +150,8 @@ pub(crate) async fn run(
         backlog.base_bytes,
         profile,
         data_dir.to_path_buf(),
-        effective_intermediate_dir.to_path_buf(),
-        complete_dir.to_path_buf(),
+        effective_intermediate_dir,
+        complete_dir.clone(),
         total_connections,
         backlog.pending_writes_per_file,
         vec![],

@@ -28,7 +28,7 @@ pub(super) const HELD_SPOOL_PREFIX: &str = "held-";
 const SEGMENT_BYTES: usize = 8 + 8 + 4;
 
 // The directory a job's held parts are spooled to.
-pub fn held_spool_dir(working_dir: &Path) -> PathBuf {
+pub fn held_spool_dir(working_dir: &Location) -> Location {
     working_dir.join(weaver_graph::names::INTERNAL_DIR)
 }
 
@@ -47,11 +47,10 @@ fn check_held_spool_dir(dir: &Location) -> weaver_server_disk::store::Result<()>
 
 // Make `dir` ready for a spill: checked when it is there, created when it
 // is not.
-pub fn prepare_held_spool_dir(dir: &Path) -> std::io::Result<()> {
-    let dir = Location::local(dir);
-    Ok(match check_held_spool_dir(&dir) {
+pub fn prepare_held_spool_dir(dir: &Location) -> std::io::Result<()> {
+    Ok(match check_held_spool_dir(dir) {
         Err(error) if error.cause() == Cause::NotFound => {
-            Disk::local().create_dir_all_blocking(&dir)
+            Disk::local().create_dir_all_blocking(dir)
         }
         checked => checked,
     }?)
@@ -61,7 +60,7 @@ pub fn prepare_held_spool_dir(dir: &Path) -> std::io::Result<()> {
 // gives it to the job's activation.
 pub struct HeldPart {
     pub(super) segment_id: SegmentId,
-    pub path: PathBuf,
+    pub path: Location,
     pub(super) decoded_bytes: usize,
     // What a held article's decode found, with no data of its own; `None`
     // for a uuencode part.
@@ -82,26 +81,22 @@ impl HeldPart {
 // Blocks: it reads each file's length.
 pub fn held_parts_from_rows(
     job_id: JobId,
-    working_dir: &Path,
+    working_dir: &Location,
     rows: &[HeldPartRow],
 ) -> Vec<HeldPart> {
-    if rows.is_empty()
-        || check_held_spool_dir(&Location::local(held_spool_dir(working_dir))).is_err()
-    {
+    if rows.is_empty() || check_held_spool_dir(&held_spool_dir(working_dir)).is_err() {
         return Vec::new();
     }
     rows.iter()
         .filter_map(|row| {
             let part = held_part(job_id, working_dir, row)?;
-            let on_disk = Disk::local()
-                .stat_entry_blocking(&Location::local(&part.path))
-                .ok()?;
+            let on_disk = Disk::local().stat_entry_blocking(&part.path).ok()?;
             (on_disk.is_plain_file() && on_disk.len == part.decoded_bytes as u64).then_some(part)
         })
         .collect()
 }
 
-fn held_part(job_id: JobId, working_dir: &Path, row: &HeldPartRow) -> Option<HeldPart> {
+fn held_part(job_id: JobId, working_dir: &Location, row: &HeldPartRow) -> Option<HeldPart> {
     // The row names a file directly in the spool directory, and nothing
     // else: no parent, current or root component, and no deeper path.
     let mut components = Path::new(&row.spool_path).components();
@@ -220,7 +215,7 @@ impl Pipeline {
                 file: i64::from(file_id.file_index),
                 ordinal: i64::from(ordinal),
                 decoded_len: *decoded_bytes as i64,
-                spool_path: path.strip_prefix(working_dir).ok()?.to_str()?.to_owned(),
+                spool_path: path.strip_prefix(working_dir)?.to_str()?.to_owned(),
                 article,
             })
         };

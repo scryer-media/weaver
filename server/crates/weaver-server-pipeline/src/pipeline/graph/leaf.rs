@@ -33,9 +33,9 @@ use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode, Stat}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LeafError {
-    #[error("{}: {source}", path.display())]
+    #[error("{path}: {source}")]
     Io {
-        path: PathBuf,
+        path: Location,
         source: io::Error,
         // The device the file lies on: the output directory's for a file
         // the job delivers, else the working directory's.
@@ -49,7 +49,7 @@ impl LeafError {
         device: Device,
     ) -> impl FnOnce(E) -> LeafError + '_ {
         move |source| LeafError::Io {
-            path: path_of(at).to_path_buf(),
+            path: at.clone(),
             source: source.into(),
             device,
         }
@@ -62,30 +62,6 @@ impl LeafError {
         match self {
             LeafError::Io { source, .. } => source.kind() == io::ErrorKind::InvalidFilename,
         }
-    }
-}
-
-// The path of `at` for what still names a file by one: an error, a volume's
-// opener. Empty where the location has none.
-pub(crate) fn path_of(at: &Location) -> &Path {
-    at.local_path().unwrap_or(Path::new(""))
-}
-
-// What a leaf's name joins under. A caller that still holds its folder as a
-// path hands that.
-pub trait Root {
-    fn place(&self) -> Location;
-}
-
-impl Root for Location {
-    fn place(&self) -> Location {
-        self.clone()
-    }
-}
-
-impl Root for Path {
-    fn place(&self) -> Location {
-        Location::local(self)
     }
 }
 
@@ -316,7 +292,7 @@ fn owned(bytes: &[u8]) -> Bytes {
 
 // Open the file at `path` for a volume's writer, as a leaf opens its own,
 // with the length it was left at when that is known.
-fn open_sized(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
     if let Some(parent) = at.parent() {
         Disk::local().create_dir_all_blocking(&parent)?;
@@ -346,7 +322,7 @@ impl Leaf {
 
     // The leaf for `output_name` under `dir`. Nothing is created until the
     // first byte arrives.
-    pub fn at(dir: &(impl Root + ?Sized), output_name: &str) -> Self {
+    pub fn at(dir: &Location, output_name: &str) -> Self {
         Self::over(dir, output_name, false)
     }
 
@@ -354,7 +330,7 @@ impl Leaf {
     // `output_name`. Whether the file is there is read once, here: nothing
     // has been given a name since the restore began, so what sits at the
     // name is the leaf's own file.
-    pub fn found(dir: &(impl Root + ?Sized), output_name: &str) -> Result<Self, LeafError> {
+    pub fn found(dir: &Location, output_name: &str) -> Result<Self, LeafError> {
         let mut leaf = Self::at(dir, output_name);
         leaf.on_disk = Disk::local()
             .exists_blocking(&leaf.at)
@@ -365,14 +341,13 @@ impl Leaf {
     // The leaf for a file at `output_name` under `dir` that another leaf
     // hands it, with `on_disk` whether that file is there, as that leaf
     // knows.
-    pub fn over(dir: &(impl Root + ?Sized), output_name: &str, on_disk: bool) -> Self {
-        let root = dir.place();
+    pub fn over(dir: &Location, output_name: &str, on_disk: bool) -> Self {
         Self {
             identity: NEXT_LEAF.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             revision: 0,
             device: Device::Working,
-            at: Self::place_at(&root, output_name),
-            root,
+            at: Self::place_at(dir, output_name),
+            root: dir.clone(),
             name: output_name.to_owned(),
             wants: None,
             directory: Self::is_directory(output_name),
@@ -461,7 +436,7 @@ impl Leaf {
 
     fn create(&self, length: Option<u64>) -> Create {
         Create {
-            path: self.path().to_path_buf(),
+            path: self.at.clone(),
             length,
             open: open_sized,
             within: None,
@@ -565,11 +540,6 @@ impl Leaf {
         &self.at
     }
 
-    // The same for code that still works by path.
-    pub fn path(&self) -> &Path {
-        path_of(&self.at)
-    }
-
     // The name the file sits at.
     pub fn name(&self) -> &str {
         &self.name
@@ -655,7 +625,7 @@ impl Leaf {
     // Write `bytes` at `offset`, folding nothing: a file whose bytes no
     // check is stated for. A new file is made at its declared length, all
     // of it holes, where its filesystem is known to make holes
-    // (`sparse::create_sized` has the rule); anywhere else writes grow the
+    // (`sparse::create_sized_known` has the rule); anywhere else writes grow the
     // file only as far as their bytes, so a declared length never takes
     // unwritten space. Close sets the final size either way. `record`: a
     // repair's read may still be checked against what it replaces
@@ -1039,7 +1009,7 @@ impl Leaf {
             if settled.unwritten() {
                 return Err(LeafError::Io {
                     device: self.device,
-                    path: self.path().to_path_buf(),
+                    path: self.at.clone(),
                     source: io::Error::other(
                         "a write of the file failed or is still out, so its length on disk is not its own",
                     ),
@@ -1100,7 +1070,7 @@ impl Leaf {
                 into.truncate(start);
                 LeafError::Io {
                     device: self.device,
-                    path: self.path().to_path_buf(),
+                    path: self.at.clone(),
                     source,
                 }
             });
@@ -1129,7 +1099,7 @@ impl Leaf {
             if settled.unwritten() {
                 return Err(LeafError::Io {
                     device: self.device,
-                    path: self.path().to_path_buf(),
+                    path: self.at.clone(),
                     source: io::Error::other(
                         "the writes of the file are not down for it to be read",
                     ),
@@ -1150,7 +1120,7 @@ impl Leaf {
             into.truncate(start);
             LeafError::Io {
                 device: self.device,
-                path: self.path().to_path_buf(),
+                path: self.at.clone(),
                 source,
             }
         })
@@ -1343,7 +1313,7 @@ impl Leaf {
 
     // Opens the file, making it when it is not there. A file made with a
     // declared `length` takes it where its filesystem is known to make
-    // holes (`sparse::create_sized`); close still sets the final length.
+    // holes (`sparse::create_sized_known`); close still sets the final length.
     fn open(&mut self, length: Option<u64>) -> Result<&DiskFile, LeafError> {
         if self.file.is_none() {
             create_parent(&self.at, self.device)?;

@@ -404,7 +404,7 @@ impl JobsQuery {
             return Ok(None);
         };
 
-        let dir_path = PathBuf::from(&output_dir);
+        let dir_path = weaver_server_disk::store::Location::from_text(&output_dir);
         let result =
             tokio::task::spawn_blocking(move || list_output_files(&dir_path, &cursor, limit))
                 .await
@@ -701,7 +701,7 @@ impl JobOutputResult {
 // skipped, as the record an archive keeps skips them, so the list reads the
 // same before and after an archive.
 fn list_output_files(
-    dir: &std::path::Path,
+    dir: &weaver_server_disk::store::Location,
     cursor: &OutputFilesCursor,
     limit: usize,
 ) -> Result<JobOutputResult> {
@@ -712,9 +712,12 @@ fn list_output_files(
             "cursor does not name a file of this folder; list it again from the start",
         ));
     }
-    let output_dir = dir.to_string_lossy().into_owned();
+    let output_dir = dir.to_string();
 
-    if !crate::posting::is_folder(dir) {
+    if !weaver_server_disk::store::Disk::local()
+        .stat_blocking(dir)
+        .is_ok_and(|found| found.is_folder())
+    {
         return Ok(JobOutputResult {
             output_dir,
             total_bytes: 0,
@@ -745,7 +748,7 @@ fn list_output_files(
         .files
         .into_iter()
         .map(|file| JobOutputFile {
-            path: dir.join(&file.rel_path).to_string_lossy().into_owned(),
+            path: dir.join(&file.rel_path).to_string(),
             name: file.name,
             size_bytes: file.size_bytes,
         })

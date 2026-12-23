@@ -17,6 +17,7 @@ use super::error::{Cause, DiskError, Result};
 use super::folder::Names;
 use super::location::Location;
 use super::mapping::Mapping;
+use super::space::Space;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
@@ -45,7 +46,8 @@ pub struct Owner {
 pub struct Stat {
     pub kind: EntryKind,
     pub len: u64,
-    pub permissions: Permissions,
+    // None where the storage keeps none of this machine's kind.
+    pub permissions: Option<Permissions>,
     // None where a look does not say (`Disk::identity_blocking`).
     pub id: Option<FileId>,
     pub owner: Option<Owner>,
@@ -140,6 +142,8 @@ pub struct Listed {
 // What the listing itself holds of an entry, its kind read only when asked.
 pub(crate) enum ListedEntry {
     Local(std::fs::DirEntry),
+    // The listing said it.
+    Share(EntryKind),
 }
 
 impl Listed {
@@ -147,6 +151,7 @@ impl Listed {
     pub fn kind_blocking(&self) -> Result<EntryKind> {
         match &self.entry {
             ListedEntry::Local(entry) => Ok(super::local::kind_of(entry.file_type()?)),
+            ListedEntry::Share(kind) => Ok(*kind),
         }
     }
 }
@@ -161,6 +166,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn exists(&self, at: &Location) -> Result<bool>;
     // Which file the entry is.
     fn identity(&self, at: &Location) -> Result<FileId>;
+    // Of the storage holding what is there, a missing one refused.
+    fn space(&self, at: &Location) -> Result<Space>;
     fn list(&self, at: &Location) -> Result<Listing>;
     fn create_dir_all(&self, at: &Location) -> Result<()>;
     // One folder, refused when anything is there.

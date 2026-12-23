@@ -15,9 +15,7 @@
 // with ordinary zero-filled holes. Open, resize and write failures still
 // propagate through their normal error paths.
 
-use std::fs::File;
 use std::io;
-use std::path::Path;
 use std::time::Instant;
 
 use crate::operations::disk::holes;
@@ -42,20 +40,6 @@ impl SparseMarker for PlatformMarker {
     }
 }
 
-// Creates `path` and attempts to mark it sparse before it can hold a hole.
-//
-// The file is created read/write and **not** truncated: a restart re-marks a
-// destination that already holds routed bytes, and truncating it there would
-// throw away the coverage the checkpoint just claimed. Truncation is the
-// caller's business (holds scratch wants it, member partials must never have
-// it).
-//
-// A marking failure keeps the open file, including any pre-existing bytes.
-// Only an actual open failure prevents the caller from using it.
-pub fn create_sparse<M: SparseMarker>(path: &Path, marker: &M) -> io::Result<File> {
-    create_sized_with(path, marker, None, holes::makes_holes)
-}
-
 // Whether this platform can tell a filesystem that makes holes, and so ever
 // gives a file its declared length when it is made. Where it cannot, every
 // file grows as it is written. Read by tests, which accept a sized file only
@@ -64,9 +48,9 @@ pub fn create_sparse<M: SparseMarker>(path: &Path, marker: &M) -> io::Result<Fil
 // and the filesystem asked directly, about a file of their own, with nothing
 // held. What a test on a real directory expects of it.
 #[cfg(any(test, feature = "test-support"))]
-pub fn sizes_files_in(dir: &Path) -> bool {
+pub fn sizes_files_in(dir: &Location) -> bool {
     let disk = Disk::local();
-    let probe = Location::local(dir).join(".sizes-files-probe");
+    let probe = dir.join(".sizes-files-probe");
     let file = disk
         .open_blocking(&probe, OpenMode::ReadWrite)
         .expect("a probe file");
@@ -79,8 +63,16 @@ pub fn sizes_files_in(dir: &Path) -> bool {
     sizes
 }
 
-// Creates `path` as `create_sparse` does and gives it `length` when its
-// filesystem is known to make holes; any other file grows as it is written.
+// Creates the file, marks it sparse before it can hold a hole, and gives it
+// `length` when its filesystem is known to make holes; any other file grows
+// as it is written.
+//
+// The file is created read/write and **not** truncated: a restart re-marks a
+// destination that already holds routed bytes, and truncating it there would
+// throw away the coverage the checkpoint just claimed. Truncation is the
+// caller's business (holds scratch wants it, member partials must never have
+// it). A marking failure keeps the open file, including any bytes it had:
+// only an actual open failure prevents the caller from using it.
 //
 // A file set to its length first is written into holes inside it, and its
 // end of file does not move with every write at a scattered offset. That is
@@ -98,18 +90,10 @@ pub fn sizes_files_in(dir: &Path) -> bool {
 //
 // Only an empty file is sized: one that already holds bytes is a restart's,
 // whose length the restore reads as how far its bytes reach.
-pub fn create_sized<M: SparseMarker>(
-    path: &Path,
-    marker: &M,
-    length: Option<u64>,
-) -> io::Result<File> {
-    let opened = create_sized_known(&Location::local(path), marker, length)?;
-    Ok(opened.file.into_local()?)
-}
-
-// `create_sized`, with the length the file was left at when it is known
-// without another call: the length it was given, or the one the look at it
-// before sizing read. `None` for a file that was not looked at: one with no
+//
+// Answers with the length the file was left at when it is known without
+// another call: the length it was given, or the one the look at it before
+// sizing read. `None` for a file that was not looked at: one with no
 // declared length, or whose mark was refused. The steps it ran are timed.
 pub fn create_sized_known<M: SparseMarker>(
     at: &Location,
@@ -173,16 +157,6 @@ pub mod sizing {
     }
 }
 
-fn create_sized_with<M: SparseMarker>(
-    path: &Path,
-    marker: &M,
-    length: Option<u64>,
-    makes_holes: impl FnOnce(&DiskFile, &Stat) -> bool,
-) -> io::Result<File> {
-    let opened = create_sized_known_with(&Location::local(path), marker, length, makes_holes)?;
-    Ok(opened.file.into_local()?)
-}
-
 fn create_sized_known_with<M: SparseMarker>(
     at: &Location,
     marker: &M,
@@ -227,7 +201,9 @@ fn create_sized_known_with<M: SparseMarker>(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::{Read, Seek, SeekFrom, Write};
+    use std::path::Path;
 
     use super::*;
 
@@ -240,6 +216,19 @@ mod tests {
         }
     }
 
+    fn opened(
+        path: &Path,
+        marker: &impl SparseMarker,
+        length: Option<u64>,
+        makes_holes: impl FnOnce(&DiskFile, &Stat) -> bool,
+    ) -> File {
+        create_sized_known_with(&Location::local(path), marker, length, makes_holes)
+            .unwrap()
+            .file
+            .into_local()
+            .unwrap()
+    }
+
     // A refused mark leaves the file open and its bytes in place: the file
     // takes ordinary zero-filled holes instead.
     #[test]
@@ -248,7 +237,7 @@ mod tests {
         let path = temp.path().join("ember.bin");
         std::fs::write(&path, b"routed").unwrap();
 
-        let mut file = create_sparse(&path, &Refusing).unwrap();
+        let mut file = opened(&path, &Refusing, None, |_, _| false);
         file.seek(SeekFrom::Start(16)).unwrap();
         file.write_all(b"tail").unwrap();
         file.flush().unwrap();
@@ -270,7 +259,7 @@ mod tests {
         let path = temp.path().join("ember.bin");
         std::fs::write(&path, b"routed").unwrap();
 
-        let mut file = create_sparse(&path, &PlatformMarker).unwrap();
+        let mut file = opened(&path, &PlatformMarker, None, |_, _| false);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"routed");
@@ -296,7 +285,7 @@ mod tests {
         if let Some(held) = held {
             std::fs::write(&path, held).unwrap();
         }
-        let mut file = create_sized_with(&path, marker, length, |_, _| makes_holes).unwrap();
+        let mut file = opened(&path, marker, length, |_, _| makes_holes);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         bytes
@@ -352,9 +341,9 @@ mod tests {
                 true
             };
             if marker_takes {
-                create_sized_with(&path, &Taking, length, makes_holes).unwrap();
+                opened(&path, &Taking, length, makes_holes);
             } else {
-                create_sized_with(&path, &Refusing, length, makes_holes).unwrap();
+                opened(&path, &Refusing, length, makes_holes);
             }
             asked.get()
         };
@@ -373,13 +362,17 @@ mod tests {
     fn the_platform_rule_sizes_a_file_exactly_where_holes_are_made() {
         const LENGTH: u64 = 64 << 20;
         let temp = tempfile::tempdir().unwrap();
-        let expected = if sizes_files_in(temp.path()) {
+        let expected = if sizes_files_in(&Location::local(temp.path())) {
             LENGTH
         } else {
             0
         };
         let path = temp.path().join("ember.bin");
-        let file = create_sized(&path, &PlatformMarker, Some(LENGTH)).unwrap();
+        let file = create_sized_known(&Location::local(&path), &PlatformMarker, Some(LENGTH))
+            .unwrap()
+            .file
+            .into_local()
+            .unwrap();
         let metadata = file.metadata().unwrap();
         assert_eq!(metadata.len(), expected);
         #[cfg(unix)]
@@ -407,12 +400,20 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         for index in 0..FILES {
             let path = temp.path().join(format!("ember-{index}.bin"));
-            let file = create_sized_with(&path, &PlatformMarker, Some(4096), |file, stat| {
-                answers.answer(holes::device_of(stat), || {
-                    asked.set(asked.get() + 1);
-                    file.makes_holes()
-                })
-            })
+            let file = create_sized_known_with(
+                &Location::local(&path),
+                &PlatformMarker,
+                Some(4096),
+                |file, stat| {
+                    answers.answer(holes::device_of(stat), || {
+                        asked.set(asked.get() + 1);
+                        file.makes_holes()
+                    })
+                },
+            )
+            .unwrap()
+            .file
+            .into_local()
             .unwrap();
             let len = file.metadata().unwrap().len();
             assert!(len == 0 || len == 4096, "file {index}: {len}");
@@ -441,7 +442,11 @@ mod tests {
     fn a_file_made_without_a_length_is_empty() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("ember.bin");
-        let file = create_sparse(&path, &PlatformMarker).unwrap();
+        let file = create_sized_known(&Location::local(&path), &PlatformMarker, None)
+            .unwrap()
+            .file
+            .into_local()
+            .unwrap();
         assert_eq!(file.metadata().unwrap().len(), 0);
     }
 }

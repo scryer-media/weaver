@@ -25,6 +25,7 @@ use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::settings::tracker_file;
 use weaver_server_core::watch_folder::{WatchFolderConfig, WatchFolderMode, WatchFolderService};
 use weaver_server_core::{Database, SchedulerHandle};
+use weaver_server_disk::store::Location;
 
 // The refusal of another torrent listen port while the environment pins it.
 pub(crate) const TORRENT_PORT_PINNED: &str = "WEAVER_TORRENT_PORT is set in this deployment's \
@@ -517,8 +518,8 @@ impl SettingsMutation {
                 let runtime_paths = should_update_paths.then(|| {
                     (
                         PathBuf::from(&cfg.data_dir),
-                        PathBuf::from(cfg.intermediate_dir()),
-                        PathBuf::from(cfg.complete_dir()),
+                        Location::from_text(&cfg.intermediate_dir()),
+                        Location::from_text(&cfg.complete_dir()),
                     )
                 });
                 let settings = GeneralSettings::from(&*cfg);

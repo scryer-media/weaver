@@ -6,7 +6,7 @@ use weaver_server_disk::store::{Cause, Disk, Location};
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) type FailedReleaseHook =
-    Box<dyn FnOnce(&std::path::Path, Option<&super::graph::job::GraphJob>) + Send>;
+    Box<dyn FnOnce(&Location, Option<&super::graph::job::GraphJob>) + Send>;
 
 // Runs with a failed job's working directory, and its graph if it has one,
 // as the release of that directory starts.
@@ -242,7 +242,7 @@ impl Pipeline {
         job_id: JobId,
         error: &str,
         preserve_staging: bool,
-    ) -> Option<(PathBuf, Option<PathBuf>)> {
+    ) -> Option<(Location, Option<Location>)> {
         let (staging_dir, working_dir, released) = if let Some(state) = self.jobs.get_mut(&job_id) {
             let released = state.post_state;
             state.queued_repair_at_epoch_ms = None;
@@ -278,13 +278,11 @@ impl Pipeline {
         };
         if let Some(staging) = staging_dir {
             tokio::spawn(async move {
-                if let Err(e) = Disk::local()
-                    .remove_dir_all(Location::local(&staging))
-                    .await
+                if let Err(e) = Disk::local().remove_dir_all(staging.clone()).await
                     && e.cause() != Cause::NotFound
                 {
                     tracing::warn!(
-                        dir = %staging.display(),
+                        dir = %staging,
                         error = %e,
                         "failed to clean up staging directory on job failure"
                     );
@@ -320,7 +318,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         error: String,
-        release: Option<(PathBuf, Option<PathBuf>)>,
+        release: Option<(Location, Option<Location>)>,
     ) {
         let Some((working_dir, staging)) = release else {
             self.record_failed_job(job_id, error);
@@ -352,7 +350,6 @@ impl Pipeline {
                 returned.await;
             }
             let dir = working_dir.clone();
-            let staging = staging.map(Location::local);
             let released = tokio::task::spawn_blocking(move || {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,
@@ -370,7 +367,7 @@ impl Pipeline {
             if let Some(failure) = failure {
                 tracing::warn!(
                     job_id = job_id.0,
-                    dir = %working_dir.display(),
+                    dir = %working_dir,
                     error = %failure,
                     "failed to release a failed job's working directory"
                 );

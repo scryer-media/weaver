@@ -106,12 +106,12 @@ pub fn move_files(
 ) -> Result<Moved, Failed> {
     confined(from, moves)?;
     match existing {
-        Existing::Keep => move_files_using(
-            from,
-            moves,
-            existing,
-            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place,
-        ),
+        Existing::Keep => move_files_using(from, moves, existing, |from, to| {
+            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(
+                &Location::local(from),
+                &Location::local(to),
+            )
+        }),
         Existing::Replace => move_files_using(from, moves, existing, rename_over),
     }
 }
@@ -147,7 +147,8 @@ fn confined(from: &Path, moves: &[(PathBuf, PathBuf)]) -> Result<(), MoveError> 
             return Ok(*known);
         }
         let found = folder == root
-            || beneath::resolves_inside(root, folder).map_err(MoveError::at(folder))?;
+            || beneath::resolves_inside(&Location::local(root), &Location::local(folder))
+                .map_err(MoveError::at(folder))?;
         inside.insert(folder.to_path_buf(), found);
         Ok(found)
     };
@@ -155,7 +156,9 @@ fn confined(from: &Path, moves: &[(PathBuf, PathBuf)]) -> Result<(), MoveError> 
         let Ok(name) = source.strip_prefix(from) else {
             return Err(refused(source, from));
         };
-        if !beneath::resolves_inside(from, source).map_err(MoveError::at(source))? {
+        if !beneath::resolves_inside(&Location::local(from), &Location::local(source))
+            .map_err(MoveError::at(source))?
+        {
             return Err(refused(source, from));
         }
         let parts = name.components().count();
@@ -218,11 +221,17 @@ fn move_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         Disk::local().create_dir_all_blocking(&Location::local(parent))?;
     }
-    match weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(from, to) {
+    match weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(
+        &Location::local(from),
+        &Location::local(to),
+    ) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
         moved => return moved,
     }
-    weaver_server_disk::runtime::file_cache::copy_large_file(from, to)?;
+    weaver_server_disk::runtime::file_cache::copy_large_file(
+        &Location::local(from),
+        &Location::local(to),
+    )?;
     left_behind(from, remove(from));
     Ok(())
 }
@@ -336,10 +345,11 @@ fn move_files_using(
                 let made = match existing {
                     // Into a file made new: a copy that fails removes what
                     // it made, and nothing else.
-                    Existing::Keep => {
-                        weaver_server_disk::runtime::file_cache::copy_large_file(source, target)
-                            .map(drop)
-                    }
+                    Existing::Keep => weaver_server_disk::runtime::file_cache::copy_large_file(
+                        &Location::local(source),
+                        &Location::local(target),
+                    )
+                    .map(drop),
                     // Over what is there. A copy that fails removes only a
                     // file it made: one that was there is not this move's
                     // to remove, whether or not the copy could open it.
@@ -511,7 +521,9 @@ fn copy_tree(root: &Path, from: &Path, to: &Path) -> Result<(), MoveError> {
         let target = to.join(&entry.name);
         let mut kind = entry.kind_blocking().map_err(MoveError::at(&source))?;
         if kind == EntryKind::Link {
-            if !beneath::resolves_inside(root, &source).map_err(MoveError::at(&source))? {
+            if !beneath::resolves_inside(&Location::local(root), &Location::local(&source))
+                .map_err(MoveError::at(&source))?
+            {
                 return Err(MoveError {
                     path: source.clone(),
                     source: io::Error::new(
@@ -762,7 +774,10 @@ mod tests {
             if source.ends_with("b.bin") {
                 std::fs::write(target, b"theirs").unwrap();
             }
-            weaver_server_disk::runtime::fs::rename_path_exclusive(source, target)
+            weaver_server_disk::runtime::fs::rename_path_exclusive(
+                &Location::local(source),
+                &Location::local(target),
+            )
         })
         .unwrap();
         assert_eq!((moved.kept, moved.moved), (vec![1], vec![0]));

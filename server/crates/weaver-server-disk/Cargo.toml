@@ -9,7 +9,7 @@ repository.workspace = true
 [features]
 # Test hooks that other crates' tests use. Never enabled outside
 # dev-dependencies.
-test-support = ["weaver-server-base/test-support"]
+test-support = ["weaver-server-base/test-support", "smb-share/test-support"]
 
 [dependencies]
 weaver-server-base = { path = "../weaver-server-base" }
@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 cap-std = { workspace = true }
 cap-fs-ext = { workspace = true }
+smb-share = { workspace = true }
 tempfile = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 
@@ -31,6 +32,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 sevenz-turbo = { workspace = true }
+# `test-support` for the share held in memory.
+smb-share = { workspace = true, features = ["test-support"] }
 weaver-server-base = { path = "../weaver-server-base", features = ["test-support"] }
 # `test-util` for the paused clock.
 tokio = { workspace = true, features = ["test-util"] }

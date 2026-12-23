@@ -2091,6 +2091,7 @@ mod tests {
     use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
     use weaver_server_core::history::queries::HistoryQueries;
     use weaver_server_core::settings::service::SettingsServiceQueries;
+    use weaver_server_disk::store::Location;
 
     // A history row whose output directory is `output_dir`, a working
     // directory the pipeline owns.
@@ -2154,7 +2155,9 @@ mod tests {
         let output_dir = rig.intermediate_dir.join(format!("history-{job_id}"));
         tokio::fs::create_dir_all(&output_dir).await.unwrap();
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(&output_dir),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                &output_dir,
+            )),
             [],
         )
         .await
@@ -2180,7 +2183,9 @@ mod tests {
         })
         .await;
         tokio::fs::write(
-            weaver_server_core::jobs::working_dir::working_dir_marker_path(output_dir),
+            weaver_server_core::jobs::working_dir::working_dir_marker_path(&Location::local(
+                output_dir,
+            )),
             format!("weaver-job-v1:{}:{}\n", 99_999, "0".repeat(64)),
         )
         .await

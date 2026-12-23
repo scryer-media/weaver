@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
@@ -211,7 +211,7 @@ impl TorrentFacadeContext {
 
     // The bytes free on the filesystem holding `path`, -1 where that cannot
     // be read, as the disk owner answers it.
-    async fn free_bytes(&self, path: PathBuf) -> i64 {
+    async fn free_bytes(&self, path: Location) -> i64 {
         let asks = [(path, Reach::Exact)];
         match StorageCapacity::spaces(self.inner.disk_space.as_deref(), &asks)
             .await
@@ -1497,8 +1497,8 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
 
 // A category's folder, from the category in hand, with no search of the
 // others for its name.
-fn category_dir(config: &Config, category: &CategoryConfig) -> PathBuf {
-    let complete = PathBuf::from(config.complete_dir());
+fn category_dir(config: &Config, category: &CategoryConfig) -> Location {
+    let complete = Location::from_text(&config.complete_dir());
     completion_parent(
         &complete,
         std::slice::from_ref(category),
@@ -4566,7 +4566,7 @@ pub(super) fn categories(config: &Config) -> Value {
                 category.name.clone(),
                 json!({
                     "name": category.name,
-                    "savePath": category_dir(config, category).to_string_lossy(),
+                    "savePath": category_dir(config, category).to_string(),
                     "download_path": match &category.incomplete {
                         IncompleteFolder::Inherit => Value::Null,
                         IncompleteFolder::Off => json!(false),
@@ -4959,7 +4959,7 @@ async fn maindata(
     let (download, upload) = (ctx.torrent_download_limit(), config.bandwidth.upload_bps);
     let server_closed = u8::from(download == Some(0)) | u8::from(upload == Some(0)) << 1;
     let mut server_state = transfer(&sums, &ctx.published_sessions().sessions, download, upload);
-    let save_path = PathBuf::from(config.complete_dir());
+    let save_path = Location::from_text(&config.complete_dir());
     let free = ctx.free_bytes(save_path).await;
     // Weaver keeps no totals past its torrents: the all-time figures are
     // those of the torrents it has.
@@ -5300,7 +5300,7 @@ async fn free_space(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     if let Err(response) = require(params, &["path"]) {
         return *response;
     }
-    let path = PathBuf::from(params.get("path").unwrap_or_default());
+    let path = Location::from_text(params.get("path").unwrap_or_default());
     let free = ctx.free_bytes(path).await;
     text(StatusCode::OK, free.to_string())
 }

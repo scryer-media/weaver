@@ -635,7 +635,7 @@ fn refused(refusal: AddRefusal) -> Added {
 }
 
 fn fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
-    let stat = Disk::local().stat_blocking(&Location::local(path))?;
+    let stat = Disk::local().stat_blocking(&Location::local(&path))?;
     Ok(FileFingerprint {
         len: stat.len,
         modified: stat.modified,
@@ -644,19 +644,19 @@ fn fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
 
 fn exists(path: &Path) -> bool {
     Disk::local()
-        .exists_blocking(&Location::local(path))
+        .exists_blocking(&Location::local(&path))
         .unwrap_or(false)
 }
 
 fn is_file(path: &Path) -> bool {
     Disk::local()
-        .stat_blocking(&Location::local(path))
+        .stat_blocking(&Location::local(&path))
         .is_ok_and(|stat| stat.is_plain_file())
 }
 
 fn is_folder(path: &Path) -> bool {
     Disk::local()
-        .stat_blocking(&Location::local(path))
+        .stat_blocking(&Location::local(&path))
         .is_ok_and(|stat| stat.is_folder())
 }
 
@@ -678,7 +678,10 @@ impl ClaimedSource {
         for suffix in 0..1000 {
             let candidate_name = format!("{PROCESSING_PREFIX}{suffix}-{file_name}");
             let candidate = parent.join(candidate_name);
-            match runtime_fs::rename_no_overwrite(source_path, &candidate) {
+            match runtime_fs::rename_no_overwrite(
+                &Location::local(source_path),
+                &Location::local(&candidate),
+            ) {
                 Ok(()) => {
                     return Ok(Self {
                         original_path: source_path.to_path_buf(),
@@ -697,8 +700,10 @@ impl ClaimedSource {
     }
 
     fn restore(self, report: &mut WatchFolderScanReport) {
-        if let Err(error) = runtime_fs::rename_no_overwrite(&self.claimed_path, &self.original_path)
-        {
+        if let Err(error) = runtime_fs::rename_no_overwrite(
+            &Location::local(&self.claimed_path),
+            &Location::local(&self.original_path),
+        ) {
             report.push_transient(
                 &self.original_path,
                 format!("failed to restore claimed source: {error}"),
@@ -832,7 +837,7 @@ fn recover_stale_claims_in_dir(
                 continue;
             }
         };
-        match runtime_fs::rename_no_overwrite(&path, &target) {
+        match runtime_fs::rename_no_overwrite(&Location::local(&path), &Location::local(&target)) {
             Ok(()) => report_marker_rename(report, &path, &target, "recovered"),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 match recover_stale_claim_with_collision_suffix(&path, dir, original_name) {
@@ -879,7 +884,8 @@ fn recover_stale_claim_with_collision_suffix(
 ) -> std::io::Result<PathBuf> {
     for suffix in 1..1000 {
         let candidate = stale_claim_restore_collision_path(dir, original_name, suffix);
-        match runtime_fs::rename_no_overwrite(path, &candidate) {
+        match runtime_fs::rename_no_overwrite(&Location::local(&path), &Location::local(&candidate))
+        {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -1035,7 +1041,10 @@ fn append_marker(
             format!("{file_name}.{suffix}{marker}")
         };
         let candidate = parent.join(candidate_name);
-        match runtime_fs::rename_no_overwrite(current_path, &candidate) {
+        match runtime_fs::rename_no_overwrite(
+            &Location::local(current_path),
+            &Location::local(&candidate),
+        ) {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),

@@ -18,8 +18,6 @@ pub mod durable;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-#[cfg(any(test, feature = "pipeline-test-fixtures"))]
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::store::{Disk, DiskFile, Location};
@@ -627,7 +625,7 @@ impl Envelopes {
     }
 
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn open_files(&self) -> Vec<PathBuf> {
+    pub fn open_files(&self) -> Vec<Location> {
         self.shelves
             .values()
             .flat_map(|shelf| {
@@ -636,7 +634,7 @@ impl Envelopes {
                     .kept
                     .values()
                     .filter(|kept| kept.leaf.is_open())
-                    .map(|kept| kept.leaf.path().to_path_buf())
+                    .map(|kept| kept.leaf.location().clone())
                     .collect::<Vec<_>>()
             })
             .collect()

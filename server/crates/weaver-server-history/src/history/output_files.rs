@@ -10,7 +10,7 @@
 
 use std::collections::BinaryHeap;
 use std::io;
-use std::path::Path;
+use std::path::PathBuf;
 
 use weaver_server_disk::store::{Disk, Location};
 
@@ -120,7 +120,7 @@ impl Selection {
 /// nor walked, so the listing is what an archive records. A folder that
 /// cannot be read is an error; an entry whose metadata cannot be read is
 /// passed over. Blocks: call it off the async runtime.
-pub fn list_output_files(dir: &Path, keep: usize) -> io::Result<OutputFileListing> {
+pub fn list_output_files(dir: &Location, keep: usize) -> io::Result<OutputFileListing> {
     list_output_files_after(dir, None, keep).map(|page| page.listing)
 }
 
@@ -129,7 +129,7 @@ pub fn list_output_files(dir: &Path, keep: usize) -> io::Result<OutputFileListin
 /// files however deep into the folder it starts. The totals still count
 /// every file.
 pub fn list_output_files_after(
-    dir: &Path,
+    dir: &Location,
     after: Option<&ListingKey>,
     keep: usize,
 ) -> io::Result<OutputFilePage> {
@@ -158,8 +158,8 @@ pub(crate) fn is_scratch_dir(name: &str) -> bool {
     weaver_server_jobs::jobs::dir_markers::SCRATCH_DIRS.contains(&name)
 }
 
-fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
-    let listing = Disk::local().list_blocking(&Location::local(dir))?;
+fn walk(root: &Location, dir: &Location, selection: &mut Selection) -> io::Result<()> {
+    let listing = Disk::local().list_blocking(dir)?;
     for entry in listing.flatten() {
         let Ok(meta) = Disk::local().stat_entry_blocking(&entry.at) else {
             continue;
@@ -181,7 +181,9 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
         if is_ownership_marker(&name) {
             continue;
         }
-        let rel = path.trim_prefix(root);
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or_else(|| PathBuf::from(path.to_string()));
         let key = ListingKey {
             name: name.to_ascii_lowercase(),
             rel_path: rel.to_string_lossy().into_owned(),
@@ -194,6 +196,8 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn write(root: &Path, rel: &str, bytes: usize) {
@@ -221,7 +225,7 @@ mod tests {
         write(dir.path(), ".weaver-cache/run/block", 100);
         write(dir.path(), "extras/.weaver-chunks/kept.bin", 5);
 
-        let listing = list_output_files(dir.path(), 10).unwrap();
+        let listing = list_output_files(&Location::local(dir.path()), 10).unwrap();
         let listed: Vec<&str> = listing
             .files
             .iter()
@@ -256,7 +260,7 @@ mod tests {
             9,
         );
 
-        let all = list_output_files(dir.path(), 100).unwrap();
+        let all = list_output_files(&Location::local(dir.path()), 100).unwrap();
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             names(&all),
@@ -275,7 +279,7 @@ mod tests {
         // A smaller keep is the first files of the same order, and the same
         // totals.
         for keep in 0..=5 {
-            let some = list_output_files(dir.path(), keep).unwrap();
+            let some = list_output_files(&Location::local(dir.path()), keep).unwrap();
             assert_eq!(some.files, all.files[..keep]);
             assert_eq!((some.total_count, some.total_bytes), (5, 15));
         }
@@ -296,7 +300,7 @@ mod tests {
         )
         .unwrap();
 
-        let skipped = list_output_files(dir.path(), 10).unwrap();
+        let skipped = list_output_files(&Location::local(dir.path()), 10).unwrap();
         assert_eq!(names(&skipped), ["real.mkv"]);
         assert_eq!((skipped.total_count, skipped.total_bytes), (1, 2));
     }
@@ -313,12 +317,14 @@ mod tests {
         {
             write(dir.path(), rel, n + 1);
         }
-        let all = list_output_files(dir.path(), 100).unwrap();
+        let all = list_output_files(&Location::local(dir.path()), 100).unwrap();
         for keep in 1..=6 {
             let mut after = None;
             let mut seen = Vec::new();
             loop {
-                let page = list_output_files_after(dir.path(), after.as_ref(), keep).unwrap();
+                let page =
+                    list_output_files_after(&Location::local(dir.path()), after.as_ref(), keep)
+                        .unwrap();
                 assert_eq!(
                     (page.listing.total_count, page.listing.total_bytes),
                     (5, 15)
@@ -343,17 +349,19 @@ mod tests {
         for rel in ["a.mkv", "b.mkv", "c.mkv", "d.mkv", "e.mkv"] {
             write(dir.path(), rel, 1);
         }
-        let first = list_output_files_after(dir.path(), None, 2).unwrap();
+        let first = list_output_files_after(&Location::local(dir.path()), None, 2).unwrap();
         assert!(first.more);
         std::fs::remove_file(dir.path().join("a.mkv")).unwrap();
         std::fs::remove_file(dir.path().join("b.mkv")).unwrap();
-        let second = list_output_files_after(dir.path(), first.last.as_ref(), 2).unwrap();
+        let second =
+            list_output_files_after(&Location::local(dir.path()), first.last.as_ref(), 2).unwrap();
         assert_eq!(names(&second.listing), ["c.mkv", "d.mkv"]);
         // Three files are left and two are past the page's position of
         // four, yet "e.mkv" is still to come.
         assert_eq!(second.listing.total_count, 3);
         assert!(second.more);
-        let third = list_output_files_after(dir.path(), second.last.as_ref(), 2).unwrap();
+        let third =
+            list_output_files_after(&Location::local(dir.path()), second.last.as_ref(), 2).unwrap();
         assert_eq!(names(&third.listing), ["e.mkv"]);
         assert!(!third.more);
     }
@@ -393,6 +401,6 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(list_output_files(&dir.path().join("absent"), 10).is_err());
+        assert!(list_output_files(&Location::local(&dir.path().join("absent")), 10).is_err());
     }
 }

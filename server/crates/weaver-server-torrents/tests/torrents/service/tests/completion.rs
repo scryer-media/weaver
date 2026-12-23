@@ -18,6 +18,7 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use weaver_server_disk::store::Location;
 
 // A torrent removed while the database's disk has no room for its history
 // row is not lost: its row is kept by the owner that keeps an NZB job's
@@ -171,10 +172,13 @@ async fn a_torrent_whose_history_still_waits_at_a_stop_is_archived_by_the_next_s
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let recovered =
-        crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-            .await
-            .unwrap();
+    let recovered = crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(&rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
     assert_eq!(history.status, "cancelled");
     assert_eq!(history.name, "ember");
@@ -212,9 +216,13 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     assert!(rig.db.get_torrent(job_id).unwrap().is_some());
 
     let work = rig.dir.path().join("work");
-    let unpacking =
-        crate::jobs::working_dir::own_named_dir(&work, &format!("torrent-{}", job_id.0), job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    let unpacking = crate::jobs::working_dir::own_named_dir(
+        &Location::local(&work),
+        &format!("torrent-{}", job_id.0),
+        job_id,
+    );
+    crate::jobs::working_dir::claim_named_working_dir(&Location::local(&work), &unpacking, job_id)
+        .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"held").unwrap();
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
@@ -252,7 +260,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     );
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     assert!(
@@ -262,7 +270,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -307,7 +315,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
     let work = rig.dir.path().join("work");
     let archived = crate::history::delete_files::archive_history(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         5,
@@ -334,7 +342,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &work,
+        &Location::local(&work),
         &[],
         std::collections::BTreeSet::from([job_id]),
         false,
@@ -361,7 +369,7 @@ async fn a_history_delete_with_files_of_a_removed_torrent_takes_what_it_listed()
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(&rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -404,7 +412,8 @@ fn a_listed_path_outside_its_folder_is_never_removed() {
         listed(Path::new("outside.bin"), false),
         listed(&dir, true),
     ];
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let removal = remove_history_files(
         JobId(1),
         &root.path().join("work"),
@@ -486,7 +495,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
 async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
     crate::history::delete_files::archive_history(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(&rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         5,
@@ -502,7 +511,7 @@ async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
 async fn delete_entry(rig: &Rig, job_id: JobId, files: bool) {
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(&rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         files,
@@ -798,7 +807,8 @@ fn a_listed_file_under_a_linked_folder_stays() {
     std::fs::write(elsewhere.join("a.bin"), b"a").unwrap();
     std::fs::write(dir.join("b.bin"), b"b").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("linked")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |path: PathBuf| HistoryFile {
         path: path.to_string_lossy().into_owned(),
         whole: false,
@@ -833,7 +843,12 @@ async fn a_removed_torrents_kept_unpacking_folder_outlives_the_start_up_sweep() 
         .unwrap();
     let work = rig.dir.path().join("work");
     let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    crate::jobs::working_dir::claim_named_working_dir(
+        &Location::local(&work),
+        &Location::local(&unpacking),
+        job_id,
+    )
+    .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     rig.service.remove(job_id, false).await.unwrap();
     rig.service.stop().await;
@@ -846,7 +861,7 @@ async fn a_removed_torrents_kept_unpacking_folder_outlives_the_start_up_sweep() 
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     assert!(
@@ -907,9 +922,13 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
         .push(refused);
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(&rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     crate::torrents::persistence::RETIRING_REFUSED
         .lock()
         .unwrap()
@@ -1112,7 +1131,7 @@ async fn a_torrent_added_over_an_nzb_jobs_folder_leaves_it_the_nzb_jobs() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("movie.mkv"), b"nzb").unwrap();
     let nzb = JobId(9_000);
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, nzb).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), nzb).unwrap();
     rig.db
         .insert_job_history(&history_row(nzb, &dir, crate::jobs::Protocol::Nzb))
         .unwrap();
@@ -1146,7 +1165,7 @@ async fn a_torrent_added_over_an_nzb_jobs_folder_leaves_it_the_nzb_jobs() {
         dir
     );
     assert!(
-        matches!(output_dir_owner(&dir), Some(OutputDirOwner::Job(owner)) if owner == nzb),
+        matches!(output_dir_owner(&Location::local(&dir)), Some(OutputDirOwner::Job(owner)) if owner == nzb),
         "the NZB job's marker stays"
     );
     rig.service.stop().await;
@@ -1270,9 +1289,13 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(&rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
         "complete",
@@ -1306,7 +1329,12 @@ async fn a_start_that_cannot_read_the_retiring_torrents_keeps_their_unpacking_fo
         .unwrap();
     let work = rig.dir.path().join("work");
     let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    crate::jobs::working_dir::claim_named_working_dir(
+        &Location::local(&work),
+        &Location::local(&unpacking),
+        job_id,
+    )
+    .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
@@ -1321,7 +1349,8 @@ async fn a_start_that_cannot_read_the_retiring_torrents_keeps_their_unpacking_fo
     crate::torrents::persistence::RETIRING_READ_FAILS.store(true, Ordering::Relaxed);
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let recovered = crate::operations::recover_server_state(&rig.db, &data, &work).await;
+    let recovered =
+        crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work)).await;
     crate::torrents::persistence::RETIRING_READ_FAILS.store(false, Ordering::Relaxed);
     recovered.unwrap();
     assert!(
@@ -1347,7 +1376,8 @@ fn a_listed_file_under_a_link_two_folders_down_stays() {
     std::fs::write(elsewhere.join("c/x.bin"), b"x").unwrap();
     std::fs::write(dir.join("a/own.bin"), b"o").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("a/b")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |path: PathBuf, whole: bool| HistoryFile {
         path: path.to_string_lossy().into_owned(),
         whole,
@@ -1381,7 +1411,8 @@ fn a_listed_whole_folder_that_is_a_link_leaves_its_target() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(elsewhere.join("x.bin"), b"x").unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.join("made")).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     remove_history_files(
         JobId(1),
         &root.path().join("work"),
@@ -1404,7 +1435,8 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
     let real = root.path().join("real");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("a.bin"), b"a").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&real, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&real), JobId(1))
+        .unwrap();
     let dir = root.path().join("torrent");
     std::os::unix::fs::symlink(&real, &dir).unwrap();
     let removal = remove_history_files(
@@ -1438,7 +1470,8 @@ fn a_history_removal_sweeps_the_copies_its_jobs_moves_left() {
     std::fs::write(dir.join(copy(1, 3)), b"left").unwrap();
     std::fs::write(dir.join(copy(2, 0)), b"another job's").unwrap();
     std::fs::create_dir_all(dir.join(copy(1, 1))).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(1)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), JobId(1))
+        .unwrap();
     let listed = |name: &str| HistoryFile {
         path: dir.join(name).to_string_lossy().into_owned(),
         whole: false,
@@ -1537,14 +1570,19 @@ async fn a_crash_after_the_mark_is_finished_at_the_next_start(delete_files: bool
     let files = files_under(&dir);
     let work = rig.dir.path().join("work");
     let unpacking = unpacking_dir(&work, job_id);
-    crate::jobs::working_dir::claim_named_working_dir(&work, &unpacking, job_id).unwrap();
+    crate::jobs::working_dir::claim_named_working_dir(
+        &Location::local(&work),
+        &Location::local(&unpacking),
+        job_id,
+    )
+    .unwrap();
     std::fs::write(unpacking.join("set.part1.rar"), b"kept").unwrap();
     rig.service.stop().await;
     rig.db.mark_torrent_retiring(job_id, delete_files).unwrap();
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &work)
+    crate::operations::recover_server_state(&rig.db, &data, &Location::local(&work))
         .await
         .unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
@@ -1638,9 +1676,13 @@ async fn a_crash_after_the_mark_leaves_what_a_live_torrent_holds() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(&rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert!(rig.db.get_job_history(first.0).unwrap().is_some());
     assert_eq!(std::fs::read(inner.join("a.bin")).unwrap(), shared);
     assert!(!inner.join("b.bin").exists());
@@ -3527,7 +3569,7 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
     crate::operations::recover_server_state_with(
         &rig.db,
         &data,
-        &work,
+        &Location::local(&work),
         TorrentAvailability::UNAVAILABLE,
     )
     .await
@@ -3538,7 +3580,7 @@ async fn a_start_without_torrents_leaves_a_retiring_torrent_as_it_is() {
     crate::operations::recover_server_state_with(
         &rig.db,
         &data,
-        &work,
+        &Location::local(&work),
         TorrentAvailability::AVAILABLE,
     )
     .await

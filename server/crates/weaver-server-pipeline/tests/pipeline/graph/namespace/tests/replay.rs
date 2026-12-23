@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 const REPAIRED_FRONT: &[u8] = &{
     let mut bytes = [0x71; FIRST_BYTES];
@@ -657,7 +658,7 @@ fn a_hand_over_with_no_second_name_writes_every_byte() {
 // The file a test's leaf over `name` in `dir` is, as the file system tells.
 #[cfg(unix)]
 fn file_of(dir: &Path, name: &str) -> crate::pipeline::graph::leaf::FileId {
-    Leaf::over(dir, name, true)
+    Leaf::over(&Location::local(dir), name, true)
         .file_id(LoopSite::LeafWrite)
         .expect("a unix file system")
 }
@@ -835,7 +836,7 @@ fn bytes_read_from_a_file_made_anew_after_the_hand_over_are_written() {
     std::fs::remove_file(&from).unwrap();
     std::fs::write(&from, b"abcdef").unwrap();
     let mut bytes = Vec::new();
-    let member = Leaf::over(dir.path(), "archive.7z", true);
+    let member = Leaf::over(&Location::local(dir.path()), "archive.7z", true);
     member.read(LoopSite::LeafWrite, 0, 6, &mut bytes).unwrap();
     let read = Some(InPlace {
         file: member.file_id(LoopSite::LeafWrite).unwrap(),

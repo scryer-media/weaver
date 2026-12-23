@@ -215,7 +215,11 @@ fn is_bare_script_candidate(path: &Path, stat: &Stat) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        known_extension || stat.permissions.mode() & 0o111 != 0
+        known_extension
+            || stat
+                .permissions
+                .as_ref()
+                .is_some_and(|permissions| permissions.mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {

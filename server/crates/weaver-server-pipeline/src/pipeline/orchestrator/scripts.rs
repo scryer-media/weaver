@@ -10,11 +10,19 @@ use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::model::{PipelineOutcome, QueueEvent, ScriptEventLabel};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+use weaver_server_disk::store::Location;
 
 // Each arrival script event raised, counted for the tests.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+// `at` as a script is told it: its path on this machine, or the text a
+// share's location is written as.
+pub(crate) fn told_path(at: &Location) -> PathBuf {
+    at.local_path()
+        .map_or_else(|| PathBuf::from(at.to_string()), Path::to_path_buf)
+}
 
 impl Pipeline {
     pub(crate) fn queue_script_context(
@@ -36,7 +44,7 @@ impl Pipeline {
         &self,
         job_id: JobId,
         spec: &crate::JobSpec,
-        working_dir: &std::path::Path,
+        working_dir: &Location,
         downloaded_bytes: u64,
         event: QueueEvent,
     ) -> EventContext {
@@ -48,8 +56,8 @@ impl Pipeline {
                 category: spec.category.clone(),
                 group: None,
                 source_url: crate::post_processing::scan::source_url(&spec.metadata),
-                working_directory: working_dir.to_path_buf(),
-                final_directory: working_dir.to_path_buf(),
+                working_directory: told_path(working_dir),
+                final_directory: told_path(working_dir),
                 pipeline_outcome: PipelineOutcome::Succeeded,
                 par_status: 0,
                 unpack_status: 0,
@@ -58,8 +66,8 @@ impl Pipeline {
                     password: spec.password.clone(),
                     total_bytes: spec.total_bytes,
                     downloaded_bytes,
-                    intermediate_dir: Some(self.intermediate_dir.clone()),
-                    complete_dir: Some(self.complete_dir.clone()),
+                    intermediate_dir: Some(told_path(&self.intermediate_dir)),
+                    complete_dir: Some(told_path(&self.complete_dir)),
                     data_dir: Some(self.script_data_dir.clone()),
                     ..Default::default()
                 },
@@ -368,7 +376,7 @@ impl Pipeline {
                         );
                     }
                     if let Some(directory) = &effects.directory {
-                        state.working_dir = directory.clone();
+                        state.working_dir = Location::local(directory);
                     }
                 }
                 if effects.marked_bad

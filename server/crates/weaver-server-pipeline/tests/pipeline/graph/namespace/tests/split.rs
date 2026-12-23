@@ -176,5 +176,5 @@ fn a_restored_file_is_found_under_the_directory_it_lies_in() {
         )
         .expect("restored");
     assert!(leaf.on_disk());
-    assert_eq!(leaf.path(), split.output.path().join("kept.bin"));
+    assert_eq!(*leaf.location(), split.output.path().join("kept.bin"));
 }

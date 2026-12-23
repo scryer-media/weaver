@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use weaver_server_base::clock::SystemClock;
 use weaver_server_base::jobs::ids::JobId;
@@ -900,9 +901,9 @@ async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphore
     let dir = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
         [
-            dir.path().join("a"),
-            dir.path().join("b"),
-            dir.path().join("c"),
+            Location::local(dir.path().join("a")),
+            Location::local(dir.path().join("b")),
+            Location::local(dir.path().join("c")),
         ],
         Duration::from_secs(365 * 24 * 60 * 60),
         Arc::new(|_| {
@@ -917,7 +918,7 @@ async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphore
     let source = rig.source("Waiting");
     // The volume the hash takes its turns on, read now so the run finds
     // the same one; every one of its turns held.
-    let volume = capacity.read_volume(&source);
+    let volume = capacity.read_volume(&Location::local(&source));
     let reads = capacity.volume_reads(&volume);
     let turns = Arc::clone(reads.turns());
     let all = u32::try_from(turns.available_permits()).unwrap();

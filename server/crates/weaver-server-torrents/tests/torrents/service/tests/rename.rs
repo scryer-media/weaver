@@ -7,6 +7,7 @@ use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQuer
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::rename::RenameCode;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::store::Location;
 
 // The code a refused rename gave, or none for anything else.
 fn code(result: Result<(), ActionError>) -> Option<RenameCode> {
@@ -628,7 +629,7 @@ async fn a_written_file_renamed_is_deleted_at_its_new_name() {
     rig.service.stop().await;
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &rig.dir.path().join("work"),
+        &Location::local(&rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -656,9 +657,13 @@ async fn names_given_stay_through_a_retiring_start_and_go_with_the_row() {
 
     let data = rig.dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    crate::operations::recover_server_state(&rig.db, &data, &rig.dir.path().join("work"))
-        .await
-        .unwrap();
+    crate::operations::recover_server_state(
+        &rig.db,
+        &data,
+        &Location::local(&rig.dir.path().join("work")),
+    )
+    .await
+    .unwrap();
     assert!(rig.db.get_job_history(job_id.0).unwrap().is_some());
     assert!(rig.db.get_torrent(job_id).unwrap().is_none());
     assert!(files_under(&dir).is_empty(), "{:?}", files_under(&dir));

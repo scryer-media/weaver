@@ -13,7 +13,8 @@ use crate::store::{Cause, Disk, DiskError, FileId, LinkTo, Location};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
-    id: FileId,
+    // None where the storage gives a folder none: a share may not.
+    id: Option<FileId>,
 }
 
 // The folder `at` lies in; a bare root lies in the current one.
@@ -24,13 +25,8 @@ fn parent_of(at: &Location) -> Location {
 // Moves a directory or a file and never replaces an existing target. Atomic
 // wherever the mount takes the exclusive rename; see `rename_down_the_ladder`
 // for the mounts that refuse it.
-pub fn rename_path_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
-    rename_exclusive_on(
-        Disk::local(),
-        &Location::local(src),
-        &Location::local(dst),
-        Unlinkable::Copied,
-    )
+pub fn rename_path_exclusive(src: &Location, dst: &Location) -> io::Result<()> {
+    rename_exclusive_on(Disk::local(), src, dst, Unlinkable::Copied)
 }
 
 // `rename_path_exclusive` for a caller with a disk of its own.
@@ -55,13 +51,8 @@ pub fn rename_exclusive(disk: &Disk, src: &Location, dst: &Location) -> crate::s
 //
 // An entry made at the target between that look and that rename is
 // replaced by a file: no move left there refuses it.
-pub fn rename_path_exclusive_in_place(src: &Path, dst: &Path) -> io::Result<()> {
-    rename_exclusive_on(
-        Disk::local(),
-        &Location::local(src),
-        &Location::local(dst),
-        Unlinkable::Renamed,
-    )
+pub fn rename_path_exclusive_in_place(src: &Location, dst: &Location) -> io::Result<()> {
+    rename_exclusive_on(Disk::local(), src, dst, Unlinkable::Renamed)
 }
 
 // What becomes of a file on a mount with neither an exclusive rename nor
@@ -114,7 +105,7 @@ fn rename_exclusive_on(
 pub struct JobMoves {
     job: u64,
     // The folders swept of the job's left copies in this run.
-    swept: std::cell::RefCell<std::collections::HashSet<PathBuf>>,
+    swept: std::cell::RefCell<std::collections::HashSet<Location>>,
 }
 
 // How many names a job's hidden copy may take in one folder. A move that
@@ -129,9 +120,8 @@ pub fn move_copy_name(job: u64, n: u32) -> String {
 // Removes from `folder` the hidden copies `job`'s moves left there: only a
 // regular file under one of that job's own names, never another job's and
 // never a folder or a link.
-pub fn sweep_move_copies(job: u64, folder: &Path) {
+pub fn sweep_move_copies(job: u64, folder: &Location) {
     let disk = Disk::local();
-    let folder = Location::local(folder);
     for n in 0..MOVE_COPY_TRIES {
         let copy = folder.join(move_copy_name(job, n));
         if disk
@@ -153,21 +143,21 @@ impl JobMoves {
     }
 
     // Moves the file `src` to `dst`, never over what is there.
-    pub fn move_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
+    pub fn move_file(&self, src: &Location, dst: &Location) -> io::Result<()> {
         self.move_file_using(src, dst, rename_path_exclusive_in_place)
     }
 
     pub(crate) fn move_file_using(
         &self,
-        src: &Path,
-        dst: &Path,
-        rename: impl Fn(&Path, &Path) -> io::Result<()>,
+        src: &Location,
+        dst: &Location,
+        rename: impl Fn(&Location, &Location) -> io::Result<()>,
     ) -> io::Result<()> {
         let disk = Disk::local();
-        let there = |path: &Path| disk.stat_entry_blocking(&Location::local(path)).is_ok();
-        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
-        if self.swept.borrow_mut().insert(folder.to_path_buf()) {
-            sweep_move_copies(self.job, folder);
+        let there = |at: &Location| disk.stat_entry_blocking(at).is_ok();
+        let folder = parent_of(dst);
+        if self.swept.borrow_mut().insert(folder.clone()) {
+            sweep_move_copies(self.job, &folder);
         }
         match rename(src, dst) {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
@@ -202,15 +192,15 @@ impl JobMoves {
         // holds its name): the last answer, never another try.
         let copy = made.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
         if let Err(error) = rename(&copy, dst) {
-            let _ = disk.remove_file_blocking(&Location::local(&copy));
+            let _ = disk.remove_file_blocking(&copy);
             return Err(error);
         }
         // The file is at `dst`, whole: a source that will not go is only
         // left behind.
-        if let Err(error) = disk.remove_file_blocking(&Location::local(src))
+        if let Err(error) = disk.remove_file_blocking(src)
             && error.cause() != Cause::NotFound
         {
-            tracing::warn!(path = %src.display(), error = %error, "a moved file was copied but could not be removed from where it was");
+            tracing::warn!(path = %src, error = %error, "a moved file was copied but could not be removed from where it was");
         }
         Ok(())
     }
@@ -260,9 +250,26 @@ fn rename_down_the_ladder(
             // Another device: no move of names goes there, and the caller
             // that never copies in place is told so.
             (Cause::CrossDevice, Unlinkable::Renamed) => return Err(error.into()),
-            (Cause::CrossDevice | Cause::Unsupported, Unlinkable::Copied)
-            | (_, Unlinkable::Renamed) => {}
-            (_, Unlinkable::Copied) => return Err(error.into()),
+            (Cause::CrossDevice | Cause::Unsupported, Unlinkable::Copied) => {}
+            (
+                Cause::NotFound
+                | Cause::NoSpace
+                | Cause::Quota
+                | Cause::Permission
+                | Cause::Unsupported
+                | Cause::Offline
+                | Cause::Other(_),
+                Unlinkable::Renamed,
+            ) => {}
+            (
+                Cause::NotFound
+                | Cause::NoSpace
+                | Cause::Quota
+                | Cause::Permission
+                | Cause::Offline
+                | Cause::Other(_),
+                Unlinkable::Copied,
+            ) => return Err(error.into()),
         },
     }
     let source = disk.stat_entry_blocking(src)?;
@@ -332,8 +339,13 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
     Err(io::Error::from_raw_os_error(libc::EEXIST))
 }
 
-pub fn paths_equivalent_for_placement(left: &Path, right: &Path) -> bool {
-    path_equivalence_key(left) == path_equivalence_key(right)
+// Whether two names are one entry by name alone. A place on a share is held
+// in one spelling already.
+pub fn paths_equivalent_for_placement(left: &Location, right: &Location) -> bool {
+    match (left.local_path(), right.local_path()) {
+        (Some(left), Some(right)) => path_equivalence_key(left) == path_equivalence_key(right),
+        _ => left == right,
+    }
 }
 
 // Where a move by name alone left an entry.
@@ -352,18 +364,14 @@ pub enum Placement {
 // Moves a file and never replaces an existing target, copying it when the
 // mount cannot move it by name. A caller that must not spend a copy's time
 // where it stands uses `place_no_overwrite` and copies elsewhere.
-pub fn rename_no_overwrite(src: &Path, dst: &Path) -> io::Result<()> {
+pub fn rename_no_overwrite(src: &Location, dst: &Location) -> io::Result<()> {
     rename_no_overwrite_on(Disk::local(), src, dst)
 }
 
-fn rename_no_overwrite_on(disk: &Disk, src: &Path, dst: &Path) -> io::Result<()> {
+fn rename_no_overwrite_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
     match place_on(disk, src, dst, link_on)? {
         Placement::Placed => Ok(()),
-        Placement::Copy(_) => copy_file_no_overwrite_then_remove_source(
-            disk,
-            &Location::local(src),
-            &Location::local(dst),
-        ),
+        Placement::Copy(_) => copy_file_no_overwrite_then_remove_source(disk, src, dst),
     }
 }
 
@@ -373,7 +381,7 @@ fn link_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
 
 // `rename_no_overwrite` up to the copy: only metadata changes, a link and
 // an unlink, a rename of the same entry or a symlink made again.
-pub fn place_no_overwrite(src: &Path, dst: &Path) -> io::Result<Placement> {
+pub fn place_no_overwrite(src: &Location, dst: &Location) -> io::Result<Placement> {
     place_on(Disk::local(), src, dst, link_on)
 }
 
@@ -402,9 +410,7 @@ pub fn place_for_delivery(
     placing: Placing,
 ) -> crate::store::Result<Placement> {
     #[cfg(any(test, feature = "test-support"))]
-    if placing == Placing::AcrossTestDevices
-        && !same_device(src.on_this_machine()?, dst.on_this_machine()?)
-    {
+    if placing == Placing::AcrossTestDevices && !same_device(src, dst) {
         return Ok(Placement::Copy(io::ErrorKind::CrossesDevices.into()));
     }
     if !disk.stat_entry_blocking(src)?.is_folder() {
@@ -417,12 +423,7 @@ pub fn place_for_delivery(
                 |_: &Disk, _: &Location, _: &Location| Err(io::ErrorKind::Unsupported.into())
             }
         };
-        return Ok(place_on(
-            disk,
-            src.on_this_machine()?,
-            dst.on_this_machine()?,
-            link,
-        )?);
+        return Ok(place_on(disk, src, dst, link)?);
     }
 
     match disk.stat_entry_blocking(dst) {
@@ -445,14 +446,14 @@ pub fn place_for_delivery(
 
 fn place_on(
     disk: &Disk,
-    src: &Path,
-    dst: &Path,
+    src: &Location,
+    dst: &Location,
     link: impl FnOnce(&Disk, &Location, &Location) -> io::Result<()>,
 ) -> io::Result<Placement> {
     let taken = || {
         io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("destination already exists: {}", dst.display()),
+            format!("destination already exists: {dst}"),
         )
     };
     if paths_equivalent_for_placement(src, dst) {
@@ -462,7 +463,6 @@ fn place_on(
         return rename_equivalent_path(disk, src, dst).map(|()| Placement::Placed);
     }
 
-    let (src, dst) = (&Location::local(src), &Location::local(dst));
     let source = disk.stat_entry_blocking(src)?;
     if source.is_link() {
         return move_symlink_no_overwrite(disk, src, dst).map(|()| Placement::Placed);
@@ -484,8 +484,11 @@ fn place_on(
 
     // Android refuses an app's link(2), so a file there is first moved by
     // the rename that refuses an existing target.
-    #[cfg(target_os = "android")]
-    if let Some(placed) = place_by_exclusive_rename_on(disk, src, dst) {
+    // On a share the server refuses it in that same rename, which a link and
+    // an unlink would only imitate.
+    if (cfg!(target_os = "android") || src.share_key().is_some())
+        && let Some(placed) = place_by_exclusive_rename_on(disk, src, dst)
+    {
         return placed;
     }
 
@@ -512,8 +515,6 @@ fn place_on(
 // target exists. None when the rename did not answer either way (not
 // supported, another device, or any other failure), for the link and copy
 // steps to go on as they would without it.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn place_by_exclusive_rename_on(
     disk: &Disk,
     src: &Location,
@@ -569,7 +570,28 @@ fn copy_file_no_overwrite_then_remove_source(
     Ok(disk.remove_file_blocking(src)?)
 }
 
+// A symbolic link left where it was, because a share is at one end of its
+// move: it is neither followed nor copied there.
+#[derive(Debug, thiserror::Error)]
+#[error("{at} is a symbolic link, which is not followed or copied on a network share")]
+pub struct LinkRefused {
+    pub at: Location,
+}
+
+impl LinkRefused {
+    // The refusal `error` carries, when it is one.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref())
+    }
+}
+
 fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
+    if src.share_key().is_some() || dst.share_key().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            LinkRefused { at: src.clone() },
+        ));
+    }
     if let Some(parent) = dst.parent() {
         disk.create_dir_all_blocking(&parent)?;
     }
@@ -585,20 +607,30 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
                 io::ErrorKind::AlreadyExists,
                 format!("destination already exists: {dst}"),
             ),
-            _ => error.into(),
+            Cause::NotFound
+            | Cause::NoSpace
+            | Cause::Quota
+            | Cause::Permission
+            | Cause::Unsupported
+            | Cause::CrossDevice
+            | Cause::Offline
+            | Cause::Other(_) => error.into(),
         })?;
     Ok(disk.remove_file_blocking(src)?)
 }
 
-pub fn prepare_destination_parent(dst: &Path) -> io::Result<DirectoryFingerprint> {
+pub fn prepare_destination_parent(dst: &Location) -> io::Result<DirectoryFingerprint> {
     let disk = Disk::local();
-    let parent = parent_of(&Location::local(dst));
+    let parent = parent_of(dst);
     disk.create_dir_all_blocking(&parent)?;
     directory_fingerprint(disk, &parent)
 }
 
-pub fn destination_parent_matches(dst: &Path, expected: &DirectoryFingerprint) -> io::Result<bool> {
-    let parent = parent_of(&Location::local(dst));
+pub fn destination_parent_matches(
+    dst: &Location,
+    expected: &DirectoryFingerprint,
+) -> io::Result<bool> {
+    let parent = parent_of(dst);
     directory_fingerprint(Disk::local(), &parent).map(|actual| &actual == expected)
 }
 
@@ -634,8 +666,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn rename_equivalent_path(disk: &Disk, src: &Path, dst: &Path) -> io::Result<()> {
-    let (src, dst) = (&Location::local(src), &Location::local(dst));
+fn rename_equivalent_path(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
     let parent = parent_of(src);
     let pid = std::process::id();
     for attempt in 0..100u32 {
@@ -659,7 +690,7 @@ fn rename_equivalent_path(disk: &Disk, src: &Path, dst: &Path) -> io::Result<()>
 }
 
 #[cfg(not(windows))]
-fn rename_equivalent_path(_disk: &Disk, _src: &Path, _dst: &Path) -> io::Result<()> {
+fn rename_equivalent_path(_disk: &Disk, _src: &Location, _dst: &Location) -> io::Result<()> {
     Ok(())
 }
 
@@ -780,8 +811,12 @@ fn directory_fingerprint(disk: &Disk, at: &Location) -> io::Result<DirectoryFing
     // Through a link, as the look was; where a look names no file, the
     // folder is opened for it.
     let id = match found.id {
-        Some(id) => id,
-        None => disk.identity_blocking(at)?,
+        Some(id) => Some(id),
+        None => match disk.identity_blocking(at) {
+            Ok(id) => Some(id),
+            Err(error) if error.cause() == Cause::Unsupported => None,
+            Err(error) => return Err(error.into()),
+        },
     };
     Ok(DirectoryFingerprint { id })
 }
@@ -791,11 +826,13 @@ fn directory_fingerprint(disk: &Disk, at: &Location) -> io::Result<DirectoryFing
 // file granting at least 0o666 and directory 0o777 less the process umask.
 // An entry that already has that owner and grants that much is not written
 // to. Links are owned over but never followed or given a mode. Unix only;
-// elsewhere nothing.
-pub fn normalize_extracted_tree(path: &Path) -> io::Result<()> {
+// elsewhere nothing, and nothing on a share, whose server keeps both.
+pub fn normalize_extracted_tree(at: &Location) -> io::Result<()> {
+    if at.share_key().is_some() {
+        return Ok(());
+    }
     let disk = Disk::local();
-    let at = Location::local(path);
-    match disk.stat_entry_blocking(&at) {
+    match disk.stat_entry_blocking(at) {
         Ok(_) => {}
         Err(error) if error.cause() == Cause::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
@@ -810,7 +847,7 @@ pub fn normalize_extracted_tree(path: &Path) -> io::Result<()> {
                 group: libc::getegid(),
             }
         };
-        normalize_entry(disk, &at, owner, current_umask())
+        normalize_entry(disk, at, owner, current_umask())
     }
 
     #[cfg(not(unix))]
@@ -847,10 +884,10 @@ fn normalize_entry(disk: &Disk, at: &Location, owner: Owner, umask: u32) -> io::
     // itself (a Synology ACL share) drops the rules the entry inherited
     // from its folder, so an entry that already grants enough is left.
     let wanted = (if found.is_folder() { 0o777 } else { 0o666 }) & !umask;
-    let current = found.permissions.mode();
-    if current & wanted != wanted {
-        let mut permissions = found.permissions.clone();
-        permissions.set_mode((current & 0o7777) | wanted);
+    if let Some(mut permissions) = found.permissions.clone()
+        && permissions.mode() & wanted != wanted
+    {
+        permissions.set_mode((permissions.mode() & 0o7777) | wanted);
         if let Err(error) = disk.set_permissions_blocking(at, permissions) {
             if error.cause() == Cause::NotFound {
                 return Ok(());
@@ -935,7 +972,10 @@ mod tests {
         let root = tempfile::tempdir().expect("temp dir");
         let made = root.path().join("made");
         std::fs::create_dir(&made).expect("dir");
-        assert!(super::same_device(&made, &root.path().join("not/yet/made")));
+        assert!(super::same_device(
+            &Location::local(&made),
+            &Location::local(&root.path().join("not/yet/made"))
+        ));
     }
 
     #[cfg(unix)]
@@ -949,8 +989,8 @@ mod tests {
         let dev = std::fs::metadata("/dev").expect("meta");
         if dev.dev() != ours.dev() {
             assert!(!super::same_device(
-                root.path(),
-                std::path::Path::new("/dev")
+                &Location::local(root.path()),
+                &Location::local(std::path::Path::new("/dev"))
             ));
         }
     }
@@ -1062,7 +1102,7 @@ mod tests {
         std::fs::write(&src, b"payload").unwrap();
 
         let (disk, record) = recording::disk(Script::default());
-        rename_no_overwrite_on(&disk, &src, &dst).unwrap();
+        rename_no_overwrite_on(&disk, &Location::local(&src), &Location::local(&dst)).unwrap();
         assert_eq!(
             record.ops(),
             [
@@ -1073,7 +1113,7 @@ mod tests {
 
         let (disk, record) = recording::disk(across());
         let copied = dir.path().join("c.bin");
-        rename_no_overwrite_on(&disk, &dst, &copied).unwrap();
+        rename_no_overwrite_on(&disk, &Location::local(&dst), &Location::local(&copied)).unwrap();
         let ops = record.ops();
         assert_eq!(ops[0], Op::HardLink(named("b.bin"), named("c.bin")));
         assert!(ops.contains(&Op::Open(named("c.bin"), OpenMode::CreateNew)));
@@ -1083,7 +1123,9 @@ mod tests {
         // A taken name is refused before any copy, and both files stay.
         std::fs::write(&src, b"second").unwrap();
         let (disk, record) = recording::disk(across());
-        let error = rename_no_overwrite_on(&disk, &src, &copied).unwrap_err();
+        let error =
+            rename_no_overwrite_on(&disk, &Location::local(&src), &Location::local(&copied))
+                .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(record.ops(), [Op::HardLink(named("a.bin"), named("c.bin"))]);
         assert_eq!(std::fs::read(&src).unwrap(), b"second");
@@ -1363,7 +1405,7 @@ mod tests {
 
     // A rename that will not cross from one folder to another, as one
     // across devices will not.
-    fn across(src: &Path, dst: &Path) -> io::Result<()> {
+    fn across(src: &Location, dst: &Location) -> io::Result<()> {
         if src.parent() == dst.parent() {
             rename_path_exclusive(src, dst)
         } else {
@@ -1379,7 +1421,11 @@ mod tests {
         std::fs::create_dir(&to).unwrap();
         std::fs::write(from.join("a.bin"), b"moved").unwrap();
         JobMoves::of(7)
-            .move_file_using(&from.join("a.bin"), &to.join("a.bin"), across)
+            .move_file_using(
+                &Location::local(&from.join("a.bin")),
+                &Location::local(&to.join("a.bin")),
+                across,
+            )
             .unwrap();
         assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"moved");
         assert_eq!(entries(&to), ["a.bin"]);
@@ -1396,14 +1442,14 @@ mod tests {
         std::fs::create_dir(&to).unwrap();
         let (src, dst) = (from.join("a.bin"), to.join("a.bin"));
         std::fs::write(&src, b"moved").unwrap();
-        let meets = |src: &Path, dst: &Path| {
+        let meets = |src: &Location, dst: &Location| {
             if src.parent() == dst.parent() {
                 std::fs::write(dst, b"another's").unwrap();
             }
             across(src, dst)
         };
         let error = JobMoves::of(7)
-            .move_file_using(&src, &dst, meets)
+            .move_file_using(&Location::local(&src), &Location::local(&dst), meets)
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dst).unwrap(), b"another's");
@@ -1412,14 +1458,14 @@ mod tests {
 
         // A name taken before the move makes no copy at all.
         let error = JobMoves::of(7)
-            .move_file_using(&src, &dst, across)
+            .move_file_using(&Location::local(&src), &Location::local(&dst), across)
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(entries(&to), ["a.bin"]);
 
         // Any other failure of the last move removes the copy too.
         std::fs::remove_file(&dst).unwrap();
-        let refused = |src: &Path, dst: &Path| {
+        let refused = |src: &Location, dst: &Location| {
             if src.parent() == dst.parent() {
                 Err(io::Error::from(io::ErrorKind::PermissionDenied))
             } else {
@@ -1427,7 +1473,7 @@ mod tests {
             }
         };
         let error = JobMoves::of(7)
-            .move_file_using(&src, &dst, refused)
+            .move_file_using(&Location::local(&src), &Location::local(&dst), refused)
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(entries(&to).is_empty());
@@ -1446,7 +1492,11 @@ mod tests {
         std::fs::write(&src, b"moved").unwrap();
         std::fs::write(dir.path().join("to"), b"a file, not a folder").unwrap();
         let error = JobMoves::of(7)
-            .move_file_using(&src, &dir.path().join("to/a.bin"), across)
+            .move_file_using(
+                &Location::local(&src),
+                &Location::local(&dir.path().join("to/a.bin")),
+                across,
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&src).unwrap(), b"moved");
@@ -1463,7 +1513,11 @@ mod tests {
             std::fs::create_dir(to.join(move_copy_name(7, n))).unwrap();
         }
         let error = JobMoves::of(7)
-            .move_file_using(&src, &to.join("a.bin"), across)
+            .move_file_using(
+                &Location::local(&src),
+                &Location::local(&to.join("a.bin")),
+                across,
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(entries(&to).len(), MOVE_COPY_TRIES as usize);
@@ -1488,7 +1542,11 @@ mod tests {
         std::fs::write(to.join(".wvr-7-10"), b"past the names").unwrap();
         std::fs::create_dir(to.join(move_copy_name(7, 1))).unwrap();
         JobMoves::of(7)
-            .move_file_using(&from.join("a.bin"), &to.join("a.bin"), across)
+            .move_file_using(
+                &Location::local(&from.join("a.bin")),
+                &Location::local(&to.join("a.bin")),
+                across,
+            )
             .unwrap();
         assert_eq!(
             entries(&to),
@@ -1554,7 +1612,10 @@ mod tests {
         #[cfg(windows)]
         assert!(paths_equivalent_for_placement(left, right));
         #[cfg(not(windows))]
-        assert!(!paths_equivalent_for_placement(left, right));
+        assert!(!paths_equivalent_for_placement(
+            &Location::local(left),
+            &Location::local(right)
+        ));
     }
 
     #[test]
@@ -1565,7 +1626,8 @@ mod tests {
         std::fs::write(&src, b"source").unwrap();
         std::fs::write(&dst, b"dest").unwrap();
 
-        let error = rename_no_overwrite(&src, &dst).unwrap_err();
+        let error =
+            rename_no_overwrite(&Location::local(&src), &Location::local(&dst)).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&src).unwrap(), b"source");
@@ -1579,7 +1641,7 @@ mod tests {
         let dst = temp.path().join("dst.bin");
         std::fs::write(&src, b"source").unwrap();
 
-        rename_no_overwrite(&src, &dst).unwrap();
+        rename_no_overwrite(&Location::local(&src), &Location::local(&dst)).unwrap();
 
         assert!(!src.exists());
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
@@ -1595,7 +1657,7 @@ mod tests {
         std::fs::write(&target, b"target").unwrap();
         std::os::unix::fs::symlink(&target, &src).unwrap();
 
-        rename_no_overwrite(&src, &dst).unwrap();
+        rename_no_overwrite(&Location::local(&src), &Location::local(&dst)).unwrap();
 
         assert!(!src.exists());
         assert!(
@@ -1618,7 +1680,8 @@ mod tests {
         std::os::unix::fs::symlink(&target, &src).unwrap();
         std::fs::write(&dst, b"existing").unwrap();
 
-        let error = rename_no_overwrite(&src, &dst).unwrap_err();
+        let error =
+            rename_no_overwrite(&Location::local(&src), &Location::local(&dst)).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert!(
@@ -1838,7 +1901,7 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        normalize_extracted_tree(&root).unwrap();
+        normalize_extracted_tree(&Location::local(&root)).unwrap();
 
         let mask = current_umask();
         assert_eq!(
@@ -1874,7 +1937,7 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
 
-        normalize_extracted_tree(&root).unwrap();
+        normalize_extracted_tree(&Location::local(&root)).unwrap();
 
         for path in [&root, &dir, &file] {
             assert_eq!(
@@ -1892,7 +1955,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("vanished");
 
-        normalize_extracted_tree(&root).unwrap();
+        normalize_extracted_tree(&Location::local(&root)).unwrap();
     }
 
     #[cfg(unix)]
@@ -1909,7 +1972,7 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        normalize_extracted_tree(&root).unwrap();
+        normalize_extracted_tree(&Location::local(&root)).unwrap();
 
         assert!(
             std::fs::symlink_metadata(&link)
@@ -1946,7 +2009,7 @@ mod tests {
             assert_eq!(std::fs::metadata(&file).unwrap().gid(), other);
         }
 
-        normalize_extracted_tree(&root).unwrap();
+        normalize_extracted_tree(&Location::local(&root)).unwrap();
 
         for path in [&root, &dir, &file] {
             let metadata = std::fs::symlink_metadata(path).unwrap();

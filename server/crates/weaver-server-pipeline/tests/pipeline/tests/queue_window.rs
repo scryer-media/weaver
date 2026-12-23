@@ -5,6 +5,7 @@
 // every other job is its row and its stored rows.
 
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use weaver_server_base::{events::model::PipelineEvent, jobs::ids::JobId};
 use weaver_server_composition::{JobStatus, SchedulerError};
@@ -116,7 +117,7 @@ async fn a_restart_installs_only_the_window_and_lists_every_row_in_place() {
     let recovered = weaver_server_composition::operations::recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -205,7 +206,7 @@ async fn jobs_paused_before_they_start_take_no_window_place() {
     let recovered = weaver_server_composition::operations::recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -260,7 +261,7 @@ async fn a_started_paused_job_moved_out_and_back_keeps_its_place() {
     let recovered = weaver_server_composition::operations::recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -403,7 +404,11 @@ async fn an_intermediate_folder_change_moves_only_the_jobs_that_never_started() 
     let new_root = temp.path().join("moved-intermediate");
     let data = temp.path().join("data");
     handle
-        .update_runtime_paths(data.clone(), new_root.clone(), complete.clone())
+        .update_runtime_paths(
+            data.clone(),
+            Location::local(new_root.clone()),
+            Location::local(complete.clone()),
+        )
         .await
         .unwrap();
     settle(&mut pipeline).await;
@@ -430,7 +435,7 @@ async fn an_intermediate_folder_change_moves_only_the_jobs_that_never_started() 
             let recovered = weaver_server_composition::operations::recover_server_state(
                 database(&pipeline),
                 &data,
-                &new_root,
+                &Location::local(&new_root),
             )
             .await
             .unwrap();
@@ -484,7 +489,11 @@ async fn a_job_sent_for_twice_moves_its_working_directory_once() {
 
     let new_root = temp.path().join("moved-intermediate");
     handle
-        .update_runtime_paths(temp.path().join("data"), new_root.clone(), complete)
+        .update_runtime_paths(
+            temp.path().join("data"),
+            Location::local(new_root.clone()),
+            Location::local(complete),
+        )
         .await
         .unwrap();
     settle(&mut pipeline).await;
@@ -522,7 +531,7 @@ async fn a_job_sent_for_twice_moves_its_working_directory_once() {
     // Sent for again, the job starts in the directory it moved to.
     activate_job(&mut pipeline, id).await;
     assert!(articles_active(&pipeline, id));
-    assert_eq!(*working_dir(&pipeline, id), moved);
+    assert_eq!(moved, working_dir(&pipeline, id));
     assert!(no_pending_moves(&pipeline));
     let dirs = std::fs::read_dir(&new_root)
         .unwrap()
@@ -555,7 +564,7 @@ async fn a_move_heard_after_the_job_was_let_go_is_kept_on_its_row() {
         .unwrap()
         .unwrap()
         .output_dir;
-    assert_eq!(stored.parent(), Some(new_root.as_path()));
+    assert_eq!(stored.parent(), Some(Location::local(&new_root)));
     assert!(is_job_working_dir(&new_root, &stored, id).unwrap());
     assert!(!old_dir.exists(), "the old folder is left behind");
     let listed = reported_output_dir(&pipeline, id);
@@ -592,7 +601,7 @@ async fn a_job_paused_while_its_move_is_out_resumes_in_the_new_folder() {
             .output_dir
     };
     let moved = stored(&pipeline);
-    assert_eq!(moved.parent(), Some(new_root.as_path()));
+    assert_eq!(moved.parent(), Some(Location::local(&new_root)));
     assert!(!old_dir.exists(), "the old folder is left behind");
 
     handle.resume_job(id).await.unwrap();
@@ -602,7 +611,7 @@ async fn a_job_paused_while_its_move_is_out_resumes_in_the_new_folder() {
     }
 
     assert!(articles_active(&pipeline, id));
-    assert_eq!(*working_dir(&pipeline, id), moved);
+    assert_eq!(moved, working_dir(&pipeline, id));
     assert_eq!(stored(&pipeline), moved);
     let dirs = std::fs::read_dir(&new_root)
         .unwrap()

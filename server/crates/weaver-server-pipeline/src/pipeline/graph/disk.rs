@@ -7,7 +7,6 @@
 // checkpoint, a read of a file by its path, a move or the job's end, waits
 // for the job's barrier first.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 
@@ -133,7 +132,7 @@ impl DiskOwner for PipelineOwner {
 }
 
 // The volumes of a job's directories as a thread off the loop read them.
-pub(crate) type ReadVolumes = Vec<(PathBuf, Arc<Volume>)>;
+pub(crate) type ReadVolumes = Vec<(Location, Arc<Volume>)>;
 
 // The writers of the volumes `working_dir` and `output_dir` lie on, for the
 // job `key`. `buffers` counts the job among those writing to each volume
@@ -149,12 +148,12 @@ pub fn job_disk(
     capacity: &StorageCapacity,
     probes: &VolumeProbes,
     key: u64,
-    working_dir: &Path,
-    output_dir: Option<&Path>,
+    working_dir: &Location,
+    output_dir: Option<&Location>,
     buffers: &Arc<VolumeBuffers>,
-    read: &[(PathBuf, Arc<Volume>)],
+    read: &[(Location, Arc<Volume>)],
 ) -> JobDisk {
-    let volume_of = |dir: &Path| {
+    let volume_of = |dir: &Location| {
         read.iter()
             .find(|(at, _)| at == dir)
             .map_or_else(|| capacity.volume(dir), |(_, volume)| Arc::clone(volume))
@@ -172,21 +171,15 @@ pub fn job_disk(
     // The job holds the volume before the probe is queued: a volume held
     // and not written to yet keeps its probe for later.
     let working = writers.submitter(&volume, key);
-    probes.first_seen(
-        writers,
-        &writers.owner,
-        &volume,
-        &Location::local(working_dir),
-    );
+    probes.first_seen(writers, &writers.owner, &volume, working_dir);
     let output = output_dir.and_then(|dir| {
         let other = volume_of(dir);
         (!Arc::ptr_eq(&other, &volume)).then(|| {
             writing.join(&other);
             capacity.volume_reads(&other);
             let output = writers.submitter(&other, key);
-            let dir = Location::local(dir);
             probes.first_seen(writers, &writers.owner, &other, &dir);
-            (dir, output)
+            (dir.clone(), output)
         })
     });
     JobDisk {
@@ -229,7 +222,7 @@ impl std::fmt::Debug for Writing {
 type Probe = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
 
 // What makes a volume's probe, given a directory on it that is there.
-type MakeProbe = dyn Fn(Arc<Volume>, PathBuf) -> Probe + Send + Sync;
+type MakeProbe = dyn Fn(Arc<Volume>, Location) -> Probe + Send + Sync;
 
 // What gives each volume its first write rate: the first time a job is
 // given a volume's writer, the volume's probe is left with that writer for
@@ -256,7 +249,7 @@ impl VolumeProbes {
         })
     }
 
-    pub fn with(probe: impl Fn(Arc<Volume>, PathBuf) -> Probe + Send + Sync + 'static) -> Self {
+    pub fn with(probe: impl Fn(Arc<Volume>, Location) -> Probe + Send + Sync + 'static) -> Self {
         Self {
             probe: Some(Arc::new(probe)),
             seen: Default::default(),
@@ -281,6 +274,11 @@ impl VolumeProbes {
         let Some(probe) = &self.probe else {
             return;
         };
+        // What the network gives a share now says nothing of what it gives
+        // later, so none is measured.
+        if dir.share_key().is_some() {
+            return;
+        }
         {
             let mut seen = self
                 .seen
@@ -294,10 +292,8 @@ impl VolumeProbes {
         let (probe, probed, under) = (Arc::clone(probe), Arc::clone(volume), dir.clone());
         writers.volume_submitter(volume, owner).when_idle(move || {
             // The probe writes through a path of its own.
-            if let Some(dir) = probed_dir(&under)
-                && let Some(dir) = dir.local_path()
-            {
-                let _ = probe(probed, dir.to_path_buf())();
+            if let Some(dir) = probed_dir(&under) {
+                let _ = probe(probed, dir)();
             }
         });
     }
@@ -554,7 +550,7 @@ impl Pipeline {
             // the next one, and they are written only with it.
             graph.pending().await_correction();
             if let Some(disk) = graph.disk() {
-                disk.heard_refusal(&Location::local(&failure.path));
+                disk.heard_refusal(&failure.path);
             }
             match skipped {
                 Ok(false) => {}
@@ -570,7 +566,7 @@ impl Pipeline {
         let device = graph.device_of(&failure.path);
         tracing::warn!(
             job_id = job_id.0,
-            path = %failure.path.display(),
+            path = %failure.path,
             error = %failure.error,
             "a volume's writer could not complete a file operation"
         );
@@ -592,13 +588,13 @@ impl Pipeline {
         graph.pending().disk_failed();
         if refused {
             if let Some(disk) = graph.disk() {
-                disk.heard_refusal(&Location::local(&failure.path));
+                disk.heard_refusal(&failure.path);
             }
             return;
         }
         tracing::warn!(
             job_id = job_id.0,
-            path = %failure.path.display(),
+            path = %failure.path,
             error = %failure.error,
             "a volume's writer could not complete a file operation of a stopped job"
         );
@@ -651,10 +647,10 @@ pub struct JobDisk {
 
 impl JobDisk {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn new(working: Arc<Submitter>, output: Option<(PathBuf, Arc<Submitter>)>) -> Self {
+    pub fn new(working: Arc<Submitter>, output: Option<(Location, Arc<Submitter>)>) -> Self {
         Self {
             working,
-            output: output.map(|(dir, submitter)| (Location::local(dir), submitter)),
+            output,
             _writing: None,
         }
     }

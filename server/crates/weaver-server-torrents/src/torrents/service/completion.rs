@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_base::runtime::panic_trap::JobScope;
 use weaver_server_disk::runtime::fs::JobMoves;
+use weaver_server_disk::store::Location;
 
 impl TorrentService {
     // Torrents a wind-down to the downloads alone stopped resume, now that
@@ -280,7 +281,7 @@ impl TorrentService {
             let there = tokio::task::spawn_blocking(move || {
                 let moves = JobMoves::of(job_id.0);
                 placed
-                    .put_back(|from, to| moves.move_file(from, to))
+                    .put_back(|from, to| move_output(&moves, from, to))
                     .into_iter()
                     .map(|(_, name)| name)
                     .collect()
@@ -298,7 +299,7 @@ impl TorrentService {
         // Its folder stays while anything in it is short: a file that did
         // not move is there.
         if end.why.is_none() {
-            let root = self.inner.env.work.clone();
+            let (root, work) = (Location::local(&self.inner.env.work), Location::local(work));
             let removed = tokio::task::spawn_blocking(move || {
                 crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
             })
@@ -912,7 +913,7 @@ pub(super) enum Stage {
 
 // The move every output is placed by: never over what is there.
 pub(super) fn move_output(moves: &JobMoves, from: &Path, to: &Path) -> std::io::Result<()> {
-    moves.move_file(from, to)
+    moves.move_file(&Location::local(from), &Location::local(to))
 }
 
 // What a torrent holds for the outputs `names` under `dir`: each one's top

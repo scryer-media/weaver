@@ -24,7 +24,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 
@@ -43,7 +42,7 @@ use weaver_graph::{
 
 use super::checkpoint::why_name;
 use super::envelope::{Envelopes, InPlace, Shelf, Shelved};
-use super::leaf::{Leaf, LeafError, path_of};
+use super::leaf::{Leaf, LeafError};
 use super::limits::{Caps, Device, Output};
 use crate::pipeline::extraction::ExtractionFailure;
 use weaver_server_disk::operations::disk::CapacityReader;
@@ -1184,12 +1183,8 @@ impl NamespaceWriter {
     // The device a file at `path` lies on, for a failure a volume's writer
     // reports of it: the output directory's for a file under it, else the
     // working directory's. A path under both is under the nearer one.
-    pub(crate) fn device_of(&self, path: &Path) -> Device {
-        let depth_over = |dir: &Place| {
-            dir.local_path()
-                .filter(|dir| path.starts_with(dir))
-                .map(|dir| dir.components().count())
-        };
+    pub(crate) fn device_of(&self, path: &Place) -> Device {
+        let depth_over = |dir: &Place| path.lies_in(dir).then(|| dir.ancestors().count());
         match (depth_over(&self.output_dir), depth_over(&self.working_at)) {
             (Some(output), Some(working)) if output < working => Device::Working,
             (Some(_), _) => Device::Output,
@@ -1239,7 +1234,7 @@ impl NamespaceWriter {
 
     // What the job waits for room for, and the folder on the disk it waits
     // on, or None when it does not wait. See `Caps::disk_wait`.
-    pub(crate) fn disk_wait(&self) -> Option<(super::limits::DiskWait, PathBuf)> {
+    pub(crate) fn disk_wait(&self) -> Option<(super::limits::DiskWait, Place)> {
         let wait = self
             .caps
             .disk_wait((&self.output_free_disk, &self.free_disk))?;
@@ -1247,8 +1242,7 @@ impl NamespaceWriter {
             Device::Output => &self.output_dir,
             Device::Working => &self.working_at,
         };
-        // Said to the operator and read for its free space, both by path.
-        Some((wait, path_of(dir).to_path_buf()))
+        Some((wait, dir.clone()))
     }
 
     // A run stopped for room takes back what it built while this is set:
@@ -1321,7 +1315,7 @@ impl NamespaceWriter {
     }
 
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn open_files(&self) -> Vec<PathBuf> {
+    pub fn open_files(&self) -> Vec<Place> {
         self.files
             .values()
             .flat_map(|files| {
@@ -1333,18 +1327,18 @@ impl NamespaceWriter {
             })
             .chain(self.leaving.iter().map(|(leaf, _)| leaf))
             .filter(|leaf| leaf.is_open())
-            .map(|leaf| leaf.path().to_path_buf())
+            .map(|leaf| leaf.location().clone())
             .chain(self.envelopes.open_files())
             .collect()
     }
 
     // Every member of the namespace with a file of its own, and its path.
-    pub fn files(&self, node: NodeId) -> impl Iterator<Item = (MemberId, &Path)> + '_ {
+    pub fn files(&self, node: NodeId) -> impl Iterator<Item = (MemberId, &Place)> + '_ {
         self.files
             .get(&node)
             .into_iter()
             .flat_map(|files| files.leaves.iter())
-            .map(|(member, leaf)| (*member, leaf.path()))
+            .map(|(member, leaf)| (*member, leaf.location()))
     }
 
     // Every namespace that holds a file of its own, in node order.
@@ -1359,13 +1353,13 @@ impl NamespaceWriter {
 
     // The file an object at `node` keeps of its volume, at the volume's own
     // offsets, if it kept any of it.
-    pub fn kept_file(&self, node: NodeId, volume: VolumeIndex) -> Option<PathBuf> {
+    pub fn kept_file(&self, node: NodeId, volume: VolumeIndex) -> Option<Place> {
         let shelf = self.envelopes.shelf_of(node)?;
         let state = shelf.lock();
         state
             .kept
             .get(&volume.0)
-            .map(|kept| path_of(kept.location()).to_path_buf())
+            .map(|kept| kept.location().clone())
     }
 
     // The bytes every object keeps in its envelopes, over every volume.
@@ -1377,7 +1371,7 @@ impl NamespaceWriter {
     // The bytes each object keeps in its envelopes, over every volume, and
     // the files they lie in, by node.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(crate) fn kept_by_node(&self) -> impl Iterator<Item = (NodeId, u64, Vec<PathBuf>)> + '_ {
+    pub(crate) fn kept_by_node(&self) -> impl Iterator<Item = (NodeId, u64, Vec<Place>)> + '_ {
         self.envelopes.nodes().filter_map(|node| {
             let shelf = self.envelopes.shelf_of(node)?;
             let state = shelf.lock();
@@ -1389,7 +1383,7 @@ impl NamespaceWriter {
             let files = state
                 .kept
                 .values()
-                .map(|kept| path_of(kept.location()).to_path_buf())
+                .map(|kept| kept.location().clone())
                 .collect();
             Some((node, kept, files))
         })

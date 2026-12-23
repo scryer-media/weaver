@@ -9,6 +9,7 @@ use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::path::{Path, PathBuf};
+use weaver_server_disk::store::Location;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{ByteRange, Kind, MemberId, Provenance};
@@ -60,7 +61,7 @@ async fn graph_job(
     .await;
     assert!(pipeline.graph_jobs.contains_key(&job_id));
     let working_dir = pipeline.jobs[&job_id].working_dir.clone();
-    (pipeline, working_dir)
+    (pipeline, working_dir.into_local().unwrap())
 }
 
 // Article `ordinal` of file `index` as the decoder hands it over, one
@@ -176,7 +177,7 @@ fn member_file(pipeline: &Pipeline, job_id: JobId, member: u32) -> Option<PathBu
         .member_files()
         .into_iter()
         .find(|(id, _)| *id == MemberId(member))
-        .map(|(_, path)| path)
+        .map(|(_, path)| path.into_local().unwrap())
 }
 
 // The assembly never saw a byte of the file.
@@ -356,11 +357,9 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
     *crate::pipeline::health::BEFORE_FAILED_RELEASE
         .lock()
         .unwrap() = Some(Box::new(
-        move |dir: &std::path::Path, graph: Option<&job::GraphJob>| {
-            *heard.lock().unwrap() = Some((
-                dir.to_path_buf(),
-                graph.map(|graph| graph.writer().open_files()),
-            ));
+        move |dir: &weaver_server_disk::store::Location, graph: Option<&job::GraphJob>| {
+            *heard.lock().unwrap() =
+                Some((dir.clone(), graph.map(|graph| graph.writer().open_files())));
         },
     ));
     pipeline.fail_job(job_id, "the post failed it".to_string());
@@ -2047,7 +2046,7 @@ async fn a_restart_parks_the_volume_again_from_the_objects_wants() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2110,7 +2109,7 @@ async fn a_restart_reads_a_recovery_volume_after_the_restore_and_writes_nothing(
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2185,7 +2184,7 @@ async fn a_restart_fetches_again_what_a_recovery_volume_cannot_read_back() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2442,9 +2441,13 @@ async fn a_graph_job_renamed_halfway_keeps_its_working_folder() {
     let (mut pipeline, dir) = graph_job(&temp_dir, job_id, &posts).await;
     // The add path stamps the marker with the job id; the harness leaves it
     // empty, which would refuse any move for a reason other than the graph.
-    crate::jobs::working_dir::stamp_working_dir(&pipeline.intermediate_dir, &dir, job_id)
-        .await
-        .unwrap();
+    crate::jobs::working_dir::stamp_working_dir(
+        &pipeline.intermediate_dir,
+        &Location::local(&dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     for ordinal in 0..2 {
         decode(&mut pipeline, job_id, &posts, 0, ordinal, true).await;
     }

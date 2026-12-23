@@ -294,7 +294,7 @@ enum Word {
 const NO_TICKET: u64 = u64::MAX;
 
 // What a job waits for room for, and the folder it waits on.
-type DiskWaitOf = (crate::pipeline::graph::limits::DiskWait, PathBuf);
+type DiskWaitOf = (crate::pipeline::graph::limits::DiskWait, Location);
 
 // One share of a piece that the job has yet to take.
 struct Share {
@@ -1498,7 +1498,13 @@ impl Tee {
     // closed first, so what unpacking made can move and its directory go.
     pub(crate) fn spent(&self) -> Result<Vec<PathBuf>, &'static str> {
         let _job = JobScope::enter(self.job_id);
-        self.locked().release_delivery_files()
+        // A torrent's job works in a folder on this machine.
+        Ok(self
+            .locked()
+            .release_delivery_files()?
+            .into_iter()
+            .filter_map(|spent| spent.into_local().ok())
+            .collect())
     }
 
     // The job's runs and repairs stopped, and waited on until each has said

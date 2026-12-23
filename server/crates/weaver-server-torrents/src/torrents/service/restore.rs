@@ -524,7 +524,8 @@ impl TorrentService {
         let storage = || self.storage(work.clone(), layout, &plan, passwords.clone());
         // The directory is claimed the job's before anything reads or writes
         // in it; one another job's marker holds is never taken.
-        let claimed = crate::jobs::working_dir::claim_named_working_dir(&env.work, &work, job_id);
+        let (root, own) = (Location::local(&env.work), Location::local(&work));
+        let claimed = crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id);
         if let (Some(rows), Ok(_)) = (rows, &claimed) {
             match Tee::restore(parts(), storage(), rows) {
                 Ok(tee) => return Ok((tee, None)),
@@ -542,8 +543,8 @@ impl TorrentService {
         // Nothing the job wrote before is its now: its directory goes
         // through the owner that proved it the job's, and is claimed again.
         let cleared = claimed.and_then(|_| {
-            crate::jobs::working_dir::remove_job_working_dir(&env.work, &work, job_id)?;
-            crate::jobs::working_dir::claim_named_working_dir(&env.work, &work, job_id)
+            crate::jobs::working_dir::remove_job_working_dir(&root, &own, job_id)?;
+            crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id)
         });
         if let Err(error) = cleared {
             tee.refuse(format!(

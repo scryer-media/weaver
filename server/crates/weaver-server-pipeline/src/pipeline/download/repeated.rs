@@ -254,12 +254,23 @@ pub(in crate::pipeline::download) struct SharedClaim {
     requested_excludes: weaver_nntp::ServerSet,
 }
 
+// The folder a job's cache goes in, always on this machine. Beside the job's
+// own files, not among them: the cache is this process's, and no checkpoint
+// names it. A job whose folder is on a share keeps it in the data folder's
+// scratch folder, which a start sweeps.
+pub(crate) fn cache_dir(working_dir: &Location, data_dir: &Path) -> PathBuf {
+    match working_dir.local_path() {
+        Some(working_dir) => working_dir.join(weaver_graph::names::CACHE_DIR),
+        None => data_dir.join(weaver_server_disk::scratch::SPARE_DIR),
+    }
+}
+
 impl RepeatedArticles {
     // The index of a job whose articles are being built, charged as it
     // stands and never refused, like everything else built then.
     pub(crate) fn new(
         spec: &crate::jobs::JobSpec,
-        root: &Path,
+        scratch_root: &Path,
         memory: Arc<ProcessMemoryBudget>,
     ) -> Result<Option<Arc<Self>>, String> {
         let count: usize = spec.files.iter().map(|file| file.segments.len()).sum();
@@ -293,10 +304,7 @@ impl RepeatedArticles {
             .map(|(id, _)| (MessageId::new(id), Arc::new(tokio::sync::Mutex::new(None))))
             .collect();
         drop(scratch);
-        // Beside the job's own files, not among them: the cache is this
-        // process's, and no checkpoint names it.
-        let scratch_root = root.join(weaver_graph::names::CACHE_DIR);
-        let scratch_at = Location::local(&scratch_root);
+        let scratch_at = Location::local(scratch_root);
         match Disk::local().create_dir_blocking(&scratch_at) {
             Ok(()) => {}
             Err(error) if error.cause() == Cause::Exists => {
@@ -311,7 +319,7 @@ impl RepeatedArticles {
             Err(error) => return Err(format!("article cache scratch creation failed: {error}")),
         }
         let root = tempfile::Builder::new()
-            .prefix("article-cache-")
+            .prefix(weaver_server_disk::scratch::ARTICLE_CACHE_PREFIX)
             .tempdir_in(scratch_root)
             .map_err(|error| format!("article cache directory creation failed: {error}"))?
             .keep();

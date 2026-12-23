@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use weaver_server_disk::store::Location;
 
 use super::Leaf;
 
@@ -36,7 +37,11 @@ impl Before {
 }
 
 fn leaf() -> Leaf {
-    Leaf::over(Path::new("/nonexistent"), "member.bin", false)
+    Leaf::over(
+        &Location::local(Path::new("/nonexistent")),
+        "member.bin",
+        false,
+    )
 }
 
 struct Seeded(u64);
@@ -129,7 +134,7 @@ fn disjoint_stretches_answer_as_the_old_scan_did() {
 fn written_over(record: bool) -> Vec<Vec<(u64, (u64, u64))>> {
     use weaver_server_disk::operations::disk::volume::LoopSite;
     let dir = tempfile::tempdir().unwrap();
-    let mut leaf = Leaf::at(dir.path(), "member.bin");
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "member.bin");
     let mut kept = Vec::new();
     let mut step = |leaf: &Leaf| kept.push(leaf.changed.iter().map(|(a, b)| (*a, *b)).collect());
     leaf.write(LoopSite::LeafWrite, 0, &[1; 100], None, record)
@@ -193,7 +198,7 @@ fn changes_kept_only_while_a_repair_is_out_answer_as_changes_always_kept() {
     }
     let open = |dir: &Path| -> Vec<Leaf> {
         (0..MEMBERS)
-            .map(|member| Leaf::at(dir, &format!("m{member}.bin")))
+            .map(|member| Leaf::at(&Location::local(dir), &format!("m{member}.bin")))
             .collect()
     };
     let held = |leaves: &[Leaf]| leaves.iter().map(|leaf| leaf.changed.len()).sum::<usize>();

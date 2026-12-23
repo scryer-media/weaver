@@ -3,12 +3,14 @@
 
 use std::sync::Mutex;
 
+use std::path::{Path, PathBuf};
+
 use super::*;
 use crate::clock::ManualClock;
 use crate::store::OpenMode;
 
 // Opens the file with nothing said of its length: every close sets it.
-fn open(at: &Location, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open(at: &Location, _length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     Ok(Opened {
         file: open_file(at)?,
         length: None,
@@ -22,7 +24,7 @@ fn open_file(at: &Location) -> io::Result<DiskFile> {
 
 fn create(path: &Path) -> Option<Create> {
     Some(Create {
-        path: path.to_path_buf(),
+        path: Location::local(path.to_path_buf()),
         length: None,
         open,
         within: None,
@@ -101,7 +103,7 @@ fn a_written_buffer_is_let_go_on_the_writer() {
 }
 
 // Opens a file a second after the writer's clock, as a slow open would.
-fn open_slowly(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_slowly(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     step_clock(Duration::from_secs(1));
     open(at, length, None)
 }
@@ -121,7 +123,7 @@ fn a_batch_counts_only_the_time_inside_its_write_calls() {
     hold.wait_held();
     let slow = |path: &Path| {
         Some(Create {
-            path: path.to_path_buf(),
+            path: Location::local(path.to_path_buf()),
             length: None,
             open: open_slowly,
             within: None,
@@ -170,7 +172,7 @@ fn a_callers_code_between_two_writes_is_not_write_time() {
     hold.wait_held();
     // The open starts the stepped clock.
     let slow = Some(Create {
-        path: path.clone(),
+        path: Location::local(path.clone()),
         length: None,
         open: open_slowly,
         within: None,
@@ -278,7 +280,7 @@ fn a_close_and_a_move_follow_the_writes_before_them() {
         1,
         6,
         Create {
-            path: from.clone(),
+            path: Location::local(from.clone()),
             length: None,
             open,
             within: None,
@@ -331,7 +333,7 @@ fn a_reader_does_not_wait_behind_the_drop_of_a_closed_files_handle() {
         1,
         6,
         Create {
-            path: path.clone(),
+            path: Location::local(path.clone()),
             length: None,
             open,
             within: None,
@@ -391,7 +393,7 @@ fn a_closed_handle_is_dropped_once_the_batch_runs_nothing_more_of_its_key() {
         1,
         4,
         Create {
-            path: closed_path.clone(),
+            path: Location::local(closed_path.clone()),
             length: None,
             open,
             within: None,
@@ -458,7 +460,7 @@ fn a_stopped_keys_code_is_dropped_after_the_handles_the_key_let_go() {
         1,
         4,
         Create {
-            path: closed_path.clone(),
+            path: Location::local(closed_path.clone()),
             length: None,
             open,
             within: None,
@@ -672,7 +674,7 @@ fn a_read_follows_the_writes_submitted_before_it() {
         Bytes::from_static(b"lantern"),
         create(&path),
     );
-    assert_eq!(job.read(path, 3, 4).unwrap(), b"tern");
+    assert_eq!(job.read(Location::local(path), 3, 4).unwrap(), b"tern");
 }
 
 #[test]
@@ -706,7 +708,7 @@ fn a_keys_barrier_and_read_pass_while_another_keys_operation_is_held() {
     hold.wait_held();
     assert!(passed.passed());
     passed.wait(LoopSite::LeafWrite);
-    assert_eq!(quick.read(free, 3, 4).unwrap(), b"tern");
+    assert_eq!(quick.read(Location::local(free), 3, 4).unwrap(), b"tern");
     assert!(!held.returned());
     assert!(!stuck.exists());
     hold.open();
@@ -745,7 +747,11 @@ fn a_read_after_a_files_own_writes_passes_while_its_keys_write_of_another_file_i
     );
     // The thread stands before the key's write of the other file.
     hold.wait_held();
-    assert_eq!(job.read_after(wrote, read.clone(), 3, 4).unwrap(), b"tern");
+    assert_eq!(
+        job.read_after(wrote, Location::local(read.clone()), 3, 4)
+            .unwrap(),
+        b"tern"
+    );
     assert!(!stuck.exists());
     assert_eq!(count(&volume.writer.loop_waits), 0, "the read did not wait");
     hold.open();
@@ -1244,7 +1250,7 @@ fn a_volume_with_no_thread_is_asked_for_one_again_only_once_it_was_let_go() {
     let mut failures: Vec<(u64, PathBuf)> = reports
         .try_iter()
         .flat_map(|report| report.failures)
-        .map(|failure| (failure.key, failure.path))
+        .map(|failure| (failure.key, failure.path.into_local().unwrap()))
         .collect();
     failures.sort();
     assert_eq!(
@@ -1409,13 +1415,16 @@ fn the_loops_wait_and_read_are_each_counted_once() {
     assert_eq!(count(&volume.writer.loop_waits), 1);
     // A wait that finds everything returned is no wait.
     barrier.wait(LoopSite::LeafWrite);
-    assert_eq!(job.read(path.clone(), 3, 4).unwrap(), b"tern");
+    assert_eq!(
+        job.read(Location::local(path.clone()), 3, 4).unwrap(),
+        b"tern"
+    );
     assert_eq!(count(&volume.writer.loop_waits), 1);
     job.write(LoopSite::LeafWrite, 1, 7, Bytes::from_static(b"s"), None);
     let after = job.barrier();
     hold.wait_held();
     std::thread::scope(|scope| {
-        let reads = scope.spawn(|| job.read(path.clone(), 0, 8).unwrap());
+        let reads = scope.spawn(|| job.read(Location::local(path.clone()), 0, 8).unwrap());
         key_waiters(&after, 1);
         hold.open();
         assert_eq!(reads.join().unwrap(), b"lanterns");
@@ -1672,7 +1681,7 @@ fn the_loops_read_of_a_stuck_volume_ends_at_the_stops_end() {
     let end = Duration::from_secs(30);
     writers.end_waits_at(Arc::clone(&clock) as Arc<dyn Clock>, clock.instant(end));
     std::thread::scope(|scope| {
-        let read = scope.spawn(|| job.read_after(wrote, path.clone(), 0, 4));
+        let read = scope.spawn(|| job.read_after(wrote, Location::local(path.clone()), 0, 4));
         // The read looked at the clock once, short of the end, and stands
         // under the key's lock, which the wake below takes.
         clock.wait_looks(1);
@@ -1698,7 +1707,10 @@ fn the_loops_read_of_a_stuck_volume_ends_at_the_stops_end() {
     // Past the end the loop does not stand again.
     barrier.wait(LoopSite::LeafWrite);
     assert!(barrier.unwritten());
-    assert!(job.read_after(wrote, path.clone(), 0, 4).is_err());
+    assert!(
+        job.read_after(wrote, Location::local(path.clone()), 0, 4)
+            .is_err()
+    );
     hold.open();
     writers.settle();
     assert_eq!(std::fs::read(&path).unwrap(), b"held");
@@ -1762,7 +1774,7 @@ fn an_operation_its_caller_makes_itself_is_no_failure_on_a_volume_with_no_thread
 // A refusal still to be heard is not a failure of the key.
 #[test]
 fn a_refused_name_is_not_a_failed_barrier() {
-    fn refuse(_: &Location, _: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+    fn refuse(_: &Location, _: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
         Err(io::ErrorKind::InvalidFilename.into())
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1776,7 +1788,7 @@ fn a_refused_name_is_not_a_failed_barrier() {
         0,
         Bytes::from_static(b"name"),
         Some(Create {
-            path: path.clone(),
+            path: Location::local(path.clone()),
             length: None,
             open: refuse,
             within: None,
@@ -2261,7 +2273,7 @@ fn a_write_given_up_at_the_stops_end_leaves_nothing_counted() {
 
 // Opens a new file sized to its declared length, as a file system that makes
 // holes is given it, and says so.
-fn open_sized(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     let file = open_file(at)?;
     let length = length.unwrap_or(0);
     file.set_len(length)?;
@@ -2273,7 +2285,7 @@ fn open_sized(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Resul
 }
 
 // Opens a new file that grows as it is written, and says it is empty.
-fn open_grown(at: &Location, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_grown(at: &Location, _length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     Ok(Opened {
         file: open_file(at)?,
         length: Some(0),
@@ -2283,7 +2295,7 @@ fn open_grown(at: &Location, _length: Option<u64>, _: Option<&Path>) -> io::Resu
 
 fn made_by(path: &Path, length: u64, open: OpenFn) -> Create {
     Create {
-        path: path.to_path_buf(),
+        path: Location::local(path.to_path_buf()),
         length: Some(length),
         open,
         within: None,
@@ -2364,7 +2376,7 @@ fn a_file_grown_by_its_writes_is_set_at_close_only_when_short() {
     assert_eq!((skipped, sets), (1, 1));
 }
 
-fn graphs_opener(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn graphs_opener(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     use crate::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
     create_sized_known(at, &PlatformMarker, length)
 }
@@ -2515,7 +2527,7 @@ fn a_closed_file_is_placed_before_another_files_open() {
         1,
         4,
         Create {
-            path: closed_path.clone(),
+            path: Location::local(closed_path.clone()),
             length: None,
             open,
             within: None,
@@ -2861,7 +2873,7 @@ const MIB: u64 = 1024 * 1024;
 fn write_pieces(
     job: &Submitter,
     file: u64,
-    path: &Path,
+    path: &Location,
     at: u64,
     pieces: u64,
     piece: &Bytes,
@@ -2889,26 +2901,26 @@ fn a_share_starts_a_files_write_out_at_each_stride_of_its_writes() {
     assert_eq!(WRITE_OUT_STRIDE, 32 * MIB);
     // Three pieces of the first file and two of the second: 40 MiB in all,
     // neither file at a stride.
-    let mut a = write_pieces(&job, 1, &first, 0, 3, &piece);
-    let mut b = write_pieces(&job, 2, &second, 0, 2, &piece);
+    let mut a = write_pieces(&job, 1, &Location::local(&first), 0, 3, &piece);
+    let mut b = write_pieces(&job, 2, &Location::local(&second), 0, 2, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert!(seen.lock().unwrap().is_empty(), "no file reached a stride");
     // The fourth piece takes the first file to its stride.
-    a = write_pieces(&job, 1, &first, a, 1, &piece);
+    a = write_pieces(&job, 1, &Location::local(&first), a, 1, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(*seen.lock().unwrap(), vec![(first.clone(), 32 * MIB)]);
     // Two more take the second to its own.
-    b = write_pieces(&job, 2, &second, b, 2, &piece);
+    b = write_pieces(&job, 2, &Location::local(&second), b, 2, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(
         seen.lock().unwrap().last(),
         Some(&(second.clone(), 32 * MIB))
     );
     // The first file counts again from its last write-out.
-    a = write_pieces(&job, 1, &first, a, 3, &piece);
+    a = write_pieces(&job, 1, &Location::local(&first), a, 3, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(seen.lock().unwrap().len(), 2);
-    write_pieces(&job, 1, &first, a, 1, &piece);
+    write_pieces(&job, 1, &Location::local(&first), a, 1, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(
         *seen.lock().unwrap(),
@@ -2937,12 +2949,12 @@ fn a_refused_write_out_stops_them_on_the_volume_and_fails_nothing() {
     let (volume, seen) = share("share", || Err(io::ErrorKind::Unsupported.into()));
     let job = writers.test_submitter(&volume, 1);
     let piece = Bytes::from(vec![7u8; (8 * MIB) as usize]);
-    let a = write_pieces(&job, 1, &first, 0, 4, &piece);
+    let a = write_pieces(&job, 1, &Location::local(&first), 0, 4, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(*seen.lock().unwrap(), vec![(first.clone(), 32 * MIB)]);
     // Past another stride of the first file and a whole one of the second.
-    let a = write_pieces(&job, 1, &first, a, 4, &piece);
-    let b = write_pieces(&job, 2, &second, 0, 4, &piece);
+    let a = write_pieces(&job, 1, &Location::local(&first), a, 4, &piece);
+    let b = write_pieces(&job, 2, &Location::local(&second), 0, 4, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert_eq!(seen.lock().unwrap().len(), 1, "asked once, then never");
     assert_eq!(count(&volume.writer.write_outs), 1);
@@ -2967,7 +2979,7 @@ fn a_local_volume_starts_no_write_out() {
     let volume = volume("local");
     let job = writers.test_submitter(&volume, 1);
     let piece = Bytes::from(vec![7u8; (8 * MIB) as usize]);
-    write_pieces(&job, 1, &path, 0, 8, &piece);
+    write_pieces(&job, 1, &Location::local(&path), 0, 8, &piece);
     job.barrier().wait(LoopSite::LeafWrite);
     assert!(job.barrier().passed());
     assert_eq!(count(&volume.writer.write_outs), 0);
@@ -3517,7 +3529,7 @@ fn a_write_the_disk_has_no_room_for_fails_as_out_of_space() {
     use crate::store::recording::{self, Op, Script};
 
     static FULL: OnceLock<Disk> = OnceLock::new();
-    fn open_on_full(at: &Location, _: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+    fn open_on_full(at: &Location, _: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
         let disk = FULL.get().expect("the test's disk");
         Ok(Opened {
             file: disk.open_blocking(at, OpenMode::ReadWrite)?,
@@ -3538,7 +3550,7 @@ fn a_write_the_disk_has_no_room_for_fails_as_out_of_space() {
     let job = writers.test_submitter(&volume, 7);
     let write = |at: u64, bytes: &'static [u8]| {
         let create = (at == 0).then(|| Create {
-            path: path.clone(),
+            path: Location::local(path.clone()),
             length: None,
             open: open_on_full,
             within: None,

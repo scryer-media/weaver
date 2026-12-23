@@ -7,6 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
@@ -1286,9 +1287,9 @@ async fn removing_one_of_two_jobs_moves_the_revision() {
 fn tight_env(instance: &Instance, room: u64) -> PostingEnv {
     const RESERVE: u64 = 1 << 20;
     let capacity = StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| instance.work.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(instance.work.path().to_path_buf())),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |_: &Path| {
+        Arc::new(move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + room,
@@ -1342,9 +1343,9 @@ async fn a_job_whose_staging_does_not_fit_is_passed_over_for_one_that_does() {
 fn a_run_draws_its_staging_promise_down_as_the_staging_lands() {
     let dir = temp();
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| dir.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(dir.path().to_path_buf())),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(|_: &Path| {
+        Arc::new(|_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: 1 << 30,
@@ -1442,12 +1443,12 @@ async fn a_resumed_job_books_on_the_disk_of_its_recorded_staging() {
     let probed = full.clone();
     let capacity = StorageCapacity::with_probe(
         [
-            instance.data(),
-            full.clone(),
-            instance.work.path().to_path_buf(),
+            Location::local(instance.data()),
+            Location::local(full.clone()),
+            Location::local(instance.work.path().to_path_buf()),
         ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&probed) {
                 0
             } else {
@@ -1511,9 +1512,13 @@ async fn a_resumed_job_short_of_room_on_its_disk_does_not_hold_back_a_new_one() 
     let recorded = instance.intermediate();
     let probed = recorded.clone();
     let capacity = StorageCapacity::with_probe(
-        [instance.data(), roomy.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(roomy.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&probed) {
                 0
             } else {
@@ -1579,9 +1584,13 @@ async fn room_on_any_disk_a_job_waits_on_wakes_the_queue() {
     let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let given = Arc::clone(&room);
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [instance.data(), intermediate.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(intermediate.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&full) {
                 0
             } else if path.starts_with(&filling) {
@@ -1696,9 +1705,13 @@ async fn a_walk_passes_over_started_jobs_a_full_disk_already_refused() {
     let room = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let given = Arc::clone(&room);
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [instance.data(), roomy.clone(), recorded],
+        [
+            Location::local(instance.data()),
+            Location::local(roomy.clone()),
+            Location::local(recorded),
+        ],
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(move |path: &Path| {
+        Arc::new(move |path: &Location| {
             let room = if path.starts_with(&full) {
                 given.load(std::sync::atomic::Ordering::Acquire)
             } else {

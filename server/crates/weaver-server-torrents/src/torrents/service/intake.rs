@@ -201,6 +201,23 @@ impl Admitted {
     }
 }
 
+// The folder `category`'s torrents go under. A torrent's files stay on this
+// machine: a folder on a network share is refused, never taken for a local
+// name.
+fn category_folder(
+    settings: &TorrentSettings,
+    category: Option<&CategoryConfig>,
+) -> Result<PathBuf, AddError> {
+    completion_parent(
+        &Location::from_text(&settings.complete_dir.to_string_lossy()),
+        &settings.categories,
+        category.map(|category| category.name.as_str()),
+    )
+    .map_err(AddError::Invalid)?
+    .into_local()
+    .map_err(|error| AddError::State(error.to_string()))
+}
+
 // Where `placement` puts a torrent of `category` added by `caller`: a path
 // that is not absolute resolved under the folder the torrent would save in
 // (`absolute_placement`), and every path one the caller may save at
@@ -220,12 +237,7 @@ fn placement_as(
         || relative(&placement.download_path)
         || (placement.download_path.is_some() && placement.save_path.is_none())
     {
-        let parent = completion_parent(
-            &settings.complete_dir,
-            &settings.categories,
-            category.map(|category| category.name.as_str()),
-        )
-        .map_err(AddError::Invalid)?;
+        let parent = category_folder(settings, category)?;
         absolute_placement(placement, &parent)
     } else {
         placement.clone()
@@ -1130,12 +1142,7 @@ impl TorrentService {
         let (save_path, layout) = match (&placement.save_path, placement.layout) {
             (Some(save_path), layout) => (PathBuf::from(save_path), layout),
             (None, layout) => (
-                completion_parent(
-                    &settings.complete_dir,
-                    &settings.categories,
-                    category.map(|category| category.name.as_str()),
-                )
-                .map_err(AddError::Invalid)?,
+                category_folder(settings, category)?,
                 layout.or(Some(ContentLayout::Subfolder)),
             ),
         };
@@ -1161,7 +1168,7 @@ impl TorrentService {
             }
         }
         let dir = claim_complete_destination_path(
-            &incomplete,
+            &Location::local(&incomplete),
             &job_id.0.to_string(),
             job_id,
             &HashSet::new(),
@@ -1180,7 +1187,7 @@ impl TorrentService {
         Ok(Some(Placement {
             save_path: Some(save_path.to_string_lossy().into_owned()),
             layout,
-            download_path: Some(dir.to_string_lossy().into_owned()),
+            download_path: Some(dir.to_string()),
             ..placement.clone()
         }))
     }
@@ -1194,14 +1201,9 @@ impl TorrentService {
         manifest: &Manifest,
         job_id: JobId,
     ) -> Result<String, AddError> {
-        let parent = completion_parent(
-            &settings.complete_dir,
-            &settings.categories,
-            category.map(|category| category.name.as_str()),
-        )
-        .map_err(AddError::Invalid)?;
+        let parent = category_folder(settings, category)?;
         let dir = claim_complete_destination_path(
-            &parent,
+            &Location::local(&parent),
             &admission::output_name(manifest),
             job_id,
             &HashSet::new(),
@@ -1215,7 +1217,7 @@ impl TorrentService {
         tokio::task::spawn_blocking(move || mark_storage(&db, &marked, job_id, false))
             .await
             .map_err(|error| AddError::State(error.to_string()))?;
-        Ok(dir.to_string_lossy().into_owned())
+        Ok(dir.to_string())
     }
 
     // Where a torrent's job writes, and where its files go when that is not
@@ -1246,14 +1248,6 @@ impl TorrentService {
             }
         };
         let layout = record.content_layout;
-        let category_parent = || {
-            completion_parent(
-                &settings.complete_dir,
-                &settings.categories,
-                category.map(|category| category.name.as_str()),
-            )
-            .map_err(AddError::Invalid)
-        };
         // Absolute: `add` resolved a relative one.
         let parent = record.save_path.as_deref().map(PathBuf::from);
         let foldered = layout
@@ -1274,7 +1268,7 @@ impl TorrentService {
                     let (disk, at) = (Disk::local(), Location::local(&marked));
                     let existed = disk.stat_entry_blocking(&at).is_ok();
                     disk.create_dir_all_blocking(&at).map_err(unmade)?;
-                    mark_storage(&db, &marked, job_id, existed);
+                    mark_storage(&db, &at, job_id, existed);
                     Ok::<_, AddError>(())
                 })
                 .await
@@ -1296,7 +1290,7 @@ impl TorrentService {
                 Adopted::default(),
             )),
             None => {
-                let parent = category_parent()?;
+                let parent = category_folder(settings, category)?;
                 let adopted = found(parent.clone()).await?;
                 Disk::local()
                     .create_dir_all(Location::local(&parent))
@@ -2254,7 +2248,7 @@ impl TorrentService {
 // again over them. An unmarked folder that was there, an NZB job's, or one
 // a live torrent's marker holds, stays as it is: nothing in the new
 // torrent's history removes from it. A read that fails takes nothing.
-fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
+fn mark_storage(db: &Database, dir: &Location, job_id: JobId, existed: bool) {
     use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let take = !existed
         || match output_dir_owner(dir) {
@@ -2269,6 +2263,6 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         };
     if take && let Err(error) = crate::jobs::working_dir::mark_weaver_owned_output_dir(dir, job_id)
     {
-        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; history leaves its files");
+        tracing::warn!(job_id = job_id.0, dir = %dir, error = %error, "could not mark a torrent's folder; history leaves its files");
     }
 }

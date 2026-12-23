@@ -6,6 +6,7 @@ use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_disk::store::Location;
 
 fn script_result(exit_code: i32) -> ScriptResult {
     ScriptResult {
@@ -57,7 +58,7 @@ fn active_job(job_id: u64) -> crate::ActiveJob {
         nzb_hash: [0xBC; 32],
         nzb_path: PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),

@@ -27,6 +27,7 @@ use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::download::repeated::RepeatedArticles;
 use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
 use crate::pipeline::held::HeldPart;
+use weaver_server_disk::store::Location;
 
 // A point a move stops at, for a test, until the test opens it.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -88,10 +89,10 @@ pub(crate) struct JobActivated {
     pub(crate) activation: u64,
     // The working directory a job that never started moved to, under the
     // intermediate folder set now. It moved whatever the read found.
-    pub(crate) moved_to: Option<PathBuf>,
+    pub(crate) moved_to: Option<Location>,
     // The working directory the job had when the read was sent: a move is
     // taken only by what still names this one.
-    pub(crate) started_in: PathBuf,
+    pub(crate) started_in: Location,
     pub(crate) result: Result<ReadArticles, String>,
 }
 
@@ -159,14 +160,14 @@ pub(crate) struct ReadArticles {
     // The staging directory a job starting afresh delivers into, chosen for
     // where it delivers now: None when it stages nothing. A job its
     // checkpoint brings back keeps the one it has.
-    staging: Option<Option<PathBuf>>,
+    staging: Option<Option<Location>>,
     // The volumes of the job's directories, read off the loop before the
     // job is admitted: its writes go through these, whatever memory says of
     // the paths by then.
     volumes: crate::pipeline::graph::disk::ReadVolumes,
     // That staging directory, when it is not the one the job had: made by
     // this read, and the job's to lose should the job leave first.
-    made_staging: Option<PathBuf>,
+    made_staging: Option<Location>,
     // Regular files scanned from `existing_dir` on first activation, awaiting
     // verification against the NZB's own check files or sampled articles.
     adoption_inventory: Option<crate::pipeline::adoption::DiskInventory>,
@@ -183,9 +184,9 @@ impl ReadArticles {
 // Where a job delivers as its articles are read, so a job starting afresh
 // stages on its destination's device.
 struct StagingChoice {
-    current: Option<PathBuf>,
-    intermediate_dir: PathBuf,
-    complete_dir: PathBuf,
+    current: Option<Location>,
+    intermediate_dir: Location,
+    complete_dir: Location,
     config: crate::settings::SharedConfig,
     category: Option<String>,
     // The disk owner, which answers whether the intermediate directory and
@@ -196,7 +197,7 @@ struct StagingChoice {
 // What the staging choice needs settled before its blocking part: the
 // destination, and whether it shares the intermediate directory's device.
 struct StagingDestination {
-    root: PathBuf,
+    root: Location,
     one_device: bool,
     // The kind of storage under the destination and under the intermediate
     // directory, as the disk owner holds them, for the log.
@@ -234,7 +235,7 @@ impl StagingChoice {
     // be made leaves the job delivering from its working directory. A staging
     // directory that already holds delivered files is kept: the final move
     // carries them to wherever the job then delivers.
-    fn choose(self, job_id: JobId, destination: StagingDestination) -> Option<PathBuf> {
+    fn choose(self, job_id: JobId, destination: StagingDestination) -> Option<Location> {
         // Read without following a symbolic link: a staging directory swapped
         // for a link holds nothing of the job's, and is not delivered into.
         if let Some(current) = self.current.as_ref() {
@@ -242,7 +243,7 @@ impl StagingChoice {
                 Ok(true) => return self.current,
                 Ok(false) => {}
                 Err(error) => {
-                    warn!(job_id = job_id.0, dir = %current.display(), %error, "could not read the job's staging directory; it is not delivered into");
+                    warn!(job_id = job_id.0, dir = %current, %error, "could not read the job's staging directory; it is not delivered into");
                 }
             }
         }
@@ -257,12 +258,12 @@ impl StagingChoice {
             .filter(|dir| Some(*dir) != wanted.as_ref())
             && let Err(error) = crate::jobs::working_dir::remove_job_staging_dir(current, job_id)
         {
-            warn!(job_id = job_id.0, dir = %current.display(), %error, "could not remove a staging directory the job no longer delivers into");
+            warn!(job_id = job_id.0, dir = %current, %error, "could not remove a staging directory the job no longer delivers into");
         }
         let staging = wanted.filter(|staging| {
             crate::pipeline::queue::make_staging_dir(staging, job_id)
                 .inspect_err(|error| {
-                    warn!(job_id = job_id.0, dir = %staging.display(), %error, "could not make the staging directory; the job delivers from its working directory");
+                    warn!(job_id = job_id.0, dir = %staging, %error, "could not make the staging directory; the job delivers from its working directory");
                 })
                 .is_ok()
         });
@@ -293,11 +294,11 @@ impl StagingChoice {
 async fn follow_working_dir(
     db: &crate::Database,
     job_id: JobId,
-    root: PathBuf,
-    current: PathBuf,
+    root: Location,
+    current: Location,
     name: String,
     #[cfg(any(test, feature = "pipeline-test-fixtures"))] gate: Option<Arc<MoveGate>>,
-) -> Option<PathBuf> {
+) -> Option<Location> {
     let from = current.clone();
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     let seam_root = root.clone();
@@ -310,7 +311,7 @@ async fn follow_working_dir(
     let followed = match followed {
         Ok(followed) => followed?,
         Err(error) => {
-            warn!(job_id = job_id.0, dir = %from.display(), %error, "could not move the job's working directory to the intermediate folder; it keeps the one it has");
+            warn!(job_id = job_id.0, dir = %from, %error, "could not move the job's working directory to the intermediate folder; it keeps the one it has");
             return None;
         }
     };
@@ -333,7 +334,7 @@ async fn follow_working_dir(
             Err(error) => Err(error.to_string()),
         };
     if let Err(error) = &recorded {
-        warn!(job_id = job_id.0, dir = %dir.display(), %error, "could not record the job's new working directory; it keeps the one it has");
+        warn!(job_id = job_id.0, dir = %dir, %error, "could not record the job's new working directory; it keeps the one it has");
     }
     // The row is the arbiter: a row that no longer names the directory the
     // job started in, or has gone, did not move, and the claim is given up.
@@ -450,7 +451,7 @@ impl Pipeline {
         let gate = self.move_gates.moving.clone();
         let seat = self
             .graph_restore_seat(None, &working_dir)
-            .for_job(spec_password, &working_dir, staging_dir.as_deref())
+            .for_job(spec_password, &working_dir, staging_dir.as_ref())
             .lifted(&metadata);
         // The read waits for every write already queued for the job, so a
         // checkpoint taken as the job paused is the one it reads back.
@@ -549,7 +550,12 @@ impl Pipeline {
     // may have taken the directory as its own, so it stays, and that job's
     // own cleanup takes any directory that carries its marker.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(crate) fn take_moved_dir(&mut self, job_id: JobId, started_in: &Path, dir: &Path) -> bool {
+    pub(crate) fn take_moved_dir(
+        &mut self,
+        job_id: JobId,
+        started_in: &Location,
+        dir: &Location,
+    ) -> bool {
         self.take_or_hold_moved_dir(job_id, started_in, dir, false)
     }
 
@@ -561,19 +567,19 @@ impl Pipeline {
     fn take_or_hold_moved_dir(
         &mut self,
         job_id: JobId,
-        started_in: &Path,
-        dir: &Path,
+        started_in: &Location,
+        dir: &Location,
         hold: bool,
     ) -> bool {
         let mut kept = false;
         if let Some(state) = self.jobs.get_mut(&job_id) {
-            kept |= state.working_dir == dir;
-            if state.working_dir == started_in {
-                state.working_dir = dir.to_path_buf();
+            kept |= state.working_dir == *dir;
+            if state.working_dir == *started_in {
+                state.working_dir = dir.clone();
                 kept = true;
             }
         }
-        let (from, to) = (started_in.display().to_string(), dir.display().to_string());
+        let (from, to) = (started_in.to_string(), dir.to_string());
         self.shared_state.queue.write(|inner| {
             let busy =
                 inner.admissions.contains(&job_id) || inner.history_operations.contains(&job_id);
@@ -689,10 +695,10 @@ impl Pipeline {
                 if let Some((dir, _out)) = left_dir
                     && let Some(root) = dir.parent()
                     && let Err(error) =
-                        crate::jobs::working_dir::remove_job_working_dir(root, &dir, job_id)
+                        crate::jobs::working_dir::remove_job_working_dir(&root, &dir, job_id)
                     && error.kind() != std::io::ErrorKind::NotFound
                 {
-                    warn!(job_id = job_id.0, dir = %dir.display(), %error, "could not remove the working directory claimed for a job that left");
+                    warn!(job_id = job_id.0, dir = %dir, %error, "could not remove the working directory claimed for a job that left");
                 }
                 if let Some((staging, _staging_hold)) = left_staging {
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -704,11 +710,11 @@ impl Pipeline {
                             if let Err(error) =
                                 crate::jobs::working_dir::remove_job_staging_dir(&staging, job_id)
                             {
-                                warn!(job_id = job_id.0, dir = %staging.display(), %error, "could not remove the staging directory made for a job that left");
+                                warn!(job_id = job_id.0, dir = %staging, %error, "could not remove the staging directory made for a job that left");
                             }
                         }
                         held => {
-                            tracing::debug!(job_id = job_id.0, dir = %staging.display(), ?held, "kept the staging directory of a job that left: it holds files or cannot be read");
+                            tracing::debug!(job_id = job_id.0, dir = %staging, ?held, "kept the staging directory of a job that left: it holds files or cannot be read");
                         }
                     }
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -732,7 +738,7 @@ impl Pipeline {
                         if let Err(error) = self.db.try_queue_job_write(
                             job_id,
                             "set_active_job_staging_dir",
-                            move |db| db.set_active_job_staging_dir(job_id, staging.as_deref()),
+                            move |db| db.set_active_job_staging_dir(job_id, staging.as_ref()),
                         ) {
                             warn!(job_id = job_id.0, error = %error, "could not record the job's staging directory");
                         }
@@ -802,7 +808,7 @@ impl Pipeline {
         repeated: Option<Arc<RepeatedArticles>>,
         held_parts: Vec<HeldPart>,
         volumes: &[(
-            PathBuf,
+            Location,
             Arc<weaver_server_disk::operations::disk::volume::Volume>,
         )],
     ) {
@@ -1232,7 +1238,7 @@ fn read_job_articles(
     if !matches(&spec) {
         return Err("stored NZB no longer matches the job's files".to_string());
     }
-    let repeated = RepeatedArticles::new(&spec, seat.working_dir(), memory)?;
+    let repeated = RepeatedArticles::new(&spec, &seat.article_cache_dir(), memory)?;
     let restored = match seat.restore(job_id, root_files(&spec)) {
         Ok(restored) => Some(restored),
         Err(GraphRestoreError::NoCheckpoint(_)) => None,

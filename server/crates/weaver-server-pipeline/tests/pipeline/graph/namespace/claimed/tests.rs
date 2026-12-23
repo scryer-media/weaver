@@ -24,7 +24,7 @@ fn a_refused_second_name_still_leaves_a_file_the_leaf_can_move() {
         &Location::local(&at),
     );
 
-    let mut leaf = Leaf::over(dir.path(), "kept/envelope-1", true);
+    let mut leaf = Leaf::over(&Location::local(dir.path()), "kept/envelope-1", true);
     assert_eq!(
         leaf.len(LoopSite::LeafWrite).unwrap(),
         0,

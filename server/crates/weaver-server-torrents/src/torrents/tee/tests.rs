@@ -722,12 +722,14 @@ mod numbered_outputs {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use weaver_server_disk::store::Location;
 
     use super::super::{GOES, Placed, place_outputs, walk};
 
     // The product's move, as one job's.
     fn move_file_exclusive(from: &Path, to: &Path) -> io::Result<()> {
-        weaver_server_disk::runtime::fs::JobMoves::of(1).move_file(from, to)
+        weaver_server_disk::runtime::fs::JobMoves::of(1)
+            .move_file(&Location::local(from), &Location::local(to))
     }
 
     fn place(work: &Path, dir: &Path, kept: &[&str]) -> Placed {

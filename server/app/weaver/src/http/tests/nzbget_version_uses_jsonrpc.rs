@@ -20,6 +20,7 @@ use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::repository::ServersRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
+use weaver_server_disk::store::Location;
 
 const RPC_EXTENSION_ORIGINS: [&str; 3] = [
     "chrome-extension://mpejfoghnejnbfkpbiafklkmlhebkapb",
@@ -3197,7 +3198,7 @@ async fn nzbget_listfiles_reports_nzb_files_with_progress() {
         nzb_hash: [7u8; 32],
         nzb_path: "/tmp/weaver/nzb/55.nzb".into(),
         nzb_zstd: two_file_nzb().into_bytes(),
-        output_dir: "/tmp/weaver/intermediate/55".into(),
+        output_dir: weaver_server_disk::store::Location::local("/tmp/weaver/intermediate/55"),
         created_at: 1_700_000_000,
         category: Some("tv".into()),
         metadata: vec![],
@@ -4749,7 +4750,7 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
         nzb_hash: weaver_server_core::ingest::hash_persisted_nzb_bytes(&nzb_zstd),
         nzb_path: std::path::PathBuf::from("Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR.nzb"),
         nzb_zstd,
-        output_dir: std::path::PathBuf::from("/tmp/weaver-http-test"),
+        output_dir: Location::local(std::path::PathBuf::from("/tmp/weaver-http-test")),
         created_at: 1_700_000_000,
         category: Some("tv".to_string()),
         metadata: vec![],
@@ -5350,8 +5351,11 @@ impl ArchiveServer {
         let dir = self.complete.join("tv").join(&row.name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("episode.mkv"), b"episode").unwrap();
-        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(&dir, JobId(job_id))
-            .unwrap();
+        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
+            &Location::local(&dir),
+            JobId(job_id),
+        )
+        .unwrap();
         row.output_dir = Some(dir.to_string_lossy().into_owned());
         self.db.insert_job_history(&row).unwrap();
         dir
@@ -5362,20 +5366,20 @@ impl ArchiveServer {
         let mut row = nzbget_history_row(job_id, "failed", 1_700_000_000 + job_id as i64, None);
         row.output_dir = None;
         let dir = weaver_server_core::jobs::working_dir::compute_working_dir(
-            &self.intermediate,
+            &Location::local(&self.intermediate),
             JobId(job_id),
             &row.name,
         );
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("episode.part01.rar"), b"part").unwrap();
         weaver_server_core::jobs::working_dir::mark_weaver_owned_working_dir(
-            &self.intermediate,
+            &Location::local(&self.intermediate),
             &dir,
             JobId(job_id),
         )
         .unwrap();
         self.db.insert_job_history(&row).unwrap();
-        dir
+        dir.into_local().unwrap()
     }
 
     async fn history_delete(&self, ids: &[u64]) -> serde_json::Value {

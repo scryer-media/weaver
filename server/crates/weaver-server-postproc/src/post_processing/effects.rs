@@ -348,8 +348,8 @@ pub fn validate_postprocessing_directory<D: PostprocDatabase>(
     path: &Path,
 ) -> Result<PathBuf, String> {
     let relocated = weaver_server_jobs::jobs::working_dir::is_relocated_output_dir(
-        path,
-        &context.working_directory,
+        &Location::local(path),
+        &Location::local(&context.working_directory),
         weaver_server_base::jobs::ids::JobId(context.job_id),
     );
     let path = validate_directory_owner(db, context, path, relocated)?;
@@ -360,7 +360,7 @@ pub fn validate_postprocessing_directory<D: PostprocDatabase>(
     }
     if relocated {
         weaver_server_jobs::jobs::working_dir::mark_weaver_owned_output_dir(
-            &path,
+            &Location::local(&path),
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
         .map_err(|error| error.to_string())?;
@@ -418,7 +418,7 @@ fn validate_directory_owner<D: PostprocDatabase>(
     let current = canonical(&context.working_directory).ok();
     for ancestor in path.ancestors().take_while(|ancestor| *ancestor != root) {
         weaver_server_jobs::jobs::working_dir::check_script_directory_owner(
-            ancestor,
+            &Location::local(ancestor),
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
         .map_err(|error| error.to_string())?;

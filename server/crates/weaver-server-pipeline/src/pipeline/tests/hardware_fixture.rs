@@ -166,7 +166,7 @@ pub async fn resolved_holds(
     HoldSettings::resolve(
         &*pipeline.config.read().await,
         HostFacts::probe(
-            &temp_dir.path().join("intermediate"),
+            &Location::local(&temp_dir.path().join("intermediate")),
             HardwareProfile::Balanced
                 .tuning(
                     pipeline.tuner.system_profile(),

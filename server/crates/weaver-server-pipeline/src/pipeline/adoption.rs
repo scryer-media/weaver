@@ -33,8 +33,6 @@
 // fetches again, whole, every one of them that is not whole.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-#[cfg(any(test, feature = "pipeline-test-fixtures"))]
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -109,7 +107,7 @@ impl AdoptionGate {
 
 // A test callback given a file's index and its path on disk.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-pub type AdoptionFileHook = Arc<dyn Fn(u32, &Path) + Send + Sync>;
+pub type AdoptionFileHook = Arc<dyn Fn(u32, &Location) + Send + Sync>;
 
 // Deterministic test hook for observing adopted disk reads and gating the
 // reader between chunks without sleeps.
@@ -1381,7 +1379,7 @@ pub(crate) fn spawn_adopted_reader(
                         && let Some(ref before_last_slice) = hook.before_last_slice
                     {
                         if let Some(path) = file.path.local_path() {
-                            before_last_slice(file.file_index, path);
+                            before_last_slice(file.file_index, &Location::local(path));
                         }
                     }
                     if handle_stamp(&reader) != verified {

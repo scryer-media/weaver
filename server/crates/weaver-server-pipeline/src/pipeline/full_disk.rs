@@ -52,7 +52,7 @@ use weaver_server_disk::operations::room_wait::{Disk, Promised, RoomWait, Waiter
 // archives the writer said it keeps, the probe count as the wait began, and
 // the least the folder's disk has shown free since the last attempt.
 pub(crate) struct ArchiveWait {
-    dir: PathBuf,
+    dir: Location,
     pub(in crate::pipeline) kept: usize,
     since: u64,
     mark: Option<u64>,
@@ -74,10 +74,10 @@ pub enum Stage {
     // failed attempt left. With it, the names in the destination whose copy
     // found no room: whatever the destination holds under one of them is a
     // copy cut short, which the move replaces from the working directory.
-    Moving(PathBuf, HashSet<PathBuf>),
+    Moving(Location, HashSet<Location>),
     // Its final move had no room to claim a destination: the move claims
     // one and starts, leaving these consumed inputs where they are.
-    Claim(HashSet<PathBuf>),
+    Claim(HashSet<Location>),
     // The same, for a move a restart found under way with no destination
     // recorded: it is taken up as the restart took it.
     Restored,
@@ -101,7 +101,7 @@ pub(crate) struct FullDisk {
     left: Option<FileSummaries>,
     // The spool files of the held parts the job's last checkpoint names:
     // the ones its restore reads back, so the ones that stay on disk.
-    named: HashSet<PathBuf>,
+    named: HashSet<Location>,
     // What the job waits for on a root's ledger and has not been promised,
     // and the root: a new start there leaves it aside. Set while the job
     // waits on a root, not paused, not let go, and not refused by a quota.
@@ -123,7 +123,7 @@ impl Pipeline {
     }
 
     // The directory `root` is pointed at.
-    fn root_dir(&self, root: StorageRoot) -> PathBuf {
+    fn root_dir(&self, root: StorageRoot) -> Location {
         match root {
             StorageRoot::Complete => self.complete_dir.clone(),
             _ => self.intermediate_dir.clone(),
@@ -269,7 +269,7 @@ impl Pipeline {
                 path,
                 decoded_bytes,
             } = &bytes
-                && path.parent() == spool.as_deref()
+                && path.parent() == spool
                 && self
                     .full_disk
                     .get(&job_id)
@@ -290,11 +290,10 @@ impl Pipeline {
         }
         let sweep = tokio::task::spawn_blocking(move || {
             for path in stray {
-                if let Err(error) =
-                    store::Disk::local().remove_file_blocking(&Location::local(&path))
+                if let Err(error) = store::Disk::local().remove_file_blocking(&path)
                     && error.cause() != Cause::NotFound
                 {
-                    warn!(path = %path.display(), %error, "could not remove a held part's spool file");
+                    warn!(path = %path, %error, "could not remove a held part's spool file");
                 }
             }
         });
@@ -563,7 +562,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         stage: Stage,
-        path: &std::path::Path,
+        path: &Location,
         message: &str,
         wants: impl Into<Wants>,
     ) {
@@ -574,7 +573,7 @@ impl Pipeline {
         self.end_full_disk_promise(job_id);
         warn!(
             job_id = job_id.0,
-            path = %path.display(),
+            path = %path,
             error = message,
             "the final move found the disk full; the job waits for room"
         );
@@ -582,7 +581,7 @@ impl Pipeline {
             .storage_capacity
             .known_root_of(path)
             .filter(|root| matches!(root, StorageRoot::Complete | StorageRoot::Intermediate))
-            .map_or_else(|| Disk::Path(path.to_path_buf()), Disk::Root);
+            .map_or_else(|| Disk::Path(path.clone()), Disk::Root);
         let dir = match &disk {
             Disk::Root(root) => self.root_dir(*root),
             Disk::Path(path) => path.clone(),
@@ -642,10 +641,10 @@ impl Pipeline {
                     wait.kept += 1;
                     return;
                 }
-                let dir = self.database_dir();
+                let dir = Location::local(self.database_dir());
                 let look = self.storage_capacity.hold_path(&dir);
                 warn!(
-                    path = %dir.display(),
+                    path = %dir,
                     "a history write found the database's disk full; it waits for room"
                 );
                 self.archive_wait = Some(ArchiveWait {
@@ -861,7 +860,7 @@ impl Pipeline {
 
     // The names in the destination whose copy the held move cut short.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-    pub(in crate::pipeline) fn full_disk_cut_short(&self, job_id: JobId) -> Vec<PathBuf> {
+    pub(in crate::pipeline) fn full_disk_cut_short(&self, job_id: JobId) -> Vec<Location> {
         match self.full_disk.get(&job_id).map(|hold| &hold.stage) {
             Some(Stage::Moving(_, again)) => again.iter().cloned().collect(),
             _ => Vec::new(),

@@ -4,6 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
+use weaver_server_disk::store::Location;
 
 use weaver_server_composition::operations::recover_server_state;
 use weaver_server_composition::post_processing::{
@@ -654,7 +655,7 @@ async fn restart_between_final_move_and_first_script_resumes_scripts_on_delivere
     let startup = recover_server_state(
         database(&restored),
         &temp.path().join("data"),
-        &intermediate_dir,
+        &Location::local(&intermediate_dir),
     )
     .await
     .unwrap();
@@ -858,7 +859,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
     let startup = recover_server_state(
         database(&restored),
         &temp.path().join("data"),
-        &intermediate_dir,
+        &Location::local(&intermediate_dir),
     )
     .await
     .unwrap();

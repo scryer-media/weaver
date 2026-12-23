@@ -255,11 +255,14 @@ impl TorrentService {
         // A location the torrent's directory cannot be made under is the
         // caller's to fix (qBittorrent `TorrentsController::setLocationAction`
         // answers "Cannot make save path" as a conflict).
+        let parent = Location::local(&parent);
         let to = claim_complete_destination_path(&parent, name, job_id, &HashSet::new())
             .await
             .map_err(|error| {
                 ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-            })?;
+            })?
+            .into_local()
+            .map_err(|error| ActionError::Invalid(error.to_string()))?;
         let started = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
@@ -296,12 +299,12 @@ impl TorrentService {
             store.relocate(|dir| {
                 // Its marker is made for the folder's path, so the moved
                 // folder takes one made for where it went, as the job's own.
-                let owned = crate::jobs::working_dir::output_dir_owner(dir)
+                let owned = crate::jobs::working_dir::output_dir_owner(&Location::local(dir))
                     == Some(crate::jobs::working_dir::OutputDirOwner::Job(job_id));
                 relocate::move_directory(dir, &to)?;
                 if owned
                     && let Err(error) =
-                        crate::jobs::working_dir::mark_weaver_owned_output_dir(&to, job_id)
+                        crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&to), job_id)
                 {
                     tracing::warn!(job_id = job_id.0, dir = %to.display(), error = %error, "could not mark a torrent's moved folder; history leaves its files");
                 }
@@ -1294,7 +1297,9 @@ pub(in crate::torrents) fn move_listed(
             .collect();
         let in_way = |source: &Path| targets.contains(&crate::torrents::tee::key_of(source));
         let job_moves = JobMoves::of(moving.job_id.0);
-        let move_file = |from: &Path, to: &Path| job_moves.move_file(from, to);
+        let move_file = |from: &Path, to: &Path| {
+            job_moves.move_file(&Location::local(from), &Location::local(to))
+        };
         let own: HashSet<PathBuf> = names.iter().cloned().collect();
         let move_outputs = |only: &dyn Fn(&Path) -> bool| {
             crate::torrents::tee::move_outputs(dir, &to, &own, moving.outputs, only, move_file)

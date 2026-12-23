@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use weaver_server_disk::store::Location;
 
 use super::{place_outputs, walk};
 
@@ -54,7 +55,10 @@ fn outputs_are_placed_in_the_order_the_walk_lists_them() {
         &listed.iter().cloned().collect(),
         &spent.iter().cloned().collect(),
         &[],
-        |from, to| weaver_server_disk::runtime::fs::JobMoves::of(1).move_file(from, to),
+        |from, to| {
+            weaver_server_disk::runtime::fs::JobMoves::of(1)
+                .move_file(&Location::local(from), &Location::local(to))
+        },
     );
     assert!(placed.failed.is_none());
     assert_eq!(expected.len(), 1_200);

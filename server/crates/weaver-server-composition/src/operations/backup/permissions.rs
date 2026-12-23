@@ -13,7 +13,10 @@ pub fn set_file_owner_only(path: &Path) -> io::Result<()> {
 
     let disk = Disk::local();
     let at = Location::local(path);
-    let mut permissions = disk.stat_blocking(&at)?.permissions;
+    let mut permissions = disk
+        .stat_blocking(&at)?
+        .permissions
+        .ok_or(io::ErrorKind::Unsupported)?;
     let mode = if permissions.mode() & 0o111 == 0 {
         0o600
     } else {

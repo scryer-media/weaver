@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::NodeId;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant, HoldsNamespace};
@@ -92,7 +93,7 @@ fn refusing_scratch(work: &Path) -> Scratch {
         disk_reserve: 1 << 40,
     }));
     Scratch::new(
-        work.to_path_buf(),
+        &Location::local(work.to_path_buf()),
         free,
         ScratchLedger::default(),
         keeps_free,

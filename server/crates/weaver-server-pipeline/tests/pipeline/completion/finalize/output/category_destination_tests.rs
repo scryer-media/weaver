@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_disk::store::Location;
 
 fn category(
     name: &str,
@@ -24,7 +25,8 @@ fn category(
 #[test]
 fn safe_categories_and_collision_suffixes_remain_beneath_complete_dir() {
     let complete = std::path::Path::new("/downloads/complete");
-    let parent = complete_parent_for_category(complete, &[], Some("tv-hd")).unwrap();
+    let parent =
+        complete_parent_for_category(&Location::local(complete), &[], Some("tv-hd")).unwrap();
     assert_eq!(parent, complete.join("tv-hd"));
 
     let collision = parent.join(weaver_model::files::path_component_with_suffix(
@@ -63,22 +65,31 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
             ..Default::default()
         },
     };
-    validate_script_move_destination(db.clone(), context.clone(), &destination)
+    validate_script_move_destination(db.clone(), context.clone(), &Location::local(&destination))
         .await
         .unwrap();
     let missing = complete.join("missing");
-    let error = validate_script_move_destination(db.clone(), context.clone(), &missing)
-        .await
-        .unwrap_err();
+    let error =
+        validate_script_move_destination(db.clone(), context.clone(), &Location::local(&missing))
+            .await
+            .unwrap_err();
     assert!(
         matches!(error, MoveToCompleteFailure::Operational(message) if message.contains("does not exist"))
     );
-    crate::jobs::working_dir::mark_weaver_owned_working_dir(&complete, &destination, JobId(2))
-        .unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(
+        &Location::local(&complete),
+        &Location::local(&destination),
+        JobId(2),
+    )
+    .unwrap();
     std::fs::write(destination.join("foreign.bin"), b"foreign").unwrap();
-    let error = validate_script_move_destination(db.clone(), context.clone(), &destination)
-        .await
-        .unwrap_err();
+    let error = validate_script_move_destination(
+        db.clone(),
+        context.clone(),
+        &Location::local(&destination),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(error, MoveToCompleteFailure::Security(message) if message.contains("foreign ownership marker"))
     );
@@ -98,7 +109,7 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
         let alias = complete.join("alias");
         std::fs::create_dir(&actual).unwrap();
         std::os::unix::fs::symlink(&actual, &alias).unwrap();
-        let error = validate_script_move_destination(db, context, &alias)
+        let error = validate_script_move_destination(db, context, &Location::local(&alias))
             .await
             .unwrap_err();
         assert!(
@@ -120,7 +131,8 @@ fn configured_destination_override_remains_trusted_admin_input() {
     let categories = vec![category("custom/name", Some("/mnt/admin-selected"))];
 
     assert_eq!(
-        complete_parent_for_category(complete, &categories, Some("custom/name")).unwrap(),
+        complete_parent_for_category(&Location::local(complete), &categories, Some("custom/name"))
+            .unwrap(),
         PathBuf::from("/mnt/admin-selected")
     );
 }
@@ -130,11 +142,15 @@ fn malicious_or_legacy_unsafe_categories_fail_before_a_destination_is_returned()
     let complete = std::path::Path::new("/downloads/complete");
     for unsafe_category in ["/tmp", "../../outside", "nested/path", "C:\\outside"] {
         assert!(
-            complete_parent_for_category(complete, &[], Some(unsafe_category)).is_err(),
+            complete_parent_for_category(&Location::local(complete), &[], Some(unsafe_category))
+                .is_err(),
             "accepted {unsafe_category:?}"
         );
     }
 
     let legacy = vec![category("legacy/unsafe", None)];
-    assert!(complete_parent_for_category(complete, &legacy, Some("legacy/unsafe")).is_err());
+    assert!(
+        complete_parent_for_category(&Location::local(complete), &legacy, Some("legacy/unsafe"))
+            .is_err()
+    );
 }

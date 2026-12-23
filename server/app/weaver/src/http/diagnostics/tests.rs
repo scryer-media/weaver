@@ -263,7 +263,7 @@ fn seeded_job(
         nzb_hash: [u8::try_from(id % 256).expect("byte"); 32],
         nzb_path: PathBuf::from(path),
         nzb_zstd,
-        output_dir: PathBuf::from(output_dir),
+        output_dir: Location::local(PathBuf::from(output_dir)),
         created_at: 1,
         category: category.map(str::to_string),
         metadata,

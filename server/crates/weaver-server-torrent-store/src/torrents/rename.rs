@@ -242,7 +242,10 @@ pub(crate) fn rename(
         let renamed = if *itself {
             rename_replacing(source, target)
         } else {
-            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
+            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(
+                &Location::local(source),
+                &Location::local(target),
+            )
         };
         if let Err(error) = renamed {
             undo.undo();

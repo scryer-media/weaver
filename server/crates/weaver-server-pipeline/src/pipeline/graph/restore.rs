@@ -10,7 +10,7 @@
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -23,7 +23,6 @@ use super::engine::Said;
 use super::hardware::Hardware;
 use super::job::restore::{RestoreFailure, Restored};
 use super::job::{GraphError, GraphJob, RootFile, Storage};
-use super::leaf::path_of;
 use super::limits::caps_for;
 use crate::LoadError;
 use crate::jobs::model::JobSpec;
@@ -128,11 +127,11 @@ pub(crate) struct RestoreSeat {
     metrics: Arc<PipelineMetrics>,
     extraction_limits: Arc<ExtractionLimits>,
     spec_password: Option<String>,
-    data_dir: Option<(
-        PathBuf,
+    data_dir: (
+        std::path::PathBuf,
         CapacityReader,
         weaver_server_disk::scratch::ScratchLedger,
-    )>,
+    ),
     window_ledger: weaver_server_disk::scratch::ScratchLedger,
     // The volume writers and the disk owner the restored job's files are
     // written through.
@@ -148,11 +147,11 @@ impl Pipeline {
     pub(crate) fn graph_restore_seat(
         &self,
         spec_password: Option<String>,
-        working_dir: &Path,
+        working_dir: &Location,
     ) -> RestoreSeat {
         RestoreSeat {
             db: self.db.clone(),
-            working_dir: Location::local(working_dir),
+            working_dir: working_dir.clone(),
             output: None,
             output_free_disk: self
                 .storage_capacity
@@ -174,7 +173,7 @@ impl Pipeline {
             metrics: Arc::clone(&self.metrics),
             extraction_limits: Arc::clone(&self.extraction_limits),
             spec_password,
-            data_dir: Some(self.window_data_dir()),
+            data_dir: self.window_data_dir(),
             window_ledger: self.window_ledgers.intermediate.clone(),
             volumes: (
                 Arc::clone(&self.volume_writers),
@@ -208,12 +207,12 @@ impl RestoreSeat {
     pub(crate) fn for_job(
         mut self,
         spec_password: Option<String>,
-        working_dir: &Path,
-        staging_dir: Option<&Path>,
+        working_dir: &Location,
+        staging_dir: Option<&Location>,
     ) -> Self {
         self.spec_password = spec_password;
-        self.working_dir = Location::local(working_dir);
-        self.output = staging_dir.map(|dir| (Location::local(dir), self.output_free_disk.clone()));
+        self.working_dir = working_dir.clone();
+        self.output = staging_dir.map(|dir| (dir.clone(), self.output_free_disk.clone()));
         self
     }
 
@@ -221,9 +220,9 @@ impl RestoreSeat {
     // does not cover them: a job admitted afresh, with no checkpoint to
     // rebuild, writes through these. For a thread that may wait on a disk.
     pub(crate) fn read_volumes(&self) -> super::disk::ReadVolumes {
-        std::iter::once(path_of(&self.working_dir))
-            .chain(self.output.as_ref().map(|(dir, _)| path_of(dir)))
-            .map(|dir| (dir.to_path_buf(), self.volumes.1.read_volume(dir)))
+        std::iter::once(&self.working_dir)
+            .chain(self.output.as_ref().map(|(dir, _)| dir))
+            .map(|dir| (dir.clone(), self.volumes.1.read_volume(dir)))
             .collect()
     }
 
@@ -237,13 +236,14 @@ impl RestoreSeat {
         self
     }
 
-    pub(crate) fn working_dir(&self) -> &Path {
-        path_of(&self.working_dir)
+    // The folder of this machine the job's repeated articles are kept in.
+    pub(crate) fn article_cache_dir(&self) -> std::path::PathBuf {
+        crate::pipeline::download::repeated::cache_dir(&self.working_dir, &self.data_dir.0)
     }
 
     // The seat for a job whose working directory moved before it started.
-    pub(crate) fn moved_to(mut self, working_dir: PathBuf) -> Self {
-        self.working_dir = Location::local(working_dir);
+    pub(crate) fn moved_to(mut self, working_dir: Location) -> Self {
+        self.working_dir = working_dir;
         self
     }
 
@@ -302,30 +302,24 @@ impl RestoreSeat {
         if let Some((output_dir, _)) = &self.output {
             sweep_unnamed(output_dir, &snapshot, &rows.held_parts)?;
         }
-        // The spooled parts and the volumes are still named by path.
-        let working_path = path_of(&self.working_dir);
-        let held = held_parts_from_rows(job_id, working_path, &rows.held_parts);
+        let held = held_parts_from_rows(job_id, &self.working_dir, &rows.held_parts);
         // This thread may wait on a disk: the volumes of the job's
         // directories are read here when memory does not cover them, so the
         // job's disk is never given the volume of an unknown device.
         let mut read = vec![(
-            working_path.to_path_buf(),
-            self.volumes.1.read_volume(working_path),
+            self.working_dir.clone(),
+            self.volumes.1.read_volume(&self.working_dir),
         )];
         if let Some((output_dir, _)) = &self.output {
-            let output_path = path_of(output_dir);
-            read.push((
-                output_path.to_path_buf(),
-                self.volumes.1.read_volume(output_path),
-            ));
+            read.push((output_dir.clone(), self.volumes.1.read_volume(output_dir)));
         }
         let disk = super::disk::job_disk(
             &self.volumes.0,
             &self.volumes.1,
             &self.volumes.2,
             job_id.0,
-            working_path,
-            self.output.as_ref().map(|(dir, _)| path_of(dir)),
+            &self.working_dir,
+            self.output.as_ref().map(|(dir, _)| dir),
             &self.volumes.3,
             &read,
         );
@@ -343,7 +337,7 @@ impl RestoreSeat {
             nesting: super::limits::NESTING,
             hardware: self.hardware,
             metrics: Some(self.metrics),
-            data_dir: self.data_dir,
+            data_dir: Some(self.data_dir),
             window_ledger: self.window_ledger,
         };
         let limit = storage.slots;

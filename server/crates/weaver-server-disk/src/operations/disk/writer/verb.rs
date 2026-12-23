@@ -6,7 +6,6 @@
 // the operation and never hands the writer code that touches a file.
 
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use crate::operations::disk::beneath::{self, Access};
@@ -75,21 +74,20 @@ pub(super) enum Verb {
 
 impl Verb {
     // What the operation is about, to name a failure.
-    pub(super) fn at(&self) -> PathBuf {
-        let at = match self {
+    pub(super) fn at(&self) -> Location {
+        match self {
             Verb::Fence { at }
             | Verb::MakeFolders { at }
             | Verb::SecondName { at, .. }
             | Verb::RemoveFile { at }
             | Verb::RemoveFolder { at }
-            | Verb::Grow { at, .. } => at,
+            | Verb::Grow { at, .. } => at.clone(),
             Verb::MoveFolder { from, .. }
             | Verb::MoveFile { from, .. }
-            | Verb::Place { from, .. } => from,
+            | Verb::Place { from, .. } => from.clone(),
             #[cfg(any(test, feature = "test-support"))]
-            Verb::Test { at, .. } => at,
-        };
-        at.local_path().map(Path::to_path_buf).unwrap_or_default()
+            Verb::Test { at, .. } => at.clone(),
+        }
     }
 
     // Whether the caller hears the result itself, and makes the operation
@@ -204,11 +202,7 @@ fn remove_folder(disk: &Disk, at: &Location) -> Result<()> {
 // are all had is there whole, an empty one among them. A longer one stays
 // as it is.
 fn grow(at: &Location, within: &Location, length: u64) -> Result<()> {
-    let file = beneath::open_path(
-        within.on_this_machine()?,
-        at.on_this_machine()?,
-        Access::Write,
-    )?;
+    let file = beneath::open_path(within, at, Access::Write)?;
     if file.len()? < length {
         file.set_len(length)?;
     }

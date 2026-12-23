@@ -6,11 +6,12 @@ use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::deobfuscate::{self, DeliveryNamingPlan, SrrdbInputs};
 use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir};
 use crate::pipeline::full_disk::{Stage, Wants};
+use crate::pipeline::orchestrator::scripts::told_path;
 use crate::post_processing::model::PostProcessingSettings;
 use crate::runtime::{file_cache, fs as runtime_fs};
 use weaver_server_disk::runtime::fs::{Placement, Placing, place_for_delivery};
@@ -325,7 +326,7 @@ pub fn move_path_by_copy(
     let look = Disk::local().stat_entry_blocking(src)?;
 
     if look.is_link() {
-        runtime_fs::rename_no_overwrite(src.on_this_machine()?, dst.on_this_machine()?)?;
+        runtime_fs::rename_no_overwrite(src, dst)?;
         return Ok(());
     }
 
@@ -351,10 +352,9 @@ pub fn move_path_by_copy(
         return Ok(());
     }
 
-    let to = dst.on_this_machine()?;
-    let parent_fingerprint = runtime_fs::prepare_destination_parent(to)?;
-    file_cache::copy_large_file_with_progress(src.on_this_machine()?, to, on_copied)?;
-    if !runtime_fs::destination_parent_matches(to, &parent_fingerprint)? {
+    let parent_fingerprint = runtime_fs::prepare_destination_parent(dst)?;
+    file_cache::copy_large_file_with_progress(src, dst, on_copied)?;
+    if !runtime_fs::destination_parent_matches(dst, &parent_fingerprint)? {
         return Err(std::io::Error::other(format!(
             "destination parent changed during copy: {dst}"
         )));
@@ -448,18 +448,18 @@ impl CopyRoom {
     async fn of(
         capacity: &Arc<crate::operations::StorageCapacity>,
         (reserve, job_id): (u64, JobId),
-        (intermediate_dir, working_dir): (&Path, &Path),
-        staging_dir: Option<&Path>,
-        landing: &Path,
+        (intermediate_dir, working_dir): (&Location, &Location),
+        staging_dir: Option<&Location>,
+        landing: &Location,
     ) -> Option<Arc<Self>> {
-        let working = if working_dir.starts_with(intermediate_dir) {
+        let working = if working_dir.lies_in(intermediate_dir) {
             intermediate_dir
         } else {
             working_dir
         };
         let working_copies = !capacity.same_filesystem(working, landing).await;
         let staging_copies = match staging_dir {
-            Some(staging) if !staging.starts_with(landing) => {
+            Some(staging) if !staging.lies_in(landing) => {
                 !capacity.same_filesystem(staging, landing).await
             }
             _ => false,
@@ -731,8 +731,8 @@ where
 // back whole: what stays in the staging directory is still the job's, and
 // stays there while the job has a record.
 pub(crate) fn release_failed_delivery(
-    root: &Path,
-    working_dir: &Path,
+    root: &Location,
+    working_dir: &Location,
     staging: Option<&Location>,
     job_id: JobId,
 ) -> std::io::Result<()> {
@@ -746,8 +746,8 @@ pub(crate) fn release_failed_delivery(
 }
 
 pub fn release_failed_delivery_using<M>(
-    root: &Path,
-    working_dir: &Path,
+    root: &Location,
+    working_dir: &Location,
     staging: Option<&Location>,
     job_id: JobId,
     move_entry: M,
@@ -761,7 +761,7 @@ where
     ) -> Result<(), (std::io::Error, std::io::Error)>,
 {
     let returned = staging.map_or(Ok(()), |staging| {
-        return_staged_delivery_using(staging, &Location::local(working_dir), move_entry)
+        return_staged_delivery_using(staging, working_dir, move_entry)
     });
     let released = crate::jobs::working_dir::release_failed_working_dir(root, working_dir, job_id);
     returned.and(released)
@@ -816,14 +816,6 @@ where
 // A folder itself, and not a link or, on Windows, any other reparse point.
 fn real_folder(look: &Stat) -> bool {
     look.is_folder() && !look.redirects
-}
-
-// Whether two names lead to one place, as a move judges it.
-fn same_place(left: &Location, right: &Location) -> bool {
-    match (left.local_path(), right.local_path()) {
-        (Some(left), Some(right)) => runtime_fs::paths_equivalent_for_placement(left, right),
-        _ => left == right,
-    }
 }
 
 // The first half of a file, as a copy that ran out of room had read it.
@@ -979,8 +971,9 @@ fn move_delivered_entry(
             None => {}
         }
     }
-    let interrupted =
-        resumed && Disk::local().stat_entry_blocking(dst).is_ok() && !same_place(src, dst);
+    let interrupted = resumed
+        && Disk::local().stat_entry_blocking(dst).is_ok()
+        && !runtime_fs::paths_equivalent_for_placement(src, dst);
     if !interrupted {
         return move_path_through(renames, src, dst, source_bytes, phase_counters);
     }
@@ -1027,20 +1020,24 @@ fn move_delivered_entry(
 pub async fn validate_script_move_destination(
     db: crate::Database,
     context: crate::post_processing::runner::JobExecutionContext,
-    expected: &std::path::Path,
+    expected: &Location,
 ) -> Result<(), MoveToCompleteFailure> {
     // A missing directory is an operational failure, not unsafe content.
-    if let Err(error) = Disk::local().stat_entry(Location::local(expected)).await
+    if let Err(error) = Disk::local().stat_entry(expected.clone()).await
         && error.cause() == Cause::NotFound
     {
         return Err(MoveToCompleteFailure::Operational(format!(
             "script final directory {} does not exist",
-            expected.display()
+            expected
         )));
     }
-    let path = expected.to_path_buf();
+    let path = expected.clone();
     let validated = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-        crate::post_processing::effects::validate_directory(&db, &context, &path)
+        crate::post_processing::effects::validate_directory(
+            &db,
+            &context,
+            path.on_this_machine().map_err(|error| error.to_string())?,
+        )
     })
     .await
     .map_err(|error| {
@@ -1049,7 +1046,7 @@ pub async fn validate_script_move_destination(
         ))
     })?
     .map_err(MoveToCompleteFailure::Security)?;
-    if validated != expected {
+    if Location::local(validated) != *expected {
         return Err(MoveToCompleteFailure::Security(
             "script final directory changed after reservation".into(),
         ));
@@ -1090,14 +1087,14 @@ pub(crate) type MoveHook = Box<dyn FnOnce(JobId) + Send>;
 // Runs once the moving row has committed and before any file moves.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(in crate::pipeline) static FIXTURE_MOVE_HOOKS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, MoveHook>>,
+    std::sync::Mutex<HashMap<Location, MoveHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 // Runs once a move that copies across filesystems has booked its room on
 // the destination's disk, before any entry moves.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(in crate::pipeline) static FIXTURE_BOOKED_HOOKS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, MoveHook>>,
+    std::sync::Mutex<HashMap<Location, MoveHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 // A destination that fills: how many more entries it has room for. Each
@@ -1125,7 +1122,7 @@ pub enum ClaimFailure {
     // disk `path` lies on, the nearest folder above it that exists.
     // `quota` says a quota refused it, not the disk.
     Full {
-        path: PathBuf,
+        path: Location,
         message: String,
         quota: bool,
     },
@@ -1133,13 +1130,13 @@ pub enum ClaimFailure {
 }
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-pub(crate) type SpentHook = Box<dyn FnOnce(&[PathBuf]) + Send>;
+pub(crate) type SpentHook = Box<dyn FnOnce(&[Location]) + Send>;
 
 // Runs with the consumed inputs once their handles are released and before
 // they are removed.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(in crate::pipeline) static FIXTURE_SPENT_HOOKS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, SpentHook>>,
+    std::sync::Mutex<HashMap<Location, SpentHook>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 // Where a final move delivers: a directory it claimed empty, the one the
@@ -1158,16 +1155,16 @@ enum MoveInto {
 // What a final move's task is given.
 struct FinalMove {
     job_id: JobId,
-    working_dir: PathBuf,
-    staging_dir: Option<PathBuf>,
-    dest: PathBuf,
+    working_dir: Location,
+    staging_dir: Option<Location>,
+    dest: Location,
     // Answers once the moving row has committed. A resumed move has none:
     // its row was already moving when it was read.
     durable:
         Option<tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>>,
     // The move goes on after a wait for room, not after a restart: the
     // names whose copy found no room before it.
-    held: Option<HashSet<PathBuf>>,
+    held: Option<HashSet<Location>>,
     script_validation: Option<(
         crate::Database,
         crate::post_processing::runner::JobExecutionContext,
@@ -1177,7 +1174,7 @@ struct FinalMove {
     naming: Option<DeliveryNamingPlan>,
     policy_source: DeliveryPolicySource,
     // Consumed inputs whose removal failed: they stay where they are.
-    left_behind: HashSet<PathBuf>,
+    left_behind: HashSet<Location>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1216,12 +1213,6 @@ pub async fn run_move_to_complete(
         let _ = Disk::local().remove_dir(claimed_dest).await;
     }
     result
-}
-
-// The path of `at` for a wait on the disk it lies on, which goes by path.
-fn path_of(at: &Location) -> PathBuf {
-    at.local_path()
-        .map_or_else(|| PathBuf::from(at.to_string()), Path::to_path_buf)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1348,9 +1339,9 @@ async fn run_move_to_claimed_destination(
                     ),
                     // The folder the destination is made in, whose disk the
                     // booking was judged on: the job waits on that root.
-                    path: path_of(dest.parent().as_ref().unwrap_or(&dest)),
+                    path: dest.parent().unwrap_or_else(|| dest.clone()),
                     needs,
-                    again: again.iter().map(path_of).collect(),
+                    again: again.iter().cloned().collect(),
                     quota: false,
                 });
             }
@@ -1465,8 +1456,8 @@ async fn run_move_to_claimed_destination(
             let dst = dest.join(&file_name);
             if !replaces
                 && !again.contains(&dst)
-                && Disk::local().exists_blocking(&dst).unwrap_or(false)
-                && !same_place(&src, &dst)
+                && Disk::local().exists(dst.clone()).await.unwrap_or(false)
+                && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
             {
                 // A directory the staging directory delivered first, which
                 // the working directory also holds delivered files of: they
@@ -1581,10 +1572,10 @@ async fn run_move_to_claimed_destination(
             // short in it: one not reached this time is still to replace.
             cut_short.extend(again.iter().cloned());
             MoveToCompleteFailure::OutOfSpace {
-                path: path_of(&dest),
+                path: dest,
                 message,
                 needs,
-                again: cut_short.iter().map(path_of).collect(),
+                again: cut_short,
                 quota,
             }
         } else {
@@ -1608,7 +1599,7 @@ async fn run_move_to_claimed_destination(
     // umask gives, whatever the archives it came out of said.
     let delivered = dest.clone();
     match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-        runtime_fs::normalize_extracted_tree(delivered.on_this_machine()?)
+        runtime_fs::normalize_extracted_tree(&delivered)
     })
     .await
     {
@@ -1629,7 +1620,7 @@ async fn run_move_to_claimed_destination(
 
     let output_dir = dest.clone();
     match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-        mark_weaver_owned_output_dir(output_dir.on_this_machine()?, job_id)
+        mark_weaver_owned_output_dir(&output_dir, job_id)
     })
     .await
     {
@@ -1735,19 +1726,19 @@ async fn holds_more_than_marker(dir: Location) -> bool {
 }
 
 pub fn complete_parent_for_category(
-    complete_dir: &std::path::Path,
+    complete_dir: &Location,
     categories: &[weaver_server_settings::categories::CategoryConfig],
     category: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<Location, String> {
     weaver_server_settings::categories::completion_parent(complete_dir, categories, category)
 }
 
 fn complete_destination_candidate(
-    parent: &Path,
+    parent: &Location,
     dir_name: &str,
     job_id: JobId,
     attempt: u32,
-) -> PathBuf {
+) -> Location {
     match attempt {
         0 => parent.join(dir_name),
         1 => parent.join(weaver_model::files::path_component_with_suffix(
@@ -1762,24 +1753,22 @@ fn complete_destination_candidate(
 }
 
 pub async fn claim_complete_destination_path(
-    parent: &Path,
+    parent: &Location,
     dir_name: &str,
     job_id: JobId,
-    reserved: &HashSet<PathBuf>,
-) -> std::io::Result<PathBuf> {
+    reserved: &HashSet<Location>,
+) -> std::io::Result<Location> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     if CLAIM_FULL.load(Ordering::Acquire) {
         return Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
     }
-    Disk::local()
-        .create_dir_all(Location::local(parent))
-        .await?;
+    Disk::local().create_dir_all(parent.clone()).await?;
 
     let mut attempt = 0u32;
     loop {
         let candidate = complete_destination_candidate(parent, dir_name, job_id, attempt);
         if !reserved.contains(&candidate) {
-            match Disk::local().create_dir(Location::local(&candidate)).await {
+            match Disk::local().create_dir(candidate.clone()).await {
                 Ok(()) => return Ok(candidate),
                 Err(error) if error.cause() == Cause::Exists => {}
                 Err(error) => return Err(error.into()),
@@ -1797,13 +1786,13 @@ impl Pipeline {
         job_id: JobId,
         dir_name: &str,
         category: Option<&str>,
-    ) -> Result<PathBuf, ClaimFailure> {
+    ) -> Result<Location, ClaimFailure> {
         let parent = {
             let cfg = self.config.read().await;
             complete_parent_for_category(&self.complete_dir, &cfg.categories, category)
                 .map_err(ClaimFailure::Other)?
         };
-        let reserved: HashSet<PathBuf> = self
+        let reserved: HashSet<Location> = self
             .reserved_complete_destinations
             .iter()
             .filter(|(reserved_job_id, _)| **reserved_job_id != job_id)
@@ -1816,26 +1805,22 @@ impl Pipeline {
             };
         let message = format!(
             "failed to reserve a complete directory under {}: {error}",
-            parent.display()
+            parent
         );
         if !crate::operations::is_out_of_space(&error) {
             return Err(ClaimFailure::Other(message));
         }
         // The folder that could not be made may not exist: the disk to wait
         // on is that of the nearest folder above it that does.
-        let mut path = parent.as_path();
-        while Disk::local()
-            .stat_entry(Location::local(path))
-            .await
-            .is_err()
-        {
+        let mut path = parent;
+        while Disk::local().stat_entry(path.clone()).await.is_err() {
             match path.parent() {
                 Some(above) => path = above,
                 None => break,
             }
         }
         Err(ClaimFailure::Full {
-            path: path.to_path_buf(),
+            path,
             message,
             quota: crate::operations::is_quota_exceeded(&error),
         })
@@ -2016,13 +2001,13 @@ impl Pipeline {
         // holder keeps its own for as long as it likes.
         let mut left_behind = HashSet::new();
         for path in spent {
-            match Disk::local().remove_file(Location::local(&path)).await {
+            match Disk::local().remove_file(path.clone()).await {
                 Ok(()) => {}
                 Err(error) if error.cause() == Cause::NotFound => {}
                 Err(error) => {
                     warn!(
                         job_id = job_id.0,
-                        path = %path.display(),
+                        path = %path,
                         error = %error,
                         "could not remove a consumed input before delivery; it stays in the working directory"
                     );
@@ -2040,7 +2025,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         hold: Option<&'static str>,
-        left_behind: HashSet<PathBuf>,
+        left_behind: HashSet<Location>,
     ) -> Result<(), String> {
         // A job let go in its download on the room its step needed has
         // taken that room by the time it moves: it is promised no longer.
@@ -2077,21 +2062,22 @@ impl Pipeline {
                 category: category.clone(),
                 group: None,
                 source_url: None,
-                working_directory: working_dir.clone(),
+                working_directory: told_path(&working_dir),
                 final_directory: path.clone(),
                 pipeline_outcome: crate::post_processing::model::PipelineOutcome::Succeeded,
                 par_status: 0,
                 unpack_status: 0,
                 compatibility: event.facts,
             };
+            let dest = Location::local(path);
             if self
                 .reserved_complete_destinations
                 .iter()
-                .any(|(owner, reserved)| *owner != job_id && reserved == &path)
+                .any(|(owner, reserved)| *owner != job_id && *reserved == dest)
             {
                 return Err("script final directory is reserved by another job".into());
             }
-            (path, Some((self.db.clone(), context)))
+            (dest, Some((self.db.clone(), context)))
         } else {
             match self
                 .claim_complete_destination(job_id, &folder_name, category.as_deref())
@@ -2141,7 +2127,7 @@ impl Pipeline {
                 .iter()
                 .map(|path| {
                     path.strip_prefix(&working_dir)
-                        .map_or_else(|_| path.clone(), Path::to_path_buf)
+                        .unwrap_or_else(|| told_path(path))
                 })
                 .collect();
             kept.sort();
@@ -2209,7 +2195,7 @@ impl Pipeline {
         let found = tokio::task::spawn_blocking(move || {
             let kept = kept.filter(|dir| {
                 Disk::local()
-                    .stat_entry_blocking(&Location::local(dir))
+                    .stat_entry_blocking(dir)
                     .is_ok_and(|look| look.is_folder())
             });
             let source = match kept {
@@ -2273,7 +2259,7 @@ impl Pipeline {
             recorded
         };
         let delivered = Disk::local()
-            .stat_entry(Location::local(&dest))
+            .stat_entry(dest.clone())
             .await
             .is_ok_and(|look| look.is_folder());
         let Some(working_dir) = source else {
@@ -2292,7 +2278,7 @@ impl Pipeline {
                     job_id,
                     format!(
                         "neither the working directory nor the destination {} survived the restart",
-                        dest.display()
+                        dest
                     ),
                 );
             }
@@ -2301,10 +2287,7 @@ impl Pipeline {
         if !delivered {
             self.fail_job(
                 job_id,
-                format!(
-                    "the destination {} of an interrupted move is gone",
-                    dest.display()
-                ),
+                format!("the destination {} of an interrupted move is gone", dest),
             );
             return;
         }
@@ -2323,8 +2306,8 @@ impl Pipeline {
     pub(in crate::pipeline) async fn resume_held_move(
         &mut self,
         job_id: JobId,
-        dest: PathBuf,
-        again: HashSet<PathBuf>,
+        dest: Location,
+        again: HashSet<Location>,
     ) {
         let Some(state) = self.jobs.get(&job_id) else {
             return;
@@ -2334,14 +2317,11 @@ impl Pipeline {
         let job_name = state.spec.name.clone();
         // A destination removed while the job waited is made again: the
         // move delivers what the job still has.
-        if let Err(error) = Disk::local().create_dir_all(Location::local(&dest)).await {
-            let message = format!(
-                "could not make the destination {} again: {error}",
-                dest.display()
-            );
+        if let Err(error) = Disk::local().create_dir_all(dest.clone()).await {
+            let message = format!("could not make the destination {} again: {error}", dest);
             let error = std::io::Error::from(error);
             if crate::operations::is_out_of_space(&error) {
-                let path = dest.parent().unwrap_or(&dest).to_path_buf();
+                let path = dest.parent().unwrap_or_else(|| dest.clone());
                 self.hold_move_for_full_disk(
                     job_id,
                     Stage::Moving(dest, again),
@@ -2370,11 +2350,11 @@ impl Pipeline {
     async fn resume_move_into(
         &mut self,
         job_id: JobId,
-        working_dir: PathBuf,
-        staging_dir: Option<PathBuf>,
-        dest: PathBuf,
+        working_dir: Location,
+        staging_dir: Option<Location>,
+        dest: Location,
         job_name: String,
-        held: Option<HashSet<PathBuf>>,
+        held: Option<HashSet<Location>>,
     ) {
         self.shared_state.queue.write(|inner| {
             let Some(mut row) = inner.job_mut(job_id) else {
@@ -2391,7 +2371,7 @@ impl Pipeline {
         self.report_job(job_id);
         info!(
             job_id = job_id.0,
-            dest = %dest.display(),
+            dest = %dest,
             held = held.is_some(),
             "resuming final move"
         );
@@ -2462,7 +2442,7 @@ impl Pipeline {
         );
         debug!(
             job_id = job_id.0,
-            dest = %dest.display(),
+            dest = %dest,
             resumed = durable.is_none(),
             "starting final move"
         );
@@ -2482,15 +2462,12 @@ impl Pipeline {
                 let result = async {
                     let into = match durable {
                         Some(durable) => {
-                            moving_row_committed(durable, Location::local(&dest)).await?;
-                            MoveInto::Claimed(Location::local(&dest))
+                            moving_row_committed(durable, dest.clone()).await?;
+                            MoveInto::Claimed(dest.clone())
                         }
                         None => match held {
-                            Some(again) => MoveInto::Held(
-                                Location::local(&dest),
-                                again.into_iter().map(Location::local).collect(),
-                            ),
-                            None => MoveInto::Resumed(Location::local(&dest)),
+                            Some(again) => MoveInto::Held(dest.clone(), again),
+                            None => MoveInto::Resumed(dest.clone()),
                         },
                     };
                     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -2509,14 +2486,14 @@ impl Pipeline {
                     // The volume is asked by the directory the destination is
                     // made in, one of a few, so the volumes remember no path
                     // per job.
-                    let landing = dest.parent().unwrap_or(&dest).to_path_buf();
+                    let landing = dest.parent().unwrap_or_else(|| dest.clone());
                     // A move across filesystems copies, and books what it
                     // copies on the destination's disk.
                     let room = CopyRoom::of(
                         &capacity,
                         (reserve, job_id),
                         (&intermediate_dir, &working_dir),
-                        staging_dir.as_deref(),
+                        staging_dir.as_ref(),
                         &landing,
                     )
                     .await;
@@ -2533,9 +2510,6 @@ impl Pipeline {
                         .await
                         .ok()
                         .map(|renames| renames.copying_into(room));
-                    let working_dir = Location::local(working_dir);
-                    let staging_dir = staging_dir.map(Location::local);
-                    let left_behind = left_behind.into_iter().map(Location::local).collect();
                     match into {
                         MoveInto::Claimed(dest) => {
                             run_move_to_complete(
@@ -2572,13 +2546,13 @@ impl Pipeline {
                     Ok(outcome) => info!(
                         job_id = job_id.0,
                         moved = outcome.moved_entries,
-                        dest = %dest.display(),
+                        dest = %dest,
                         elapsed_ms = move_started.elapsed().as_millis(),
                         "final move finished"
                     ),
                     Err(error) => warn!(
                         job_id = job_id.0,
-                        dest = %dest.display(),
+                        dest = %dest,
                         elapsed_ms = move_started.elapsed().as_millis(),
                         error = %error,
                         "final move failed"
@@ -2624,7 +2598,7 @@ impl Pipeline {
                 let Some(state) = self.jobs.get_mut(&job_id) else {
                     warn!(
                         job_id = job_id.0,
-                        dest = %dest.display(),
+                        dest = %dest,
                         "final move finished after job runtime was removed"
                     );
                     return;
@@ -2636,7 +2610,7 @@ impl Pipeline {
                 debug!(
                     job_id = job_id.0,
                     moved = outcome.moved_entries,
-                    dest = %dest.display(),
+                    dest = %dest,
                     "built-in pipeline completed final move"
                 );
                 self.start_terminal_post_processing(job_id);
@@ -2659,7 +2633,7 @@ impl Pipeline {
                         .map(|path| state.working_dir.join(path))
                         .collect()
                 });
-                let data_dir = self.database_dir();
+                let data_dir = Location::local(self.database_dir());
                 self.hold_move_for_full_disk(
                     job_id,
                     Stage::Claim(left_behind),
@@ -2925,17 +2899,17 @@ impl Pipeline {
             .map(|config| {
                 (
                     std::path::PathBuf::from(&config.data_dir),
-                    std::path::PathBuf::from(config.intermediate_dir()),
-                    std::path::PathBuf::from(config.complete_dir()),
+                    PathBuf::from(config.intermediate_dir()),
+                    PathBuf::from(config.complete_dir()),
                 )
             })
             .unwrap_or_else(|| {
                 (
                     self.intermediate_dir
                         .parent()
-                        .map_or_default(std::path::PathBuf::from),
-                    self.intermediate_dir.clone(),
-                    self.complete_dir.clone(),
+                        .map_or_default(|above| told_path(&above)),
+                    told_path(&self.intermediate_dir),
+                    told_path(&self.complete_dir),
                 )
             });
         let failure_message = match &facts.outcome {
@@ -2951,8 +2925,8 @@ impl Pipeline {
             category: state.spec.category.clone(),
             group: None,
             source_url: crate::post_processing::scan::source_url(&state.spec.metadata),
-            working_directory: state.working_dir.clone(),
-            final_directory: state.working_dir.clone(),
+            working_directory: told_path(&state.working_dir),
+            final_directory: told_path(&state.working_dir),
             pipeline_outcome: facts.outcome.clone(),
             par_status: facts.par_status,
             unpack_status: facts.unpack_status,
@@ -2973,7 +2947,7 @@ impl Pipeline {
                 temp_dir: Some(std::env::temp_dir()),
                 app_dir: std::env::current_exe()
                     .ok()
-                    .and_then(|path| path.parent().map(std::path::PathBuf::from)),
+                    .and_then(|path| path.parent().map(PathBuf::from)),
                 previous_script_status: Default::default(),
                 tags: Vec::new(),
                 parameters: state.spec.metadata.to_vec(),
@@ -3012,7 +2986,12 @@ impl Pipeline {
         }
         let delivered_dir = primary_failure
             .is_none()
-            .then(|| context.working_directory.clone());
+            .then(|| {
+                self.jobs
+                    .get(&job_id)
+                    .map(|state| state.working_dir.clone())
+            })
+            .flatten();
         self.transition_postprocessing_status(
             job_id,
             JobStatus::QueuedPostProcessing,
@@ -3336,10 +3315,10 @@ impl Pipeline {
                         );
                     }
                     if let Some(directory) = effects.directory {
-                        state.working_dir = directory;
+                        state.working_dir = Location::local(directory);
                     }
                     if let Some(directory) = effects.final_directory {
-                        state.working_dir = directory;
+                        state.working_dir = Location::local(directory);
                     }
                 }
                 if effects.marked_bad {

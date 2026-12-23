@@ -133,7 +133,10 @@ impl Places {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        if let Some(place) = lock().get(existing).filter(|place| place.device == device) {
+        if let Some(place) = lock()
+            .get(existing)
+            .filter(|place| place.device == Some(device))
+        {
             return place.clone();
         }
         let Some(mount) = read() else {
@@ -141,7 +144,7 @@ impl Places {
         };
         let place = Place {
             disk: mount.mac.map_or(DiskId::Device(device), DiskId::Mac),
-            device,
+            device: Some(device),
             mount: Some(mount.id),
         };
         let mut held = lock();
@@ -480,7 +483,7 @@ mod tests {
 
         let found = places.place(staging, 44, read(Some((119, volume("diska")))));
         assert_eq!(found.disk, DiskId::Mac(MacDisk::Volume("diska".into())));
-        assert_eq!((found.device, found.mount), (44, Some(119)));
+        assert_eq!((found.device, found.mount), (Some(44), Some(119)));
         let again = places.place(staging, 44, read(Some((7, volume("elsewhere")))));
         assert_eq!(again, found, "from memory");
         assert_eq!(reads.get(), 1);

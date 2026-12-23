@@ -13,7 +13,7 @@ fn large_copy_helper_preserves_contents() {
         .collect::<Vec<_>>();
     std::fs::write(&src, &bytes).unwrap();
 
-    let copied = copy_large_file(&src, &dst).unwrap();
+    let copied = copy_large_file(&Location::local(&src), &Location::local(&dst)).unwrap();
 
     assert_eq!(copied, bytes.len() as u64);
     assert_eq!(std::fs::read(&dst).unwrap(), bytes);

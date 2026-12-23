@@ -474,7 +474,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open_file(&at.dir, name, Access::Read)
+            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
         })?;
         counted(
             &self.ends[file].read,
@@ -500,7 +500,7 @@ impl Files {
             return;
         }
         if let Ok(handle) = self.pool.open(at.reads[file], || {
-            beneath::open_file(&at.dir, name, Access::Read)
+            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
         }) {
             advise_will_need(&handle, offset, len);
         }
@@ -513,7 +513,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open_file(&at.dir, name, Access::Read)
+            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
@@ -545,7 +545,7 @@ impl Files {
         };
         #[cfg(any(test, feature = "test-support"))]
         LOOKS.with(|looks| looks.set(looks.get() + 1));
-        match beneath::look(&dir, &name) {
+        match beneath::look(&Location::local(&dir), &name) {
             Ok(found) if found.is_file => Some((found.len, stamp(found.modified))),
             Ok(_) => Some((0, None)),
             // Something is there, but through a link that leads out of the
@@ -768,7 +768,7 @@ impl Stamping {
             .map(|(file, name)| {
                 #[cfg(any(test, feature = "test-support"))]
                 LOOKS.with(|looks| looks.set(looks.get() + 1));
-                let time = beneath::look(&self.dir, name)
+                let time = beneath::look(&Location::local(&self.dir), name)
                     .ok()
                     .filter(|found| found.is_file)
                     .and_then(|found| stamp(found.modified));

@@ -4,7 +4,6 @@
 use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::Database;
@@ -23,7 +22,7 @@ const STALE_STAGING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 // would skew the probe and stall the disk while the service comes up.
 pub fn spawn_maintenance_worker(
     db: Database,
-    complete_dir: PathBuf,
+    complete_dir: Location,
     handle: SchedulerHandle,
     config: SharedConfig,
     startup_disk_work: StartupDiskGate,
@@ -111,11 +110,11 @@ async fn run_history_retention(
 
 // Every directory a job stages under: the complete directory and each
 // category's folder.
-async fn staging_roots(complete_dir: &Path, config: &SharedConfig) -> Vec<PathBuf> {
+async fn staging_roots(complete_dir: &Location, config: &SharedConfig) -> Vec<Location> {
     crate::pipeline::queue::destination_roots(complete_dir, &config.read().await.categories)
 }
 
-async fn run_maintenance_pass(db: Database, staging_roots: Vec<PathBuf>) {
+async fn run_maintenance_pass(db: Database, staging_roots: Vec<Location>) {
     match db.datastore().engine() {
         SqlEngine::Sqlite => {
             let sqlite_db = db.clone();
@@ -196,7 +195,7 @@ async fn run_job_files_sweep(handle: &SchedulerHandle, config: &SharedConfig) {
 
 fn run_staging_cleanup(
     db: &Database,
-    staging_roots: &[PathBuf],
+    staging_roots: &[Location],
 ) -> Result<StagingCleanupReport, String> {
     let recorded_job_ids = db.recorded_job_ids().map_err(|error| error.to_string())?;
     let mut report = StagingCleanupReport::default();
@@ -228,7 +227,7 @@ struct StagingCleanupReport {
 const SWEPT_STAGING_ROOTS: [&str; 2] = [".weaver-staging", ".weaver-direct-unpack"];
 
 fn cleanup_stale_staging_dirs(
-    complete_dir: &Path,
+    complete_dir: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
 ) -> io::Result<StagingCleanupReport> {
@@ -236,7 +235,7 @@ fn cleanup_stale_staging_dirs(
 }
 
 fn cleanup_stale_staging_dirs_at(
-    complete_dir: &Path,
+    complete_dir: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
     now: SystemTime,
@@ -251,14 +250,14 @@ fn cleanup_stale_staging_dirs_at(
 }
 
 fn cleanup_stale_staging_root(
-    staging_root: &Path,
+    staging_root: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
     now: SystemTime,
 ) -> io::Result<StagingCleanupReport> {
     let mut report = StagingCleanupReport::default();
     let disk = Disk::local();
-    let entries = match disk.list_blocking(&Location::local(staging_root)) {
+    let entries = match disk.list_blocking(staging_root) {
         Ok(entries) => entries,
         Err(error) if error.cause() == Cause::NotFound => return Ok(report),
         Err(error) => return Err(error.into()),
@@ -266,7 +265,6 @@ fn cleanup_stale_staging_root(
 
     for entry in entries {
         let entry = entry?;
-        let path = staging_root.join(&entry.name);
         let stat = match disk.stat_entry_blocking(&entry.at) {
             Ok(stat) if stat.is_folder() => stat,
             Ok(_) => continue,
@@ -290,7 +288,7 @@ fn cleanup_stale_staging_root(
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %path.display(),
+                    path = %entry.at,
                     error = %error,
                     "skipping stale staging cleanup because directory mtime is uncertain"
                 );
@@ -305,7 +303,7 @@ fn cleanup_stale_staging_root(
             Ok(scan) => scan,
             Err(error) => {
                 tracing::warn!(
-                    path = %path.display(),
+                    path = %entry.at,
                     error = %error,
                     "skipping stale staging cleanup because staging tree scan failed"
                 );
@@ -316,7 +314,7 @@ fn cleanup_stale_staging_root(
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %path.display(),
+                    path = %entry.at,
                     error = %error,
                     "skipping stale staging cleanup because staging tree mtime is in the future"
                 );

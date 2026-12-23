@@ -621,6 +621,7 @@ impl Pieces for Intake {
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use weaver_server_disk::store::Location;
 
     use weaver_torrent::storage::write_refused;
 
@@ -1036,7 +1037,9 @@ mod tests {
         assert_eq!(*said.lock().unwrap(), [Heard::NotBooked(4)]);
         let off = |dir: &str| {
             Place::new(
-                weaver_server_disk::operations::room_wait::Disk::Path(PathBuf::from(dir)),
+                weaver_server_disk::operations::room_wait::Disk::Path(Location::local(
+                    PathBuf::from(dir),
+                )),
                 PathBuf::from(dir),
                 None,
             )

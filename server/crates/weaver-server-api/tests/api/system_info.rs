@@ -6,6 +6,7 @@
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::categories::CategoryConfig;
+use weaver_server_disk::store::Location;
 
 const SYSTEM_INFO_QUERY: &str = r#"
 {
@@ -197,8 +198,8 @@ async fn configured_storage_merges_equal_paths_and_keeps_unavailable_paths() {
     h.handle
         .update_runtime_paths(
             data_dir.clone(),
-            intermediate_dir.clone(),
-            complete_dir.clone(),
+            Location::local(intermediate_dir.clone()),
+            Location::local(complete_dir.clone()),
         )
         .await
         .unwrap();
@@ -256,7 +257,7 @@ async fn wait_for_storage_readings(
     ];
     tokio::task::spawn_blocking(move || {
         for (root, dir) in &dirs {
-            storage.wait_for_root_read(*root, dir);
+            storage.wait_for_root_read(*root, &Location::local(dir));
         }
     })
     .await
@@ -305,9 +306,11 @@ async fn storage_queries_answer_configured_folders_from_the_cache() {
     {
         let storage = std::sync::Arc::clone(&storage);
         let folder = category_dir.clone();
-        tokio::task::spawn_blocking(move || storage.wait_for_folder_read_for_test(&folder))
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            storage.wait_for_folder_read_for_test(&Location::local(&folder))
+        })
+        .await
+        .unwrap();
     }
     // The roots' readings stay current however slowly the test runs.
     storage.stop_clock_for_test();
@@ -342,7 +345,7 @@ async fn storage_queries_answer_configured_folders_from_the_cache() {
     }
 
     let direct_total = |path: &std::path::Path| {
-        weaver_server_core::operations::disk::read_space_for_test(path)
+        weaver_server_core::operations::disk::read_space_for_test(&Location::local(path))
             .unwrap()
             .total_bytes
     };
@@ -427,9 +430,11 @@ async fn system_info_looks_at_storage_only_when_asked() {
     {
         let storage = std::sync::Arc::clone(&storage);
         let folder = category_dir.clone();
-        tokio::task::spawn_blocking(move || storage.wait_for_folder_read_for_test(&folder))
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            storage.wait_for_folder_read_for_test(&Location::local(&folder))
+        })
+        .await
+        .unwrap();
     }
     storage.stop_clock_for_test();
 
@@ -539,7 +544,7 @@ async fn a_configured_folder_not_made_yet_answers_as_before() {
     assert!(picked["error"].is_null(), "{picked}");
     assert_eq!(
         picked["capacity"]["totalBytes"].as_u64().unwrap(),
-        weaver_server_core::operations::disk::read_space_for_test(&data_dir)
+        weaver_server_core::operations::disk::read_space_for_test(&Location::local(&data_dir))
             .unwrap()
             .total_bytes
     );

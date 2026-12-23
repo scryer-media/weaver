@@ -17,7 +17,7 @@
 // The cost is the folder's handle, once per open or look: a file kept open
 // is read and written with no further call.
 
-use std::fs::File;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -34,55 +34,46 @@ pub enum Access {
 }
 
 // The file `name`, a relative path, under `root`.
-pub fn open(root: &Path, name: &Path, access: Access) -> io::Result<File> {
-    Ok(open_file(root, name, access)?.into_local()?)
-}
-
-// `open`, for a caller that keeps the file as the disk's own.
-pub fn open_file(root: &Path, name: &Path, access: Access) -> io::Result<DiskFile> {
+pub fn open_file(root: &Location, name: &Path, access: Access) -> io::Result<DiskFile> {
     let dir = folder(root, access)?;
     let file = beneath(root, name, |name| open_in(&*dir, name, access))?;
     Ok(file.into())
 }
 
 // `open_file`, for a file named by its whole path, which must lie under `root`.
-pub fn open_path(root: &Path, path: &Path, access: Access) -> io::Result<DiskFile> {
-    let name = path.strip_prefix(root).map_err(|_| {
+pub fn open_path(root: &Location, at: &Location, access: Access) -> io::Result<DiskFile> {
+    let name = at.strip_prefix(root).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "{} is not under {}, so it is not opened",
-                path.display(),
-                root.display()
-            ),
+            format!("{at} is not under {root}, so it is not opened"),
         )
     })?;
-    open_file(root, name, access)
+    open_file(root, &name, access)
 }
 
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
-pub fn look(root: &Path, name: &Path) -> io::Result<Look> {
+pub fn look(root: &Location, name: &Path) -> io::Result<Look> {
     let dir = folder(root, Access::Read)?;
     beneath(root, name, |name| dir.look(name))
 }
 
-// Whether `path`, a path under `root` by name, resolves inside `root` as far
+// Whether `at`, a place under `root` by name, resolves inside `root` as far
 // as it is there: a part not there yet stays where its folder is. For a step
 // that works by path (a rename), which this cannot hold to the answer: a
 // link swapped in after it is not seen.
-pub fn resolves_inside(root: &Path, path: &Path) -> io::Result<bool> {
-    let Ok(name) = path.strip_prefix(root) else {
+pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
+    let Some(name) = at.strip_prefix(root) else {
         return Ok(false);
     };
     // A folder not there yet holds no link.
     if Disk::local()
-        .stat_entry_blocking(&Location::local(root))
+        .stat_entry_blocking(root)
         .is_err_and(|error| error.cause() == Cause::NotFound)
     {
         return Ok(true);
     }
-    Ok(resolved(root, name)?.is_some())
+    Ok(resolved(root, &name)?.is_some())
 }
 
 // Whether `error` is the refusal of a name that leads outside its folder.
@@ -94,30 +85,29 @@ pub fn is_outside(error: &io::Error) -> bool {
 
 // Why a name was refused.
 #[derive(Debug, thiserror::Error)]
-#[error("{} leads outside {} through a link, so it is not opened", name.display(), root.display())]
+#[error("{} leads outside {} through a link, so it is not opened", name.display(), root)]
 struct LeadsOutside {
     name: PathBuf,
-    root: PathBuf,
+    root: Location,
 }
 
-fn outside(root: &Path, name: &Path) -> io::Error {
+fn outside(root: &Location, name: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
         LeadsOutside {
             name: name.to_path_buf(),
-            root: root.to_path_buf(),
+            root: root.clone(),
         },
     )
 }
 
 // The folder, made first for a write when it is not there.
-fn folder(root: &Path, access: Access) -> io::Result<Box<dyn Folder>> {
+fn folder(root: &Location, access: Access) -> io::Result<Box<dyn Folder>> {
     let disk = Disk::local();
-    let root = Location::local(root);
-    match disk.open_folder_blocking(&root) {
+    match disk.open_folder_blocking(root) {
         Err(error) if error.cause() == Cause::NotFound && access == Access::Write => {
-            disk.create_dir_all_blocking(&root)?;
-            Ok(disk.open_folder_blocking(&root)?)
+            disk.create_dir_all_blocking(root)?;
+            Ok(disk.open_folder_blocking(root)?)
         }
         opened => Ok(opened?),
     }
@@ -125,7 +115,11 @@ fn folder(root: &Path, access: Access) -> io::Result<Box<dyn Folder>> {
 
 // `run` on `name` from the folder's handle; on a refusal to leave it, again
 // on the path `name` resolves to, when that is inside.
-fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> Result<T, Walk>) -> io::Result<T> {
+fn beneath<T>(
+    root: &Location,
+    name: &Path,
+    run: impl Fn(&Path) -> Result<T, Walk>,
+) -> io::Result<T> {
     if !name
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
@@ -151,32 +145,29 @@ fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> Result<T, Walk>) 
 
 // `name` under `root` resolved by path as far as it is there, the rest as
 // given, relative to `root` resolved; None when it is not inside.
-fn resolved(root: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
+fn resolved(root: &Location, name: &Path) -> io::Result<Option<PathBuf>> {
     let disk = Disk::local();
-    let canonical = |path: &Path| disk.canonicalize_blocking(&Location::local(path));
-    let base = canonical(root)?;
+    let base = disk.canonicalize_blocking(root)?;
     let mut rest = Vec::new();
     let mut at = root.join(name);
     let found = loop {
-        match canonical(&at) {
+        match disk.canonicalize_blocking(&at) {
             Ok(found) => break found,
             Err(error) if error.cause() == Cause::NotFound => {
-                let (Some(part), Some(parent)) = (at.file_name(), at.parent()) else {
+                let (Some(part), Some(parent)) =
+                    (at.file_name().map(OsStr::to_os_string), at.parent())
+                else {
                     return Err(error.into());
                 };
-                rest.push(part.to_owned());
-                at = parent.to_path_buf();
+                rest.push(part);
+                at = parent;
             }
             Err(error) => return Err(error.into()),
         }
     };
-    let (Some(found), Some(base)) = (found.local_path(), base.local_path()) else {
+    let Some(mut inside) = found.strip_prefix(&base) else {
         return Ok(None);
     };
-    let Ok(inside) = found.strip_prefix(base) else {
-        return Ok(None);
-    };
-    let mut inside = inside.to_path_buf();
     inside.extend(rest.into_iter().rev());
     Ok((!inside.is_empty()).then_some(inside))
 }
@@ -219,13 +210,17 @@ mod tests {
         error.kind() == io::ErrorKind::InvalidInput && error.to_string().contains("leads outside")
     }
 
+    fn open(root: &Path, name: &str, access: Access) -> io::Result<std::fs::File> {
+        Ok(open_file(&Location::local(root), Path::new(name), access)?.into_local()?)
+    }
+
     fn write(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-        open(root, Path::new(name), Access::Write)?.write_all(bytes)
+        open(root, name, Access::Write)?.write_all(bytes)
     }
 
     fn read(root: &Path, name: &str) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
-        open(root, Path::new(name), Access::Read)?.read_to_end(&mut out)?;
+        open(root, name, Access::Read)?.read_to_end(&mut out)?;
         Ok(out)
     }
 
@@ -253,7 +248,7 @@ mod tests {
             assert!(refused_outside(&wrote), "{name}: {wrote}");
             let read = read(&save, name).unwrap_err();
             assert!(refused_outside(&read), "{name}: {read}");
-            let looked = look(&save, Path::new(name)).unwrap_err();
+            let looked = look(&Location::local(&save), Path::new(name)).unwrap_err();
             assert!(refused_outside(&looked), "{name}: {looked}");
         }
         assert_eq!(std::fs::read(away.join("secret")).unwrap(), b"theirs");
@@ -279,7 +274,7 @@ mod tests {
         assert_eq!(read(&save, "plain/c.bin").unwrap(), b"c");
         symlink("real/a.bin", save.join("to_file")).unwrap();
         assert_eq!(read(&save, "to_file").unwrap(), b"aaaa");
-        let found = look(&save, Path::new("to_file")).unwrap();
+        let found = look(&Location::local(&save), Path::new("to_file")).unwrap();
         assert!(found.is_file);
         assert_eq!(found.len, 4);
         assert!(found.modified.is_some());
@@ -321,9 +316,33 @@ mod tests {
         std::fs::create_dir_all(save.join("real")).unwrap();
         symlink(save.join("real"), save.join("in")).unwrap();
         symlink(&away, save.join("out")).unwrap();
-        assert!(resolves_inside(&save, &save.join("in/a.bin")).unwrap());
-        assert!(resolves_inside(&save, &save.join("new/deeper/a.bin")).unwrap());
-        assert!(!resolves_inside(&save, &save.join("out/a.bin")).unwrap());
-        assert!(!resolves_inside(&save, &away.join("a.bin")).unwrap());
+        assert!(
+            resolves_inside(
+                &Location::local(&save),
+                &Location::local(&save.join("in/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            resolves_inside(
+                &Location::local(&save),
+                &Location::local(&save.join("new/deeper/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            !resolves_inside(
+                &Location::local(&save),
+                &Location::local(&save.join("out/a.bin"))
+            )
+            .unwrap()
+        );
+        assert!(
+            !resolves_inside(
+                &Location::local(&save),
+                &Location::local(&away.join("a.bin"))
+            )
+            .unwrap()
+        );
     }
 }

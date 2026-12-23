@@ -14,6 +14,7 @@ use weaver_server_disk::operations::room_wait::{
     Disk, LedgerWait, Promised, RoomWait, Waiter, Wants, ever_downloaded,
 };
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule};
+use weaver_server_disk::store::Location;
 
 // How often one torrent may say it holds for or wakes on disk room: a disk
 // that hovers at the line holds and wakes it over and over.
@@ -724,7 +725,7 @@ impl TorrentService {
         self.keep(tokio::spawn(async move {
             let mut dir = dir;
             loop {
-                let found = Disk::look_up(&capacity, &dir).await;
+                let found = Disk::look_up(&capacity, &Location::local(&dir)).await;
                 let room = placing.intake.room();
                 if let Some(disk) = &found {
                     let reader = disk.reader(&capacity);
@@ -872,6 +873,7 @@ impl TorrentService {
             }
             let how = match no_room {
                 NoRoom::Disk(wants) => {
+                    let dir = Location::local(dir);
                     let disk =
                         place.map_or_else(|| Disk::of_path(capacity, &dir), |place| place.disk);
                     Waiting::Room(RoomWait::begin(capacity, disk, dir, wants, reserve))

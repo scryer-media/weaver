@@ -4,6 +4,7 @@
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
+use weaver_server_disk::store::Location;
 pub mod activation;
 pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
@@ -1008,10 +1009,10 @@ pub enum MoveToCompleteFailure {
     // destination those copies were writing: a copy removes what it wrote as
     // it fails, but not on every mount, so the move replaces them.
     OutOfSpace {
-        path: PathBuf,
+        path: Location,
         message: String,
         needs: u64,
-        again: Vec<PathBuf>,
+        again: Vec<Location>,
         // An entry was refused by a quota, not by the disk.
         quota: bool,
     },
@@ -1037,7 +1038,7 @@ pub struct FailedJobReleased {
 
 pub struct MoveToCompleteDone {
     pub(super) job_id: JobId,
-    pub(super) dest: PathBuf,
+    pub(super) dest: Location,
     pub result: Result<MoveToCompleteResult, MoveToCompleteFailure>,
 }
 
@@ -1180,7 +1181,10 @@ impl SegmentEncoding {
 // one the process stops with stays for the job's restart to take back.
 pub(super) enum ParkedBytes {
     Memory(DecodedChunk),
-    Spilled { path: PathBuf, decoded_bytes: usize },
+    Spilled {
+        path: Location,
+        decoded_bytes: usize,
+    },
 }
 
 impl ParkedBytes {
@@ -1628,6 +1632,7 @@ impl DecodedChunk {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn write_to<W>(&self, writer: &mut W) -> std::io::Result<()>
     where
         W: std::io::Write,
@@ -2008,9 +2013,9 @@ pub struct Pipeline {
     // an egress download quota rather than a server quota parked it.
     pub(super) egress_quota_parked: HashMap<SegmentId, u32>,
     // Directory for active downloads (per-job subdirectories).
-    pub intermediate_dir: PathBuf,
+    pub intermediate_dir: Location,
     // Directory for completed downloads (category subdirectories).
-    pub complete_dir: PathBuf,
+    pub complete_dir: Location,
     // Legacy logical NZB path base retained for compatibility with existing rows and tests.
     pub(super) nzb_dir: PathBuf,
     // Jobs whose provider shares have moved since the last checkpoint.
@@ -2487,7 +2492,7 @@ pub struct Pipeline {
     // does not.
     pub moves_awaiting_disk: HashMap<JobId, crate::pipeline::graph::disk::JobBarrier>,
     // Complete destinations reserved for in-flight moves so concurrent jobs do not collide.
-    pub(super) reserved_complete_destinations: HashMap<JobId, PathBuf>,
+    pub(super) reserved_complete_destinations: HashMap<JobId, Location>,
     // The renames the final move made in a job's delivery, kept until its
     // history row is written: the files it left not whole are listed under
     // the names they have.

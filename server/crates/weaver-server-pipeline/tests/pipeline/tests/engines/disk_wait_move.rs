@@ -80,7 +80,7 @@ async fn a_final_move_whose_destination_fills_waits_for_room_and_delivers_every_
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
         .await
         .unwrap();
     let output = complete_ledger(&pipeline);
@@ -135,7 +135,7 @@ async fn a_final_move_to_a_folder_on_its_own_disk_waits_on_that_disk() {
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
         .await
         .unwrap();
     let output = complete_ledger(&pipeline);
@@ -303,7 +303,7 @@ async fn held_after_five(
     let (temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     if stamped {
-        stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+        stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
             .await
             .unwrap();
     }
@@ -335,7 +335,7 @@ async fn a_temp_folder_changed_during_a_held_move_loses_no_file() {
     hear_disk_reading(&mut pipeline);
     assert_move_held(&pipeline);
     assert!(working_dir.exists(), "the working directory stays");
-    assert_eq!(working_dir_of(&pipeline, JOB), &working_dir);
+    assert_eq!(working_dir_of(&pipeline, JOB), working_dir);
 
     hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
     move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
@@ -444,20 +444,20 @@ async fn a_failing_path_on_a_disk_not_known_is_waited_on_as_itself() {
         capacity.wait_for_reading_begun_after(root, begun);
     }
     assert_eq!(
-        capacity.known_root_of(&complete_dir),
+        capacity.known_root_of(&Location::local(&complete_dir)),
         Some(StorageRoot::Complete)
     );
     assert_eq!(
-        capacity.known_root_of(intermediate_directory(&pipeline)),
+        capacity.known_root_of(&Location::local(intermediate_directory(&pipeline))),
         Some(StorageRoot::Intermediate)
     );
     let below = complete_dir.join("ember").join("a.bin");
-    assert_eq!(capacity.known_root_of(&below), None);
+    assert_eq!(capacity.known_root_of(&Location::local(&below)), None);
     assert_eq!(
-        capacity.known_root_of(&intermediate_directory(&pipeline).join("ember")),
+        capacity.known_root_of(&Location::local(&intermediate_directory(&pipeline).join("ember"))),
         None
     );
-    assert_eq!(capacity.known_root_of(&unseen), None);
+    assert_eq!(capacity.known_root_of(&Location::local(&unseen)), None);
 
     let asks = weaver_server_disk::operations::disk::same_filesystem_asks();
     hold_restored_move(&mut pipeline, &below);
@@ -711,7 +711,7 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
         // destination reserved, the row's directory as where it stands, and
         // the source the row recorded.
         assert!(drop_disk_hold(&mut pipeline));
-        resume_recorded_move(&mut pipeline, dest, stored.source).await;
+        resume_recorded_move(&mut pipeline, dest, stored.source.map(|dir| dir.into_local().unwrap())).await;
         assert!(
             move_inflight(&pipeline),
             "the move goes on: {:?}",
@@ -743,7 +743,7 @@ async fn a_moving_row_the_database_disk_has_no_room_for_holds_the_job_and_is_wri
     let scenario = on_disk_posting(&room, posts);
     let (_temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
         .await
         .unwrap();
 
@@ -790,7 +790,7 @@ async fn a_moving_row_refused_waits_on_the_database_folder_not_the_data_folder()
     assert_eq!(database_directory(&pipeline), temp_dir.path());
     assert_ne!(database_directory(&pipeline), data_directory(&pipeline));
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
         .await
         .unwrap();
 

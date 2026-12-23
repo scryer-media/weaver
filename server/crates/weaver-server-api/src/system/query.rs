@@ -12,11 +12,11 @@ use crate::system::types::{
     MetricsHistoryRangeGql, OperatingSystemGql, ServerRestartCapability, StorageCapacityCaveat,
     SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
+use weaver_server_disk::store::Location;
 
 #[derive(Default)]
 pub(crate) struct SystemQuery;
@@ -376,8 +376,8 @@ impl SystemQuery {
     // look of its own at the folder or the nearest folder above it.
     #[graphql(guard = "AdminGuard")]
     async fn path_storage(&self, ctx: &Context<'_>, path: String) -> ConfiguredStorage {
-        let requested = PathBuf::from(path.trim());
-        let label = requested.display().to_string();
+        let requested = Location::from_text(path.trim());
+        let label = requested.to_string();
         let storage = ctx
             .data_opt::<weaver_server_core::SharedPipelineState>()
             .and_then(|state| state.storage_capacity());
@@ -483,20 +483,20 @@ impl SystemQuery {
 #[derive(Debug)]
 struct ConfiguredStorageInput {
     labels: Vec<String>,
-    path: PathBuf,
+    path: Location,
     error: Option<String>,
 }
 
 fn configured_storage_inputs(
     config: &weaver_server_core::settings::Config,
 ) -> Vec<ConfiguredStorageInput> {
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
     let mut inputs = Vec::new();
-    push_storage_input(&mut inputs, "Data", PathBuf::from(&config.data_dir));
+    push_storage_input(&mut inputs, "Data", Location::local(&config.data_dir));
     push_storage_input(
         &mut inputs,
         "Intermediate downloads",
-        PathBuf::from(config.intermediate_dir()),
+        Location::from_text(&config.intermediate_dir()),
     );
     push_storage_input(&mut inputs, "Complete library", complete_dir.clone());
 
@@ -515,7 +515,7 @@ fn configured_storage_inputs(
                 path: category
                     .dest_dir
                     .as_deref()
-                    .map(PathBuf::from)
+                    .map(Location::from_text)
                     .unwrap_or_else(|| complete_dir.join(&category.name)),
                 error: Some(error),
             }),
@@ -527,7 +527,7 @@ fn configured_storage_inputs(
 fn push_storage_input(
     inputs: &mut Vec<ConfiguredStorageInput>,
     label: impl Into<String>,
-    path: PathBuf,
+    path: Location,
 ) {
     let label = label.into();
     if let Some(existing) = inputs
@@ -552,7 +552,7 @@ async fn configured_storage(
     storage: Option<&StorageCapacity>,
     inputs: Vec<ConfiguredStorageInput>,
 ) -> Vec<ConfiguredStorage> {
-    let asks: Vec<(PathBuf, Reach)> = inputs
+    let asks: Vec<(Location, Reach)> = inputs
         .iter()
         .filter(|input| input.error.is_none())
         .map(|input| (input.path.clone(), Reach::Exact))
@@ -561,7 +561,7 @@ async fn configured_storage(
     inputs
         .into_iter()
         .map(|input| {
-            let path = input.path.display().to_string();
+            let path = input.path.to_string();
             match input.error {
                 Some(error) => ConfiguredStorage {
                     labels: input.labels,
@@ -586,7 +586,7 @@ async fn configured_storage(
 // The drive the disk owner holds `path` on, from its memory alone: a path
 // it has not read yet is queued to be read off this thread and answers
 // null until then.
-fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<String> {
+fn drive(storage: Option<&StorageCapacity>, path: &Location) -> Option<String> {
     let volume = storage?.volume(path);
     volume.disk.is_some().then(|| volume.label.clone())
 }
@@ -595,7 +595,7 @@ fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<St
 // owner's memory alone, as `drive` is.
 fn capacity_caveat(
     storage: Option<&StorageCapacity>,
-    path: &std::path::Path,
+    path: &Location,
 ) -> Option<StorageCapacityCaveat> {
     use weaver_server_core::operations::disk::HostShare;
 
@@ -649,9 +649,9 @@ async fn disk_usage_rows(
     storage: Option<&StorageCapacity>,
     dirs: Vec<(String, String)>,
 ) -> Vec<DiskUsage> {
-    let asks: Vec<(PathBuf, Reach)> = dirs
+    let asks: Vec<(Location, Reach)> = dirs
         .iter()
-        .map(|(_, path)| (PathBuf::from(path), Reach::Exact))
+        .map(|(_, path)| (Location::from_text(path), Reach::Exact))
         .collect();
     let spaces = StorageCapacity::spaces(storage, &asks).await;
     dirs.into_iter()

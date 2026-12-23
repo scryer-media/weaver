@@ -202,7 +202,7 @@ fn a_repair_whose_output_finds_the_disk_full_comes_back_out_of_space() {
     repaired.write(MemberId(0), 0, b"rebuilt");
     repaired.write(MemberId(0), 7, b"rebuilt");
     fill_after(None);
-    assert!(!repaired.output.path().exists());
+    assert!(!repaired.output.location().exists());
     // What it needs free to run again: all it writes, not the 14 bytes
     // it had written when it failed.
     assert_eq!(repaired.gave_back(), 500 << 20);
@@ -227,7 +227,7 @@ fn regions_set_aside_lie_apart_on_the_output() {
     let mut repaired = Repaired::again(&Place::local(dir.path()), NodeId(3)).expect("an output");
     let kept = repaired.set_aside(9).expect("room");
     let left = repaired.set_aside(4).expect("room");
-    assert!(!repaired.output.path().exists(), "no byte written yet");
+    assert!(!repaired.output.location().exists(), "no byte written yet");
     assert!(repaired.write_aside(&kept, 0, b"reb"));
     assert!(repaired.write_aside(&left, 0, b"left"));
     assert!(repaired.write_aside(&kept, 3, b"uilt.."));
@@ -240,7 +240,7 @@ fn regions_set_aside_lie_apart_on_the_output() {
     assert!(!repaired.read_aside(&kept, ByteRange::new(1, 10), &mut read));
     assert_eq!(read, b"-ebuilt");
     assert_eq!(
-        std::fs::read(repaired.output.path()).expect("the output"),
+        std::fs::read(repaired.output.location()).expect("the output"),
         b"rebuilt..leftpatch"
     );
 }
@@ -261,12 +261,12 @@ fn a_repair_whose_region_finds_the_disk_full_comes_back_out_of_space() {
     assert!(repaired.write_aside(&region, 0, b"rebuilt"));
     assert!(!repaired.write_aside(&region, 7, b"rebuilt"));
     fill_after(None);
-    assert!(!repaired.output.path().exists());
+    assert!(!repaired.output.location().exists());
     // A later write is not made, there or for a member.
     assert!(!repaired.write_aside(&region, 14, b"more"));
     repaired.write(MemberId(0), 7, b"more");
     assert!(!repaired.read_aside(&region, ByteRange::new(0, 7), &mut Vec::new()));
-    assert!(!repaired.output.path().exists());
+    assert!(!repaired.output.location().exists());
     // What it needs free to run again: all it rebuilds and its member
     // takes, not what it had written when it failed.
     assert_eq!(repaired.gave_back(), whole);

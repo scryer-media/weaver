@@ -13,7 +13,9 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use weaver_server_disk::store::Location;
 
 use tracing::{error, info, warn};
 
@@ -230,7 +232,7 @@ pub struct RestoreCandidate {
 pub async fn recover_server_state(
     db: &Database,
     data_dir: &Path,
-    intermediate_dir: &Path,
+    intermediate_dir: &Location,
 ) -> Result<RecoveredServerState, Box<dyn std::error::Error>> {
     recover_server_state_with(
         db,
@@ -248,7 +250,7 @@ pub async fn recover_server_state(
 pub async fn recover_server_state_with(
     db: &Database,
     data_dir: &Path,
-    intermediate_dir: &Path,
+    intermediate_dir: &Location,
     torrents: crate::torrents::TorrentAvailability,
 ) -> Result<RecoveredServerState, Box<dyn std::error::Error>> {
     let torrents_available = torrents.available();
@@ -272,9 +274,9 @@ pub async fn recover_server_state_with(
 
     // Each job's rows alone: its file rows are read as it installs.
     let active_jobs = db.load_active_job_rows()?;
-    let mut referenced_intermediate_dirs: HashSet<PathBuf> = active_jobs
+    let mut referenced_intermediate_dirs: HashSet<Location> = active_jobs
         .values()
-        .filter(|recovered| recovered.output_dir.starts_with(intermediate_dir))
+        .filter(|recovered| recovered.output_dir.lies_in(intermediate_dir))
         .map(|recovered| recovered.output_dir.clone())
         .collect();
     // A live job's row may name its destination, not the working directory
@@ -345,7 +347,7 @@ pub async fn recover_server_state_with(
             password: None,
             category: recovered.category,
             metadata: recovered.metadata.into(),
-            output_dir: Some(recovered.output_dir.display().to_string()),
+            output_dir: Some(recovered.output_dir.to_string()),
             // Recovered from the active-job snapshot, which carries no
             // attribution: the ledger lives with the finished job's
             // history row.
@@ -373,8 +375,14 @@ pub async fn recover_server_state_with(
     // One that cannot be written, or all of them when they do not read,
     // stays retiring: never live, its folders kept, finished and written by
     // the torrent service through the kept archives.
-    let finishing = if torrents_available {
-        let (db, work) = (db.clone(), intermediate_dir.to_path_buf());
+    // So do they when the working root is a share: a torrent's files lie on
+    // this machine.
+    let torrent_work = intermediate_dir
+        .local_path()
+        .filter(|_| torrents_available)
+        .map(Path::to_path_buf);
+    let finishing = if let Some(work) = torrent_work {
+        let db = db.clone();
         tokio::task::spawn_blocking(move || crate::torrents::service::finish_retiring(&db, &work))
             .await
     } else {
@@ -485,8 +493,8 @@ pub async fn recover_server_state_with(
                 initial_history.iter().map(|job| job.job_id).collect();
             for row in history_rows {
                 if let Some(output_dir) = row.output_dir.as_ref() {
-                    let output_dir = PathBuf::from(output_dir);
-                    if output_dir.starts_with(intermediate_dir) {
+                    let output_dir = Location::from_text(output_dir);
+                    if output_dir.lies_in(intermediate_dir) {
                         referenced_intermediate_dirs.insert(output_dir);
                     }
                 }
@@ -559,19 +567,29 @@ pub async fn recover_server_state_with(
     }
     initial_history.truncate(FINISHED_JOBS_RUNTIME_CAP);
 
-    match cleanup_unlisted_intermediate_dirs(
-        intermediate_dir,
-        &referenced_intermediate_dirs,
-        &live_jobs,
-        |unclaimed| {
-            db.listed_history_dirs(unclaimed)
-                .map_err(|error| std::io::Error::other(error.to_string()))
-        },
-    ) {
+    // Off the runtime: it reads and removes folders, over the network when
+    // the root is a share's.
+    let swept = {
+        let (db, root) = (db.clone(), intermediate_dir.clone());
+        tokio::task::spawn_blocking(move || {
+            cleanup_unlisted_intermediate_dirs(
+                &root,
+                &referenced_intermediate_dirs,
+                &live_jobs,
+                |unclaimed| {
+                    db.listed_history_dirs(unclaimed)
+                        .map_err(|error| std::io::Error::other(error.to_string()))
+                },
+            )
+        })
+        .await
+        .unwrap_or_else(|stopped| Err(std::io::Error::other(stopped)))
+    };
+    match swept {
         Ok(removed) if removed > 0 => {
             info!(
                 removed,
-                intermediate_dir = %intermediate_dir.display(),
+                intermediate_dir = %intermediate_dir,
                 "removed unreferenced intermediate directories"
             );
         }
@@ -579,7 +597,7 @@ pub async fn recover_server_state_with(
         Err(error) => {
             warn!(
                 error = %error,
-                intermediate_dir = %intermediate_dir.display(),
+                intermediate_dir = %intermediate_dir,
                 "failed to cleanup unreferenced intermediate directories"
             );
         }
@@ -693,7 +711,7 @@ fn try_archive_unfinished_terminal_job(
         failed_bytes: 0,
         health: 1000,
         category: recovered.category.clone(),
-        output_dir: Some(recovered.output_dir.display().to_string()),
+        output_dir: Some(recovered.output_dir.to_string()),
         // Filled in from the active row the archive is about to consume.
         nzb_path: None,
         created_at: recovered.created_at as i64,
@@ -715,8 +733,8 @@ fn try_archive_unfinished_terminal_job(
 // start, and the others go all the same.
 #[cfg(test)]
 fn cleanup_unreferenced_intermediate_dirs(
-    intermediate_dir: &Path,
-    referenced_dirs: &HashSet<PathBuf>,
+    intermediate_dir: &Location,
+    referenced_dirs: &HashSet<Location>,
     live_jobs: &HashSet<weaver_server_base::jobs::ids::JobId>,
 ) -> Result<usize, std::io::Error> {
     cleanup_unlisted_intermediate_dirs(intermediate_dir, referenced_dirs, live_jobs, |_| {
@@ -730,12 +748,12 @@ fn cleanup_unreferenced_intermediate_dirs(
 // records as an NZB job's row records the working folder it kept, and which
 // an archive of that row takes.
 fn cleanup_unlisted_intermediate_dirs(
-    intermediate_dir: &Path,
-    referenced_dirs: &HashSet<PathBuf>,
+    intermediate_dir: &Location,
+    referenced_dirs: &HashSet<Location>,
     live_jobs: &HashSet<weaver_server_base::jobs::ids::JobId>,
     listed: impl FnOnce(
-        &[(weaver_server_base::jobs::ids::JobId, PathBuf)],
-    ) -> Result<HashSet<PathBuf>, std::io::Error>,
+        &[(weaver_server_base::jobs::ids::JobId, Location)],
+    ) -> Result<HashSet<Location>, std::io::Error>,
 ) -> Result<usize, std::io::Error> {
     use crate::jobs::working_dir::{remove_unclaimed_working_dir, unclaimed_working_dirs};
     let unclaimed = unclaimed_working_dirs(intermediate_dir, |owner, path| {
@@ -760,6 +778,7 @@ mod tests {
     use crate::jobs::queries::JobsInternalQueries;
     use crate::jobs::queries::JobsQueries;
     use std::path::PathBuf;
+    use weaver_server_disk::store::Location;
 
     use tempfile::TempDir;
 
@@ -774,7 +793,7 @@ mod tests {
             nzb_hash: [0xAA; 32],
             nzb_path,
             nzb_zstd: sample_nzb_zstd(),
-            output_dir,
+            output_dir: Location::local(output_dir),
             created_at: 1_700_000_000 + id,
             category: None,
             metadata: vec![],
@@ -847,10 +866,13 @@ mod tests {
         let gone = trap.write(Some(JobId(9)), "long gone", None).unwrap();
         let daemon = trap.write(None, "outside", None).unwrap();
 
-        let mut recovered =
-            recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-                .await
-                .unwrap();
+        let mut recovered = recover_server_state(
+            &db,
+            temp.path(),
+            &Location::local(&temp.path().join("intermediate")),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(recovered.to_restore.len(), 1);
         assert!(restored.exists());
@@ -883,9 +905,13 @@ mod tests {
             db.create_active_job(&job).unwrap();
             db.set_nzb_admitted(JobId(id), true).unwrap();
         }
-        let recovered = recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-            .await
-            .unwrap();
+        let recovered = recover_server_state(
+            &db,
+            temp.path(),
+            &Location::local(&temp.path().join("intermediate")),
+        )
+        .await
+        .unwrap();
         assert_eq!(db.nzb_parses(), 0);
         assert!(recovered.initial_history.is_empty());
         assert_eq!(recovered.to_restore.len(), 2);
@@ -920,17 +946,25 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'injected archive failure'); END",
                 vec![],
             );
-            recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-                .await
-                .unwrap();
+            recover_server_state(
+                &db,
+                temp.path(),
+                &Location::local(&temp.path().join("intermediate")),
+            )
+            .await
+            .unwrap();
             // The finished row stays, but holds no download slot.
             assert!(!db.load_nzb_admissions().unwrap().contains(&JobId(1)));
             assert!(db.load_active_jobs().unwrap().contains_key(&JobId(1)));
             assert!(db.get_job_history(1).unwrap().is_none());
             execute_sql(&db, "DROP TRIGGER reject_recovery_history", vec![]);
-            recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-                .await
-                .unwrap();
+            recover_server_state(
+                &db,
+                temp.path(),
+                &Location::local(&temp.path().join("intermediate")),
+            )
+            .await
+            .unwrap();
             assert!(db.load_nzb_admissions().unwrap().is_empty());
             assert!(db.get_job_history(1).unwrap().is_some());
         }
@@ -948,12 +982,16 @@ mod tests {
         for (dir, job_id) in [(&live, JobId(5)), (&finished, JobId(6))] {
             std::fs::create_dir_all(dir.join("lantern.vol00+01.par2")).unwrap();
             std::fs::write(dir.join("lantern.vol00+01.par2").join("held"), b"held").unwrap();
-            crate::jobs::working_dir::mark_weaver_owned_working_dir(&intermediate_dir, dir, job_id)
-                .unwrap();
+            crate::jobs::working_dir::mark_weaver_owned_working_dir(
+                &Location::local(&intermediate_dir),
+                &Location::local(dir),
+                job_id,
+            )
+            .unwrap();
         }
 
         let removed = super::cleanup_unreferenced_intermediate_dirs(
-            &intermediate_dir,
+            &Location::local(&intermediate_dir),
             &std::collections::HashSet::new(),
             &std::collections::HashSet::from([JobId(5)]),
         )
@@ -976,8 +1014,8 @@ mod tests {
         let before_move = intermediate_dir.join("lantern before move");
         std::fs::create_dir_all(&before_move).unwrap();
         crate::jobs::working_dir::mark_weaver_owned_working_dir(
-            &intermediate_dir,
-            &before_move,
+            &Location::local(&intermediate_dir),
+            &Location::local(&before_move),
             JobId(7),
         )
         .unwrap();
@@ -985,7 +1023,7 @@ mod tests {
         std::fs::rename(&before_move, &moved).unwrap();
 
         let removed = super::cleanup_unreferenced_intermediate_dirs(
-            &intermediate_dir,
+            &Location::local(&intermediate_dir),
             &std::collections::HashSet::new(),
             &std::collections::HashSet::new(),
         )
@@ -1013,11 +1051,19 @@ mod tests {
         std::fs::create_dir_all(&history_output_dir).unwrap();
         std::fs::create_dir_all(&orphan_output_dir).unwrap();
         std::fs::create_dir_all(&unrelated_output_dir).unwrap();
-        std::fs::write(working_dir_marker_path(&active_output_dir), []).unwrap();
-        std::fs::write(working_dir_marker_path(&history_output_dir), []).unwrap();
+        std::fs::write(
+            working_dir_marker_path(&Location::local(&active_output_dir)),
+            [],
+        )
+        .unwrap();
+        std::fs::write(
+            working_dir_marker_path(&Location::local(&history_output_dir)),
+            [],
+        )
+        .unwrap();
         crate::jobs::working_dir::mark_weaver_owned_working_dir(
-            &intermediate_dir,
-            &orphan_output_dir,
+            &Location::local(&intermediate_dir),
+            &Location::local(&orphan_output_dir),
             JobId(3),
         )
         .unwrap();
@@ -1062,7 +1108,7 @@ mod tests {
         })
         .unwrap();
 
-        let recovered = recover_server_state(&db, &data_dir, &intermediate_dir)
+        let recovered = recover_server_state(&db, &data_dir, &Location::local(&intermediate_dir))
             .await
             .unwrap();
 
@@ -1124,9 +1170,13 @@ mod tests {
              VALUES ({}, 0, x'00')",
             vec![SqlArg::I64(2)],
         );
-        let recovered = recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-            .await
-            .unwrap();
+        let recovered = recover_server_state(
+            &db,
+            temp.path(),
+            &Location::local(&temp.path().join("intermediate")),
+        )
+        .await
+        .unwrap();
         // The retry lands first: same id, new active row.
         let retry = sample_active_job(2, temp.path().join("job-2.nzb"), temp.path().join("job-2"));
         assert!(
@@ -1175,9 +1225,13 @@ mod tests {
             db.complete_file(JobId(id), 0, "sample", &[0xBB; 16])
                 .unwrap();
         }
-        let recovered = recover_server_state(&db, temp.path(), &temp.path().join("intermediate"))
-            .await
-            .unwrap();
+        let recovered = recover_server_state(
+            &db,
+            temp.path(),
+            &Location::local(&temp.path().join("intermediate")),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             recovered
                 .to_restore
@@ -1221,7 +1275,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let output_dir = intermediate_dir.join("moving-job");
         std::fs::create_dir_all(&output_dir).unwrap();
-        std::fs::write(working_dir_marker_path(&output_dir), []).unwrap();
+        std::fs::write(working_dir_marker_path(&Location::local(&output_dir)), []).unwrap();
 
         let nzb_path = data_dir.join("moving-job.nzb");
         std::fs::write(&nzb_path, sample_nzb_bytes()).unwrap();
@@ -1243,7 +1297,7 @@ mod tests {
         )
         .unwrap();
 
-        let recovered = recover_server_state(&db, &data_dir, &intermediate_dir)
+        let recovered = recover_server_state(&db, &data_dir, &Location::local(&intermediate_dir))
             .await
             .unwrap();
 
@@ -1268,7 +1322,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let output_dir = intermediate_dir.join("completed-job");
         std::fs::create_dir_all(&output_dir).unwrap();
-        std::fs::write(working_dir_marker_path(&output_dir), []).unwrap();
+        std::fs::write(working_dir_marker_path(&Location::local(&output_dir)), []).unwrap();
         let nzb_path = data_dir.join("completed-job.nzb");
         std::fs::write(&nzb_path, sample_nzb_bytes()).unwrap();
 
@@ -1279,7 +1333,7 @@ mod tests {
             .unwrap();
         assert!(db.get_job_history(11).unwrap().is_none());
 
-        let recovered = recover_server_state(&db, &data_dir, &intermediate_dir)
+        let recovered = recover_server_state(&db, &data_dir, &Location::local(&intermediate_dir))
             .await
             .unwrap();
 
@@ -1341,7 +1395,7 @@ mod tests {
             db.set_active_job_status(JobId(id), status, error).unwrap();
         }
 
-        recover_server_state(&db, &data_dir, &intermediate_dir)
+        recover_server_state(&db, &data_dir, &Location::local(&intermediate_dir))
             .await
             .unwrap();
 
@@ -1380,7 +1434,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let output_dir = intermediate_dir.join("failed-job");
         std::fs::create_dir_all(&output_dir).unwrap();
-        std::fs::write(working_dir_marker_path(&output_dir), []).unwrap();
+        std::fs::write(working_dir_marker_path(&Location::local(&output_dir)), []).unwrap();
         let nzb_path = data_dir.join("failed-job.nzb");
         std::fs::write(&nzb_path, sample_nzb_bytes()).unwrap();
 
@@ -1413,7 +1467,7 @@ mod tests {
         })
         .unwrap();
 
-        recover_server_state(&db, &data_dir, &intermediate_dir)
+        recover_server_state(&db, &data_dir, &Location::local(&intermediate_dir))
             .await
             .unwrap();
 

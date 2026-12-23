@@ -3,10 +3,14 @@
 
 // Where a file or folder is, without saying what kind of storage holds it.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use super::shares::{self, LocationRefused, ShareKey, SharePath, SharePlace};
 
 // One file or folder a [`super::Disk`] is asked about. What it wraps is
 // private, so only this module and the backend that serves it can tell one
@@ -20,6 +24,36 @@ pub struct Location {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Local(PathBuf),
+    Share { key: ShareKey, place: SharePlace },
+}
+
+// What storage a location is on. Two on the same one can be renamed and
+// linked to each other as far as this can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Storage<'a> {
+    Local,
+    Share(&'a ShareKey),
+}
+
+// Paths on this machine in path order, then those on shares in the order of
+// their text.
+impl Ord for Location {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (&self.kind, &other.kind) {
+            (Kind::Local(path), Kind::Local(other)) => path.cmp(other),
+            (Kind::Local(_), Kind::Share { key: _, place: _ }) => Ordering::Less,
+            (Kind::Share { key: _, place: _ }, Kind::Local(_)) => Ordering::Greater,
+            (Kind::Share { key: _, place: _ }, Kind::Share { key: _, place: _ }) => {
+                self.to_string().cmp(&other.to_string())
+            }
+        }
+    }
+}
+
+impl PartialOrd for Location {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Location {
@@ -30,10 +64,72 @@ impl Location {
         }
     }
 
-    // `name` in this folder.
+    // A path on a share of the network.
+    pub fn share(key: ShareKey, path: SharePath) -> Self {
+        Self {
+            kind: Kind::Share {
+                key,
+                place: SharePlace::at(path),
+            },
+        }
+    }
+
+    // What `Display` writes, read back:
+    // `/smb/<host>[:port]/<share>/<path...>` for a share, and any other text
+    // is a path on this machine. Only here does such a text name a share.
+    pub fn parse(text: &str) -> Result<Self, LocationRefused> {
+        match shares::parse(text) {
+            Some(named) => named.map(|(key, path)| Self::share(key, path)),
+            None => Ok(Self::local(text)),
+        }
+    }
+
+    // [`Self::parse`] of a text that was saved or set before: one that names
+    // no share, whatever it begins with, is the path on this machine it
+    // always was.
+    pub fn from_text(text: &str) -> Self {
+        Self::parse(text).unwrap_or_else(|_| Self::local(text))
+    }
+
+    // The text that reads back as this very location; none for a path on this
+    // machine that is not valid Unicode, which its shown form only resembles.
+    pub fn exact_text(&self) -> Option<String> {
+        match &self.kind {
+            Kind::Local(path) => path.to_str().map(str::to_owned),
+            Kind::Share { key: _, place: _ } => Some(self.to_string()),
+        }
+    }
+
+    pub(super) fn storage(&self) -> Storage<'_> {
+        match &self.kind {
+            Kind::Local(_) => Storage::Local,
+            Kind::Share { key, place: _ } => Storage::Share(key),
+        }
+    }
+
+    // The share and the place on it, for the backend that serves shares.
+    pub(super) fn on_share(&self) -> Option<(&ShareKey, &SharePlace)> {
+        match &self.kind {
+            Kind::Local(_) => None,
+            Kind::Share { key, place } => Some((key, place)),
+        }
+    }
+
+    // `name` in this folder. On a share a name the server cannot hold is
+    // told by the first use of the place, not here.
     pub fn join(&self, name: impl AsRef<Path>) -> Self {
         match &self.kind {
             Kind::Local(path) => Self::local(path.join(name)),
+            Kind::Share { key, place } => Self::on(key, place.join(name.as_ref())),
+        }
+    }
+
+    fn on(key: &ShareKey, place: SharePlace) -> Self {
+        Self {
+            kind: Kind::Share {
+                key: key.clone(),
+                place,
+            },
         }
     }
 
@@ -41,6 +137,7 @@ impl Location {
     pub fn parent(&self) -> Option<Self> {
         match &self.kind {
             Kind::Local(path) => path.parent().map(Self::local),
+            Kind::Share { key, place } => place.parent().map(|above| Self::on(key, above)),
         }
     }
 
@@ -48,6 +145,7 @@ impl Location {
     pub fn file_name(&self) -> Option<&OsStr> {
         match &self.kind {
             Kind::Local(path) => path.file_name(),
+            Kind::Share { key: _, place } => place.file_name(),
         }
     }
 
@@ -55,6 +153,55 @@ impl Location {
     pub fn lies_in(&self, folder: &Self) -> bool {
         match (&self.kind, &folder.kind) {
             (Kind::Local(path), Kind::Local(folder)) => path.starts_with(folder),
+            (
+                Kind::Share { key, place },
+                Kind::Share {
+                    key: folder_key,
+                    place: folder,
+                },
+            ) => key == folder_key && place.lies_in(folder),
+            (Kind::Local(_), Kind::Share { key: _, place: _ })
+            | (Kind::Share { key: _, place: _ }, Kind::Local(_)) => false,
+        }
+    }
+
+    // This and every folder above it, up to the root.
+    pub fn ancestors(&self) -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(self.clone()), Self::parent)
+    }
+
+    // The name this has under `folder`, empty for the folder itself; none
+    // when it does not lie there, by name alone.
+    pub fn strip_prefix(&self, folder: &Self) -> Option<PathBuf> {
+        match (&self.kind, &folder.kind) {
+            (Kind::Local(path), Kind::Local(folder)) => {
+                path.strip_prefix(folder).ok().map(Path::to_path_buf)
+            }
+            (
+                Kind::Share { key, place },
+                Kind::Share {
+                    key: folder_key,
+                    place: folder,
+                },
+            ) if key == folder_key => place.strip_prefix(folder),
+            (Kind::Local(_) | Kind::Share { key: _, place: _ }, _) => None,
+        }
+    }
+
+    // The bytes a stored digest or key is made of. They never change for one
+    // location: a path's own on this machine, and on a share its text.
+    pub fn stable_bytes(&self) -> Cow<'_, [u8]> {
+        match &self.kind {
+            Kind::Local(path) => Cow::Borrowed(path.as_os_str().as_encoded_bytes()),
+            Kind::Share { key: _, place: _ } => Cow::Owned(self.to_string().into_bytes()),
+        }
+    }
+
+    // The share this lies on; none on this machine.
+    pub fn share_key(&self) -> Option<&ShareKey> {
+        match &self.kind {
+            Kind::Local(_) => None,
+            Kind::Share { key, place: _ } => Some(key),
         }
     }
 
@@ -63,6 +210,7 @@ impl Location {
     pub fn local_path(&self) -> Option<&Path> {
         match &self.kind {
             Kind::Local(path) => Some(path),
+            Kind::Share { key: _, place: _ } => None,
         }
     }
 
@@ -76,6 +224,7 @@ impl Location {
     pub fn into_local(self) -> io::Result<PathBuf> {
         match self.kind {
             Kind::Local(path) => Ok(path),
+            Kind::Share { key: _, place: _ } => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 }
@@ -85,6 +234,46 @@ impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             Kind::Local(path) => path.display().fmt(f),
+            Kind::Share { key, place } => shares::write(f, key, place),
+        }
+    }
+}
+
+// Conveniences of tests, which keep their files on this machine. Production
+// says which kind it means. A location on a share has no path to give.
+#[cfg(any(test, feature = "test-support"))]
+mod in_tests {
+    use super::*;
+
+    impl std::ops::Deref for Location {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            self.local_path().expect("a path on this machine")
+        }
+    }
+
+    impl AsRef<Path> for Location {
+        fn as_ref(&self) -> &Path {
+            self
+        }
+    }
+
+    impl PartialEq<PathBuf> for Location {
+        fn eq(&self, path: &PathBuf) -> bool {
+            self.local_path() == Some(path)
+        }
+    }
+
+    impl PartialEq<Path> for Location {
+        fn eq(&self, path: &Path) -> bool {
+            self.local_path() == Some(path)
+        }
+    }
+
+    impl PartialEq<Location> for PathBuf {
+        fn eq(&self, at: &Location) -> bool {
+            at == self
         }
     }
 }

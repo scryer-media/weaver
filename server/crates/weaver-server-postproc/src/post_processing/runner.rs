@@ -825,7 +825,9 @@ fn resolve_program(
             {
                 use std::os::unix::fs::PermissionsExt;
                 let stat = Disk::local().stat_blocking(&Location::local(entrypoint))?;
-                if stat.permissions.mode() & 0o111 == 0
+                if stat
+                    .permissions
+                    .is_some_and(|permissions| permissions.mode() & 0o111 == 0)
                     && let Some((interpreter, interpreter_args)) = parse_shebang(entrypoint)?
                 {
                     let mut args = interpreter_args;

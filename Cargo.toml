@@ -73,6 +73,9 @@ sha1 = { version = "0.11", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 aws-lc-rs = { version = "1.20", default-features = false, features = ["non-fips"] }
+# The SMB client behind the disk owner. A local folder, on this branch only:
+# a published or forked version is pinned here before any release.
+smb-share = { path = "../../../smb-share/.worktrees/write-at", default-features = false }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "sha1"] }
 blowfish = { version = "0.10", default-features = false, features = ["bcrypt", "zeroize"] }
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }

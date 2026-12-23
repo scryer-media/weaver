@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::Location;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategoryConfig {
@@ -247,12 +248,12 @@ pub fn resolve_submission_category(
 // without an override remain constrained to a single safe path component
 // beneath `complete_dir`.
 pub fn completion_parent(
-    complete_dir: &std::path::Path,
+    complete_dir: &Location,
     categories: &[CategoryConfig],
     category: Option<&str>,
-) -> Result<std::path::PathBuf, String> {
+) -> Result<Location, String> {
     let Some(category) = category.filter(|category| !category.is_empty()) else {
-        return Ok(complete_dir.to_path_buf());
+        return Ok(complete_dir.clone());
     };
 
     if let Some(custom_dest) = categories
@@ -261,13 +262,13 @@ pub fn completion_parent(
         .and_then(|configured| configured.dest_dir.as_deref())
         .filter(|destination| !destination.is_empty())
     {
-        return Ok(std::path::PathBuf::from(custom_dest));
+        return Ok(Location::from_text(custom_dest));
     }
 
     let category = validate_category_path_component(category)
         .map_err(|error| format!("unsafe completion category: {error}"))?;
     let parent = complete_dir.join(category);
-    if !parent.starts_with(complete_dir) {
+    if !parent.lies_in(complete_dir) {
         return Err("unsafe completion category escaped the complete directory".to_string());
     }
     Ok(parent)

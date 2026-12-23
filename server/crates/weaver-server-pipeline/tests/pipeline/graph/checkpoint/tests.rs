@@ -6,6 +6,7 @@ use crate::jobs::persistence::JobsPersistenceQueries;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::{
     ByteRange, CoverageRecord, CryptRecord, Facts, Kind, MemberId, MemberRecord, NodeId,
@@ -387,7 +388,7 @@ fn a_snapshot_comes_back_from_the_database() {
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: std::path::PathBuf::from("/tmp/refuted"),
+        output_dir: Location::local(std::path::PathBuf::from("/tmp/refuted")),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
@@ -1340,7 +1341,7 @@ fn checkpoint_database() -> (crate::Database, weaver_server_base::jobs::ids::Job
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: "checkpoint".into(),
+        output_dir: weaver_server_disk::store::Location::local("checkpoint"),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),

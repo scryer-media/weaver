@@ -28,8 +28,8 @@ fn safe_move_uses_rename_without_copy_on_the_same_filesystem() {
         |src, dst| {
             rename_calls.set(rename_calls.get() + 1);
             weaver_server_disk::runtime::fs::place_no_overwrite(
-                src.on_this_machine()?,
-                dst.on_this_machine()?,
+                &Location::local(src.on_this_machine()?),
+                &Location::local(dst.on_this_machine()?),
             )
         },
         |_, _, _| {
@@ -213,7 +213,7 @@ fn copy_cleanup_does_not_remove_replaced_parent_destination() {
     std::fs::create_dir(&parent).unwrap();
     std::fs::write(&dst, b"new occupant").unwrap();
 
-    file_cache::discard_created_file(created, &dst);
+    file_cache::discard_created_file(created, &Location::local(&dst));
 
     assert_eq!(std::fs::read(&dst).unwrap(), b"new occupant");
     assert_eq!(
@@ -230,9 +230,14 @@ async fn destination_claim_skips_a_directory_populated_by_another_process() {
     std::fs::create_dir_all(&occupied).unwrap();
     std::fs::write(occupied.join("blocked.exe"), b"existing payload").unwrap();
 
-    let claimed = claim_complete_destination_path(&parent, "release", JobId(42), &HashSet::new())
-        .await
-        .unwrap();
+    let claimed = claim_complete_destination_path(
+        &Location::local(&parent),
+        "release",
+        JobId(42),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(claimed, parent.join("release.#42"));
     assert_eq!(
@@ -286,11 +291,19 @@ async fn completed_output_folder_is_named_after_the_original_release_title() {
     for (job, (display, metadata, expected)) in cases.into_iter().enumerate() {
         let folder = crate::ingest::completed_folder_name(display, &metadata);
         assert_eq!(folder, expected);
-        let claimed =
-            claim_complete_destination_path(&parent, &folder, JobId(job as u64), &HashSet::new())
-                .await
-                .unwrap();
-        assert_eq!(claimed.parent(), Some(parent.as_path()), "{expected}");
+        let claimed = claim_complete_destination_path(
+            &Location::local(&parent),
+            &folder,
+            JobId(job as u64),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            claimed.parent(),
+            Some(Location::local(&parent)),
+            "{expected}"
+        );
         assert_eq!(claimed.file_name().unwrap(), expected);
     }
 }
@@ -302,12 +315,22 @@ async fn a_second_job_with_the_same_release_title_gets_its_own_folder() {
     let metadata = original_title("Copper.Meadow.S06.1080p.WEB.h264-GRP");
     let folder = crate::ingest::completed_folder_name("Copper Meadow", &metadata);
 
-    let first = claim_complete_destination_path(&parent, &folder, JobId(41), &HashSet::new())
-        .await
-        .unwrap();
-    let second = claim_complete_destination_path(&parent, &folder, JobId(42), &HashSet::new())
-        .await
-        .unwrap();
+    let first = claim_complete_destination_path(
+        &Location::local(&parent),
+        &folder,
+        JobId(41),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
+    let second = claim_complete_destination_path(
+        &Location::local(&parent),
+        &folder,
+        JobId(42),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(first, parent.join("Copper.Meadow.S06.1080p.WEB.h264-GRP"));
     assert_eq!(
@@ -877,7 +900,12 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     std::fs::create_dir_all(working.join(weaver_graph::names::INTERNAL_DIR)).unwrap();
     std::fs::create_dir_all(working.join(weaver_graph::names::CACHE_DIR)).unwrap();
     std::fs::create_dir_all(&staging).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_working_dir(&root, &working, JobId(31)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(
+        &Location::local(&root),
+        &Location::local(&working),
+        JobId(31),
+    )
+    .unwrap();
     std::fs::write(
         working.join(weaver_graph::names::INTERNAL_DIR).join("0"),
         b"chunk",
@@ -890,8 +918,8 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     // The first entry moves; the second finds the disk full.
     let moved = std::cell::RefCell::new(Vec::new());
     let error = release_failed_delivery_using(
-        &root,
-        &working,
+        &Location::local(&root),
+        &Location::local(&working),
         Some(&at(&staging)),
         JobId(31),
         |src: &Location, dst: &Location, bytes: u64, counters: Arc<PhaseCounters>| {
@@ -921,7 +949,7 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     assert!(!working.join(weaver_graph::names::INTERNAL_DIR).exists());
     assert!(!working.join(weaver_graph::names::CACHE_DIR).exists());
     assert!(crate::jobs::working_dir::is_weaver_owned_working_dir(
-        &working
+        &Location::local(&working)
     ));
 }
 
@@ -980,9 +1008,9 @@ async fn deliver_one_file(pipeline: &Pipeline, job_id: JobId, category: Option<&
         .unwrap();
     run_move_to_complete(
         job_id,
-        at(working),
-        staging.as_ref().map(at),
-        at(&dest),
+        working,
+        staging.clone(),
+        dest.clone(),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -995,7 +1023,7 @@ async fn deliver_one_file(pipeline: &Pipeline, job_id: JobId, category: Option<&
     if let Some(staging) = staging {
         assert!(!staging.exists(), "{job_id:?}");
     }
-    dest
+    dest.into_local().unwrap()
 }
 
 // A job stages on the device of the folder it delivers to: its category's
@@ -1045,7 +1073,7 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
         add_and_start(&mut pipeline, job_id, category).await;
         let expected = staging_root
             .as_deref()
-            .map(|root| crate::pipeline::queue::staging_dir_for(root, job_id));
+            .map(|root| crate::pipeline::queue::staging_dir_for(&Location::local(root), job_id));
         let staging = pipeline.jobs.get(&job_id).unwrap().staging_dir.clone();
         assert_eq!(staging, expected, "{job_id:?}");
         pipeline.db.flush_write_queue().await.unwrap();
@@ -1058,7 +1086,7 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
             .clone()
             .unwrap_or_else(|| pipeline.jobs.get(&job_id).unwrap().working_dir.clone());
         assert!(
-            weaver_server_disk::runtime::fs::same_device(&source, &dest_parent),
+            weaver_server_disk::runtime::fs::same_device(&source, &Location::local(&dest_parent)),
             "{job_id:?}"
         );
         let dest = deliver_one_file(&pipeline, job_id, category).await;
@@ -1067,7 +1095,8 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
     // The movies folder is on another device from the complete folder, so a
     // job staged under the complete folder would have been copied there.
     assert!(!weaver_server_disk::runtime::fs::same_device(
-        &complete, &movies
+        &Location::local(&complete),
+        &Location::local(&movies)
     ));
 }
 
@@ -1123,7 +1152,10 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
     crate::pipeline::tests::activate_job(&mut pipeline, queued).await;
     assert_eq!(
         pipeline.jobs.get(&queued).unwrap().staging_dir,
-        Some(crate::pipeline::queue::staging_dir_for(&shows, queued))
+        Some(crate::pipeline::queue::staging_dir_for(
+            &Location::local(&shows),
+            queued
+        ))
     );
     let dest = deliver_one_file(&pipeline, queued, Some("shows")).await;
     assert_eq!(dest.parent(), Some(shows.as_path()));
@@ -1132,7 +1164,7 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
     // still delivers into the shows folder.
     let started = JobId(41012);
     add_and_start(&mut pipeline, started, Some("movies")).await;
-    let staging = crate::pipeline::queue::staging_dir_for(&movies, started);
+    let staging = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), started);
     assert_eq!(
         pipeline.jobs.get(&started).unwrap().staging_dir,
         Some(staging.clone())
@@ -1154,7 +1186,8 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
         Some("shows")
     );
     assert!(!weaver_server_disk::runtime::fs::same_device(
-        &staging, &shows
+        &staging,
+        &Location::local(&shows)
     ));
     let dest = deliver_one_file(&pipeline, started, Some("shows")).await;
     assert_eq!(dest.parent(), Some(shows.as_path()));

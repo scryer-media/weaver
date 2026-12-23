@@ -1230,7 +1230,7 @@ fn interrupted_job(
         nzb_hash: [job_id as u8; 32],
         nzb_path: "fixture.nzb".into(),
         nzb_zstd: Vec::new(),
-        output_dir: "fixture".into(),
+        output_dir: weaver_server_disk::store::Location::local("fixture"),
         created_at: 1,
         category: None,
         metadata: Vec::new(),

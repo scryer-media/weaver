@@ -102,7 +102,7 @@ impl TorrentDisk {
     // disk the first time `dir` is asked after: never on the async runtime.
     pub fn writes(self: &Arc<Self>, key: u64, dir: &Path) -> Writes {
         if let Some(capacity) = &self.capacity {
-            capacity.read_volume(dir);
+            capacity.read_volume(&Location::local(dir));
         }
         let current = Arc::new(Current {
             disk: Arc::clone(self),
@@ -120,7 +120,7 @@ impl TorrentDisk {
     // The volume `dir` lies on, from memory alone.
     fn volume(&self, dir: &Path) -> Arc<Volume> {
         match &self.capacity {
-            Some(capacity) => capacity.volume(dir),
+            Some(capacity) => capacity.volume(&Location::local(dir)),
             None => Arc::clone(&self.unread),
         }
     }
@@ -538,7 +538,7 @@ impl Writes {
     // were drained.
     pub fn moved(&self, dir: &Path) {
         if let Some(capacity) = &self.current.disk.capacity {
-            capacity.read_volume(dir);
+            capacity.read_volume(&Location::local(dir));
         }
         lock(&self.current.state).dir = dir.to_path_buf();
     }
@@ -725,10 +725,10 @@ impl Batch<'_> {
                 }
                 let Place { path, within } = place();
                 Some(Create {
-                    path,
+                    path: Location::local(path),
                     length: None,
                     open: open_piece_file,
-                    within: Some(Arc::from(within)),
+                    within: Some(Arc::new(Location::local(within))),
                 })
             }
         };
@@ -799,7 +799,7 @@ impl<L: FnOnce(Done)> Drop for Landing<L> {
 fn open_piece_file(
     at: &Location,
     _length: Option<u64>,
-    within: Option<&Path>,
+    within: Option<&Location>,
 ) -> io::Result<Opened> {
     let file = open_for_write(at, within).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidFilename {
@@ -817,12 +817,9 @@ fn open_piece_file(
 
 // Opened inside `within`, when given, through the canonical owner of opens
 // beneath a folder; by path when not, for files no torrent names.
-fn open_for_write(at: &Location, within: Option<&Path>) -> io::Result<DiskFile> {
+fn open_for_write(at: &Location, within: Option<&Location>) -> io::Result<DiskFile> {
     if let Some(within) = within {
-        let path = at
-            .local_path()
-            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
-        return beneath::open_path(within, path, Access::Write);
+        return beneath::open_path(within, at, Access::Write);
     }
     let disk = Disk::local();
     match disk.open_blocking(at, OpenMode::ReadWrite) {

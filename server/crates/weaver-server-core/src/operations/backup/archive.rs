@@ -882,7 +882,10 @@ fn append_regular_file<W: Write>(
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        if preserve_executable && stat.permissions.mode() & 0o111 != 0 {
+        let executable = stat
+            .permissions
+            .is_some_and(|permissions| permissions.mode() & 0o111 != 0);
+        if preserve_executable && executable {
             0o700
         } else {
             0o600

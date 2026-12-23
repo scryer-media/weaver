@@ -2196,12 +2196,16 @@ impl SchedulerHandle {
     pub async fn update_runtime_paths(
         &self,
         data_dir: PathBuf,
-        intermediate_dir: PathBuf,
-        complete_dir: PathBuf,
+        intermediate_dir: Location,
+        complete_dir: Location,
     ) -> Result<(), SchedulerError> {
-        for dir in [&data_dir, &intermediate_dir, &complete_dir] {
+        for dir in [
+            Location::local(&data_dir),
+            intermediate_dir.clone(),
+            complete_dir.clone(),
+        ] {
             Disk::local()
-                .create_dir_all(Location::local(dir))
+                .create_dir_all(dir)
                 .await
                 .map_err(std::io::Error::from)?;
         }
