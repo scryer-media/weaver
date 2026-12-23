@@ -694,7 +694,7 @@ impl JobDisk {
 
     // The names the job's folders take: those of the strictest of its
     // volumes, from memory.
-    pub(crate) fn name_rules(&self) -> weaver_graph::NameRules {
+    pub fn name_rules(&self) -> weaver_graph::NameRules {
         let rules = self
             .each()
             .map(|submitter| submitter.volume().name_rules())

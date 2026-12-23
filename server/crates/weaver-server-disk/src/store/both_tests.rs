@@ -104,7 +104,7 @@ pub(super) fn a_copy_replaces_and_a_sync_makes_nothing(disk: &Disk, folder: &Loc
     put(disk, &from, b"lantern");
     put(disk, &to, b"a longer one");
     disk.copy_blocking(&from, &to).unwrap();
-    disk.sync_blocking(&to).unwrap();
+    let _ = disk.sync_blocking(&to).unwrap();
     assert_eq!(disk.read_blocking(&from).unwrap(), b"lantern");
     assert_eq!(disk.read_blocking(&to).unwrap(), b"lantern");
     let missing = folder.join("c.bin");
@@ -233,8 +233,8 @@ pub(super) fn an_existing_file_is_added_to_and_never_made(disk: &Disk, folder: &
     let mut cursor = file.cursor(end);
     io::Write::write_all(&mut cursor, b" and").unwrap();
     io::Write::write_all(&mut cursor, b" oil").unwrap();
-    cursor.file().sync_data().unwrap();
-    cursor.file().sync().unwrap();
+    let _ = cursor.file().sync_data().unwrap();
+    let _ = cursor.file().sync().unwrap();
     assert_eq!(
         disk.read_to_string_blocking(&at).unwrap(),
         "lantern and oil"

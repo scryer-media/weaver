@@ -1673,7 +1673,7 @@ mod media_scan_tests {
         assert_eq!(std::fs::read(&marker).unwrap(), b"kept");
 
         // A root that is not there fails quietly.
-        hide_from_media_scan(&Location::local(&root.join("missing")));
+        hide_from_media_scan(&Location::local(root.join("missing")));
         assert!(!root.join("missing").exists());
 
         let claimed = claim_working_dir(&Location::local(root), JobId(7), "job").unwrap();

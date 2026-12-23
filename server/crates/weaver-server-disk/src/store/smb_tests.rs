@@ -582,7 +582,7 @@ fn a_flush_the_server_cannot_give_is_not_offered() {
     held.media.fail_next_flush(ShareError::FlushUnsupported);
     assert_eq!(cause(file.sync()), Cause::Unsupported);
     assert_eq!(held.media.durable_bytes(&path("a.bin")), Some(0));
-    file.sync().unwrap();
+    let _ = file.sync().unwrap();
     assert_eq!(held.media.durable_bytes(&path("a.bin")), Some(7));
 }
 
@@ -685,7 +685,7 @@ fn an_open_file_answers_for_itself() {
         Cause::Other(io::ErrorKind::ResourceBusy)
     );
     assert_eq!(cause(work.into_local()), Cause::Unsupported);
-    held.disk.sync_blocking(&at).unwrap();
+    let _ = held.disk.sync_blocking(&at).unwrap();
     assert_eq!(held.media.durable_bytes(&path("a.bin")), Some(3));
 
     // Opened to be read, it is not changed.

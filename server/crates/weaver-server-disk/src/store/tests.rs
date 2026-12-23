@@ -233,7 +233,7 @@ fn a_copy_replaces_and_a_sync_makes_nothing() {
         ]
     );
     #[cfg(unix)]
-    disk.sync_blocking(&folder).unwrap();
+    let _ = disk.sync_blocking(&folder).unwrap();
 }
 
 // A file replaced is made when it is not there and cut when it is, read
@@ -246,7 +246,7 @@ fn a_file_replaced_holds_only_what_it_was_given() {
     let at = Location::local(dir.path()).join("a.bin");
     let file = disk.open_blocking(&at, OpenMode::ReadWrite).unwrap();
     assert_eq!(file.read_up_to(4).unwrap(), b"lant");
-    file.sync().unwrap();
+    let _ = file.sync().unwrap();
     assert_eq!(record.ops().last(), Some(&Op::Sync));
 }
 

@@ -1041,7 +1041,10 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
         .map_err(io_err)?;
     let result = set_file_owner_only(output)
         .and_then(|()| Ok(file.write_all_at(0, &plaintext)?))
-        .and_then(|()| Ok(file.sync()?.noted(&decrypted)))
+        .and_then(|()| {
+            file.sync()?.noted(&decrypted);
+            Ok(())
+        })
         .map_err(io_err);
     if result.is_err() {
         drop(file);

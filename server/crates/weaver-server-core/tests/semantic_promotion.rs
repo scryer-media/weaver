@@ -319,7 +319,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
     assert_eq!(current_owner.source.metadata, source_metadata());
 
     let work_dir = compute_working_dir(
-        &Location::local(&harness.temp_dir.path().join("intermediate")),
+        &Location::local(harness.temp_dir.path().join("intermediate")),
         fallback_job,
         "fallback-source",
     );
