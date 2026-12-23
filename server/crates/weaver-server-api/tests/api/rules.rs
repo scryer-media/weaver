@@ -4,6 +4,7 @@
 use async_graphql::Response;
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerScope;
+use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -400,6 +401,49 @@ async fn a_rule_is_tried_on_a_job() {
     assert_eq!(tags, json!({ "rules": [], "ruleActions": { "items": [] } }));
 }
 
+// An upload is found by its id as any other job is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_is_tried_on_an_upload() {
+    let harness = TestHarness::new_with_rules_and_posting_off().await;
+    let posting = harness.posting.clone().expect("a posting service");
+    let store = posting.store().clone();
+    let id = tokio::task::spawn_blocking(move || {
+        store.create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "an upload".to_owned(),
+            created_at: 1_700_000_000_000,
+            profile_name: None,
+            base_dir: "/posting".to_owned(),
+            total_bytes: 1,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 2,
+            plan: vec![0],
+            tags: Vec::new(),
+            servers: Vec::new(),
+            password: None,
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let source = TAG_USENET.replace("\"usenet\"", "\"usenet_upload\"");
+    let attempt = format!(
+        "mutation {{ tryRule(source: {source}, jobId: {id}) {{ outcome actions {{ kind text }} }} }}"
+    );
+    let tried = ask(&harness, &attempt).await;
+    assert_eq!(tried["tryRule"]["outcome"], "NO_SUCH_JOB");
+    posting.set_enabled(true).await.unwrap();
+    let tried = until(&harness, &attempt, |tried| {
+        tried["tryRule"]["outcome"] != "NO_SUCH_JOB"
+    })
+    .await;
+    assert_eq!(
+        tried["tryRule"],
+        json!({ "outcome": "DECIDED", "actions": [{ "kind": "ADD_TAG", "text": "seen" }] })
+    );
+}
+
 // The form is told all it offers, and each template passes the check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_form_is_told_what_it_offers() {
@@ -419,7 +463,10 @@ async fn the_form_is_told_what_it_offers() {
     .await;
     let fields = data["ruleSchema"]["fields"].as_array().unwrap();
     let kind = fields.iter().find(|field| field["name"] == "kind").unwrap();
-    assert_eq!(kind["choices"], json!(["torrent", "usenet"]));
+    assert_eq!(
+        kind["choices"],
+        json!(["torrent", "usenet", "usenet_upload", "torrent_upload"])
+    );
     assert!(
         kind["comparisons"]
             .as_array()

@@ -26,7 +26,7 @@ use tokio::sync::RwLock;
 use weaver_server_core::jobs::record::ActiveJob;
 use weaver_server_core::post_processing::callbacks::{RunAction, RunActionError};
 use weaver_server_core::post_processing::directives::{Directive, ScriptLogLevel};
-use weaver_server_core::post_processing::events::{EventContext, run_event};
+use weaver_server_core::post_processing::events::{About, EventContext, run_event};
 use weaver_server_core::post_processing::executor::PostProcessingExecutor;
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, ScriptInstance, ScriptInstanceDraft,
@@ -133,6 +133,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
 
 fn scan(directory: &Path, input: &Path) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scan,
         category: None,

@@ -36,7 +36,8 @@ pub enum RuleRunRefusal {
 
 // Run the script job `run` names for `job` and return how it ended. `job` is
 // what `EventContext::for_rule` makes of a queue job, or the torrent
-// service's `rule_script_context` of a torrent. The run waits for a place
+// service's `rule_script_context` of a torrent, or
+// `EventContext::for_upload_rule` of an upload job. The run waits for a place
 // among the scripts that are waited for, and lasts no longer than the
 // instance may.
 pub async fn run_rule_instance<D: PostprocDatabase>(

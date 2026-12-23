@@ -7189,6 +7189,7 @@ dependencies = [
  "weaver-server-migrations",
  "weaver-server-net",
  "weaver-server-net-runtime",
+ "weaver-server-posting-store",
  "weaver-server-postproc",
  "weaver-server-rss",
  "weaver-server-rules-store",
@@ -7661,6 +7662,7 @@ dependencies = [
  "weaver-server-ingest",
  "weaver-server-jobs",
  "weaver-server-net",
+ "weaver-server-posting-store",
  "weaver-server-rss",
  "weaver-server-settings",
  "windows-sys 0.101.0",
@@ -7705,9 +7707,12 @@ dependencies = [
  "weaver-server-composition",
  "weaver-server-jobs",
  "weaver-server-pipeline",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
  "weaver-server-rules",
  "weaver-server-rules-store",
  "weaver-server-settings",
+ "weaver-server-torrent-create",
  "weaver-server-torrents",
 ]
 

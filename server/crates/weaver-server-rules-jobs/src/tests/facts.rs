@@ -9,6 +9,8 @@ use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{Hold, HoldOrigin, HoldOwner, JobInfo};
 use weaver_server_jobs::jobs::model::{JobStatus, RunState};
 use weaver_server_jobs::jobs::phase_progress::{JobPhase, JobPhaseProgress};
+use weaver_server_posting::LiveProgress;
+use weaver_server_posting_store::{UploadCounters, UploadKind, UploadOutline, UploadStatus};
 use weaver_server_rules::FactMask;
 use weaver_server_torrents::torrents::service::TorrentView;
 use weaver_server_torrents::torrents::{
@@ -17,8 +19,9 @@ use weaver_server_torrents::torrents::{
 
 use super::{NOT_READ, info, queue_of, rig};
 use crate::facts::{
-    MAX_TEXT_BYTES, MAX_TRACKER_HOSTS, QUEUE, QueueJob, TORRENT, Table, Texts, cut, pauser,
-    queue_state, source, torrent_state, tracker_hosts, tracker_status, version,
+    MAX_TEXT_BYTES, MAX_TRACKER_HOSTS, QUEUE, QueueJob, Run, TORRENT, Table, Texts, UPLOAD,
+    UploadJob, UploadRow, cut, pauser, queue_state, source, torrent_state, tracker_hosts,
+    tracker_status, upload_state, version,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -130,6 +133,23 @@ fn every_state_is_one_the_catalog_names() {
         JobStatus::Stalled,
     ] {
         assert!(states.contains(&queue_state(&status)), "{status:?}");
+    }
+    for (status, state) in [
+        (UploadStatus::Queued, "queued"),
+        (UploadStatus::Preparing, "preparing"),
+        (UploadStatus::Posting, "posting"),
+        (UploadStatus::Checking, "checking"),
+        (UploadStatus::Paused, "paused"),
+        (UploadStatus::Held, "held"),
+        (UploadStatus::Posted, "posted"),
+        (UploadStatus::Failed, "failed"),
+        (UploadStatus::Cancelled, "cancelled"),
+        (UploadStatus::Created, "created"),
+    ] {
+        assert_eq!(upload_state(status), state);
+    }
+    for status in UploadStatus::ALL {
+        assert!(states.contains(&upload_state(status)), "{status:?}");
     }
     // What an operator has to act on has a name of its own.
     assert_eq!(queue_state(&JobStatus::Partial), "partial");
@@ -352,4 +372,168 @@ fn a_torrents_first_hosts_are_read() {
     assert_eq!(read.len(), 64);
     assert_eq!(&*read[0], "0.test");
     assert_eq!(&*read[63], "63.test");
+}
+
+// The facts of an upload alone.
+const OF_UPLOADS: [&str; 7] = [
+    "total_articles",
+    "posted_articles",
+    "accepted_articles",
+    "failed_tries",
+    "reposts",
+    "profile",
+    "error_code",
+];
+
+#[tokio::test]
+async fn no_other_job_has_the_facts_of_an_upload() {
+    let rig = rig().await;
+    let id = rig.add("a torrent").await;
+    rig.torrents.publish().await;
+    let snapshot = rig.torrents.snapshot();
+    let torrent = snapshot.row(id).unwrap();
+    let queued = queue_job(info(1));
+    for name in OF_UPLOADS {
+        assert_eq!(
+            fact(&TORRENT, &torrent, name),
+            Observation::Absent,
+            "{name}"
+        );
+        assert_eq!(fact(&QUEUE, &queued, name), Observation::Absent, "{name}");
+    }
+}
+
+fn upload(kind: UploadKind, status: UploadStatus) -> UploadJob {
+    UploadJob {
+        row: Arc::new(UploadRow {
+            outline: UploadOutline {
+                id: 1,
+                kind,
+                name: "an upload".to_owned(),
+                status,
+                created_at: 3 * HOUR_MS,
+                settled_at: Some(8 * HOUR_MS),
+                profile_name: Some("small".to_owned()),
+                base_dir: "/data/files".to_owned(),
+                total_bytes: 1000,
+                total_articles: 200,
+                counters: UploadCounters {
+                    posted_articles: 50,
+                    accepted_articles: 60,
+                    failed_tries: 4,
+                    reposts: 3,
+                    elapsed_ms: 2 * HOUR_MS as u64,
+                },
+                error_code: Some("a_code".to_owned()),
+                has_password: true,
+                private: kind == UploadKind::Torrent,
+                total_pieces: (kind == UploadKind::Torrent).then_some(200),
+            },
+            tags: vec!["seen".to_owned()],
+        }),
+        run: None,
+    }
+}
+
+#[test]
+fn a_posts_row_gives_every_entry() {
+    let mut job = upload(UploadKind::Usenet, UploadStatus::Posting);
+    assert_in_catalog(&UPLOAD, &job);
+    for (name, value) in [
+        ("kind", Scalar::Text("usenet_upload".into())),
+        ("name", Scalar::Text("an upload".into())),
+        ("category", Scalar::Text("".into())),
+        ("tags", Scalar::TextList([Arc::from("seen")].into())),
+        ("state", Scalar::Text("posting".into())),
+        ("private", Scalar::Bool(false)),
+        ("size_bytes", Scalar::Uint(1000)),
+        ("progress_percent", Scalar::Uint(25)),
+        ("age_hours", Scalar::Uint(7)),
+    ] {
+        assert_eq!(field(&UPLOAD, &job, name), value, "{name}");
+    }
+    let known = [
+        ("active_hours", uint(2)),
+        ("has_password", Observation::Known(Scalar::Bool(true))),
+        ("storage_dir", text("/data/files")),
+        ("total_articles", uint(200)),
+        ("posted_articles", uint(50)),
+        ("accepted_articles", uint(60)),
+        ("failed_tries", uint(4)),
+        ("reposts", uint(3)),
+        ("profile", text("small")),
+        ("error_code", text("a_code")),
+    ];
+    for described in Job::FACTS {
+        let name = described.name;
+        let value = known.iter().find(|known| known.0 == name);
+        let value = value.map_or(Observation::Absent, |known| known.1.clone());
+        assert_eq!(fact(&UPLOAD, &job, name), value, "{name}");
+    }
+
+    // The run under way says more than the row.
+    job.run = Some(Run::Posting(LiveProgress {
+        phase: UploadStatus::Checking,
+        hold: None,
+        posted_articles: 199,
+        sent_articles: 200,
+        checked_articles: 0,
+        bytes: 0,
+        failed_tries: 5,
+        reposts: 6,
+        elapsed_ms: 3 * HOUR_MS as u64,
+    }));
+    assert_eq!(
+        field(&UPLOAD, &job, "state"),
+        Scalar::Text("checking".into())
+    );
+    // Not whole until the last one is posted.
+    assert_eq!(field(&UPLOAD, &job, "progress_percent"), Scalar::Uint(99));
+    for (name, value) in [
+        ("posted_articles", 199),
+        ("accepted_articles", 200),
+        ("failed_tries", 5),
+        ("reposts", 6),
+        ("active_hours", 3),
+    ] {
+        assert_eq!(fact(&UPLOAD, &job, name), uint(value), "{name}");
+    }
+}
+
+#[test]
+fn a_torrent_being_made_gives_every_entry() {
+    let mut job = upload(UploadKind::Torrent, UploadStatus::Preparing);
+    assert_in_catalog(&UPLOAD, &job);
+    let kind = field(&UPLOAD, &job, "kind");
+    assert_eq!(kind, Scalar::Text("torrent_upload".into()));
+    assert_eq!(field(&UPLOAD, &job, "private"), Scalar::Bool(true));
+    // Pieces are not articles.
+    for name in &OF_UPLOADS[..5] {
+        assert_eq!(fact(&UPLOAD, &job, name), Observation::Absent, "{name}");
+    }
+    let progress = |job: &UploadJob| field(&UPLOAD, job, "progress_percent");
+    assert_eq!(progress(&job), Scalar::Uint(0));
+    job.run = Some(Run::Hashing(150));
+    assert_eq!(progress(&job), Scalar::Uint(75));
+}
+
+#[test]
+fn an_upload_is_completed_once_it_made_all_it_was_to() {
+    use UploadKind::{Torrent, Usenet};
+    for (kind, status, progress) in [
+        (Usenet, UploadStatus::Posted, 100),
+        (Torrent, UploadStatus::Created, 100),
+        (Usenet, UploadStatus::Failed, 25),
+        (Torrent, UploadStatus::Cancelled, 0),
+    ] {
+        let job = upload(kind, status);
+        let whole = progress == 100;
+        let completed = if whole { uint(2) } else { Observation::Absent };
+        assert_eq!(fact(&UPLOAD, &job, "completed_hours"), completed);
+        assert_eq!(
+            field(&UPLOAD, &job, "progress_percent"),
+            Scalar::Uint(progress),
+            "{status:?}"
+        );
+    }
 }

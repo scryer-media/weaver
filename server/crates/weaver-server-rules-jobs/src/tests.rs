@@ -14,14 +14,21 @@ use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::JobInfo;
 use weaver_server_jobs::jobs::model::{DownloadState, JobStatus, PostState, Protocol, RunState};
 use weaver_server_pipeline::SharedPipelineState;
+use weaver_server_posting::{PostingEnv, PostingService};
+use weaver_server_posting_store::{
+    NewUploadJob, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadKind,
+};
 use weaver_server_rules::{Changed, FactMask, JobFacts};
 use weaver_server_settings::settings::model::TorrentConfig;
+use weaver_server_torrent_create::{TorrentCreateEnv, TorrentCreateService};
 use weaver_server_torrents::torrents::net::LegKind;
 use weaver_server_torrents::torrents::service::intake::{AddRequest, AddSource};
 use weaver_server_torrents::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_torrents::torrents::sessions::{
     ExitPlan, IpRanges, OpenLeg, RouteFailure, RouteKey, RoutePlan, Routes, SessionEnv, Sessions,
 };
+
+use crate::Uploads;
 
 mod actions;
 mod clock;
@@ -31,6 +38,7 @@ mod queue;
 #[cfg(unix)]
 mod scripts;
 mod torrents;
+mod uploads;
 
 // Re-executed as the real supervisor by the script tests.
 #[cfg(unix)]
@@ -137,6 +145,76 @@ impl Rig {
             })
             .await
             .unwrap()
+    }
+}
+
+// The services that keep the upload jobs, over no news server and no torrent
+// client, once neither has a job left to look for: one written to the store
+// beside them is not run.
+async fn uploads(db: &Database, dir: &std::path::Path, on: bool) -> Uploads {
+    let env = PostingEnv::new(dir.join("intermediate"), dir.into(), Arc::new(|| None));
+    let mut made = TorrentCreateEnv::new(dir.into());
+    made.activity = env.activity.clone();
+    let posting = PostingService::start(db.clone(), env, on).await;
+    if on {
+        let mut looks = posting.looks();
+        looks.wait_for(|looks| *looks > 0).await.unwrap();
+    }
+    let creator = TorrentCreateService::start(db.clone(), made, None).await;
+    Uploads {
+        posting,
+        creator: Some(creator),
+    }
+}
+
+fn new_upload(kind: UploadKind, name: &str) -> NewUploadJob {
+    NewUploadJob {
+        kind,
+        name: name.to_owned(),
+        created_at: 1_767_000_000_000,
+        profile_name: None,
+        base_dir: "/data/files".to_owned(),
+        total_bytes: 1000,
+        total_articles: 8,
+        staging_bytes: 0,
+        plan_format: 2,
+        plan: vec![0],
+        tags: Vec::new(),
+        servers: Vec::new(),
+        password: None,
+    }
+}
+
+impl Uploads {
+    // Written to the store alone, which tells no one.
+    fn post(&self, name: &str) -> JobId {
+        let job = new_upload(UploadKind::Usenet, name);
+        JobId(self.posting.store().create(job).unwrap())
+    }
+
+    fn make(&self, name: &str) -> JobId {
+        self.make_in(name, "/data/files")
+    }
+
+    fn make_in(&self, name: &str, base_dir: &str) -> JobId {
+        let options = TorrentOptions {
+            source_path: "/data/files".to_owned(),
+            format: TorrentJobFormat::V1,
+            piece_length: 16384,
+            requested_piece_length: 0,
+            total_pieces: 8,
+            private: true,
+            ignore_dotfiles: false,
+            start_seeding: false,
+        };
+        let mut job = new_upload(UploadKind::Torrent, name);
+        job.base_dir = base_dir.to_owned();
+        let store = self.posting.store();
+        JobId(
+            store
+                .create_torrent(job, options, TorrentTexts::default())
+                .unwrap(),
+        )
     }
 }
 

@@ -6,11 +6,12 @@
 use std::num::NonZeroU64;
 
 use weaver_rules::builder::{
-    Comparison, Model, Output, Problem, Problems, RowProblem, Section, write,
+    Comparison, Model, Output, Problem, Problems, RowProblem, Section, decode, encode, write,
 };
 use weaver_rules::job::{Hold, Job, JobDecision, RateLimit, Unmeasured, templates};
 use weaver_rules::{
     Failure, Family, Input, Observation, Outcome, OutputProblem, OutputProblemKind, Scalar,
+    ScalarKind,
 };
 
 mod form;
@@ -197,9 +198,9 @@ fn a_job_may_leave_out_facts_only_and_nothing_destroys() {
 }
 
 /// A job every template asks something of.
-fn job(state: &str) -> Input<Job> {
+fn job(kind: &str, state: &str) -> Input<Job> {
     let mut input = Input::new();
-    input.field("kind", Scalar::Text("torrent".into()));
+    input.field("kind", Scalar::Text(kind.into()));
     input.field("state", Scalar::Text(state.into()));
     input.field("private", Scalar::Bool(true));
     input.field("age_hours", Scalar::Uint(73));
@@ -216,7 +217,7 @@ fn every_template_is_a_sound_rule() {
     let expected = [
         (
             "tag-private",
-            "queued",
+            ("torrent", "queued"),
             JobDecision {
                 add_tags: vec!["private".into()],
                 ..JobDecision::default()
@@ -224,7 +225,7 @@ fn every_template_is_a_sound_rule() {
         ),
         (
             "limit-upload-after-ratio",
-            "queued",
+            ("torrent", "queued"),
             JobDecision {
                 upload_limit: NonZeroU64::new(102_400).map(RateLimit::BytesPerSecond),
                 ..JobDecision::default()
@@ -232,7 +233,7 @@ fn every_template_is_a_sound_rule() {
         ),
         (
             "stop-idle-seeds",
-            "seeding",
+            ("torrent", "seeding"),
             JobDecision {
                 stop_seeding: true,
                 ..JobDecision::default()
@@ -240,19 +241,82 @@ fn every_template_is_a_sound_rule() {
         ),
         (
             "pause-stalled",
-            "stalled",
+            ("torrent", "stalled"),
             JobDecision {
                 hold: Some(Hold::Pause),
                 ..JobDecision::default()
             },
         ),
+        (
+            "tag-failed-uploads",
+            ("usenet_upload", "failed"),
+            JobDecision {
+                add_tags: vec!["upload-failed".into()],
+                ..JobDecision::default()
+            },
+        ),
     ];
     assert_eq!(templates().len(), expected.len());
-    for (template, (id, state, decision)) in templates().iter().zip(expected) {
+    for (template, (id, (kind, state), decision)) in templates().iter().zip(expected) {
         assert_eq!(template.id, id);
         let model = (template.model)();
-        assert_eq!(decided(judge(&model, &job(state))), decision, "{id}");
+        assert_eq!(decided(judge(&model, &job(kind, state))), decision, "{id}");
     }
     let stalled = (templates()[3].model)();
-    assert!(matches!(judge(&stalled, &job("paused")), Outcome::NoMatch));
+    assert!(matches!(
+        judge(&stalled, &job("torrent", "paused")),
+        Outcome::NoMatch
+    ));
+}
+
+#[test]
+fn a_failed_download_is_no_failed_upload() {
+    let failed = (templates()[4].model)();
+    let stored = encode(&failed).unwrap();
+    assert_eq!(decode(&stored).as_ref(), Ok(&failed));
+    for (kind, state) in [
+        ("usenet", "failed"),
+        ("torrent_upload", "failed"),
+        ("usenet_upload", "posted"),
+    ] {
+        let judged = judge(&failed, &job(kind, state));
+        assert!(matches!(judged, Outcome::NoMatch), "{kind} {state}");
+    }
+}
+
+#[test]
+fn the_catalog_names_the_uploads() {
+    let choices = |name: &str| {
+        let field = Job::FIELDS.iter().find(|field| field.name == name);
+        field.unwrap().choices
+    };
+    for kind in ["usenet_upload", "torrent_upload"] {
+        assert!(choices("kind").contains(&kind), "{kind}");
+    }
+    for state in [
+        "queued",
+        "preparing",
+        "posting",
+        "checking",
+        "paused",
+        "held",
+        "posted",
+        "failed",
+        "cancelled",
+        "created",
+    ] {
+        assert!(choices("state").contains(&state), "{state}");
+    }
+    for (name, kind) in [
+        ("total_articles", ScalarKind::Uint),
+        ("posted_articles", ScalarKind::Uint),
+        ("accepted_articles", ScalarKind::Uint),
+        ("failed_tries", ScalarKind::Uint),
+        ("reposts", ScalarKind::Uint),
+        ("profile", ScalarKind::Text),
+        ("error_code", ScalarKind::Text),
+    ] {
+        let fact = Job::FACTS.iter().find(|fact| fact.name == name).unwrap();
+        assert_eq!(fact.kind, kind, "{name}");
+    }
 }

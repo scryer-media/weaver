@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Rules about one job, whether it is a torrent or a Usenet download.
+//! Rules about one job: a torrent, a Usenet download, or an upload of either
+//! kind.
 
 use core::num::NonZeroU64;
 use core::time::Duration;
@@ -26,7 +27,7 @@ pub const MAX_RATE: u64 = 1 << 40;
 /// Bytes in the name of a script.
 pub const MAX_SCRIPT_BYTES: usize = 120;
 
-const KINDS: &[&str] = &["torrent", "usenet"];
+const KINDS: &[&str] = &["torrent", "usenet", "usenet_upload", "torrent_upload"];
 const SOURCES: &[&str] = &["magnet", "metainfo"];
 const VERSIONS: &[&str] = &["v1", "v2", "hybrid"];
 /// Who paused it.
@@ -56,6 +57,12 @@ const STATES: &[&str] = &[
     "complete",
     "partial",
     "failed",
+    "preparing",
+    "posting",
+    "held",
+    "posted",
+    "cancelled",
+    "created",
 ];
 
 /// The family of rules about jobs.
@@ -234,13 +241,21 @@ impl Family for Job {
         },
         fact("storage_dir", ScalarKind::Text),
         fact("disk_free_bytes", ScalarKind::Uint),
-        // Of a Usenet download alone.
+        // Of a Usenet download alone, but for the last, which an upload has too.
         fact("health", ScalarKind::Uint),
         fact("failed_bytes", ScalarKind::Uint),
         fact("total_files", ScalarKind::Uint),
         fact("completed_files", ScalarKind::Uint),
         fact("remaining_par_files", ScalarKind::Uint),
         fact("has_password", ScalarKind::Bool),
+        // Of an upload alone.
+        fact("total_articles", ScalarKind::Uint),
+        fact("posted_articles", ScalarKind::Uint),
+        fact("accepted_articles", ScalarKind::Uint),
+        fact("failed_tries", ScalarKind::Uint),
+        fact("reposts", ScalarKind::Uint),
+        fact("profile", ScalarKind::Text),
+        fact("error_code", ScalarKind::Text),
     ];
     const HEADS: &'static [Head] = &[
         head("add_tags", TAGS),

@@ -13,7 +13,7 @@ use super::quota_events::QuotaEventDirs;
 use weaver_server_net::proxies::route_health::follow_routes;
 use weaver_server_net::proxies::route_health::{RouteChange, RouteEvent, RouteHealth};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
-use weaver_server_postproc::post_processing::events::EventContext;
+use weaver_server_postproc::post_processing::events::{About, EventContext};
 use weaver_server_postproc::post_processing::model::{QueueEvent, ScriptEventLabel, vars};
 use weaver_server_postproc::post_processing::runner::CompatibilityFacts;
 
@@ -41,6 +41,7 @@ pub fn route_event(route: &RouteEvent, dirs: &QuotaEventDirs) -> EventContext {
     let reason =
         (route.change == RouteChange::Down).then(|| (vars::ROUTE_REASON, route.reason.clone()));
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Queue(event),
         category: None,

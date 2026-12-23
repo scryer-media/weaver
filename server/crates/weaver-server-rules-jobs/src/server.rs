@@ -12,7 +12,7 @@ use weaver_server_rules_store::RulesStore;
 use weaver_server_settings::settings::model::SharedConfig;
 use weaver_server_torrents::torrents::service::TorrentService;
 
-use crate::{Actions, QueueSource, Scripts, SystemClock, TorrentSource};
+use crate::{Actions, QueueSource, Scripts, SystemClock, TorrentSource, UploadSource, Uploads};
 
 pub type Rules = RulesService<Arc<dyn JobSource>, Actions<Scripts>, SystemClock, Database>;
 
@@ -30,6 +30,7 @@ impl RulesServer {
         db: Database,
         scheduler: SchedulerHandle,
         torrents: Option<TorrentService>,
+        uploads: Option<Uploads>,
         config: SharedConfig,
     ) -> Result<Self, RulesError> {
         let state = scheduler.state().clone();
@@ -38,8 +39,11 @@ impl RulesServer {
         if let Some(torrents) = &torrents {
             sources.push(Arc::new(TorrentSource::new(torrents.clone())));
         }
-        let scripts = Scripts::new(state, torrents.clone(), db.clone(), config);
-        let actions = Actions::new(scheduler, torrents, db.clone(), scripts.clone());
+        if let Some(uploads) = &uploads {
+            sources.push(Arc::new(UploadSource::new(uploads.clone(), db.clone())));
+        }
+        let scripts = Scripts::new(state, torrents.clone(), uploads.clone(), db.clone(), config);
+        let actions = Actions::new(scheduler, torrents, uploads, db.clone(), scripts.clone());
         let rules = Rules::start(sources, actions, SystemClock::new(), RulesStore::new(db))?;
         Ok(Self {
             rules: Arc::new(rules),

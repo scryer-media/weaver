@@ -18,11 +18,12 @@ use weaver_server_composition::post_processing::output::{
 };
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_pipeline::SharedPipelineState;
+use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleFamily, RuleId, RulesStore};
 use weaver_server_settings::settings::model::{Config, SharedConfig};
 
-use super::{Rig, info, known_to_tags, rig};
-use crate::{RuleScripts, Scripts, rule_id};
+use super::{Rig, info, known_to_tags, rig, uploads};
+use crate::{RuleScripts, Scripts, Uploads, rule_id};
 
 const JOB: u64 = 900_001;
 const NOBODY: u64 = 900_009;
@@ -30,6 +31,7 @@ const NOBODY: u64 = 900_009;
 struct Bench {
     rig: Rig,
     data: tempfile::TempDir,
+    uploads: Uploads,
     scripts: Scripts,
     rule: RuleId,
 }
@@ -92,9 +94,11 @@ async fn bench() -> Bench {
         )
         .unwrap()
         .id;
+    let uploads = uploads(db, data.path(), true).await;
     let scripts = Scripts::with_supervisor(
         SharedPipelineState::new(weaver_server_composition::PipelineMetrics::new(), vec![job]),
         Some(rig.torrents.clone()),
+        Some(uploads.clone()),
         db.clone(),
         config(data.path()),
         Some(supervisor),
@@ -102,6 +106,7 @@ async fn bench() -> Bench {
     Bench {
         rig,
         data,
+        uploads,
         scripts,
         rule,
     }
@@ -194,6 +199,85 @@ async fn a_script_is_answered_for_before_it_ends() {
             .unwrap();
         assert_eq!(told(&ready).await, "ended");
     }
+}
+
+// An upload's script is told of an upload, in Weaver's own variables alone.
+#[tokio::test]
+async fn an_uploads_script_is_told_of_the_upload() {
+    let bench = bench().await;
+    let folder = bench.data.path().join("files");
+    fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let store = bench.uploads.posting.store();
+    let mut job = super::new_upload(super::UploadKind::Usenet, "a post");
+    let job_dir = folder.to_string_lossy().into_owned();
+    job.base_dir = job_dir.clone();
+    job.tags = vec!["hd".to_owned(), "seen".to_owned()];
+    let post = store.create(job).unwrap();
+    store
+        .settle(
+            post,
+            Settle {
+                status: UploadStatus::Posted,
+                settled_at: 1_767_000_090_000,
+                counters: UploadCounters::default(),
+                totals: None,
+                error: None,
+                failure: None,
+                nzb: Some(("/data/a post.nzb".to_owned(), 9, [0; 32])),
+            },
+        )
+        .unwrap();
+    let make = bench.uploads.make_in("a torrent", &job_dir).0;
+    let ready = bench.data.path().join("ready");
+    let made = std::process::Command::new("mkfifo").arg(&ready).status();
+    assert!(made.unwrap().success());
+    let id = bench.instance(InstanceTrigger::Rule, true);
+    let script = |tell: &str| {
+        bench.script(&format!("#!/bin/sh\n{tell} > '{}'\n", ready.display()));
+    };
+
+    script("{ pwd -P; env; }");
+    let run = |job| {
+        bench
+            .scripts
+            .run(RuleJobId(job), bench.rule, Arc::clone(&id))
+    };
+    assert_eq!(run(post).await, Applied);
+    let said = told(&ready).await;
+    let folder = folder.to_str().unwrap();
+    let (cwd, env) = said.split_once('\n').unwrap();
+    assert_eq!(cwd, folder);
+    let read = |name: &str| {
+        env.lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
+    let (post_id, rule) = (post.to_string(), bench.rule.0.to_string());
+    for (name, value) in [
+        ("WEAVER_JOB_ID", post_id.as_str()),
+        ("WEAVER_JOB_NAME", "a post"),
+        ("WEAVER_DIRECTORY", folder),
+        ("WEAVER_TRIGGER", "rule"),
+        ("WEAVER_RULE_ID", &rule),
+        ("WEAVER_RULE_NAME", "Tidy up"),
+        ("WEAVER_UPLOAD_KIND", "usenet"),
+        ("WEAVER_UPLOAD_STATUS", "posted"),
+        ("WEAVER_UPLOAD_NZB", "/data/a post.nzb"),
+        ("WEAVER_TAGS", "hd,seen"),
+    ] {
+        assert_eq!(read(name), Some(value), "{name}");
+    }
+    assert_eq!(read("WEAVER_CATEGORY"), None);
+    let foreign = |line: &&str| line.starts_with("NZBNA_") || line.starts_with("NZBPP_");
+    assert_eq!(env.lines().find(foreign), None);
+
+    // A torrent job has no NZB, and this one no tags.
+    assert_eq!(run(make).await, Applied);
+    let said = told(&ready).await;
+    assert!(said.contains("\nWEAVER_UPLOAD_KIND=torrent\n"), "{said}");
+    assert!(!said.contains("WEAVER_UPLOAD_NZB"), "{said}");
+    assert!(said.contains("\nWEAVER_TAGS=\n"), "{said}");
 }
 
 #[tokio::test]
