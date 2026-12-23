@@ -7715,10 +7715,10 @@ name = "weaver-server-rules-jobs"
 version = "0.18.2"
 dependencies = [
  "async-trait",
- "reqwest",
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "weaver-rules",
  "weaver-server-composition",
  "weaver-server-jobs",

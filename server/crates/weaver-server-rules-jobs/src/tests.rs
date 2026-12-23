@@ -80,7 +80,7 @@ impl Routes for Offline {
         Err("offline".to_owned())
     }
 
-    async fn fetch_blocklist(&self, _: &reqwest::Url) -> Result<IpRanges, String> {
+    async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, String> {
         Err("offline".to_owned())
     }
 }

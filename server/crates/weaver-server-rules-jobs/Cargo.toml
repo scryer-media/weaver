@@ -23,8 +23,8 @@ weaver-server-torrents = { path = "../weaver-server-torrents" }
 
 [dev-dependencies]
 async-trait = "0.1"
-reqwest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+url = { workspace = true }
 weaver-server-pipeline = { path = "../weaver-server-pipeline", features = ["test-support"] }
 weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }
