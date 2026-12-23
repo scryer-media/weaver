@@ -1489,16 +1489,17 @@ fn allows(peer: &PeerHandler, requests: u32) {
 // a seed ends the connection of a peer it unchoked that asks it for nothing
 // for 60 s after its last answer was written, however much of what it wrote
 // is still on its way. Sixteen requests are out to a peer that delivered at
-// once and then slows to a block every 4 s: the queue we aim for shrinks
-// below what is still out, so no block makes room for a request. It is sent
-// one after 30 s, for a block not asked of it before.
+// once and then slows to a block every 4 s, or every 12 s over I2P, where the
+// queue covers 13 s of blocks and not 3: the queue we aim for shrinks below
+// what is still out, so no block makes room for a request. It is sent one
+// after 30 s, for a block not asked of it before.
 #[tokio::test(start_paused = true)]
 async fn a_slowed_peer_with_a_full_queue_is_sent_a_request_after_30_seconds() {
-    for kind in [
-        ConnectionKind::Tcp,
-        ConnectionKind::Utp,
-        ConnectionKind::Rtc,
-        ConnectionKind::I2p,
+    for (kind, every) in [
+        (ConnectionKind::Tcp, 4),
+        (ConnectionKind::Utp, 4),
+        (ConnectionKind::Rtc, 4),
+        (ConnectionKind::I2p, 12),
     ] {
         let h = Harness::of_eight_pieces("request_cadence_slowed").await;
         let (peer, mut rx) = h.unchoking_peer(kind, 0xff).await;
@@ -1518,7 +1519,7 @@ async fn a_slowed_peer_with_a_full_queue_is_sent_a_request_after_30_seconds() {
                 [],
                 "{kind:?} {second}"
             );
-            if second % 4 == 0 {
+            if second % every == 0 {
                 h.deliver(&peer, asked[delivered]).await;
                 delivered += 1;
                 assert_eq!(
