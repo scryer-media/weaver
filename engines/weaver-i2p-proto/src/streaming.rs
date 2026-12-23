@@ -251,7 +251,8 @@ impl Frame {
         } else {
             for value in head[17..17 + count * 4].as_chunks::<4>().0 {
                 let n = integer(value);
-                if n >= ack || nacks.last().is_some_and(|last| *last >= n) {
+                // The ACK may end on a packet it names missing.
+                if n > ack || nacks.last().is_some_and(|last| *last >= n) {
                     return Err(Error::Ack);
                 }
                 nacks.push(n);
