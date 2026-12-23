@@ -300,7 +300,7 @@ impl ScriptRuntimes {
     // The publisher's name for the build of `runtime` that runs here.
     fn build(&self, runtime: Runtime) -> Result<&'static str, RuntimeRefusal> {
         match self.inner.platform {
-            Platform::NotLinux => Err(RuntimeRefusal::Unsupported),
+            Platform::NotLinux | Platform::NotContainer => Err(RuntimeRefusal::Unsupported),
             Platform::OtherLinux => Err(RuntimeRefusal::Unavailable),
             Platform::Linux(arch, libc) => runtime
                 .build_for(arch, libc)

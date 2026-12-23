@@ -267,7 +267,7 @@ is reported in `tv`.
 
 ## Python and Go for scripts
 
-On Linux, Weaver can download a Python and a Go toolchain into its data
+In a Linux container, Weaver can download a Python and a Go toolchain into its data
 folder. `.py` and `.go` scripts then run on them, unless the script settings
 name an interpreter (`weaver-migrate`), which wins. The container image has
 neither of its own.

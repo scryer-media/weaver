@@ -1057,6 +1057,11 @@ async fn a_machine_without_a_build_is_offered_none() {
             RuntimeState::Unsupported,
         ),
         (
+            Platform::NotContainer,
+            RuntimeState::Unsupported,
+            RuntimeState::Unsupported,
+        ),
+        (
             Platform::OtherLinux,
             RuntimeState::Unavailable,
             RuntimeState::Unavailable,

@@ -15,7 +15,7 @@ operator, and never retry the same input.
 | `SERVER_TEST_FAILED` | `AddServer`, `UpdateServer` on an active server, `TestServerConnection`: the provider refused or could not be reached, or the route has no legs | Nothing saved. Show the reason (login, host, port, TLS). Change only with a new yes. |
 | `TLS_NAME_MISMATCH` | `AddServer`, `UpdateServer`: the provider's certificate names another host | Nothing saved. Report it; trusting a certificate is the operator's call in the web UI (`servers.md`). |
 | Route codes | `AddServer`, `UpdateServer`, `TestServerConnection`: the saved route cannot be used | Report the code and message. Routes are fixed in the web UI. |
-| `SCRIPT_RUNTIME_UNSUPPORTED`, `SCRIPT_RUNTIME_UNAVAILABLE` | A toolchain operation: Weaver is not on Linux, or there is no build for this machine | The operator installs the interpreter and names it in the script settings. |
+| `SCRIPT_RUNTIME_UNSUPPORTED`, `SCRIPT_RUNTIME_UNAVAILABLE` | A toolchain operation: Weaver is not in a Linux container, or there is no build for this machine | The operator installs the interpreter and names it in the script settings. |
 | `SCRIPT_RUNTIME_BUSY` | A toolchain operation: that toolchain is being installed or removed | Read `ScriptRuntimes` until it is done. |
 | `SCRIPT_RUNTIME_ALREADY_INSTALLED` | `InstallScriptRuntime`: it is installed | `UpgradeScriptRuntime`, or for another line `RemoveScriptRuntime` first. |
 | `SCRIPT_RUNTIME_NOT_INSTALLED` | `UpgradeScriptRuntime`, `RemoveScriptRuntime`: it is not installed | Nothing to do. |

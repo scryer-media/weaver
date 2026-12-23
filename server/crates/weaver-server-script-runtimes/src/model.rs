@@ -98,14 +98,18 @@ pub enum Platform {
     Linux(Arch, Libc),
     // Linux on an architecture no toolchain is installed for.
     OtherLinux,
+    // Linux outside a container: its own interpreters are the operator's.
+    NotContainer,
     NotLinux,
 }
 
 impl Platform {
     // `exists` says whether there is a file at a path.
-    pub fn current(exists: impl FnOnce(&Path) -> bool) -> Self {
+    pub fn current(in_container: bool, exists: impl FnOnce(&Path) -> bool) -> Self {
         let arch = if !cfg!(target_os = "linux") {
             return Self::NotLinux;
+        } else if !in_container {
+            return Self::NotContainer;
         } else if cfg!(target_arch = "x86_64") {
             Arch::X86_64
         } else if cfg!(target_arch = "aarch64") {

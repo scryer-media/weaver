@@ -29,6 +29,17 @@ const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 // The toolchains kept in `data_dir`, which scripts are run with from here on.
 // Contacts nobody. Reads the disk and the database, so call it off the
 // runtime's threads, inside the runtime.
+// Toolchains are offered where the image brings none.
+fn in_container() -> bool {
+    use weaver_server_base::runtime::environment::{
+        DeploymentEnvironment, detect_runtime_environment,
+    };
+    match detect_runtime_environment().deployment {
+        DeploymentEnvironment::Docker | DeploymentEnvironment::Container => true,
+        DeploymentEnvironment::Native => false,
+    }
+}
+
 pub fn open_for_scripts(
     data_dir: &Path,
     db: &Database,
@@ -36,7 +47,7 @@ pub fn open_for_scripts(
 ) -> Result<ScriptRuntimes, StateError> {
     let runtimes = ScriptRuntimes::open(
         data_dir,
-        Platform::current(Path::exists),
+        Platform::current(in_container(), Path::exists),
         Arc::new(RoutedSource::new(proxies)),
         Arc::new(weaver_server_db::persistence::connection::Database::clone(
             db,

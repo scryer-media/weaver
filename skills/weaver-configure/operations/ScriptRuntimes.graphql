@@ -1,6 +1,6 @@
 # Read. The Python and Go toolchains Weaver installs for scripts, and their updates.
 # Contacts nobody: what is on offer is what the last check found, and `offered`
-# is empty until one. state: UNSUPPORTED (not on Linux), UNAVAILABLE (no build
+# is empty until one. state: UNSUPPORTED (not in a container), UNAVAILABLE (no build
 # for this machine), NOT_INSTALLED, INSTALLING, INSTALLED or FAILED.
 # lineState NO_LONGER_LISTED: the publisher dropped the installed line, so it
 # gets no safe update.
