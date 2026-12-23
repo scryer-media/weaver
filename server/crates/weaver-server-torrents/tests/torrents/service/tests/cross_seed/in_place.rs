@@ -533,3 +533,51 @@ async fn an_add_in_place_that_meets_the_same_as_it_is_written_ends() {
     held.assert_held_whole();
     service.stop().await;
 }
+
+// One in place is no source, whole and checked as it is: a third torrent of
+// the files waits for the torrent whose they are, and is made of that one.
+// With that one gone none is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cross_seed_in_place_is_no_source_of_another() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let job_id = held.over().await;
+    check_every_piece(service, job_id).await;
+    let before = tree(&held.dir);
+    let [a, b] = content();
+    let third = |name| metainfo(name, &[("1.bin", &a), ("2.bin", &b)], PIECE, false);
+
+    let unread = &service.inner.holds.seams.proof_unread;
+    *unread.lock().unwrap() = Some(held.source);
+    let refused = held.refused(third("Third"), NO_LINKS).await;
+    assert_eq!(refused.wait(), Some(CrossSeedWait::Store));
+    let here = async || {
+        let live = service.inner.live.lock().await;
+        live.keys().copied().collect::<BTreeSet<_>>()
+    };
+    assert_eq!(here().await, BTreeSet::from([held.source, job_id]));
+
+    *unread.lock().unwrap() = None;
+    let added = service
+        .cross_seed_by(third("Third"), Mode::default(), Arc::new(NO_LINKS))
+        .await
+        .unwrap();
+    assert_eq!((added.source, added.link), (held.source, LinkKind::InPlace));
+    let placed = held.stored(added.job_id).cross_seed.unwrap();
+    assert_eq!(placed.source, Some(held.source));
+    assert_eq!(tree(&held.dir), before);
+
+    held.remove(added.job_id).await;
+    held.remove(held.source).await;
+    assert_eq!(
+        held.refused(third("Fourth"), NO_LINKS).await,
+        CrossSeedRefusal::NotProven {
+            source_job: job_id,
+            refusal: prover::Refusal::Unproven,
+            more: false,
+        }
+    );
+    assert_eq!(here().await, BTreeSet::from([job_id]));
+    assert_eq!(tree(&held.dir), before);
+    service.stop().await;
+}

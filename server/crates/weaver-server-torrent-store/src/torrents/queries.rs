@@ -785,6 +785,10 @@ pub trait TorrentsInternalQueries {
         &self,
         job_ids: &[JobId],
     ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
+    fn torrents_in_place(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
     fn torrent_list_ids(
         &self,
         filter: &TorrentListFilter,
@@ -869,6 +873,38 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 }
             }
             Ok(torrents)
+        })
+    }
+
+    // Which of `job_ids` have another torrent's files, where they are: one
+    // statement per bind-sized chunk, each served by the table's key.
+    fn torrents_in_place(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<std::collections::BTreeSet<JobId>, StateError> {
+        let datastore = self.borrow().datastore();
+        let ids: Vec<i64> = job_ids.iter().map(|job_id| job_id.0 as i64).collect();
+        self.borrow().run_sql_blocking_read(async move {
+            let mut in_place = std::collections::BTreeSet::new();
+            // One bind of each statement is the kind.
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1) - 1) {
+                let mut args = vec![SqlArg::Text(LinkKind::InPlace.code().to_owned())];
+                args.extend(chunk.iter().copied().map(SqlArg::I64));
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT job_id FROM torrent_cross_seeds \
+                          WHERE link_kind = {{}} AND job_id IN ({})",
+                        binds(chunk.len())
+                    ),
+                    &args,
+                )
+                .await?;
+                for row in &rows {
+                    in_place.insert(JobId(count(row, "job_id")?));
+                }
+            }
+            Ok(in_place)
         })
     }
 

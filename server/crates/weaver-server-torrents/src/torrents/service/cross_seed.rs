@@ -694,18 +694,24 @@ impl TorrentService {
                 }
             }
         }
-        // One on its way out is not among them.
         let ids: Vec<_> = matched.iter().map(|(source, _)| *source).collect();
-        let mut sizes: HashMap<_, _> = if ids.is_empty() {
-            HashMap::new()
+        let (sizes, in_place) = if ids.is_empty() {
+            Default::default()
         } else {
-            self.db(move |db| db.torrent_sizes_of(&ids))
+            self.db(move |db| Ok((db.torrent_sizes_of(&ids)?, db.torrents_in_place(&ids)?)))
                 .await
                 .map_err(CrossSeedFailure::store)?
-                .into_iter()
-                .collect()
         };
+        // One on its way out is not among them.
+        let mut sizes: HashMap<_, _> = sizes.into_iter().collect();
         matched.retain(|(source, _)| sizes.contains_key(source));
+        // Nor is one in place, whose files are another torrent's: what is
+        // made of them is made of that one.
+        let passed_over = matched
+            .iter()
+            .map(|(source, _)| *source)
+            .find(|source| in_place.contains(source));
+        matched.retain(|(source, _)| !in_place.contains(source));
         let mut to_read = ToRead {
             ahead: matched
                 .iter()
@@ -770,6 +776,10 @@ impl TorrentService {
                 }
                 Err(refusal) => return Err(refusal),
             }
+        }
+        // Not kept as reached: moved, it has files of its own.
+        if let Some(source) = passed_over {
+            nothing.refused(source, SourceRefusal::Unproven(prover::Refusal::Unproven));
         }
         Err(nothing.ended(unseen, more))
     }
