@@ -90,7 +90,8 @@ pub(super) const CHOKE_DELAY: u16 = 60_000;
 /// a Java peer (`DELAY_CHOKING_JAVA`, Streaming.h). A stream given the wide
 /// span narrows to `SPAN` on it for good.
 const JAVA_CHOKE_DELAY: u16 = 61_000;
-/// The choke i2pd sends for a packet it dropped past its receive window
+/// The choke i2pd's receiver sends for a packet it dropped, either past its
+/// receive window or because it would leave 256 or more sequences missing
 /// (`DELAY_CHOKING_2`, Streaming.h:78, Streaming.cpp:351-379, 1363). Its
 /// sender then sends nothing new and resends from its oldest packet at its
 /// paced rate, its window unchanged (Streaming.cpp:500-504, 1871-1888).
@@ -115,10 +116,13 @@ impl Choke {
     /// The delay option that states it. Java recognizes a choke above 60 s
     /// (`MIN_DELAY_CHOKE`, Packet.java:192) and i2pd from 60 s on. The exact
     /// value 61 s also identifies a Java peer to i2pd and changes its limits.
+    /// A hole too wide to list is stated as a drop, as i2pd states it: its
+    /// sender keeps its window on that value, and on 60001 cuts it to 3
+    /// packets (Streaming.cpp:500-524).
     pub fn delay(self) -> u16 {
         match self {
-            Self::ReaderFull | Self::Unlisted => CHOKE_DELAY + 1,
-            Self::Dropped => DROP_CHOKE_DELAY,
+            Self::ReaderFull => CHOKE_DELAY + 1,
+            Self::Dropped | Self::Unlisted => DROP_CHOKE_DELAY,
         }
     }
 }
