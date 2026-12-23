@@ -369,6 +369,16 @@ impl PieceTracker {
         self.acquire_admitted_piece(req, |_| true)
     }
 
+    /// Whether a peer that has `piece` may be handed it: it is queued, and
+    /// for a peer on parole no one has started it.
+    pub fn may_reserve(&self, piece: ValidPieceIndex, on_parole: bool) -> bool {
+        let options = PickOptions {
+            on_parole,
+            ..Default::default()
+        };
+        self.chunks.is_piece_queued(piece) && may_hand(&self.chunks, &|_| true, options, piece)
+    }
+
     /// [`Self::acquire_piece`], with `admit` asked of the one piece step 1 would
     /// reserve. A piece it refuses stays queued and no other is reserved in its
     /// place: the refusal is a lack of room, not of that piece. A steal takes a

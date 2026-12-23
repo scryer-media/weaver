@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 
-use crate::core::lengths::ChunkInfo;
+use crate::core::lengths::{ChunkInfo, ValidPieceIndex};
 
 /// The requests taken back from a peer: a count of all it has not answered,
 /// and, of a peer that speaks the fast extension, which blocks they were for.
@@ -54,6 +54,12 @@ impl Withdrawn {
         }
         self.unanswered = self.unanswered.saturating_sub(1);
         true
+    }
+
+    /// Whether the peer has yet to answer a request taken back for a block
+    /// of a piece `of` accepts.
+    pub(super) fn any(&self, of: impl Fn(ValidPieceIndex) -> bool) -> bool {
+        self.blocks.keys().any(|chunk| of(chunk.piece_index))
     }
 
     /// The peer answered some request taken back: whether it had any left to

@@ -2783,7 +2783,7 @@ impl PeerStates {
             self.availability.remove(&live.bitfield);
             self.availability.add(&bitfield);
             live.bitfield = bitfield;
-            live.announced_all();
+            live.forget_refusals();
             self.update_seeder_flag(live);
         })
     }

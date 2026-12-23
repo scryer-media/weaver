@@ -94,52 +94,75 @@ impl PeerHandler {
                 let bf = &live.bitfield;
                 let allowed_fast = &live.allowed_fast_from_peer;
                 let was_end_game = pieces.chunks().every_queued_piece_started();
+                // The refused piece asked of the peer again.
+                let mut retried = None;
                 // A piece a storage that writes block by block has no room
                 // for waits on room_notify, which the storage rings when it
                 // has room again.
-                let result = pieces.acquire_admitted_piece(
-                    AcquireRequest {
-                        peer: self.addr,
-                        peer_avg_time: if live.is_snubbed() {
-                            None
-                        } else {
-                            self.counters.average_piece_download_time()
-                        },
-                        priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
-                        // Only a piece that can be checked once it arrives.
-                        peer_has_piece: |p| {
-                            bf.get(p.get() as usize).map(|v| *v) == Some(true)
-                                && self.state.metadata.can_verify(p)
-                                && (!choked || allowed_fast.contains(&p))
-                                && !asked_whole.contains(&p)
-                                && !live.refuses(p)
-                        },
-                        availability: |p| self.state.peers.availability.ranked(p),
-                        moved: self.state.peers.availability.take_moved(),
-                        num_peers: self.state.peers.stats().live as usize,
-                        outstanding_requests: live.requested_inflight_count(),
-                        options: PickOptions {
-                            reverse: live.is_snubbed(),
-                            on_parole,
-                            suggested: &live.suggested,
-                            sequential: self
+                let result = loop {
+                    let picked = pieces.acquire_admitted_piece(
+                        AcquireRequest {
+                            peer: self.addr,
+                            peer_avg_time: if live.is_snubbed() {
+                                None
+                            } else {
+                                self.counters.average_piece_download_time()
+                            },
+                            priority_pieces: self
                                 .state
-                                .shared
-                                .options
-                                .sequential
-                                .load(Ordering::Relaxed),
+                                .streams
+                                .iter_next_pieces(&self.state.lengths),
+                            // Only a piece that can be checked once it arrives.
+                            peer_has_piece: |p| {
+                                bf.get(p.get() as usize).map(|v| *v) == Some(true)
+                                    && self.state.metadata.can_verify(p)
+                                    && (!choked || allowed_fast.contains(&p))
+                                    && !asked_whole.contains(&p)
+                                    && (!live.refuses(p) || retried == Some(p))
+                            },
+                            availability: |p| self.state.peers.availability.ranked(p),
+                            moved: self.state.peers.availability.take_moved(),
+                            num_peers: self.state.peers.stats().live as usize,
+                            outstanding_requests: live.requested_inflight_count(),
+                            options: PickOptions {
+                                reverse: live.is_snubbed(),
+                                on_parole,
+                                suggested: &live.suggested,
+                                sequential: self
+                                    .state
+                                    .shared
+                                    .options
+                                    .sequential
+                                    .load(Ordering::Relaxed),
+                            },
+                            // The tracker steals no piece a block of which is
+                            // being written.
+                            can_steal: |_| true,
                         },
-                        // The tracker steals no piece a block of which is
-                        // being written.
-                        can_steal: |_| true,
-                    },
-                    // A storage that holds pieces in memory takes room as
-                    // a piece's first block arrives, not here.
-                    |p| {
-                        self.state.files.writes_to_memory()
-                            || self.state.files.reserve_piece(p, &self.state.room_notify)
-                    },
-                );
+                        // A storage that holds pieces in memory takes room as
+                        // a piece's first block arrives, not here.
+                        |p| {
+                            self.state.files.writes_to_memory()
+                                || self.state.files.reserve_piece(p, &self.state.room_notify)
+                        },
+                    );
+                    if matches!(picked, AcquireResult::NoneAvailable) && retried.is_none() {
+                        // Nothing else can be asked of the peer.
+                        retried = live.refusal_to_retry(|p| {
+                            bf[p.get_usize()]
+                                && self.state.metadata.can_verify(p)
+                                && pieces.may_reserve(p, on_parole)
+                        });
+                        if retried.is_some() {
+                            continue;
+                        }
+                    }
+                    break picked;
+                };
+                if let AcquireResult::Reserved(piece) = result {
+                    // Rejected again, it is refused again.
+                    live.announced(piece);
+                }
                 end_game_began = !was_end_game && pieces.chunks().every_queued_piece_started();
 
                 match result {
@@ -671,6 +694,7 @@ impl PeerHandler {
         trace!("we are unchoked");
         self.live_mut("unchoked by the peer", |live| {
             live.choked_by_peer = false;
+            live.forget_refusals();
         });
         self.notify_request_slots_changed();
     }
@@ -735,14 +759,16 @@ impl PeerHandler {
     }
 
     /// What a pick reads of the peer's side of the requests: whether it
-    /// chokes us, the pieces it lets us fetch while it does, and whether a
-    /// request to it is outstanding, which keeps the end game from it.
-    fn request_side(&self) -> Option<(bool, usize, bool)> {
+    /// chokes us, the pieces it lets us fetch while it does, whether a
+    /// request to it is outstanding, which keeps the end game from it, and
+    /// the pieces it refuses.
+    fn request_side(&self) -> Option<(bool, usize, bool, (usize, bool))> {
         self.live(|live| {
             (
                 live.choked_by_peer,
                 live.allowed_fast_from_peer.len(),
                 live.requested_inflight_count() == 0,
+                live.refusals(),
             )
         })
     }

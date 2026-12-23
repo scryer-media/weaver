@@ -1162,11 +1162,36 @@ async fn announces(peer: &PeerHandler, index: u32) {
 }
 
 // libtorrent `peer_connection::incoming_reject_request` undoes the one
-// request the Reject answers. A peer that rejects every request for a piece
-// it has is asked for the piece once.
+// request the Reject answers, and asks again only once nothing is
+// outstanding. A lone peer that rejects every request is sent one for each
+// Reject, and none while it has a Reject to send.
 #[tokio::test(start_paused = true)]
-async fn a_peer_that_rejects_a_piece_is_not_asked_for_it_again() {
+async fn a_lone_peer_that_rejects_every_request_is_sent_one_for_each_reject() {
     let h = Harness::new("rejects_are_not_multiplied").await;
+    let (peer, mut rx) = h.fast_peer("127.0.0.1:6881").await;
+    announces(&peer, 0).await;
+    let mut requester: Task<'_> = Box::pin(peer.request_chunks());
+    peer.on_i_am_unchoked();
+    let mut pending = requests_until_idle(&mut requester, &mut rx).await;
+    for _ in 0..100 {
+        assert_eq!(pending, whole(0));
+        assert_eq!(h.inflight_count(&peer), pending.len());
+        let last = pending.pop().unwrap();
+        for request in pending {
+            rejects(&peer, request).await;
+            assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
+            assert_eq!(h.inflight_count(&peer), 0);
+        }
+        rejects(&peer, last).await;
+        pending = requests_until_idle(&mut requester, &mut rx).await;
+    }
+}
+
+// A peer with a full request queue rejects what is past it. The only seed
+// of a piece, it is asked for the rest of the piece once it answered.
+#[tokio::test(start_paused = true)]
+async fn a_lone_seed_that_rejects_once_still_delivers_the_piece() {
+    let h = Harness::new("a_seed_rejects_in_passing").await;
     let (peer, mut rx) = h.fast_peer("127.0.0.1:6881").await;
     announces(&peer, 0).await;
     let mut requester: Task<'_> = Box::pin(peer.request_chunks());
@@ -1174,19 +1199,77 @@ async fn a_peer_that_rejects_a_piece_is_not_asked_for_it_again() {
     let asked = requests_until_idle(&mut requester, &mut rx).await;
     assert_eq!(asked, whole(0));
 
-    for request in asked {
-        rejects(&peer, request).await;
-        assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
-        assert_eq!(h.inflight_count(&peer), 0);
+    rejects(&peer, asked[0]).await;
+    assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
+    for request in &asked[1..] {
+        h.deliver(&peer, *request).await;
     }
-    assert_eq!(h.queued_pieces(), vec![0, 1]);
+    // The blocks it served all the same are kept.
+    assert_eq!(
+        requests_until_idle(&mut requester, &mut rx).await,
+        asked[..1]
+    );
+    h.deliver(&peer, asked[0]).await;
+    assert!(h.have(0));
+}
 
-    // Nor is it once it chokes and unchokes us.
-    (&peer).on_received_message(Message::Choke).await.unwrap();
-    (&peer).on_received_message(Message::Unchoke).await.unwrap();
+// Refused pieces are retried in turn, one at a time, so one the peer never
+// serves keeps none it would serve from its turn.
+#[tokio::test(start_paused = true)]
+async fn refused_pieces_are_retried_one_at_a_time_in_turn() {
+    let h = Harness::new("refused_pieces_take_turns").await;
+    let (peer, mut rx) = h.fast_peer("127.0.0.1:6881").await;
+    announces(&peer, 0).await;
+    announces(&peer, 1).await;
+    let mut requester: Task<'_> = Box::pin(peer.request_chunks());
+    peer.on_i_am_unchoked();
+    let mut pending = requests_until_idle(&mut requester, &mut rx).await;
+    let mut refused = Vec::new();
+    while refused.len() < 2 {
+        assert!(!pending.is_empty());
+        for request in std::mem::take(&mut pending) {
+            if !refused.contains(&request.0) {
+                refused.push(request.0);
+            }
+            rejects(&peer, request).await;
+            pending.extend(requests_until_idle(&mut requester, &mut rx).await);
+        }
+    }
+    for turn in 0..6 {
+        assert_eq!(pending, whole(refused[turn % 2]));
+        for request in std::mem::take(&mut pending) {
+            assert_eq!(pending, []);
+            rejects(&peer, request).await;
+            pending = requests_until_idle(&mut requester, &mut rx).await;
+        }
+    }
+}
+
+// What a peer refused is asked for again once it unchokes us, or tells its
+// pieces anew.
+#[tokio::test(start_paused = true)]
+async fn an_unchoke_or_a_new_bitfield_forgets_what_a_peer_refused() {
+    let h = Harness::new("refusals_are_forgotten").await;
+    let (peer, mut rx) = h.fast_peer("127.0.0.1:6881").await;
+    announces(&peer, 0).await;
+    let mut requester: Task<'_> = Box::pin(peer.request_chunks());
+    peer.on_i_am_unchoked();
+    let asked = requests_until_idle(&mut requester, &mut rx).await;
+    assert_eq!(asked, whole(0));
+    // Its other Rejects are still to come, so nothing is retried.
+    rejects(&peer, asked[0]).await;
     assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
 
-    // Its pieces told anew are asked for anew.
+    (&peer).on_received_message(Message::Choke).await.unwrap();
+    assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
+    (&peer).on_received_message(Message::Unchoke).await.unwrap();
+    assert_eq!(requests_until_idle(&mut requester, &mut rx).await, whole(0));
+
+    // The late Rejects of the first round, then one of the second.
+    for request in asked[1..].iter().chain(&asked[..1]) {
+        rejects(&peer, *request).await;
+        assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
+    }
     (&peer)
         .on_received_message(Message::Bitfield(ByteBuf(&[0x80])))
         .await
@@ -1215,17 +1298,22 @@ async fn a_piece_a_super_seed_drops_is_asked_for_once_more_when_offered_again() 
     }
     // The piece it offers stands, untouched by the Rejects for the other.
     assert_eq!(h.inflight_count(&peer), CHUNKS_PER_PIECE as usize);
+    // Offered again, the dropped piece is asked for once, as the other's
+    // blocks make room for its requests. A HAVE for a piece it does not
+    // refuse changes nothing.
+    announces(&peer, 0).await;
+    let mut again = requests_until_idle(&mut requester, &mut rx).await;
     for request in whole(1) {
+        h.deliver(&peer, request).await;
+        announces(&peer, 0).await;
+        again.extend(requests_until_idle(&mut requester, &mut rx).await);
+    }
+    assert_eq!(again, whole(0));
+    for request in again {
         h.deliver(&peer, request).await;
         assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
     }
-    assert!(h.have(1));
-
-    announces(&peer, 0).await;
-    assert_eq!(requests_until_idle(&mut requester, &mut rx).await, whole(0));
-    // A HAVE for a piece it did not refuse changes nothing.
-    announces(&peer, 0).await;
-    assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
+    assert!(h.have(0) && h.have(1));
 }
 
 // A Reject names a block, and the peer answers the requests for one block in
@@ -1316,7 +1404,7 @@ async fn another_peer_takes_over_a_piece_the_first_rejects() {
 // A piece the peer lets us fetch while it chokes us is no longer one once it
 // rejects it, and one it then rejects unchoked is refused as any other.
 #[tokio::test(start_paused = true)]
-async fn an_allowed_piece_rejected_unchoked_is_asked_for_once_more_at_most() {
+async fn an_allowed_piece_rejected_unchoked_twice_is_refused() {
     let h = Harness::new("an_allowed_piece_is_rejected").await;
     let (peer, mut rx) = h.fast_peer("127.0.0.1:6881").await;
     announces(&peer, 0).await;
@@ -1332,7 +1420,7 @@ async fn an_allowed_piece_rejected_unchoked_is_asked_for_once_more_at_most() {
     rejects(&peer, asked[0]).await;
     let again = requests_until_idle(&mut requester, &mut rx).await;
     assert_eq!(again, whole(0));
-    for request in asked[1..].iter().chain(&again) {
+    for request in asked[1..].iter().chain(&again[..again.len() - 1]) {
         rejects(&peer, *request).await;
         assert_eq!(requests_until_idle(&mut requester, &mut rx).await, []);
     }

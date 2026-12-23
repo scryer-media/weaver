@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 pub mod info;
+mod refused;
 pub mod stats;
 mod withdrawn;
 
@@ -45,6 +46,7 @@ use super::peers::connect_order::{
 };
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
+use refused::RefusedPieces;
 use stats::atomic::PeerCountersAtomic;
 use withdrawn::Withdrawn;
 
@@ -1605,8 +1607,10 @@ pub(crate) struct LivePeerState {
     withdrawn: Withdrawn,
 
     // The pieces the peer has and rejected a request for while it did not
-    // choke us: it is not asked for them until it announces them again.
-    refused: HashSet<ValidPieceIndex>,
+    // choke us: it is not asked for them until it announces them again or
+    // unchokes us, but for one at a time while nothing else can be asked of
+    // it.
+    refused: RefusedPieces,
 
     // When we began waiting for the peer's next block: the request that found
     // none outstanding, or the last requested block to arrive. Read only while
@@ -1811,7 +1815,7 @@ impl LivePeerState {
             inflight_requests: Default::default(),
             requests_outstanding: Arc::default(),
             withdrawn: Withdrawn::default(),
-            refused: HashSet::new(),
+            refused: RefusedPieces::default(),
             waiting_since: Instant::now(),
             last_piece: Instant::now(),
             waiting_for_download_quota: false,
@@ -2299,11 +2303,15 @@ impl LivePeerState {
     /// for it are taken back too, and the piece is no longer one the peer
     /// lets us fetch while it chokes us, or, unchoked, one it suggests
     /// (libtorrent `peer_connection::incoming_reject_request`). A piece it
-    /// rejects unchoked, and did not let us fetch choked, is not asked of it
-    /// again until it announces it ([`Self::announced`]). Choking us, it
-    /// rejects whatever is pending, which says nothing of the piece.
+    /// rejects unchoked, and did not let us fetch choked, is one it refuses:
+    /// it is not asked of it again until it announces it
+    /// ([`Self::announced`]) or unchokes us ([`Self::forget_refusals`]), or
+    /// nothing else can be asked of it ([`Self::refusal_to_retry`]). Choking
+    /// us, it rejects whatever is pending, which says nothing of the piece.
     pub(crate) fn request_rejected(&mut self, chunk: &ChunkInfo) -> RejectedRequest {
         if self.withdrawn.answer_block(*chunk) {
+            // It may be the last answer a retry waited for.
+            self.request_slots_changed.notify_waiters();
             return RejectedRequest::Withdrawn;
         }
         if self.inflight_requests.remove(chunk).is_none() {
@@ -2329,20 +2337,52 @@ impl LivePeerState {
         RejectedRequest::Outstanding
     }
 
-    /// Whether the peer rejected `piece` and has not announced it since.
+    /// Whether the peer refuses `piece`.
     pub(crate) fn refuses(&self, piece: ValidPieceIndex) -> bool {
-        self.refused.contains(&piece)
+        self.refused.contains(piece)
     }
 
     /// The peer announced `piece`: it may be asked for it again. Whether it
     /// had refused it.
     pub(crate) fn announced(&mut self, piece: ValidPieceIndex) -> bool {
-        self.refused.remove(&piece)
+        self.refused.remove(piece)
     }
 
-    /// The peer announced all its pieces anew.
-    pub(crate) fn announced_all(&mut self) {
-        self.refused = HashSet::new();
+    /// The peer unchoked us, or announced all its pieces anew: it may be
+    /// asked for any of them.
+    pub(crate) fn forget_refusals(&mut self) {
+        self.refused = RefusedPieces::default();
+    }
+
+    /// The refused piece to ask the peer for again, of those `may` accepts:
+    /// the one it rejected longest ago. A peer may reject for a passing
+    /// reason, a full request queue say, and be the only one with the piece.
+    /// Asked only when nothing else can be asked of it, and once it answered
+    /// every request for the pieces it refuses, so each round of requests
+    /// waits for the answers to the last (libtorrent
+    /// `peer_connection::incoming_reject_request` picks again once its
+    /// request queue is empty and fewer than two requests are outstanding).
+    pub(crate) fn refusal_to_retry(
+        &self,
+        may: impl Fn(ValidPieceIndex) -> bool,
+    ) -> Option<ValidPieceIndex> {
+        if !self.may_retry_refusal() {
+            return None;
+        }
+        self.refused.oldest(may)
+    }
+
+    fn may_retry_refusal(&self) -> bool {
+        self.refused.len() > 0
+            && !self.choked_by_peer
+            && self.inflight_requests.is_empty()
+            && !self.withdrawn.any(|piece| self.refused.contains(piece))
+    }
+
+    /// What of the refusals a pick reads: how many there are, and whether
+    /// one may be retried.
+    pub(crate) fn refusals(&self) -> (usize, bool) {
+        (self.refused.len(), self.may_retry_refusal())
     }
 
     /// The peer answered with `chunk`, for which no request is outstanding:
