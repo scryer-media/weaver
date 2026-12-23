@@ -1274,7 +1274,8 @@ pub struct TorrentGql {
     /// `renameTorrentRootFolder` renames; null for a torrent of one file,
     /// one placed in a folder it shares, and one with no place yet.
     pub root_folder: Option<String>,
-    /// The folder that holds the torrent's output.
+    /// The folder that holds the torrent's output, or the one it moves under
+    /// once complete while it is elsewhere.
     pub save_path: Option<String>,
     #[graphql(skip)]
     pub seeding_left: Option<String>,

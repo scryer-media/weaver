@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::checkpoints::{Ledger, OwedRow, Resume};
+use super::completion::HeldLanding;
 use super::disk_room::DiskHeld;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
@@ -233,6 +234,9 @@ pub struct Live {
     // (`start_waits_on_move`): the move's end makes one pass over the
     // queue for it, and none otherwise.
     pub(super) start_held: bool,
+    // Its landing (`land_complete`) found that move under way: the move's
+    // end begins it.
+    pub(super) landing_held: Option<HeldLanding>,
     // Read from the database at start, and its start not judged yet in
     // this run: one that downloaded before is promised what it has left,
     // unjudged, whether its join or a pass judges it first. False for one
@@ -451,6 +455,7 @@ impl Live {
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
+            landing_held: None,
             restored_unjudged: false,
             removing: false,
             failed_removing: None,
@@ -1011,6 +1016,17 @@ impl Live {
     // to be restored from its checkpoint.
     pub(super) fn awaits_restore(&self) -> bool {
         self.store.is_none() && self.layout.is_some()
+    }
+
+    // Where it moves now that it is complete, while it owes that move.
+    pub(super) fn landing_to(&self) -> Option<&String> {
+        self.record.move_to.as_ref().filter(|_| self.complete())
+    }
+
+    // It downloads where it is not to stay: a location asked for is where
+    // it moves once complete.
+    pub(super) fn lands_later(&self) -> bool {
+        self.record.move_to.is_some() && !self.complete()
     }
 
     // It owes no move to its save folder from here.

@@ -1431,7 +1431,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         pins: &[(JobId, Option<u32>)],
         i2p: &[JobId],
     ) -> Result<(), StateError>;
-    fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError>;
+    fn set_torrent_move_to(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError>;
     fn set_torrent_queue_positions(&self, positions: &[(JobId, i64)]) -> Result<(), StateError>;
     fn torrent_peers(&self, job_id: JobId) -> Result<ResumePeers, StateError>;
     fn torrent_saved_peers(&self, job_id: JobId) -> Result<(ResumePeers, PeersSaved), StateError>;
@@ -2215,10 +2215,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
-    // The torrent is where it was to move once complete, with nothing to
-    // move. A move that ends it says so in its own write (`OwedMove`).
-    fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError> {
-        let args = vec![SqlArg::OptText(None), SqlArg::I64(stored(job_id.0)?)];
+    // The directory the torrent moves under once complete; None when it is
+    // there already, with nothing to move. A move that ends it says so in
+    // its own write (`OwedMove`). Returns whether the torrent exists.
+    fn set_torrent_move_to(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError> {
+        let args = vec![
+            SqlArg::OptText(dir.map(str::to_owned)),
+            SqlArg::I64(stored(job_id.0)?),
+        ];
         self.set_torrent_column("move_to", args)
     }
 

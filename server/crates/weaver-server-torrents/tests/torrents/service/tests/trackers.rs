@@ -1343,11 +1343,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;
-    let refused = rig.service.recheck(job_id).await.unwrap_err();
-    assert!(
-        matches!(&refused, ActionError::Invalid(why) if why.contains("moving")),
-        "{refused:?}"
-    );
+    assert_eq!(rig.service.recheck(job_id).await, Err(ActionError::Moving));
     held.release.send(()).unwrap();
     held.moving.await.unwrap().unwrap();
     let handle = handle_of(&rig.service, job_id).await;
