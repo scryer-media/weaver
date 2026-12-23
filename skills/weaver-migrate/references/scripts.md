@@ -73,7 +73,8 @@ becomes several jobs.
 | other | executed directly; on Unix a non-executable file with a `#!` line runs through it |
 
 - Working directory: the download's final folder (`POST_PROCESSING`), else
-  the event's folder.
+  the event's folder. One on a share cannot be it: the script then starts in
+  Weaver's data folder.
 - Host environment: only `PATH HOME USERPROFILE SYSTEMROOT WINDIR COMSPEC
   PATHEXT TEMP TMP TMPDIR LANG LC_ALL TZ`. Anything else a script read from
   the old client's environment is gone: make it an input.
@@ -85,12 +86,18 @@ becomes several jobs.
 | `WEAVER_RUN_ID` `WEAVER_INSTANCE_ID` `WEAVER_INSTANCE_NAME` `WEAVER_TRIGGER` | this run and job |
 | `WEAVER_VERSION` | Weaver's version |
 | `WEAVER_DATA_DIR` `WEAVER_COMPLETE_DIR` | Weaver's folders, when known |
+| `WEAVER_DIRECTORY_KIND` | `share`: a folder of the download or event is on a share; `local`: all are on Weaver's machine |
 | `WEAVER_API_URL` `WEAVER_RUN_TOKEN` | GraphQL URL and a token for this run only (below) |
 | `WEAVER_INPUT_<NAME>` `NZBPO_<Name>` `SAB_OPTION_<NAME>` | each job input |
 | `NZBOP_Version` | `16.0-weaver` |
 | `NZBOP_ControlIP` `ControlPort` `ControlUsername` `ControlPassword` | the NZBGet facade; username `weaver`, password the run token |
 | `NZBOP_AppDir` `MainDir` `InterDir` `DestDir` `TempDir` | Weaver's folders, when known |
 | `NZBPR_<name>` | the download's parameters |
+
+On a share, a folder variable (and `POST_PROCESSING` argument `1`) holds the
+share's written form, `/smb/<host>/<share>/<path>`, which a script cannot open
+as a path. `WEAVER_DIRECTORY_KIND` is about the download's or event's own
+folders, not `WEAVER_COMPLETE_DIR` or the `NZBOP_` folders.
 
 `<NAME>`: upper case, every character outside `A-Z 0-9` → `_`. `NZBPO_`,
 `NZBOP_` and `NZBPR_` are set both as written and in that form

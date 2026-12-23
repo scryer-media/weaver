@@ -8,7 +8,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::events::{EventContext, wait_for_event, wait_for_job_events};
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
-use crate::post_processing::model::{PipelineOutcome, QueueEvent, ScriptEventLabel};
+use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, ScriptEventLabel};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 use weaver_server_disk::store::Location;
 
@@ -69,6 +69,7 @@ impl Pipeline {
                     intermediate_dir: Some(told_path(&self.intermediate_dir)),
                     complete_dir: Some(told_path(&self.complete_dir)),
                     data_dir: Some(self.script_data_dir.clone()),
+                    directory_kind: DirectoryKind::of(working_dir),
                     ..Default::default()
                 },
             },

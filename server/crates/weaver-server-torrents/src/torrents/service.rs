@@ -329,7 +329,7 @@ impl JobEnv {
             script_dirs: ScriptDirs {
                 data: Some(pipeline.script_data_dir.clone()),
                 intermediate: Some(PathBuf::from(pipeline.intermediate_dir.to_string())),
-                complete: Some(PathBuf::from(pipeline.complete_dir.to_string())),
+                complete: Some(pipeline.complete_dir.clone()),
             },
         }
     }

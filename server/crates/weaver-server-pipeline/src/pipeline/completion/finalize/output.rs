@@ -2949,6 +2949,9 @@ impl Pipeline {
                 parameters: state.spec.metadata.to_vec(),
                 marked_bad: false,
                 final_directory_override: None,
+                directory_kind: crate::post_processing::model::DirectoryKind::of(
+                    &state.working_dir,
+                ),
             },
         })
     }

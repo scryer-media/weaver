@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use weaver_server_disk::store::Location;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,8 +161,39 @@ impl QueueEvent {
     }
 }
 
+// Where the folders a script is handed are: all of them on this machine, or
+// at least one on a share, whose path is then the share's written form and
+// opens nothing here.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryKind {
+    #[default]
+    Local,
+    Share,
+}
+
+impl DirectoryKind {
+    pub fn of(folder: &Location) -> Self {
+        match folder.share_key() {
+            None => Self::Local,
+            Some(_) => Self::Share,
+        }
+    }
+
+    // As a script reads it in `WEAVER_DIRECTORY_KIND`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Share => "share",
+        }
+    }
+}
+
 // The variables Weaver's own events give a script, beside NZBGet's.
 pub mod vars {
+    // Every script: whether a folder it is handed is on a share, `share`, or
+    // all are on this machine, `local`.
+    pub const DIRECTORY_KIND: &str = "WEAVER_DIRECTORY_KIND";
     // `torrent` for a torrent's job.
     pub const PROTOCOL: &str = "WEAVER_PROTOCOL";
     // A torrent's hashes in hex, empty when it has none of that version.

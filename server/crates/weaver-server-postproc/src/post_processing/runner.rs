@@ -25,8 +25,10 @@ use weaver_server_disk::store::{Disk, Location, OpenMode};
 
 use super::canonical;
 use super::directives::{ScriptOutputEvent, parse_line, valid_parameter_name};
+use super::effects::told;
 use super::model::{
-    OptionValue, PipelineOutcome, ResolvedOption, ScriptEventLabel, ScriptManifest,
+    DirectoryKind, OptionValue, PipelineOutcome, ResolvedOption, ScriptEventLabel, ScriptManifest,
+    vars,
 };
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -115,6 +117,10 @@ pub struct CompatibilityFacts {
     // The job's tags, read as the script starts.
     #[serde(default)]
     pub tags: Vec<String>,
+    // Whether a folder the script is handed is on a share. An event queued
+    // without it is about folders on this machine.
+    #[serde(default)]
+    pub directory_kind: DirectoryKind,
 }
 
 impl std::fmt::Debug for CompatibilityFacts {
@@ -137,6 +143,7 @@ impl std::fmt::Debug for CompatibilityFacts {
             app_dir,
             previous_script_status,
             tags,
+            directory_kind,
         } = self;
         f.debug_struct("CompatibilityFacts")
             .field("parameters", parameters)
@@ -155,6 +162,7 @@ impl std::fmt::Debug for CompatibilityFacts {
             .field("app_dir", app_dir)
             .field("previous_script_status", previous_script_status)
             .field("tags", tags)
+            .field("directory_kind", directory_kind)
             .finish()
     }
 }
@@ -478,6 +486,7 @@ pub async fn execute_spec_tapped(
     for (name, value) in spec.env {
         insert_env(&mut env, &name, &value)?;
     }
+    let cwd = run_folder(&spec.cwd, &root, &spec.facts)?;
     let mut secrets = spec
         .options
         .iter()
@@ -507,7 +516,7 @@ pub async fn execute_spec_tapped(
                 .map(OsStringWire::from_os)
                 .collect::<Result<_, _>>()?,
             env,
-            cwd: canonical(&spec.cwd)?,
+            cwd,
             go_run,
             raw_args,
             go_build_root,
@@ -630,6 +639,25 @@ fn is_file(path: &Path) -> bool {
         .is_ok_and(|stat| stat.is_plain_file())
 }
 
+// The folder a script is started in: `folder`, the one it is told of. No
+// process starts in a folder on a share, so a script told of one starts in
+// weaver's data folder, else in its own `root`.
+fn run_folder(
+    folder: &Path,
+    root: &Path,
+    facts: &CompatibilityFacts,
+) -> Result<PathBuf, RunnerError> {
+    let here = match facts.directory_kind {
+        DirectoryKind::Local => folder.to_path_buf(),
+        DirectoryKind::Share => [Some(folder), facts.data_dir.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|folder| told(folder).into_local().ok())
+            .unwrap_or_else(|| root.to_path_buf()),
+    };
+    Ok(canonical(&here)?)
+}
+
 fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecution, RunnerError> {
     let root = canonical(&request.root)?;
     let entrypoint = canonical(&root.join(request.manifest.entrypoint()))?;
@@ -651,7 +679,11 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
     let adapter_args = adapter_environment_and_args(request, &mut env)?;
     let raw_args = append_script_arguments(&entrypoint, &mut args, adapter_args)?;
 
-    let final_directory = canonical(&request.context.final_directory)?;
+    let cwd = run_folder(
+        &request.context.final_directory,
+        &root,
+        &request.context.compatibility,
+    )?;
 
     Ok(PreparedExecution {
         injector: request.identity.output.clone(),
@@ -663,7 +695,7 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
                 .map(OsStringWire::from_os)
                 .collect::<Result<_, _>>()?,
             env,
-            cwd: final_directory,
+            cwd,
             go_run,
             raw_args,
             go_build_root,
@@ -1062,6 +1094,7 @@ fn insert_weaver_env(
         }
     }
     insert_env(env, "WEAVER_VERSION", env!("CARGO_PKG_VERSION"))?;
+    insert_env(env, vars::DIRECTORY_KIND, facts.directory_kind.as_str())?;
     for (name, directory) in [
         ("WEAVER_DATA_DIR", facts.data_dir.as_deref()),
         ("WEAVER_COMPLETE_DIR", facts.complete_dir.as_deref()),

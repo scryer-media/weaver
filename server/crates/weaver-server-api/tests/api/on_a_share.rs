@@ -303,3 +303,90 @@ async fn every_other_folder_refuses_a_share() {
     }
     assert!(share.everything().is_empty(), "nothing was made there");
 }
+
+// Scripts run again over a finished job, of either client's style, are told
+// where its output is, as they were when it finished.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rerun_tells_its_scripts_where_the_output_is() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use weaver_server_api::auth::{CallerIdentity, CallerScope};
+    use weaver_server_core::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+    use weaver_server_core::post_processing::executor::PostProcessingExecutor;
+    use weaver_server_core::post_processing::instances::{
+        InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
+    };
+    use weaver_server_core::post_processing::model::{PostProcessingSettings, ScriptName};
+    use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
+
+    let share = TestShare::installed(1 << 26);
+    let h = TestHarness::new().await;
+    let data = std::path::PathBuf::from(h.config.read().await.data_dir.clone());
+    let scripts =
+        h.db.initialize_post_processing_script_directory(&data, None)
+            .unwrap();
+    h.db.save_post_processing_settings(&PostProcessingSettings {
+        execution_enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let supervisor =
+        h.db.tag_reporting_queue_script_for_test(&data.join("supervised"));
+    let executor = PostProcessingExecutor::new(h.db.clone(), scripts.clone())
+        .with_supervisor_executable(supervisor);
+
+    // The script writes to a pipe, so reading it waits for the script.
+    let told = data.join("told");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&told)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let script = scripts.join("told.sh");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.db.create_script_instance(ScriptInstanceDraft::new(
+        ScriptName::new("told.sh").unwrap(),
+        InstanceTrigger::PostProcessing,
+    ))
+    .unwrap();
+
+    let here = Location::local(data.join("complete/lantern"));
+    let away = share.root().join("complete/lantern");
+    let nzbget = "### NZBGET POST-PROCESSING SCRIPT ###\n";
+    let mut job_id = 0;
+    for (output, kind) in [(&here, "local"), (&away, "share")] {
+        put(output.join("lantern.bin"), b"lit").await;
+        for (header, folder) in [("", "$SAB_COMPLETE_DIR"), (nzbget, "$NZBPP_DIRECTORY")] {
+            job_id += 1;
+            h.insert_history_row(&finished(job_id, "lantern", output));
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\n{header}printf '%s\\n' \"$WEAVER_DIRECTORY_KIND\" \"{folder}\" > '{}'\n",
+                    told.display()
+                ),
+            )
+            .unwrap();
+            let response = h
+                .schema
+                .execute(
+                    async_graphql::Request::new(format!(
+                        "mutation {{ rerunPostProcessing(jobId: {job_id}) }}"
+                    ))
+                    .data(CallerScope::Local)
+                    .data(CallerIdentity::Local([7; 32]))
+                    .data(executor.clone()),
+                )
+                .await;
+            assert_no_errors(&response);
+            let told = told.clone();
+            let reported = tokio::task::spawn_blocking(move || std::fs::read_to_string(told))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(reported, format!("{kind}\n{output}\n"), "{header}");
+        }
+    }
+}

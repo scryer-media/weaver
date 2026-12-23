@@ -12,6 +12,7 @@ use weaver_server_disk::store::{Cause, Disk, Location};
 
 use super::canonical;
 use super::directives::Directive;
+use super::model::DirectoryKind;
 use super::runner::JobExecutionContext;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -37,6 +38,7 @@ impl JobScriptEffects {
         if let Some(path) = &self.directory {
             context.working_directory = path.clone();
             context.final_directory = path.clone();
+            context.compatibility.directory_kind = DirectoryKind::Local;
         }
         context.compatibility.final_directory_override = self.final_directory.clone();
         context.compatibility.marked_bad |= self.marked_bad;
@@ -308,7 +310,7 @@ fn on_this_machine(path: Location) -> Result<PathBuf, String> {
 }
 
 // The place a script was told of as `path`.
-fn told(path: &Path) -> Location {
+pub(super) fn told(path: &Path) -> Location {
     path.to_str()
         .map_or_else(|| Location::local(path), Location::from_text)
 }

@@ -21,7 +21,7 @@ use weaver_server_core::post_processing::instances::ScriptInstanceError;
 use weaver_server_core::post_processing::listing::ListingError;
 use weaver_server_core::post_processing::listing::resolve_script;
 use weaver_server_core::post_processing::model::{
-    PipelineOutcome, PostProcessingSettings, ScriptName,
+    DirectoryKind, PipelineOutcome, PostProcessingSettings, ScriptName,
 };
 use weaver_server_core::post_processing::preset::HeaderSetupError;
 use weaver_server_core::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
@@ -30,6 +30,7 @@ use weaver_server_core::post_processing::settings::ScriptDirectoryError;
 use weaver_server_core::post_processing::settings::normalize_script_directory;
 use weaver_server_core::post_processing::test_run::ScriptTestError;
 use weaver_server_core::post_processing::test_run::start_script_test;
+use weaver_server_disk::store::Location;
 
 fn parse_script_name(value: String) -> Result<ScriptName> {
     ScriptName::new(value).map_err(|error| invalid_input(error.to_string()))
@@ -583,11 +584,12 @@ impl PostProcessingMutation {
                 "no post-processing scripts are configured for this job",
             ));
         }
-        let working_directory = history
+        let output_dir = history
             .output_dir
             .as_deref()
-            .map(PathBuf::from)
             .ok_or_else(|| rerun_refused("terminal job has no retained output directory"))?;
+        let working_directory = PathBuf::from(output_dir);
+        let directory_kind = DirectoryKind::of(&Location::from_text(output_dir));
         let (data_dir, intermediate_dir, complete_dir) = {
             let config = ctx.data::<SharedConfig>()?.read().await;
             (
@@ -627,6 +629,7 @@ impl PostProcessingMutation {
                 parameters: metadata,
                 marked_bad: false,
                 final_directory_override: None,
+                directory_kind,
             },
         };
         tokio::spawn(async move {

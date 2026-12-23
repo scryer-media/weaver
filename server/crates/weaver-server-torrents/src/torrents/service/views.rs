@@ -510,9 +510,17 @@ impl TorrentView {
 
     /// Its `paths`, given whether it is one file with no folder of its own.
     pub fn paths_as(&self, one_file: bool) -> (String, String) {
-        let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
-            return (String::new(), String::new());
-        };
+        self.folders_as(one_file)
+            .map_or_default(|(save, content)| (save.to_string(), content.to_string()))
+    }
+
+    // Its `paths` as the places they are; none until weaver has placed it.
+    pub(super) fn folders(&self) -> Option<(Location, Location)> {
+        self.folders_as(self.is_one_file())
+    }
+
+    fn folders_as(&self, one_file: bool) -> Option<(Location, Location)> {
+        let dir = self.files_dir.as_ref().or(self.storage_dir.as_ref())?;
         let dir = Location::from_text(dir);
         // One file's content path is where the file is, whatever folders
         // a rename put it under (qBittorrent `TorrentImpl::contentPath`
@@ -539,7 +547,7 @@ impl TorrentView {
             (Some(_), _) | (None, Some(_)) => dir,
             (None, None) => content.parent().unwrap_or_else(|| content.clone()),
         };
-        (save.to_string(), content.to_string())
+        Some((save, content))
     }
 
     /// The tracker it goes by (qBittorrent `TorrentImpl::currentTracker`:

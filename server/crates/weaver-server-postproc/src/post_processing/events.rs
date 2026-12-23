@@ -1059,6 +1059,8 @@ pub fn apply_directive<D: PostprocDatabase>(
             directive
         };
         super::effects::apply_queue_directive(db, &mut job, directive)?;
+        // The event's own folders stay where they are.
+        job.compatibility.directory_kind = context.facts.directory_kind;
         context.facts = job.compatibility;
         return Ok(());
     }

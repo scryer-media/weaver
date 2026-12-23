@@ -120,7 +120,9 @@ fn nothing_was_written_here(rig: &Rig, whole: &[u8]) {
         let Some(bytes) = bytes else { continue };
         assert!(
             !whole
-                .chunks_exact(64)
+                .as_chunks::<64>()
+                .0
+                .iter()
                 .any(|part| bytes.windows(64).any(|held| held == part)),
             "{at} holds the torrent's data"
         );
@@ -779,4 +781,97 @@ fn a_place_named_on_a_share_has_one_spelling() {
     };
     assert_eq!(placed("shows"), "/smb/nas/Media/tv/shows");
     assert_eq!(placed("/smb/nas/Media/other"), "/smb/nas/Media/other");
+}
+
+// The scripts of a torrent in `place`, of either client's style, start and
+// are told `kind` and the torrent's folder as it is written. They run in the
+// folder that holds it when that is on this machine, else in Weaver's data
+// folder.
+#[cfg(unix)]
+async fn a_torrents_scripts_are_told_where_it_is(place: Place, kind: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+    use crate::post_processing::model::{QueueEvent, ScriptEventLabel};
+    use crate::post_processing::settings::PostProcessingSettingsQueries;
+
+    let data = tempfile::tempdir().unwrap();
+    let rig = rig_on(
+        &place,
+        JobEnv {
+            script_dirs: ScriptDirs {
+                data: Some(data.path().to_path_buf()),
+                intermediate: None,
+                complete: Some(place.at("complete")),
+            },
+            ..job_env()
+        },
+    )
+    .await;
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    let out = rig.dir.path().join("told");
+    let supervisor = rig.db.tag_reporting_queue_script_for_test(&out);
+    let (job_id, _) = completed(&rig, "show").await;
+    rig.db.admitted_so_far().await;
+
+    let folder = place.at("complete").join("tv");
+    let content = folder.join("show");
+    let runs_in = folder.local_path().unwrap_or(data.path());
+    let told = format!(
+        "{kind}\n{folder}\n{content}\n{}\n",
+        runs_in.canonicalize().unwrap().display()
+    );
+    let script = rig
+        .db
+        .post_processing_script_directory()
+        .unwrap()
+        .join("queue.sh");
+    let report = out.join("report");
+    let mut downloaded = rig
+        .db
+        .queued_script_events(QueueEvent::TorrentDownloaded)
+        .remove(0);
+    assert_eq!(downloaded.job_id, Some(job_id.0));
+    for header in ["", "### NZBGET QUEUE SCRIPT ###\n"] {
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n{header}printf '%s\\n' \"$WEAVER_DIRECTORY_KIND\" \"$WEAVER_DIRECTORY\" \"$NZBNA_DIRECTORY\" \"$(pwd -P)\" > '{}'\n",
+                report.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let results = crate::post_processing::events::run_event(
+            &rig.db,
+            &mut downloaded,
+            "where-it-is",
+            None,
+            Some(supervisor.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            downloaded.event,
+            ScriptEventLabel::Queue(QueueEvent::TorrentDownloaded)
+        );
+        let reported =
+            std::fs::read_to_string(&report).unwrap_or_else(|error| panic!("{error}: {results:?}"));
+        assert_eq!(reported, told, "{header}");
+        std::fs::remove_file(&report).unwrap();
+    }
+    rig.service.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrents_scripts_run_and_are_told_it_is_on_a_share() {
+    a_torrents_scripts_are_told_where_it_is(Place::share(), "share").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrents_scripts_run_and_are_told_it_is_on_this_machine() {
+    a_torrents_scripts_are_told_where_it_is(Place::here(), "local").await;
 }
