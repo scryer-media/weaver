@@ -250,6 +250,9 @@ pub struct Live {
     // Why its files' bytes did not copy out of its side store, until it is
     // started again: it is in error, stopped.
     pub(super) copy_error: Option<Arc<std::io::Error>>,
+    // Why the move to its save folder, owed since it completed, failed: it
+    // seeds from where it is, and the next start moves it.
+    pub move_failed: Option<super::ActionError>,
     // How many pieces had passed their check in seed mode when they were
     // last kept.
     pub seed_verified: usize,
@@ -453,6 +456,7 @@ impl Live {
             failed_removing: None,
             leveling: None,
             copy_error: None,
+            move_failed: None,
             seed_verified: 0,
             seed_left_refused: false,
             seed_verified_refused: false,
@@ -1009,6 +1013,12 @@ impl Live {
         self.store.is_none() && self.layout.is_some()
     }
 
+    // It owes no move to its save folder from here.
+    pub(super) fn landed(&mut self) {
+        self.record.move_to = None;
+        self.move_failed = None;
+    }
+
     // Everything the state is read from, with the session reporting
     // `engine`.
     pub fn observed(&self, engine: Engine) -> Observed {
@@ -1064,6 +1074,7 @@ impl Live {
             held: self.held.clone(),
             moving: self.moving.is_some(),
             restore_held: self.restore_held.clone(),
+            move_failed: self.move_failed.clone(),
             files_missing: self.files_missing,
             disk_space,
             listers_unknown: self

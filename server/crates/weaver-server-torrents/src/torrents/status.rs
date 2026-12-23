@@ -304,6 +304,9 @@ pub struct Observed {
     /// Why its restore is held, while it is: one a crash holds keeps the
     /// torrent paused, or stopped, until a resume.
     pub restore_held: Option<String>,
+    /// Why it did not move to its save folder once complete: it seeds from
+    /// its download folder until a start moves it.
+    pub move_failed: Option<super::service::ActionError>,
     /// Not one of the files its pieces are in was there when it was loaded:
     /// it is held stopped until a start, a recheck or a move looks again.
     pub files_missing: bool,
@@ -436,7 +439,11 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
         Engine::Checking => (TorrentState::CheckingFiles, None),
         // A torrent seeds whatever its unpacking came to.
         Engine::Live { .. } | Engine::Paused { .. } if seen.seeding() => {
-            (TorrentState::Seeding, None)
+            let why = seen
+                .move_failed
+                .as_ref()
+                .map(|error| Why::Said(error.to_string()));
+            (TorrentState::Seeding, why)
         }
         // Waiting for room, it says so as a usenet job does.
         Engine::Live {
@@ -603,6 +610,7 @@ mod tests {
             held: None,
             moving: false,
             restore_held: None,
+            move_failed: None,
             files_missing: false,
             disk_space: false,
             listers_unknown: false,

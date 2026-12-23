@@ -888,10 +888,7 @@ impl TorrentService {
         let (live, admission) = self.live_for_trackers(&[job_id]).await;
         let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
         let edit = edited(torrent, NamedBy::Operator, edit)?;
-        let stored = self
-            .commit_trackers(live, admission, vec![edit])
-            .await
-            .map_err(ActionError::State)?;
+        let stored = self.commit_trackers(live, admission, vec![edit]).await?;
         if !stored.contains(&job_id) {
             return Err(ActionError::NotFound(job_id));
         }
@@ -946,10 +943,7 @@ impl TorrentService {
             }));
             Ok(trackers)
         })?;
-        let stored = self
-            .commit_trackers(live, admission, vec![edit])
-            .await
-            .map_err(ActionError::State)?;
+        let stored = self.commit_trackers(live, admission, vec![edit]).await?;
         if !stored.contains(&job_id) {
             return Err(ActionError::NotFound(job_id));
         }
@@ -1033,7 +1027,7 @@ impl TorrentService {
                 let result = match &stored {
                     Ok(stored) if stored.contains(&id) => Ok(()),
                     Ok(_) => Err(ActionError::NotFound(id)),
-                    Err(error) => Err(ActionError::State(error.clone())),
+                    Err(error) => Err(error.clone()),
                 };
                 outcome.insert(id, result);
             }
@@ -1048,13 +1042,13 @@ impl TorrentService {
         mut live: TrackerWrite,
         admission: tokio::sync::OwnedMutexGuard<()>,
         edits: Vec<TrackerEdit>,
-    ) -> Result<HashSet<JobId>, String> {
+    ) -> Result<HashSet<JobId>, ActionError> {
         if self
             .inner
             .stopping
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            return Err("the torrent service is stopping".to_owned());
+            return Err(ActionError::Stopping);
         }
         let service = self.clone();
         tokio::spawn(async move {
@@ -1137,8 +1131,8 @@ impl TorrentService {
             Ok::<_, crate::StateError>(written)
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(state_error)
+        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(state_error(error)))
     }
 
     // Never use either set of trackers until their stored authority is

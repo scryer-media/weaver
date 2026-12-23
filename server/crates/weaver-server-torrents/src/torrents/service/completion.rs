@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 #[cfg(any(test, feature = "test-support"))]
+use super::file_work::Working;
 use super::locked;
 use super::moves::Moving;
 use super::policy::goal_met;
@@ -19,7 +20,6 @@ use crate::torrents::metrics::TorrentEvent;
 use crate::torrents::model::{UnpackCause, UnpackEnd};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
-use crate::torrents::relocate::Existing;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::{Placed, Tee, place_outputs, remove_unwanted_outputs};
 use crate::torrents::{KeptIntent, TorrentIntent};
@@ -100,8 +100,39 @@ impl TorrentService {
     // on the row in the same write: the torrent never reads it. That write
     // is queued here, on the torrent's lane, and not waited on: what
     // follows it runs once it answers ([`Self::step_landed`]), and then the
-    // torrent completes when `complete`.
+    // torrent completes when `complete`. Once begun it goes on to that write
+    // whatever becomes of the settle, and a stop waits for it: the next
+    // start completes the torrent from its row.
     pub(super) async fn unpacked(
+        &self,
+        job_id: JobId,
+        store: &Arc<TorrentStore>,
+        tee: &Arc<Tee>,
+        delivered: (Delivery, Option<Failure>),
+        complete: bool,
+        to: &Landings,
+    ) -> Placing {
+        let Ok(work) = self.inner.file_work.begin() else {
+            return Placing::Waits;
+        };
+        let service = self.clone();
+        let (store, tee, to) = (Arc::clone(store), Arc::clone(tee), to.clone());
+        let placing = work.run(async move {
+            service
+                .unpacked_now(job_id, &store, &tee, delivered, complete, &to)
+                .await
+        });
+        match placing.await {
+            Ok(placing) => placing,
+            Err(error) => {
+                tracing::warn!(job_id = job_id.0, error = %error, "a torrent's unpacked files were not placed");
+                Placing::Waits
+            }
+        }
+    }
+
+    // `unpacked`, on a task of its own.
+    async fn unpacked_now(
         &self,
         job_id: JobId,
         store: &Arc<TorrentStore>,
@@ -561,11 +592,29 @@ impl TorrentService {
         self.queue_script_event(Some(context));
     }
 
-    // The job is done: its completion is written on its own, so an intent
-    // written beside it keeps it, and the ledger and peers as they stand.
+    // The job is done: its completion and what follows it on disk, to their
+    // end whatever becomes of the caller. Once the service stops none
+    // begins, and the next start completes the torrent.
     pub async fn completed(&self, job_id: JobId) {
+        let Ok(work) = self.inner.file_work.begin() else {
+            return;
+        };
+        let service = self.clone();
+        let landing = work.clone();
+        if let Err(error) = work
+            .run(async move { service.completed_now(job_id, &landing).await })
+            .await
+        {
+            tracing::warn!(job_id = job_id.0, error = %error, "a torrent's completion did not finish");
+        }
+    }
+
+    // `completed`, as `work`: the completion is written on its own, so an
+    // intent written beside it keeps it, and the ledger and peers as they
+    // stand.
+    async fn completed_now(&self, job_id: JobId, work: &Working) {
         let now = self.inner.clock.unix_ms();
-        let (landing, downloaded, finished) = {
+        let (landing, downloaded, finished, moves) = {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
                 return;
@@ -639,19 +688,12 @@ impl TorrentService {
             // Due now: its checkpoint goes in this settle.
             self.inner.signal.checkpoint_due(job_id);
             (
-                (
-                    self.queue_resume(torrent, now, true),
-                    torrent
-                        .record
-                        .move_to
-                        .take()
-                        .map(|to| (to, torrent.record.save_path.clone())),
-                ),
+                self.queue_resume(torrent, now, true),
                 downloaded,
                 finished.then_some(occurrence),
+                torrent.record.move_to.is_some(),
             )
         };
-        let (landing, move_to) = landing;
         // Its download in this run is over: what it held for that goes
         // back, as a finished NZB job's does.
         if downloaded {
@@ -661,33 +703,99 @@ impl TorrentService {
         // Its files are all there now: what it holds is spelled as the
         // filesystem spells them.
         self.respell_held(vec![job_id]).await;
-        // One that downloaded under its download path moves under its save
-        // path now, over any file of the same name there (qBittorrent
-        // `TorrentImpl::handleTorrentFinished` and `adjustStorageLocation`).
-        if let Some((to, from)) = move_to {
-            if let Err(error) = self.db(move |db| db.clear_torrent_move_to(job_id)).await {
-                tracing::warn!(job_id = job_id.0, error = %error, "could not record a torrent's move");
-            }
-            match self.move_storage(job_id, to, Existing::Replace).await {
-                // The folder weaver made for it to download in goes once
-                // its files have left it.
-                Ok(()) => {
-                    if let Some(from) = from {
-                        self.drop_download_dir(from, job_id).await;
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(job_id = job_id.0, error = %error, "a complete torrent did not move under its save path");
-                }
-            }
+        self.land_complete(job_id, moves, finished, work).await;
+    }
+
+    // What a complete torrent owes on disk, a move when it `moves`, and the end of its download it
+    // owes its scripts, numbered `finished`, as `work`.
+    //
+    // One that downloaded under its download path moves under its save path
+    // now, over any file of the same name there (qBittorrent
+    // `TorrentImpl::handleTorrentFinished` and `adjustStorageLocation`). A
+    // move that fails is owed still, and the torrent seeds from where it is,
+    // saying why, until the next start.
+    async fn land_complete(
+        &self,
+        job_id: JobId,
+        moves: bool,
+        finished: Option<u64>,
+        work: &Working,
+    ) {
+        // Read as it is now: a location asked for since took its place.
+        let owed = if moves {
+            let live = self.inner.live.lock().await;
+            live.get(&job_id)
+                .and_then(|torrent| torrent.record.move_to.clone())
+        } else {
+            None
+        };
+        if let Some(to) = owed
+            && let Err(error) = self.move_owed(job_id, to, work).await
+        {
+            tracing::warn!(job_id = job_id.0, error = %error, "a complete torrent did not move under its save path; the next start moves it");
+            let _ = self
+                .with_torrent(job_id, |torrent| {
+                    torrent.move_failed = Some(error);
+                    Ok(())
+                })
+                .await;
+            self.publish_job(job_id).await;
         }
         // Raised where its files now are, once any move is over.
-        if let Some(occurrence) = finished {
+        let Some(occurrence) = finished else {
+            return;
+        };
+        let stored = {
             let live = self.inner.live.lock().await;
-            if let Some(torrent) = live.get(&job_id) {
-                self.raise_download_end(torrent, occurrence);
-            }
+            live.get(&job_id)
+                .and_then(|torrent| self.raise_download_end(torrent, occurrence))
+        };
+        if let Some(stored) = stored {
+            stored.await;
         }
+    }
+
+    // The moves complete torrents owe since a run that ended before them, or
+    // in which they failed, each landed as its completion would have, one
+    // after another, off the start (qBittorrent moves a torrent it loads
+    // elsewhere than it should be, `TorrentImpl::adjustStorageLocation`).
+    // The end of a download is raised again under the number it had, and the
+    // script queue passes over one it holds already.
+    pub(super) async fn land_owed(&self) {
+        let owed: Vec<(JobId, Option<u64>)> = {
+            let live = self.inner.live.lock().await;
+            live.iter()
+                .filter(|(_, torrent)| {
+                    torrent.complete() && torrent.record.move_to.is_some() && !torrent.removing
+                })
+                .map(|(&job_id, torrent)| {
+                    let finished = torrent
+                        .record
+                        .download_ends
+                        .checked_sub(1)
+                        .filter(|&occurrence| !torrent.record.seed_mode || occurrence > 0);
+                    (job_id, finished)
+                })
+                .collect()
+        };
+        if owed.is_empty() {
+            return;
+        }
+        let service = self.clone();
+        self.keep(tokio::spawn(async move {
+            for (job_id, finished) in owed {
+                let Ok(work) = service.inner.file_work.begin() else {
+                    return;
+                };
+                let (landing, own) = (work.clone(), service.clone());
+                let landed = work
+                    .run(async move { own.land_complete(job_id, true, finished, &landing).await })
+                    .await;
+                if let Err(error) = landed {
+                    tracing::warn!(job_id = job_id.0, error = %error, "a complete torrent's landing did not finish");
+                }
+            }
+        }));
     }
 
     // Its unpacking is over, as `end` says: one whose placing was not
