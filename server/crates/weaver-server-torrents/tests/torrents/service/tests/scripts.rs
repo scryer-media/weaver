@@ -651,9 +651,8 @@ fn config(data: &Path) -> crate::settings::SharedConfig {
     }))
 }
 
-// A rule's run for a live torrent runs the script with the job's tags. The
-// torrent has no row in `active_jobs` or `job_history`, so the run ends with
-// its result and no output is kept.
+// A rule's run for a live torrent runs the script with the job's tags, and
+// the run is kept for the torrent: its row in `torrents` is what keeps it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rule_runs_its_script_for_a_live_torrent() {
@@ -705,13 +704,10 @@ async fn a_rule_runs_its_script_for_a_live_torrent() {
         std::fs::read_to_string(out.join(job_id.0.to_string())).unwrap(),
         "linux"
     );
-    assert_eq!(result.output_id, None);
-    assert!(
-        rig.db
-            .script_runs(Default::default(), None, 10)
-            .unwrap()
-            .is_empty()
-    );
+    let runs = rig.db.script_runs(Default::default(), None, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].job_id, Some(job_id.0));
+    assert_eq!(runs[0].result.output_id, result.output_id);
     rig.service.stop().await;
 }
 
