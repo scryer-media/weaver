@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use weaver_server_db::persistence::StateError;
 use weaver_server_net_runtime::proxies::ProxyRuntime;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
@@ -15,18 +17,35 @@ use weaver_server_postproc::post_processing::deliveries::{
 };
 use weaver_server_postproc::post_processing::facts::EventMessage;
 use weaver_server_postproc::post_processing::handlers::{
-    HandlerInstallation, WebhookId, install_handler, queue_now_ms,
+    DeliveryId, HandlerInstallation, WebhookId, install_handler, queue_now_ms,
 };
 use weaver_server_postproc::post_processing::model::QueueEvent;
+use weaver_server_webhook_message::signature::ENCODED_SECRET_PREFIX;
 use weaver_server_webhook_message::{RenderError, TemplateError};
 
 use crate::bounds::{MAX_BODY_BYTES, MAX_SENT_ADDRESS_BYTES};
 use crate::check::{CheckedEdit, body_escape, offered, template};
-use crate::handler::{WebhookHandler, blocking, random_id};
+use crate::handler::{WebhookHandler, blocking};
 use crate::model::{ContentType, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary};
 use crate::refusal::{TemplateField, TemplateProblem, WebhookRefusal};
 use crate::sender::{Told, Tried, send};
 use crate::{sample, store};
+
+// What a preview shows for the id each delivery is given.
+const SAMPLE_DELIVERY_ID: &str = "msg_0123456789abcdef0123456789abcdef";
+
+// A new signing secret, as a webhook is given one: 32 bytes. Kept nowhere.
+pub fn new_signing_secret() -> Result<String, StateError> {
+    signing_secret_from(getrandom::fill)
+}
+
+fn signing_secret_from(
+    source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<String, StateError> {
+    let mut key = [0_u8; 32];
+    source(&mut key).map_err(StateError::NoRandomBytes)?;
+    Ok(format!("{ENCODED_SECRET_PREFIX}{}", STANDARD.encode(key)))
+}
 
 // A route a webhook may take.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,7 +229,7 @@ impl<D: PostprocDatabase> WebhookService<D> {
         let message = EventMessage {
             event: preview.sample,
             raised_at_ms: queue_now_ms(self.db()),
-            delivery_id: "webhook-event-1",
+            delivery_id: SAMPLE_DELIVERY_ID,
             facts: &facts,
         };
         let (escape, limit) = match preview.field {
@@ -242,11 +261,12 @@ impl<D: PostprocDatabase> WebhookService<D> {
             .await?
             .ok_or(WebhookRefusal::NotFound)?;
         let facts = sample::facts(event)?;
+        let delivery_id = DeliveryId::draw()?;
         let now_ms = queue_now_ms(self.db());
         let message = EventMessage {
             event,
             raised_at_ms: now_ms,
-            delivery_id: &format!("webhook-test-{}", random_id()?),
+            delivery_id: delivery_id.as_str(),
             facts: &facts,
         };
         let (tried, took) = send(&self.handler.proxies, &webhook, &message, now_ms).await;
@@ -262,5 +282,27 @@ impl<D: PostprocDatabase> WebhookService<D> {
             status_code: status.map(|status| status.as_u16()),
             duration_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use weaver_server_webhook_message::SigningKey;
+
+    use super::*;
+
+    #[test]
+    fn a_new_secret_is_all_that_was_drawn_or_nothing() {
+        let secret = signing_secret_from(|key| {
+            key.fill(0xff);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(secret, "whsec_//////////////////////////////////////////8=");
+        assert!(SigningKey::of(&secret).is_ok());
+        assert!(matches!(
+            signing_secret_from(|_| Err(getrandom::Error::UNEXPECTED)),
+            Err(StateError::NoRandomBytes(_))
+        ));
     }
 }

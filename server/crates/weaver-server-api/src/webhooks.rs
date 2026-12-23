@@ -12,7 +12,7 @@ use weaver_server_core::webhooks::{
     ContentType, DeliveryCause, DeliveryOutcome, DeliveryState, FactKind, HeaderEdit,
     LoggedDelivery, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,
     TemplateProblem, TemplateProblemCode, TestResult, Webhook, WebhookEdit, WebhookId,
-    WebhookRefusal, WebhookRoute, WebhookSummary, fact_names,
+    WebhookRefusal, WebhookRoute, WebhookSummary, fact_names, new_signing_secret,
 };
 use weaver_server_core::{Database, StateError};
 
@@ -569,7 +569,7 @@ impl From<TestResult> for WebhookTestResultGql {
 #[graphql(name = "WebhookHeaderInput")]
 pub struct WebhookHeaderInputGql {
     pub name: String,
-    /// Plain text. Left out, the value stored under that name is kept.
+    /// Plain text, not blank. Left out, the value stored under that name is kept.
     pub value: Option<String>,
 }
 
@@ -596,7 +596,9 @@ pub struct WebhookInputGql {
     /// The HTTP Basic password. Left out, the stored one is kept; null
     /// removes it.
     pub password: MaybeUndefined<String>,
-    /// What each message is signed with. Left out, the stored one is kept;
+    /// What each message is signed with, by the Standard Webhooks
+    /// convention: a key of 16 to 512 bytes in base64, padded or not, with
+    /// or without `whsec_` ahead of it. Left out, the stored one is kept;
     /// null removes it.
     pub signing_secret: MaybeUndefined<String>,
 }
@@ -781,6 +783,13 @@ impl WebhooksQuery {
                 problem: Some(problem.into()),
             },
         })
+    }
+
+    /// A fresh `signingSecret`: `whsec_` and 32 bytes from the system's
+    /// randomness in base64. Nothing is kept.
+    #[graphql(guard = "AdminGuard")]
+    async fn new_webhook_secret(&self) -> Result<String> {
+        new_signing_secret().map_err(state_error)
     }
 }
 

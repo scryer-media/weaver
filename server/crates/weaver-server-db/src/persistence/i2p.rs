@@ -118,7 +118,8 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::OutOfSpace(_)
         | StateError::Conflict(_)
         | StateError::Refused(_)
-        | StateError::Network(_) => I2pFault::Storage,
+        | StateError::Network(_)
+        | StateError::NoRandomBytes(_) => I2pFault::Storage,
     }
 }
 

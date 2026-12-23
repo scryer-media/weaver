@@ -29,6 +29,7 @@ pub enum WebhookRefusal {
     UsernameInvalid,
     BasicLength(BasicField),
     SecretLength,
+    SecretNotBase64,
     // Secrets are not stored under an instance key that no store keeps.
     KeyNotKept,
 }
@@ -266,6 +267,7 @@ impl WebhookRefusal {
             Self::UsernameInvalid => "WEBHOOK_USERNAME_INVALID",
             Self::BasicLength(_) => "WEBHOOK_BASIC_LENGTH",
             Self::SecretLength => "WEBHOOK_SECRET_LENGTH",
+            Self::SecretNotBase64 => "WEBHOOK_SECRET_NOT_BASE64",
             Self::KeyNotKept => "WEBHOOK_KEY_NOT_KEPT",
         }
     }
@@ -278,6 +280,7 @@ impl WebhookRefusal {
             | Self::RouteUnknown
             | Self::AddressInvalid
             | Self::UsernameInvalid
+            | Self::SecretNotBase64
             | Self::KeyNotKept => Value::Null,
             Self::LimitReached => json!({ "limit": MAX_WEBHOOKS }),
             Self::NameLength => json!({ "limit": MAX_NAME_CHARS }),
@@ -342,6 +345,9 @@ impl std::fmt::Display for WebhookRefusal {
                     f,
                     "The signing secret needs {MIN_SECRET_BYTES} to {MAX_SECRET_BYTES} bytes."
                 );
+            }
+            Self::SecretNotBase64 => {
+                "A signing secret is written in base64, with or without whsec_ ahead of it."
             }
             Self::KeyNotKept => {
                 "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY."

@@ -5197,15 +5197,15 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        let queued: (String, String, Option<i64>, i64, i64) = sqlx::query_as(
-            "SELECT run_id, handler, handler_id, attempts, due_at FROM script_event_queue",
+        let queued: (String, String, Option<i64>, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT run_id, handler, handler_id, attempts, due_at, delivery_id FROM script_event_queue",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(
             queued,
-            ("script-event-1".into(), "script".into(), None, 0, 0)
+            ("script-event-1".into(), "script".into(), None, 0, 0, None)
         );
         let result: (String, String, Option<i64>) =
             sqlx::query_as("SELECT id, handler, handler_id FROM script_outputs")

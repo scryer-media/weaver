@@ -232,6 +232,23 @@ impl Rig {
             .unwrap();
     }
 
+    // The id the one queued delivery is to go out under.
+    fn queued_id(&self) -> String {
+        let datastore = self.db.datastore();
+        self.db
+            .run_sql_blocking_read(async move {
+                SqlRuntime::fetch_optional(
+                    datastore.read_exec(),
+                    "SELECT delivery_id FROM script_event_queue",
+                    &[] as &[SqlArg],
+                )
+                .await?
+                .unwrap()
+                .text("delivery_id")
+            })
+            .unwrap()
+    }
+
     fn count(&self, sql: &'static str) -> i64 {
         let datastore = self.db.datastore();
         self.db
@@ -287,6 +304,46 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Vec<u8> {
     Sha256::digest([padded(0x5c).as_slice(), &inner].concat()).to_vec()
 }
 
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bits: String = bytes.iter().map(|byte| format!("{byte:08b}")).collect();
+    let mut text: String = bits
+        .as_bytes()
+        .chunks(6)
+        .map(|digit| {
+            let digit = format!("{:0<6}", std::str::from_utf8(digit).unwrap());
+            char::from(DIGITS[usize::from_str_radix(&digit, 2).unwrap()])
+        })
+        .collect();
+    while !text.len().is_multiple_of(4) {
+        text.push('=');
+    }
+    text
+}
+
+// The signature a receiver works out for what it got.
+fn signature(key: &[u8], got: &Request) -> String {
+    let signed = [
+        got.header("webhook-id").unwrap().as_bytes(),
+        b".",
+        got.header("webhook-timestamp").unwrap().as_bytes(),
+        b".",
+        &got.body,
+    ]
+    .concat();
+    format!("v1,{}", base64(&hmac_sha256(key, &signed)))
+}
+
+// Whether `id` is `msg_` and 128 bits in lowercase hex.
+fn is_delivery_id(id: &str) -> bool {
+    id.strip_prefix("msg_").is_some_and(|drawn| {
+        drawn.len() == 32
+            && drawn
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn refusal(error: StateError) -> (String, serde_json::Map<String, Value>) {
     let StateError::Refused(refusal) = error else {
         panic!("not a refusal: {error}");
@@ -332,17 +389,19 @@ async fn only_the_webhooks_of_an_event_are_sent_it() {
     let body = got[0].json();
     assert_eq!(body["event"], "ROUTE_DOWN");
     assert_eq!(body["route_name"], "Away");
+    assert!(got[0].header("webhook-id").is_some());
+    assert_eq!(body["delivery_id"].as_str(), got[0].header("webhook-id"));
     assert_eq!(
-        body["delivery_id"].as_str(),
-        got[0].header("x-weaver-delivery")
+        got[0].header("webhook-timestamp"),
+        Some((START / 1_000).to_string().as_str())
     );
-    assert!(got[0].header("x-weaver-signature").is_none());
+    assert!(got[0].header("webhook-signature").is_none());
     assert_eq!(rig.log(down), [(QueueEvent::RouteDown, DELIVERED, None, 1)]);
 }
 
 #[tokio::test]
 async fn a_message_is_written_and_signed_as_it_was_set_up() {
-    const SECRET: &str = "sixteen bytes or more";
+    const KEY: &[u8] = b"sixteen bytes or more";
     let rig = Rig::new().await;
     let mut edit = rig.edit("/hook/{route_name}?why={reason}", &[QueueEvent::RouteDown]);
     edit.method = Method::Put;
@@ -359,7 +418,7 @@ async fn a_message_is_written_and_signed_as_it_was_set_up() {
     ];
     edit.username = Some("operator".into());
     edit.password = SecretEdit::Set("pass:word".into());
-    edit.signing_secret = SecretEdit::Set(SECRET.into());
+    edit.signing_secret = SecretEdit::Set(base64(KEY));
     rig.service.add(edit).unwrap();
     rig.raise(QueueEvent::RouteDown);
     rig.drain().await;
@@ -380,16 +439,71 @@ async fn a_message_is_written_and_signed_as_it_was_set_up() {
         got[0].header("authorization"),
         Some("Basic b3BlcmF0b3I6cGFzczp3b3Jk")
     );
-    let timestamp = got[0].header("x-weaver-timestamp").unwrap();
-    assert_eq!(timestamp, (START / 1_000).to_string());
-    let signed = [timestamp.as_bytes(), b".", &got[0].body].concat();
     assert_eq!(
-        got[0].header("x-weaver-signature").unwrap(),
-        format!(
-            "v1={}",
-            hex::encode(hmac_sha256(SECRET.as_bytes(), &signed))
-        )
+        got[0].header("webhook-timestamp"),
+        Some((START / 1_000).to_string().as_str())
     );
+    assert_eq!(
+        got[0].header("webhook-signature").unwrap(),
+        signature(KEY, &got[0])
+    );
+}
+
+// Each try is signed anew under the id of its delivery, and no two deliveries
+// share an id, whichever webhook they are for.
+#[tokio::test]
+async fn an_id_is_one_deliverys_and_a_signature_one_trys() {
+    const KEY: &[u8] = b"a key of sixteen bytes or more";
+    let rig = Rig::new().await;
+    rig.receiver.answers("/first", &[500]);
+    for path in ["/first", "/second"] {
+        let mut edit = rig.edit(path, &[QueueEvent::RouteDown, QueueEvent::RouteUp]);
+        edit.signing_secret = SecretEdit::Set(format!("whsec_{}", base64(KEY)));
+        rig.service.add(edit).unwrap();
+    }
+    rig.raise(QueueEvent::RouteDown);
+    rig.raise(QueueEvent::RouteUp);
+    rig.drain().await;
+
+    let (first, second) = (rig.receiver.got("/first"), rig.receiver.got("/second"));
+    assert_eq!((first.len(), second.len()), (3, 2));
+    let all = || first.iter().chain(&second);
+    for got in all() {
+        assert_eq!(
+            got.header("webhook-signature").unwrap(),
+            signature(KEY, got)
+        );
+        assert_eq!(got.json()["delivery_id"].as_str(), got.header("webhook-id"));
+    }
+    assert_eq!(first[0].header("webhook-id"), first[1].header("webhook-id"));
+    for name in ["webhook-timestamp", "webhook-signature"] {
+        assert_ne!(first[0].header(name), first[1].header(name), "{name}");
+    }
+    let ids: std::collections::HashSet<_> = all().map(|got| got.header("webhook-id")).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(ids.into_iter().flatten().all(is_delivery_id));
+}
+
+#[tokio::test]
+async fn a_header_stored_without_a_value_is_left_out() {
+    let rig = Rig::new().await;
+    let mut edit = rig.edit("/hook", &[QueueEvent::RouteDown]);
+    edit.headers = ["X-Empty", "X-Blank", "X-Full"]
+        .map(|name| HeaderEdit {
+            name: name.into(),
+            value: Some("value".into()),
+        })
+        .into();
+    rig.service.add(edit).unwrap();
+    rig.sql("UPDATE webhook_headers SET value = '' WHERE name = 'X-Empty'");
+    rig.sql("UPDATE webhook_headers SET value = ' ' WHERE name = 'X-Blank'");
+    rig.raise(QueueEvent::RouteDown);
+    rig.drain().await;
+    let got = rig.receiver.got("/hook");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].header("x-empty"), None);
+    assert_eq!(got[0].header("x-blank"), None);
+    assert_eq!(got[0].header("x-full"), Some("value"));
 }
 
 #[tokio::test]
@@ -423,10 +537,7 @@ async fn a_server_error_is_tried_again_and_a_refusal_is_not() {
 
     let tries = rig.receiver.got("/later");
     assert_eq!(tries.len(), 2);
-    assert_eq!(
-        tries[0].header("x-weaver-delivery"),
-        tries[1].header("x-weaver-delivery")
-    );
+    assert_eq!(tries[0].header("webhook-id"), tries[1].header("webhook-id"));
     assert_eq!(
         rig.log(later),
         [(QueueEvent::RouteDown, DELIVERED, None, 2)]
@@ -700,12 +811,15 @@ async fn a_restart_sends_what_was_owed_once() {
         .add(rig.edit("/hook", &[QueueEvent::RouteDown]))
         .unwrap();
     rig.raise(QueueEvent::RouteDown);
+    let owed = rig.queued_id();
     rig.sql("UPDATE script_event_queue SET state = 'started'");
     let started = Arc::new(WebhookService::start(rig.db.clone(), rig.proxies.clone()).unwrap());
     rig.service = started;
     rig.db.recover_script_events().unwrap();
     rig.drain().await;
-    assert_eq!(rig.receiver.got("/hook").len(), 1);
+    let got = rig.receiver.got("/hook");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].header("webhook-id"), Some(owed.as_str()));
     assert_eq!(rig.log(id), [(QueueEvent::RouteDown, DELIVERED, None, 1)]);
     rig.db.recover_script_events().unwrap();
     rig.drain().await;
@@ -811,6 +925,7 @@ fn logged() -> Arc<Mutex<String>> {
 #[tokio::test]
 async fn a_secret_is_in_no_log_and_stored_only_sealed() {
     const SECRET: &str = "fixture-secret-value";
+    const SIGNING: &str = "fixturesecretvaluefixturesecret0";
     let lines = logged();
     let rig = Rig::new().await;
     rig.receiver.answers(&format!("/{SECRET}"), &[400]);
@@ -822,7 +937,7 @@ async fn a_secret_is_in_no_log_and_stored_only_sealed() {
         }];
         edit.username = Some("operator".into());
         edit.password = SecretEdit::Set(SECRET.into());
-        edit.signing_secret = SecretEdit::Set(SECRET.into());
+        edit.signing_secret = SecretEdit::Set(SIGNING.into());
         edit
     };
     let failing = rig
@@ -848,10 +963,10 @@ async fn a_secret_is_in_no_log_and_stored_only_sealed() {
     let lines = lines.lock().unwrap().clone();
     assert!(lines.contains("a webhook was not delivered"));
     assert!(lines.contains(&rig.base));
-    assert!(!lines.contains(SECRET));
+    assert!(!lines.contains(SECRET) && !lines.contains(SIGNING));
 
     for sql in [
-        "SELECT COUNT(*) AS n FROM webhooks WHERE instr(address || destination || password || signing_secret, 'fixture-secret') > 0",
+        "SELECT COUNT(*) AS n FROM webhooks WHERE instr(address || destination || password, 'fixture-secret') > 0 OR instr(signing_secret, 'fixturesecret') > 0",
         "SELECT COUNT(*) AS n FROM webhook_headers WHERE instr(value, 'fixture-secret') > 0",
         "SELECT COUNT(*) AS n FROM script_outputs WHERE instr(id || script || cause || result_json, 'fixture-secret') > 0",
     ] {
@@ -873,7 +988,7 @@ async fn an_edit_keeps_replaces_and_clears_what_is_not_shown() {
     let mut first = rig.edit("/hook", &[QueueEvent::RouteDown]);
     first.headers = vec![header("X-A", Some("a")), header("X-B", Some("b"))];
     first.password = SecretEdit::Set("word".into());
-    first.signing_secret = SecretEdit::Set("sixteen bytes or more".into());
+    first.signing_secret = SecretEdit::Set(base64(b"sixteen bytes or more"));
     let id = rig.service.add(first).unwrap();
 
     let mut kept = rig.edit("/other", &[QueueEvent::RouteUp]);
@@ -900,12 +1015,18 @@ async fn an_edit_keeps_replaces_and_clears_what_is_not_shown() {
     assert_eq!(stored.password, StoredSecret::Open("word".into()));
     assert_eq!(stored.signing_secret, StoredSecret::None);
 
-    let mut unknown = rig.edit("/other", &[QueueEvent::RouteUp]);
-    unknown.headers = vec![header("X-A", None)];
-    let (code, params) = refusal(rig.service.update(id, unknown).unwrap_err());
-    assert_eq!(code, "WEBHOOK_HEADER_INVALID");
-    assert_eq!(params["index"], json!(0));
-    assert_eq!(params["reason"], json!(HeaderReason::ValueMissing.as_str()));
+    for missing in [
+        header("X-A", None),
+        header("x-b", Some("")),
+        header("x-b", Some(" \t")),
+    ] {
+        let mut edit = rig.edit("/other", &[QueueEvent::RouteUp]);
+        edit.headers = vec![missing];
+        let (code, params) = refusal(rig.service.update(id, edit).unwrap_err());
+        assert_eq!(code, "WEBHOOK_HEADER_INVALID");
+        assert_eq!(params["index"], json!(0));
+        assert_eq!(params["reason"], json!(HeaderReason::ValueMissing.as_str()));
+    }
 }
 
 #[tokio::test]
@@ -957,16 +1078,22 @@ async fn what_cannot_be_saved_is_refused_by_its_code() {
     });
     assert_eq!(long.0, "WEBHOOK_TEMPLATE_INVALID");
     assert_eq!(long.1["code"], json!("TOO_LONG"));
-    for name in ["Content-Length", "X-Weaver-Delivery"] {
-        assert_eq!(
-            code(&|edit| {
-                edit.headers = vec![HeaderEdit {
-                    name: name.into(),
-                    value: Some("1".into()),
-                }]
-            }),
-            "WEBHOOK_HEADER_INVALID"
-        );
+    for (name, value, reason) in [
+        ("Content-Length", "1", HeaderReason::SetBySender),
+        ("Webhook-Id", "1", HeaderReason::SetBySender),
+        ("webhook-timestamp", "1", HeaderReason::SetBySender),
+        ("WEBHOOK-SIGNATURE", "1", HeaderReason::SetBySender),
+        ("X-Key", "", HeaderReason::ValueMissing),
+        ("X-Key", " \t", HeaderReason::ValueMissing),
+    ] {
+        let (code, params) = refused(&|edit| {
+            edit.headers = vec![HeaderEdit {
+                name: name.into(),
+                value: Some(value.into()),
+            }]
+        });
+        assert_eq!(code, "WEBHOOK_HEADER_INVALID");
+        assert_eq!(params["reason"], json!(reason.as_str()), "{name}");
     }
     assert_eq!(
         code(&|edit| edit.username = Some("a:b".into())),
@@ -977,10 +1104,18 @@ async fn what_cannot_be_saved_is_refused_by_its_code() {
     });
     assert_eq!(length, "WEBHOOK_BASIC_LENGTH");
     assert_eq!(params["field"], json!(BasicField::Password.as_str()));
-    assert_eq!(
-        code(&|edit| edit.signing_secret = SecretEdit::Set("short".into())),
-        "WEBHOOK_SECRET_LENGTH"
-    );
+    for (secret, refused) in [
+        // Five bytes once decoded.
+        ("c2hvcnQ", "WEBHOOK_SECRET_LENGTH"),
+        ("whsec_c2hvcnQ=", "WEBHOOK_SECRET_LENGTH"),
+        ("sixteen bytes or more", "WEBHOOK_SECRET_NOT_BASE64"),
+        ("whsec_this is not base64", "WEBHOOK_SECRET_NOT_BASE64"),
+    ] {
+        assert_eq!(
+            code(&|edit| edit.signing_secret = SecretEdit::Set(secret.into())),
+            refused
+        );
+    }
     assert!(rig.service.names().unwrap().is_empty());
 
     for number in 0..bounds::MAX_WEBHOOKS {
@@ -1071,6 +1206,13 @@ async fn a_preview_and_a_test_use_the_same_sample() {
         (Some(DeliveryCause::HttpStatus), Some(401))
     );
     assert!(rig.log(id).is_empty());
+    // Each test is a message of its own.
+    let got = rig.receiver.got("/hook");
+    let ids = [0, 1].map(|test: usize| got[test].header("webhook-id").unwrap());
+    assert!(ids.into_iter().all(is_delivery_id));
+    assert_ne!(ids[0], ids[1]);
+    let shown = rig.service.preview(&preview("{delivery_id}")).unwrap();
+    assert!(is_delivery_id(&shown.unwrap()));
 
     let problem = rig.service.preview(&preview("{name")).unwrap().unwrap_err();
     assert_eq!(problem.code, TemplateProblemCode::UnmatchedOpen);

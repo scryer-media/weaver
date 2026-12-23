@@ -16,8 +16,8 @@ use weaver_server_settings::tags::TagsQueries;
 use super::database::PostprocDatabase;
 use super::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use super::handlers::{
-    CallPayload, ClaimedCall, ClaimedWork, EventHandler, HandlerKind, HandlerTarget, RaisedEvent,
-    RunEnd, WebhookId, handlers,
+    CallPayload, ClaimedCall, ClaimedWork, DeliveryId, EventHandler, HandlerKind, HandlerTarget,
+    RaisedEvent, RunEnd, WebhookId, handlers,
 };
 use super::model::{QueueEvent, ScriptEventLabel};
 use super::settings::PostProcessingSettingsQueries;
@@ -43,11 +43,49 @@ pub(super) struct Admission {
     pub queued: bool,
 }
 
+// A call to be queued.
+#[derive(Clone)]
+enum PlannedCall {
+    // Told to no receiver, so its row has no delivery id.
+    Scripts,
+    Delivery { webhook: WebhookId, id: DeliveryId },
+}
+
+impl PlannedCall {
+    fn new(
+        target: HandlerTarget,
+        draw: impl FnOnce() -> Result<DeliveryId, StateError>,
+    ) -> Result<Self, StateError> {
+        Ok(match target {
+            HandlerTarget::Scripts => Self::Scripts,
+            HandlerTarget::Webhook(webhook) => Self::Delivery {
+                webhook,
+                id: draw()?,
+            },
+        })
+    }
+
+    fn target(&self) -> HandlerTarget {
+        match self {
+            Self::Scripts => HandlerTarget::Scripts,
+            Self::Delivery { webhook, .. } => HandlerTarget::Webhook(*webhook),
+        }
+    }
+
+    // The stored `delivery_id`.
+    fn delivery_id(&self) -> Option<&DeliveryId> {
+        match self {
+            Self::Scripts => None,
+            Self::Delivery { id, .. } => Some(id),
+        }
+    }
+}
+
 // One handler's calls for an event, before they are stored.
 #[derive(Clone)]
 struct PlannedCalls {
     kind: HandlerKind,
-    targets: Vec<HandlerTarget>,
+    calls: Vec<PlannedCall>,
     // None when no target wants the call.
     payload: Option<Arc<CallPayload>>,
     owed_limit: Option<u32>,
@@ -100,7 +138,7 @@ pub(super) fn admit_event<D: PostprocDatabase>(
     let mut planned = Vec::new();
     for handler in &handlers {
         match plan(db, handler.as_ref(), raised, event, rule) {
-            Ok(Plan::Calls(calls)) if calls.targets.is_empty() => {}
+            Ok(Plan::Calls(calls)) if calls.calls.is_empty() => {}
             Ok(Plan::Calls(calls)) => planned.push(calls),
             Ok(Plan::ToldScripts(run_id)) => admission.script_run = Ok(Some(run_id)),
             Err(error) => match handler.kind() {
@@ -153,7 +191,11 @@ fn plan<D: PostprocDatabase>(
     };
     Ok(Plan::Calls(PlannedCalls {
         kind: handler.kind(),
-        targets,
+        // Drawn ahead of the transaction, which may run more than once.
+        calls: targets
+            .into_iter()
+            .map(|target| PlannedCall::new(target, DeliveryId::draw))
+            .collect::<Result<_, _>>()?,
         payload,
         owed_limit: handler.owed_limit(),
     }))
@@ -233,7 +275,8 @@ fn store<D: PostprocDatabase>(
                     }
                     let told = told(tx, plan.kind, job_id, event, told_since, rule).await?;
                     let full = full_targets(tx, &plan).await?;
-                    for target in plan.targets {
+                    for call in plan.calls {
+                        let target = call.target();
                         if told.contains(&target.id()) {
                             continue;
                         }
@@ -241,7 +284,7 @@ fn store<D: PostprocDatabase>(
                             stored.overflowed.push(target);
                             continue;
                         }
-                        calls.push((target, payload.clone()));
+                        calls.push((call, payload.clone()));
                     }
                 }
                 if calls.is_empty() {
@@ -261,7 +304,7 @@ fn store<D: PostprocDatabase>(
                 if event.downloaded()
                     && calls
                         .iter()
-                        .any(|(target, _)| target.kind() == HandlerKind::Script)
+                        .any(|(call, _)| call.target().kind() == HandlerKind::Script)
                 {
                     tx.execute(
                         "DELETE FROM script_event_queue WHERE handler = 'script' AND job_id IS NOT DISTINCT FROM {} AND state = 'queued' AND (event = {} OR event NOT IN ('NZB_DOWNLOADED', 'TORRENT_DOWNLOADED', 'JOB_DOWNLOADED'))",
@@ -275,13 +318,14 @@ fn store<D: PostprocDatabase>(
                     AdmissionRule::Unchecked => 0,
                 };
                 let mut seq = last - calls.len() as i64;
-                const COLUMNS: usize = 11;
+                const COLUMNS: usize = 12;
                 for chunk in calls.chunks(max_rows_for_tx(tx, COLUMNS)) {
-                    let rows = vec!["({}, {}, {}, {}, {}, 'queued', {}, {}, {}, {}, {}, {})"; chunk.len()]
+                    let rows = vec!["({}, {}, {}, {}, {}, 'queued', {}, {}, {}, {}, {}, {}, {})"; chunk.len()]
                         .join(", ");
                     let mut args = Vec::with_capacity(chunk.len() * COLUMNS);
-                    for (target, payload) in chunk {
+                    for (call, payload) in chunk {
                         seq += 1;
+                        let target = call.target();
                         let run_id = target.kind().run_id(seq);
                         if target.kind() == HandlerKind::Script {
                             stored.script_run = Some(run_id.clone());
@@ -302,11 +346,12 @@ fn store<D: PostprocDatabase>(
                             SqlArg::I64(occurrence),
                             SqlArg::Text(target.kind().as_str().into()),
                             SqlArg::OptI64(target.id()),
+                            SqlArg::OptText(call.delivery_id().map(|id| id.as_str().into())),
                         ]);
                     }
                     tx.execute(
                         &format!(
-                            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, facts, created_at, occurrence, handler, handler_id) VALUES {rows}"
+                            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, facts, created_at, occurrence, handler, handler_id, delivery_id) VALUES {rows}"
                         ),
                         &args,
                     )
@@ -399,9 +444,9 @@ async fn full_targets(tx: &mut SqlTx<'_>, plan: &PlannedCalls) -> Result<HashSet
         return Ok(full);
     };
     let ids = plan
-        .targets
+        .calls
         .iter()
-        .filter_map(|target| target.id())
+        .filter_map(|call| call.target().id())
         .collect::<Vec<_>>();
     // Two binds beside the ids.
     let rows = max_rows_for_tx(tx, 1).saturating_sub(2).max(1);
@@ -444,7 +489,7 @@ const NEXT_DELIVERY: &str = "WITH RECURSIVE owing(id) AS (
             WHERE later.handler = {} AND later.state = 'queued' AND later.handler_id > owing.id)
     FROM owing WHERE owing.id IS NOT NULL
 )
-SELECT queued.run_id, queued.job_id, queued.event, queued.handler_id, queued.facts,
+SELECT queued.run_id, queued.delivery_id, queued.job_id, queued.event, queued.handler_id, queued.facts,
     queued.attempts, queued.created_at, queued.due_at
 FROM owing JOIN script_event_queue queued ON queued.seq = (
     SELECT MIN(first.seq) FROM script_event_queue first
@@ -487,8 +532,11 @@ pub(super) fn claim_delivery<D: PostprocDatabase>(
             }
             let run_id = row.text("run_id")?;
             let name = row.text("event")?;
-            let Some(event) = QueueEvent::from_name(&name) else {
-                tracing::warn!(%run_id, event = %name, "a queued call names an event this version does not raise");
+            let (Some(event), Some(id)) = (
+                QueueEvent::from_name(&name),
+                row.opt_text("delivery_id")?.map(DeliveryId::stored),
+            ) else {
+                tracing::warn!(%run_id, event = %name, "a queued delivery has no id, or names an event this version does not raise");
                 SqlRuntime::execute(
                     datastore.write_exec(),
                     "DELETE FROM script_event_queue WHERE run_id = {}",
@@ -513,6 +561,7 @@ pub(super) fn claim_delivery<D: PostprocDatabase>(
                 job_id: row.opt_i64("job_id")?.map(|id| id as u64),
                 event,
                 work: ClaimedWork::Delivery {
+                    id,
                     webhook: WebhookId(row.i64("handler_id")?),
                     facts: row.opt_bytes("facts")?.unwrap_or_default(),
                     attempts: u32::try_from(row.i32("attempts")?).unwrap_or_default(),
@@ -614,7 +663,7 @@ async fn finish_delivery(tx: &mut SqlTx<'_>, run_id: String) -> Result<(), State
         return Ok(());
     };
     tx.execute(
-        "UPDATE script_event_queue SET state = 'done', payload = '', facts = NULL WHERE run_id = {}",
+        "UPDATE script_event_queue SET state = 'done', payload = '', facts = NULL, delivery_id = NULL WHERE run_id = {}",
         &[SqlArg::Text(run_id)],
     )
     .await?;
@@ -630,4 +679,22 @@ async fn finish_delivery(tx: &mut SqlTx<'_>, run_id: String) -> Result<(), State
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // No id, no delivery: the event is not queued for the webhook. A script's
+    // call draws none.
+    #[test]
+    fn a_delivery_without_an_id_is_not_planned() {
+        let failed = || DeliveryId::draw_from(|_| Err(getrandom::Error::UNEXPECTED));
+        assert!(matches!(
+            PlannedCall::new(HandlerTarget::Webhook(WebhookId(1)), failed),
+            Err(StateError::NoRandomBytes(_))
+        ));
+        let scripts = PlannedCall::new(HandlerTarget::Scripts, failed).unwrap();
+        assert_eq!(scripts.delivery_id(), None);
+    }
 }

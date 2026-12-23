@@ -6299,6 +6299,11 @@ type QueryRoot {
 	"""
 	previewWebhookTemplate(field: WebhookTemplateField!, template: String!, contentType: WebhookContentType!, events: [ScriptQueueEvent!]!, sample: ScriptQueueEvent!): WebhookPreview!
 	"""
+	A fresh `signingSecret`: `whsec_` and 32 bytes from the system's
+	randomness in base64. Nothing is kept.
+	"""
+	newWebhookSecret: String!
+	"""
 	A fresh archive password: 32 letters and digits from the system's
 	randomness. Nothing is kept.
 	"""
@@ -12410,7 +12415,7 @@ A header a webhook is to add.
 input WebhookHeaderInput {
 	name: String!
 	"""
-	Plain text. Left out, the value stored under that name is kept.
+	Plain text, not blank. Left out, the value stored under that name is kept.
 	"""
 	value: String
 }
@@ -12450,7 +12455,9 @@ input WebhookInput {
 	"""
 	password: String
 	"""
-	What each message is signed with. Left out, the stored one is kept;
+	What each message is signed with, by the Standard Webhooks
+	convention: a key of 16 to 512 bytes in base64, padded or not, with
+	or without `whsec_` ahead of it. Left out, the stored one is kept;
 	null removes it.
 	"""
 	signingSecret: String

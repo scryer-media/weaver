@@ -13,14 +13,15 @@ chosen for happens. The events are those scripts can run on.
 | `route` | Which saved route it leaves on: `OUTBOUND`, `CROSS_SEED_SEARCH`, or `RSS_FEED` with a `feedId`. While that one is down it waits; it takes no other |
 | `contentType` | What the body template writes: `JSON`, `FORM` or `TEXT` |
 | `bodyTemplate` | The body; null sends every fact of the event as JSON |
-| `headers` | Added to each request, as plain text |
+| `headers` | Added to each request, as plain text. None may be empty |
 | `username`, `password` | HTTP Basic |
-| `signingSecret` | 16 to 512 bytes; signs each message |
+| `signingSecret` | Signs each message. A key of 16 to 512 bytes in base64, standard alphabet, padded or not, with or without `whsec_` ahead of it |
 
-Every request has `X-Weaver-Delivery`, the same on each try of one delivery:
-a receiver that gets one twice can tell by it. A signed one also has
-`X-Weaver-Timestamp` (seconds since 1970) and `X-Weaver-Signature`: `v1=` and
-the lowercase hex HMAC-SHA256, under the secret, of the timestamp, a full stop
+Requests follow the Standard Webhooks convention. Every one has `webhook-id`,
+the same on each try of one delivery, by which a receiver that gets one twice
+can tell, and `webhook-timestamp`, the time of this try in seconds since 1970.
+With a signing secret it also has `webhook-signature`: `v1,` and the base64
+HMAC-SHA256, under the key, of the id, a full stop, the timestamp, a full stop
 and the body.
 
 ## Templates
@@ -51,7 +52,18 @@ A fact the event does not have is empty. Check every template with
    ```
 
 3. Put a secret in with `scripts/add-secret.sh`: `address`, `password`,
-   `signingSecret`, or `header:<Name>` for a header's value.
+   `signingSecret`, or `header:<Name>` for a header's value. For a new
+   signing secret, `NewWebhookSecret` makes one and keeps nothing; its answer
+   is a secret, so it goes to a private file and is never printed:
+
+   ```sh
+   umask 077
+   sh "$G" "$S"/operations/NewWebhookSecret.graphql > secret.json
+   jq -r .data.newWebhookSecret secret.json > secret.txt
+   sh "$S"/scripts/add-secret.sh vars.json signingSecret vars.json --file secret.txt
+   ```
+
+   The receiver needs the same secret: tell the operator which file holds it.
 4. Show the change with `scripts/show-change.sh`, naming the host, the events
    and the route, and wait for a yes. Then `AddWebhook` or `UpdateWebhook`.
 5. `TestWebhook` with one of its events, after a yes naming the host.

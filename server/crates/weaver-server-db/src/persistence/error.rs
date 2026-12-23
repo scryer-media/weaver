@@ -40,6 +40,11 @@ pub enum StateError {
     // together.
     #[error("{0}")]
     Network(NetworkStoreFault),
+
+    // The system's random source gave nothing, so what was to be drawn from
+    // it was not made.
+    #[error("the system's random source failed: {0}")]
+    NoRandomBytes(getrandom::Error),
 }
 
 // Why stored network settings do not hold together, by cause.
@@ -91,7 +96,8 @@ impl StateError {
             | Self::OutOfSpace(_)
             | Self::Conflict(_)
             | Self::I2p(_)
-            | Self::Network(_) => None,
+            | Self::Network(_)
+            | Self::NoRandomBytes(_) => None,
         }
     }
 }
@@ -125,7 +131,8 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Conflict(_)
                 | StateError::Refused(_)
                 | StateError::I2p(_)
-                | StateError::Network(_) => false,
+                | StateError::Network(_)
+                | StateError::NoRandomBytes(_) => false,
             },
         }
     }

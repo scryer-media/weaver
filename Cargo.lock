@@ -7642,6 +7642,7 @@ name = "weaver-server-webhook-message"
 version = "0.18.2"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.23.1",
  "hex",
  "hmac",
  "percent-encoding",

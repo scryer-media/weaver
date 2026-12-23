@@ -3,7 +3,7 @@
 
 use crate::headers::{MAX_HEADERS, MAX_NAME_BYTES, MAX_VALUE_BYTES};
 use crate::{
-    HeaderError, HeadersError, SIGNATURE_HEADER, TIMESTAMP_HEADER, validate_header,
+    HeaderError, HeadersError, ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, validate_header,
     validate_headers,
 };
 
@@ -67,10 +67,12 @@ fn the_senders_own_headers_are_refused_in_any_case() {
         "Transfer-Encoding",
         "Connection",
         "Upgrade",
+        ID_HEADER,
         TIMESTAMP_HEADER,
         SIGNATURE_HEADER,
-        "x-weaver-signature",
-        "X-WEAVER-TIMESTAMP",
+        "Webhook-Id",
+        "WEBHOOK-TIMESTAMP",
+        "Webhook-Signature",
     ] {
         assert_eq!(
             validate_header(name, "x"),

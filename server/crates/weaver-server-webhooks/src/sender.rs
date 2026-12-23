@@ -18,11 +18,12 @@ use weaver_server_postproc::post_processing::deliveries::DeliveryCause;
 use weaver_server_postproc::post_processing::facts::{EventMessage, FactValue};
 use weaver_server_postproc::post_processing::model::QueueEvent;
 use weaver_server_webhook_message::{
-    Escape, Fact, FactKind, Facts, RenderError, SIGNATURE_HEADER, TIMESTAMP_HEADER, Template, sign,
+    Escape, Fact, FactKind, Facts, ID_HEADER, RenderError, SIGNATURE_HEADER, SigningKey,
+    TIMESTAMP_HEADER, Template, sign,
 };
 
 use crate::bounds::{MAX_BODY_BYTES, MAX_RETRY_AFTER, MAX_SENT_ADDRESS_BYTES, SEND_TIMEOUT};
-use crate::check::{DELIVERY_HEADER, body_escape, known_kind};
+use crate::check::{body_escape, known_kind};
 use crate::model::{Method, StoredSecret, Webhook};
 
 const USER_AGENT: &str = concat!("weaver/", env!("CARGO_PKG_VERSION"));
@@ -121,9 +122,13 @@ fn request(
     let url = url::Url::parse(&address).map_err(|_| DeliveryCause::BadAddress)?;
     let mut headers = HeaderMap::new();
     for header in &webhook.headers {
+        // One stored without a value is left out, not sent empty.
+        let Some(value) = opened(&header.value)?.filter(|value| !value.trim().is_empty()) else {
+            continue;
+        };
         headers.insert(
             HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| DeliveryCause::Internal)?,
-            secret_value(opened(&header.value)?.unwrap_or_default())?,
+            secret_value(value)?,
         );
     }
     let password = opened(&webhook.password)?;
@@ -169,22 +174,19 @@ fn request(
             body
         }
     };
+    let timestamp = u64::try_from(now_ms / 1_000).map_err(|_| DeliveryCause::Internal)?;
     headers.insert(
-        DELIVERY_HEADER,
+        ID_HEADER,
         HeaderValue::from_str(message.delivery_id).map_err(|_| DeliveryCause::Internal)?,
     );
+    headers.insert(TIMESTAMP_HEADER, HeaderValue::from(timestamp));
     if let Some(secret) = opened(&webhook.signing_secret)? {
-        let timestamp = u64::try_from(now_ms / 1_000).map_err(|_| DeliveryCause::Internal)?;
-        let signature = sign(secret.as_bytes(), timestamp, body.as_bytes());
-        for (name, value) in [
-            (TIMESTAMP_HEADER, timestamp.to_string()),
-            (SIGNATURE_HEADER, signature.to_string()),
-        ] {
-            headers.insert(
-                HeaderName::from_bytes(name.as_bytes()).map_err(|_| DeliveryCause::Internal)?,
-                HeaderValue::from_str(&value).map_err(|_| DeliveryCause::Internal)?,
-            );
-        }
+        let key = SigningKey::of(secret).map_err(|_| DeliveryCause::Internal)?;
+        let signature = sign(&key, message.delivery_id, timestamp, body.as_bytes());
+        headers.insert(
+            SIGNATURE_HEADER,
+            HeaderValue::from_str(&signature.to_string()).map_err(|_| DeliveryCause::Internal)?,
+        );
     }
     Ok(RoutedRequest {
         label: "webhook",

@@ -24,7 +24,7 @@ pub use refusal::{
     BasicField, HeaderProblem, HeaderReason, TemplateField, TemplateProblem, TemplateProblemCode,
     WebhookRefusal,
 };
-pub use service::{Preview, RouteChoice, TestResult, WebhookService};
+pub use service::{Preview, RouteChoice, TestResult, WebhookService, new_signing_secret};
 pub use store::webhook_identities;
 pub use weaver_server_postproc::post_processing::deliveries::{
     DeliveryCause, DeliveryOutcome, DeliveryState, LoggedDelivery,

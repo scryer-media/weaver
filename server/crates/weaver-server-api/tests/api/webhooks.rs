@@ -9,6 +9,7 @@ use weaver_server_core::auth::CallerScope;
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 
 const SECRET: &str = "fixture-secret-value";
+const SIGNING: &str = "fixturesecretvaluefixturesecret0";
 const FULL: &str = "id name enabled events method address route { kind feedId } contentType
     bodyTemplate headers { name hasValue } username hasPassword hasSigningSecret";
 const ROW: &str = "id name enabled destination events lastDelivery { outcome httpStatus at }";
@@ -50,7 +51,7 @@ async fn a_webhook_is_set_up_and_its_secrets_are_not_shown() {
         " Chat ",
         &format!(
             r#", headers: [{{ name: "X-Key", value: "{SECRET}" }}], username: "operator",
-               password: "{SECRET}", signingSecret: "{SECRET}""#
+               password: "{SECRET}", signingSecret: "{SIGNING}""#
         ),
     )
     .await;
@@ -182,6 +183,27 @@ async fn a_refusal_names_its_cause_and_no_secret() {
     );
 }
 
+// A new secret is one a webhook takes, is another each time, and is not kept.
+#[tokio::test]
+async fn a_new_signing_secret_is_one_a_webhook_takes() {
+    let h = TestHarness::new().await;
+    let draw = || async {
+        let made = h.execute("{ newWebhookSecret }").await;
+        assert_no_errors(&made);
+        response_data(&made)["newWebhookSecret"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let secret = draw().await;
+    let encoded = secret.strip_prefix("whsec_").unwrap();
+    assert_eq!((encoded.len(), encoded.ends_with('=')), (44, true));
+    assert_ne!(draw().await, secret);
+    let listed = h.execute("{ webhooks { webhooks { id } } }").await;
+    assert_eq!(response_data(&listed)["webhooks"]["webhooks"], json!([]));
+    add(&h, "Chat", &format!(r#", signingSecret: "{secret}""#)).await;
+}
+
 #[tokio::test]
 async fn webhooks_are_for_an_admin_alone() {
     let h = TestHarness::new().await;
@@ -194,6 +216,7 @@ async fn webhooks_are_for_an_admin_alone() {
         "{ webhookDeliveries(webhookId: 1) { deliveries { id } } }".to_owned(),
         "{ webhookEventFacts { event } }".to_owned(),
         "{ webhookRoutes { kind } }".to_owned(),
+        "{ newWebhookSecret }".to_owned(),
         r#"{ previewWebhookTemplate(field: BODY, template: "", contentType: JSON, events: [ROUTE_DOWN], sample: ROUTE_DOWN) { text } }"#.to_owned(),
         format!("mutation {{ addWebhook(input: {edit}) {{ id }} }}"),
         format!("mutation {{ updateWebhook(id: 1, input: {edit}) {{ id }} }}"),
