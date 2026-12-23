@@ -1289,6 +1289,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.limit": "Arşiv boyut veya kayıt sınırını aşıyor",
   "next.i2p.issue.empty": "Kullanılabilir yönlendirici kaydı yok",
   "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
+  "next.i2p.fetchList": "İmzalı listeyi GitHub’dan al",
   "next.i2p.proposedList": "Yerleşik başlangıç listesini kullan",
   "next.i2p.editSources":
     "HTTPS kaynaklarını düzenle veya yerel SU3 dosyası kullan",
@@ -2322,6 +2323,13 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
+  "next.i2p.fetch.unreachable": "Giden rota I2P başlangıç listesine ulaşamadı.",
+  "next.i2p.fetch.notPublished": "I2P başlangıç listesi yayımlanmamış.",
+  "next.i2p.fetch.status":
+    "I2P başlangıç listesi sunucusu beklenmeyen bir HTTP durumu döndürdü.",
+  "next.i2p.fetch.signature": "I2P başlangıç listesi imza denetimini geçemedi.",
+  "next.i2p.fetch.older":
+    "Sunulan I2P başlangıç listesi, bu Weaver’ın daha önce gördüğü bir listeden daha eski.",
   "next.i2p.conflict.changeInProgress":
     "Başka bir I2P yönlendirici değişikliği hâlâ uygulanıyor. Tamamlandığında yeniden deneyin.",
   "next.i2p.conflict.stopping":

@@ -2759,6 +2759,20 @@ input I2pBootstrapInput {
 	signers: [I2pSignerInput!]!
 }
 
+"""
+A signed starter list whose signature holds. Nothing in it is trusted yet.
+"""
+type I2pFetchedList {
+	"""
+	The number of the release the list was signed for.
+	"""
+	release: Int!
+	"""
+	The exact text to preview and accept.
+	"""
+	json: String!
+}
+
 type I2pListNameChange {
 	name: String!
 	change: I2pListNameChangeKind!
@@ -3819,6 +3833,12 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	"""
+	Download and authenticate the signed starter list through the outbound
+	route. Nothing is accepted until the operator previews and confirms
+	these exact bytes. A list older than one verified before is refused.
+	"""
+	fetchI2pList: I2pFetchedList!
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
 	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
 	"""
@@ -5778,6 +5798,12 @@ type QueryRoot {
 	the operator previews and accepts these exact bytes.
 	"""
 	proposedI2pList: String!
+	"""
+	The newest signed starter list downloaded and authenticated since
+	Weaver started, if any. No host is contacted and nothing is trusted
+	until the operator previews and accepts these exact bytes.
+	"""
+	i2pSignedList: I2pFetchedList
 	"""
 	Inspect a locally supplied JSON list. No host is contacted and no
 	changes are saved. The operator must verify the source of the list.

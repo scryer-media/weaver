@@ -1309,6 +1309,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiv překračuje limit velikosti nebo záznamů",
   "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
   "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
+  "next.i2p.fetchList": "Stáhnout podepsaný seznam z GitHubu",
   "next.i2p.proposedList": "Použít vestavěný startovní seznam",
   "next.i2p.editSources": "Upravit zdroje HTTPS nebo použít místní soubor SU3",
   "next.i2p.httpsLines": "Zdroje HTTPS, jedna adresa URL na řádek",
@@ -2347,6 +2348,15 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může používat jen torrentová trasa.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
+  "next.i2p.fetch.unreachable":
+    "Odchozí trasa nedosáhla na počáteční seznam I2P.",
+  "next.i2p.fetch.notPublished": "Počáteční seznam I2P není zveřejněn.",
+  "next.i2p.fetch.status":
+    "Server počátečního seznamu I2P vrátil neočekávaný stav HTTP.",
+  "next.i2p.fetch.signature":
+    "Počáteční seznam I2P neprošel kontrolou podpisu.",
+  "next.i2p.fetch.older":
+    "Nabízený počáteční seznam I2P je starší než ten, který už tento Weaver viděl.",
   "next.i2p.conflict.changeInProgress":
     "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
   "next.i2p.conflict.stopping":

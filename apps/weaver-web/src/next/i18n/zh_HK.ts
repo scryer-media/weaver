@@ -1219,6 +1219,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.i2p.issue.limit": "封存檔超出大小或記錄數上限",
   "next.i2p.issue.empty": "沒有可用的路由器記錄",
   "next.i2p.issue.duplicate": "沒有新的路由器記錄",
+  "next.i2p.fetchList": "從 GitHub 取得已簽署的清單",
   "next.i2p.proposedList": "使用內置的初始清單",
   "next.i2p.editSources": "編輯 HTTPS 來源或使用本機 SU3 檔案",
   "next.i2p.httpsLines": "HTTPS 來源，每行一個網址",
@@ -2170,6 +2171,11 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
+  "next.i2p.fetch.unreachable": "傳出路由無法連到 I2P 初始清單。",
+  "next.i2p.fetch.notPublished": "I2P 初始清單尚未發佈。",
+  "next.i2p.fetch.status": "I2P 初始清單主機傳回非預期的 HTTP 狀態。",
+  "next.i2p.fetch.signature": "I2P 初始清單未能通過簽署檢查。",
+  "next.i2p.fetch.older": "所提供的 I2P 初始清單比此 Weaver 已見過的清單更舊。",
   "next.i2p.conflict.changeInProgress":
     "另一項 I2P 路由器變更仍在套用中。請在完成後重試。",
   "next.i2p.conflict.stopping":

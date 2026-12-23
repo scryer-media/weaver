@@ -1353,6 +1353,7 @@ export const nextRo: LocaleDictionary = {
     "Arhiva depășește limita de dimensiune sau de înregistrări",
   "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
   "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
+  "next.i2p.fetchList": "Descarcă lista semnată de pe GitHub",
   "next.i2p.proposedList": "Folosește lista inițială integrată",
   "next.i2p.editSources":
     "Editează sursele HTTPS sau folosește un fișier SU3 local",
@@ -2415,6 +2416,15 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.i2p.fetch.unreachable":
+    "Ruta de ieșire nu a ajuns la lista inițială I2P.",
+  "next.i2p.fetch.notPublished": "Lista inițială I2P nu este publicată.",
+  "next.i2p.fetch.status":
+    "Gazda listei inițiale I2P a răspuns cu o stare HTTP neașteptată.",
+  "next.i2p.fetch.signature":
+    "Lista inițială I2P nu a trecut de verificarea semnăturii.",
+  "next.i2p.fetch.older":
+    "Lista inițială I2P oferită este mai veche decât una pe care acest Weaver a văzut-o deja.",
   "next.i2p.conflict.changeInProgress":
     "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
   "next.i2p.conflict.stopping":
