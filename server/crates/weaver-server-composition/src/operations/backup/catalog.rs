@@ -136,6 +136,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("secrets", Export, Replace),
     table!("script_instance_inputs", Export, Replace),
     table!("script_instance_categories", Export, Replace),
+    // Folders the operator opens to scripts.
+    table!("script_confinement_paths", Export, Replace),
     table!("feed_scripts", Export, RequireEmpty),
     table!("duplicate_job_snapshots", Export, RequireEmpty),
     table!("job_fingerprints", Export, RequireEmpty),

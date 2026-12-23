@@ -1752,6 +1752,11 @@ export const nextEl: LocaleDictionary = {
     "Η εργασία αφαιρείται, μαζί με τη θέση της σε όποια ροή. Το αρχείο του σεναρίου δεν αγγίζεται.",
   "next.postProcessing.feedGroupNote":
     "εκτελείται στις ροές στις οποίες είναι συνδεδεμένο",
+  "next.postProcessing.unconfinedChip": "Χωρίς sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Εκτέλεση σεναρίων σε sandbox",
+  "next.postProcessing.requireSandbox": "Απαίτηση sandbox",
+  "next.postProcessing.sandboxFolders": "Πρόσθετοι φάκελοι",
   "next.postProcessing.globalScriptsRun": "Εκτέλεση καθολικών σεναρίων",
   "next.postProcessing.globalScriptsRunHelp":
     "Καθολικό σενάριο είναι μια εργασία χωρίς δική της κατηγορία, που εκτελείται πριν από τις εργασίες μιας κατηγορίας. Αυτή η ρύθμιση καθορίζει αν εκτελείται και για λήψη της οποίας η κατηγορία έχει σενάρια.",

@@ -2887,3 +2887,20 @@ kind = "sql"
 file = "migrations/0184_torrent_adopted_dropped/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 185
+description = "Folders the operator opens to scripts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_script_confinement_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_script_confinement_paths/postgres.sql"
+engine = "postgres"
+scope = "all"

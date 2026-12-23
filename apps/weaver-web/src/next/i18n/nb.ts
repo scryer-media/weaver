@@ -1695,6 +1695,11 @@ export const nextNb: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "Jobben fjernes, sammen med plassen sin på alle feeder. Skriptfilen berøres ikke.",
   "next.postProcessing.feedGroupNote": "kjører på feedene den er koblet til",
+  "next.postProcessing.unconfinedChip": "Uten sandkasse",
+  "next.postProcessing.sandbox": "Sandkasse",
+  "next.postProcessing.sandboxScripts": "Kjør skript i sandkasse",
+  "next.postProcessing.requireSandbox": "Krev sandkasse",
+  "next.postProcessing.sandboxFolders": "Ekstra mapper",
   "next.postProcessing.globalScriptsRun": "Kjøring av globale skript",
   "next.postProcessing.globalScriptsRunHelp":
     "Et globalt skript er en jobb uten egen kategori, og kjører før kategoriens egne. Dette avgjør om det også kjører for en nedlasting der kategorien har skript.",

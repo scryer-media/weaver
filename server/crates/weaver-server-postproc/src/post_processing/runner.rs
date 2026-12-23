@@ -23,6 +23,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
+use super::confinement::{
+    self, Confinement, ConfinementInputs, ConfinementMode, ConfinementPolicy, UnconfinedCause,
+};
 use super::directives::{ScriptOutputEvent, parse_line, valid_parameter_name};
 use super::model::{
     OptionValue, PipelineOutcome, ResolvedOption, ScriptEventLabel, ScriptManifest,
@@ -44,7 +47,46 @@ const REDACTED: &[u8] = b"[REDACTED]";
 
 const SUPERVISOR_ARG: &str = "__post-processing-supervisor";
 const MAX_SUPERVISOR_REQUEST_BYTES: u64 = 2 * 1024 * 1024;
-const SUPERVISOR_LAUNCHED: &[u8] = b"weaver-script-launched-v1\n";
+
+// The first line the supervisor writes: the script was launched, and how it
+// is confined, or it was withheld because it could not be. Both are one length.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum Preamble {
+    Launched(Confinement),
+    Withheld(UnconfinedCause),
+}
+
+impl Preamble {
+    const LAUNCHED: &[u8; 26] = b"weaver-script-launched-v2 ";
+    const WITHHELD: &[u8; 26] = b"weaver-script-withheld-v2 ";
+    // The word, the wire code and the line end.
+    const LEN: usize = Self::LAUNCHED.len() + 2;
+
+    fn encode(self) -> [u8; Self::LEN] {
+        let (word, code) = match self {
+            Self::Launched(confinement) => (Self::LAUNCHED, confinement.wire()),
+            Self::Withheld(cause) => (Self::WITHHELD, cause.wire()),
+        };
+        let mut line = [b'\n'; Self::LEN];
+        line[..word.len()].copy_from_slice(word);
+        line[word.len()] = code;
+        line
+    }
+
+    fn decode(line: &[u8; Self::LEN]) -> Option<Self> {
+        let (word, rest) = line.split_at(Self::LAUNCHED.len());
+        let &[code, b'\n'] = rest else {
+            return None;
+        };
+        if word == Self::LAUNCHED {
+            Confinement::from_wire(code).map(Self::Launched)
+        } else if word == Self::WITHHELD {
+            UnconfinedCause::from_wire(code).map(Self::Withheld)
+        } else {
+            None
+        }
+    }
+}
 
 fn user_cancellation_grace(grace: Duration) -> Duration {
     grace.min(MAX_USER_CANCELLATION_GRACE)
@@ -217,6 +259,7 @@ pub struct ScriptExecutionRequest {
     pub timeout: Option<Duration>,
     pub termination_grace: Duration,
     pub interpreters: InterpreterConfig,
+    pub confinement: ConfinementPolicy,
     #[doc(hidden)]
     pub supervisor_executable: Option<PathBuf>,
 }
@@ -241,10 +284,14 @@ pub struct ScriptExecutionResult {
     pub output_bytes: u64,
     pub output_truncated: bool,
     pub error_message: Option<String>,
+    pub confinement: Confinement,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
+    // The sandbox is required and could not be had, so nothing was started.
+    #[error("the script was not run: a sandbox is required, and {0}")]
+    ConfinementRequired(UnconfinedCause),
     #[error("script entrypoint is unavailable or unsafe")]
     InvalidEntrypoint,
     #[error("script environment value is invalid")]
@@ -259,20 +306,137 @@ pub enum RunnerError {
     Io(#[from] io::Error),
 }
 
+impl RunnerError {
+    // What a run that ended with this error is recorded with.
+    pub fn confinement(&self) -> Confinement {
+        match self {
+            Self::ConfinementRequired(cause) => Confinement::Unconfined(*cause),
+            Self::InvalidEntrypoint
+            | Self::InvalidEnvironment
+            | Self::InvalidBatchArgument
+            | Self::InvalidTimeout
+            | Self::SupervisorProtocol(_)
+            | Self::Io(_) => Confinement::NotRecorded,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct SupervisorRequest {
     program: PathBuf,
     args: Vec<OsStringWire>,
     env: BTreeMap<OsStringWire, OsStringWire>,
     cwd: PathBuf,
-    // Compile the Go source before executing it with the script arguments.
-    go_run: bool,
+    // Whether `cwd` is a directory of the run's own. A confined run without
+    // one works in its private temporary directory.
+    has_directory: bool,
     // `args` is an already escaped cmd.exe command line.
     #[serde(default)]
     raw_args: bool,
-    // The directory a Go script is built under.
+    // The directory a Go script is built under before it is executed with the
+    // script arguments. Set for a Go source only.
     #[serde(default)]
     go_build_root: Option<PathBuf>,
+    // What the path rules are computed from. `temp_dir` is made by the
+    // supervisor and removed by the process that started it.
+    confinement: ConfinementInputs,
+    confinement_mode: ConfinementMode,
+}
+
+// The path rules' inputs for one run of `program`.
+fn confinement_inputs(
+    policy: &ConfinementPolicy,
+    facts: &CompatibilityFacts,
+    script_root: PathBuf,
+    program: &Path,
+    job_dirs: Vec<PathBuf>,
+    go_run: bool,
+) -> Result<ConfinementInputs, RunnerError> {
+    let search = std::env::var_os("PATH");
+    // The confined directories are judged by absolute path.
+    let data_dir = facts
+        .data_dir
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()?;
+    let go_dirs = match data_dir.as_deref() {
+        Some(data_dir) if go_run => vec![
+            data_dir.join(GO_BUILD_CACHE_DIR),
+            data_dir.join(GO_BUILD_OUTPUT_DIR),
+        ],
+        Some(_) | None => Vec::new(),
+    };
+    let confined = confinement::SUPPORTED
+        && match policy.mode {
+            ConfinementMode::Off => false,
+            ConfinementMode::WhereSupported | ConfinementMode::Required => true,
+        };
+    let temp_dir = if confined {
+        let mut unique = [0_u8; 12];
+        getrandom::fill(&mut unique).map_err(|error| RunnerError::Io(io::Error::other(error)))?;
+        Some(
+            data_dir
+                .clone()
+                .unwrap_or_else(std::env::temp_dir)
+                .join(confinement::SCRIPT_TEMP_DIR)
+                .join(hex::encode(unique)),
+        )
+    } else {
+        None
+    };
+    Ok(ConfinementInputs {
+        script_root,
+        program: confinement::locate_program(program, search.as_deref()),
+        job_dirs: job_dirs
+            .into_iter()
+            .chain(facts.final_directory_override.clone())
+            .collect(),
+        complete_dir: facts.complete_dir.clone(),
+        intermediate_dir: facts.intermediate_dir.clone(),
+        data_dir,
+        config_dir: policy.config_dir.clone(),
+        app_dir: facts.app_dir.clone().or_else(program_dir),
+        go_dirs,
+        temp_dir,
+        operator_paths: policy.paths.to_vec(),
+        home: std::env::var_os("HOME").map(PathBuf::from),
+    })
+}
+
+// The directory this server's own program is in.
+fn program_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(PathBuf::from))
+}
+
+// A run's private temporary directory, removed when the run is over. The
+// confined supervisor may write in it but not remove it from its parent, and
+// a run that is killed cannot clean up after itself.
+struct PrivateTempDir(Option<PathBuf>);
+
+impl PrivateTempDir {
+    async fn close(mut self) {
+        if let Some(directory) = self.0.take() {
+            let _ =
+                tokio::task::spawn_blocking(move || confinement::remove_temp_dir(&directory)).await;
+        }
+    }
+}
+
+// Reached only when the run was abandoned before it ended.
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let Some(directory) = self.0.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn_blocking(move || confinement::remove_temp_dir(&directory));
+            }
+            Err(_) => confinement::remove_temp_dir(&directory),
+        }
+    }
 }
 
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -422,6 +586,7 @@ pub struct ExecutionSpec {
     pub identity: RunIdentity,
     pub facts: CompatibilityFacts,
     pub interpreters: InterpreterConfig,
+    pub confinement: ConfinementPolicy,
     pub supervisor_executable: Option<PathBuf>,
 }
 
@@ -453,11 +618,6 @@ pub async fn execute_spec_tapped(
     if go_run {
         insert_go_environment(&mut env, &spec.facts)?;
     }
-    let go_build_root = if go_run {
-        go_build_root(&spec.facts)?
-    } else {
-        None
-    };
     insert_nzbget_global_options(&mut env, &spec.facts, &spec.identity)?;
     insert_compat_options(&mut env, "NZBPO", &spec.options)?;
     insert_options(&mut env, "SAB_OPTION_", &spec.options)?;
@@ -481,8 +641,13 @@ pub async fn execute_spec_tapped(
             _ => None,
         })
         .collect::<Vec<_>>();
-    if let Some(password) = spec.facts.password.filter(|value| !value.is_empty()) {
-        secrets.push(password.into_bytes());
+    if let Some(password) = spec
+        .facts
+        .password
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        secrets.push(password.as_bytes().to_vec());
     }
     if let Some(token) = spec.identity.token {
         secrets.push(token.into_bytes());
@@ -490,6 +655,18 @@ pub async fn execute_spec_tapped(
     if let Some(source_url) = source_url.as_deref() {
         append_source_url_secrets(&mut secrets, source_url);
     }
+    let cwd = fs::canonicalize(spec.cwd)?;
+    let confinement = confinement_inputs(
+        &spec.confinement,
+        &spec.facts,
+        root,
+        &program,
+        vec![cwd.clone()],
+        go_run,
+    )?;
+    let go_build_root = go_run
+        .then(|| go_build_root(&spec.facts, &confinement))
+        .transpose()?;
     let prepared = PreparedExecution {
         injector: spec.identity.output,
         supervisor_executable: spec.supervisor_executable,
@@ -500,10 +677,12 @@ pub async fn execute_spec_tapped(
                 .map(OsStringWire::from_os)
                 .collect::<Result<_, _>>()?,
             env,
-            cwd: fs::canonicalize(spec.cwd)?,
-            go_run,
+            cwd,
+            has_directory: spec.kind.has_directory(),
             raw_args,
             go_build_root,
+            confinement,
+            confinement_mode: spec.confinement.mode,
         },
         capture: CapturePolicy {
             secrets: Arc::new(secrets.clone()),
@@ -630,15 +809,24 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
     if go_run {
         insert_go_environment(&mut env, &request.context.compatibility)?;
     }
-    let go_build_root = if go_run {
-        go_build_root(&request.context.compatibility)?
-    } else {
-        None
-    };
     let adapter_args = adapter_environment_and_args(request, &mut env)?;
     let raw_args = append_script_arguments(&entrypoint, &mut args, adapter_args)?;
 
     let final_directory = fs::canonicalize(&request.context.final_directory)?;
+    let confinement = confinement_inputs(
+        &request.confinement,
+        &request.context.compatibility,
+        root,
+        &program,
+        vec![
+            request.context.working_directory.clone(),
+            final_directory.clone(),
+        ],
+        go_run,
+    )?;
+    let go_build_root = go_run
+        .then(|| go_build_root(&request.context.compatibility, &confinement))
+        .transpose()?;
 
     Ok(PreparedExecution {
         injector: request.identity.output.clone(),
@@ -651,9 +839,11 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
                 .collect::<Result<_, _>>()?,
             env,
             cwd: final_directory,
-            go_run,
+            has_directory: true,
             raw_args,
             go_build_root,
+            confinement,
+            confinement_mode: request.confinement.mode,
         },
         capture: CapturePolicy::default(),
     })
@@ -1196,10 +1386,16 @@ const GO_BUILD_CACHE_DIR: &str = ".weaver-go-cache";
 // temporary directory may be mounted noexec.
 const GO_BUILD_OUTPUT_DIR: &str = ".weaver-go-build";
 
-fn go_build_root(facts: &CompatibilityFacts) -> Result<Option<PathBuf>, RunnerError> {
-    Ok(match facts.data_dir.as_deref() {
-        Some(data_dir) => Some(std::path::absolute(data_dir)?.join(GO_BUILD_OUTPUT_DIR)),
-        None => None,
+// Named here rather than by the supervisor, which is started without an
+// environment to find a temporary directory in.
+fn go_build_root(
+    facts: &CompatibilityFacts,
+    confinement: &ConfinementInputs,
+) -> Result<PathBuf, RunnerError> {
+    Ok(match (facts.data_dir.as_deref(), &confinement.temp_dir) {
+        (Some(data_dir), _) => std::path::absolute(data_dir)?.join(GO_BUILD_OUTPUT_DIR),
+        (None, Some(temp_dir)) => temp_dir.clone(),
+        (None, None) => std::env::temp_dir(),
     })
 }
 
@@ -1444,14 +1640,34 @@ async fn execute_supervised(
     grace: Duration,
     cancellation: Option<watch::Receiver<bool>>,
 ) -> Result<ScriptExecutionResult, RunnerError> {
+    let temp_dir = PrivateTempDir(prepared.supervisor.confinement.temp_dir.clone());
+    let result = supervise(prepared, timeout, grace, cancellation).await;
+    temp_dir.close().await;
+    result
+}
+
+// The process a script is run under. It starts with no environment at all:
+// one that inherited the server's would show it, secrets included, to a
+// script reading `/proc`. What the script is told is in the request.
+fn supervisor_command(executable: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command.arg(SUPERVISOR_ARG).env_clear();
+    command
+}
+
+async fn supervise(
+    prepared: PreparedExecution,
+    timeout: Option<Duration>,
+    grace: Duration,
+    cancellation: Option<watch::Receiver<bool>>,
+) -> Result<ScriptExecutionResult, RunnerError> {
     let executable = prepared
         .supervisor_executable
         .clone()
         .map(Ok)
         .unwrap_or_else(std::env::current_exe)?;
-    let mut command = Command::new(executable);
+    let mut command = Command::from(supervisor_command(&executable));
     command
-        .arg(SUPERVISOR_ARG)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1557,14 +1773,22 @@ async fn execute_supervised(
     };
     drop(stdin);
     let (stdout_result, stderr_result) = tokio::join!(stdout_task, stderr_task);
-    let launched =
+    let preamble =
         stdout_result.map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))??;
     stderr_result.map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))??;
-    if !launched && forced.is_none() {
-        return Err(RunnerError::SupervisorProtocol(
-            "supervisor did not confirm script launch".into(),
-        ));
-    }
+    let confinement = match (preamble, forced) {
+        (Some(Preamble::Launched(confinement)), _) => confinement,
+        (Some(Preamble::Withheld(cause)), None) => {
+            return Err(RunnerError::ConfinementRequired(cause));
+        }
+        (Some(Preamble::Withheld(cause)), Some(_)) => Confinement::Unconfined(cause),
+        (None, Some(_)) => Confinement::NotRecorded,
+        (None, None) => {
+            return Err(RunnerError::SupervisorProtocol(
+                "supervisor did not confirm script launch".into(),
+            ));
+        }
+    };
     drop(injected);
     let captured = Arc::try_unwrap(output)
         .map_err(|_| RunnerError::SupervisorProtocol("output collector remained shared".into()))?
@@ -1596,6 +1820,7 @@ async fn execute_supervised(
             }),
             _ => None,
         },
+        confinement,
     })
 }
 
@@ -1679,21 +1904,22 @@ async fn capture_supervised_stdout<R: AsyncRead + Unpin>(
     mut reader: R,
     output: Arc<Mutex<BoundedOutput>>,
     policy: CapturePolicy,
-) -> Result<bool, io::Error> {
-    let mut preamble = vec![0; SUPERVISOR_LAUNCHED.len()];
-    let launched = match reader.read_exact(&mut preamble).await {
-        Ok(_) => preamble == SUPERVISOR_LAUNCHED,
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
+) -> Result<Option<Preamble>, io::Error> {
+    let mut line = [0; Preamble::LEN];
+    let preamble = match reader.read_exact(&mut line).await {
+        Ok(_) => Preamble::decode(&line),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
         Err(error) => return Err(error),
     };
-    if launched {
-        capture_stream(reader, output, policy).await?;
-    } else {
-        // Always drain the pipe, even when a failed supervisor never launched
-        // the script. Its exit status must not masquerade as a script exit.
-        tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+    match preamble {
+        Some(Preamble::Launched(_)) => capture_stream(reader, output, policy).await?,
+        // Always drain the pipe, even when the script was never launched. The
+        // supervisor's exit status must not masquerade as a script exit.
+        Some(Preamble::Withheld(_)) | None => {
+            tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+        }
     }
-    Ok(launched)
+    Ok(preamble)
 }
 
 async fn capture_stream<R: AsyncRead + Unpin>(
@@ -1908,7 +2134,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     let _job = WindowsJob::assign_current_process()?;
     let mut stdin = io::stdin();
     let request = read_supervisor_request(&mut stdin)?;
-    let env: Vec<_> = request
+    let mut env: Vec<_> = request
         .env
         .into_iter()
         .map(|(key, value)| (key.into_os(), value.into_os()))
@@ -1921,19 +2147,65 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     // The executable is built under the data directory, beside the Go cache.
     // Build and execute separately: a download name ending in .go must never
     // be interpreted by the compiler as another source file.
-    let build_dir = if !request.go_run {
-        None
-    } else if let Some(root) = &request.go_build_root {
-        fs::create_dir_all(root)?;
-        Some(tempfile::tempdir_in(root)?)
-    } else {
-        Some(tempfile::tempdir()?)
+    let mut inputs = request.confinement;
+    let temp_dir = inputs.temp_dir.clone();
+    // A directory that is not there cannot be granted.
+    if let Some(temp_dir) = &temp_dir {
+        create_private_dir(temp_dir)?;
+    }
+    let build_dir = match &request.go_build_root {
+        Some(root) => {
+            fs::create_dir_all(root)?;
+            Some(tempfile::tempdir_in(root)?)
+        }
+        None => None,
     };
+    if let Some(build_dir) = &build_dir {
+        inputs.go_dirs.push(build_dir.path().to_path_buf());
+    }
+    if confinement::SUPPORTED {
+        for directory in &inputs.go_dirs {
+            fs::create_dir_all(directory)?;
+        }
+    }
+    let mut cwd = request.cwd;
+    // Confined on the thread every process and thread from here on is
+    // started from, so all of them are too.
+    let confinement = match request.confinement_mode {
+        ConfinementMode::Off => Confinement::Unconfined(UnconfinedCause::TurnedOff),
+        ConfinementMode::WhereSupported | ConfinementMode::Required => {
+            let rules = confinement::path_rules(&inputs, &confinement::on_disk);
+            let confinement = confinement::apply(&rules);
+            if confinement == Confinement::Enforced
+                && let Some(temp_dir) = &temp_dir
+            {
+                use_temp_dir(&mut env, temp_dir);
+                if !request.has_directory || !rules.writes(&confinement::on_disk(&cwd)) {
+                    cwd.clone_from(temp_dir);
+                }
+            }
+            confinement
+        }
+    };
+    match confinement {
+        Confinement::Enforced => {}
+        Confinement::Unconfined(cause) if request.confinement_mode == ConfinementMode::Required => {
+            let mut output = io::stdout().lock();
+            output.write_all(&Preamble::Withheld(cause).encode())?;
+            output.flush()?;
+            return Ok(125);
+        }
+        Confinement::Unconfined(_) | Confinement::NotRecorded => {
+            if let Some(temp_dir) = &temp_dir {
+                let _ = fs::remove_dir(temp_dir);
+            }
+        }
+    }
     let commands = supervisor_commands(
         &request.program,
         &args,
         &env,
-        &request.cwd,
+        &cwd,
         request.raw_args,
         build_dir.as_ref().map(|dir| dir.path()),
     )?;
@@ -1969,7 +2241,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
         if index == 0 {
             let mut output = io::stdout().lock();
             if output
-                .write_all(SUPERVISOR_LAUNCHED)
+                .write_all(&Preamble::Launched(confinement).encode())
                 .and_then(|()| output.flush())
                 .is_err()
             {
@@ -1997,6 +2269,26 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
         }
     }
     Ok(0)
+}
+
+// A directory of the run's own, for no other user.
+fn create_private_dir(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)
+}
+
+// Point every name a program, or a script written for NZBGet, looks for its
+// temporary directory under at `directory`.
+fn use_temp_dir(env: &mut Vec<(OsString, OsString)>, directory: &Path) {
+    const NAMES: [&str; 5] = ["TMPDIR", "TEMP", "TMP", "NZBOP_TempDir", "NZBOP_TEMPDIR"];
+    env.retain(|(name, _)| !NAMES.iter().any(|temp| name == temp));
+    env.extend(NAMES.map(|name| (OsString::from(name), directory.as_os_str().to_owned())));
 }
 
 // The commands the supervisor spawns in order, each with its environment and
@@ -2183,6 +2475,163 @@ pub(crate) fn redact_bytes_for_test(input: &[u8], secrets: &[Vec<u8>]) -> Vec<u8
 #[cfg(test)]
 pub(crate) fn cancellation_grace_for_test(grace: Duration) -> Duration {
     user_cancellation_grace(grace)
+}
+
+#[cfg(test)]
+mod confinement_tests {
+    use super::*;
+
+    #[test]
+    fn a_preamble_reads_back_as_it_was_written() {
+        let causes = [
+            UnconfinedCause::NotLinux,
+            UnconfinedCause::KernelTooOld,
+            UnconfinedCause::Disabled,
+            UnconfinedCause::Refused,
+            UnconfinedCause::TurnedOff,
+        ];
+        let every = [
+            Preamble::Launched(Confinement::Enforced),
+            Preamble::Launched(Confinement::NotRecorded),
+        ]
+        .into_iter()
+        .chain(causes.map(|cause| Preamble::Launched(Confinement::Unconfined(cause))))
+        .chain(causes.map(Preamble::Withheld));
+        for preamble in every {
+            assert_eq!(Preamble::decode(&preamble.encode()), Some(preamble));
+        }
+        let mut unknown = Preamble::Launched(Confinement::Enforced).encode();
+        unknown[Preamble::LEN - 2] = b'?';
+        assert_eq!(Preamble::decode(&unknown), None);
+        // A withheld script is never reported as confined.
+        let mut enforced = Preamble::Withheld(UnconfinedCause::Refused).encode();
+        enforced[Preamble::LEN - 2] = Confinement::Enforced.wire();
+        assert_eq!(Preamble::decode(&enforced), None);
+    }
+
+    #[test]
+    fn a_private_temp_dir_replaces_every_name_for_one() {
+        let text = |value: &str| OsString::from(value);
+        let mut env = vec![
+            (text("TMPDIR"), text("/tmp")),
+            (text("PATH"), text("/usr/bin")),
+            (text("TMP"), text("/var/tmp")),
+            (text("NZBOP_TEMPDIR"), text("/tmp")),
+        ];
+        use_temp_dir(&mut env, Path::new("/data/private"));
+        env.sort();
+        assert_eq!(
+            env,
+            [
+                (text("NZBOP_TEMPDIR"), text("/data/private")),
+                (text("NZBOP_TempDir"), text("/data/private")),
+                (text("PATH"), text("/usr/bin")),
+                (text("TEMP"), text("/data/private")),
+                (text("TMP"), text("/data/private")),
+                (text("TMPDIR"), text("/data/private")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_brings_its_directories_and_the_policy() {
+        let facts = CompatibilityFacts {
+            data_dir: Some("/config".into()),
+            intermediate_dir: Some("/config/intermediate".into()),
+            complete_dir: Some("/downloads".into()),
+            app_dir: Some("/app".into()),
+            final_directory_override: Some("/media/moved".into()),
+            ..Default::default()
+        };
+        let policy = ConfinementPolicy {
+            mode: ConfinementMode::Required,
+            config_dir: Some("/state".into()),
+            paths: Arc::from([PathBuf::from("/mnt/library")]),
+        };
+        let inputs_with = |policy: &ConfinementPolicy, facts: &CompatibilityFacts, go_run| {
+            confinement_inputs(
+                policy,
+                facts,
+                "/config/scripts".into(),
+                Path::new("/usr/bin/python3"),
+                vec!["/downloads/job".into()],
+                go_run,
+            )
+            .unwrap()
+        };
+        let inputs = |go_run| inputs_with(&policy, &facts, go_run);
+        let data_dir = std::path::absolute("/config").unwrap();
+        let plain = inputs(false);
+        assert_eq!(
+            plain.job_dirs,
+            [
+                PathBuf::from("/downloads/job"),
+                PathBuf::from("/media/moved")
+            ]
+        );
+        assert_eq!(plain.data_dir.as_deref(), Some(data_dir.as_path()));
+        assert_eq!(plain.config_dir, policy.config_dir);
+        assert_eq!(plain.operator_paths, policy.paths.to_vec());
+        assert_eq!(plain.go_dirs, Vec::<PathBuf>::new());
+        assert_eq!(plain.temp_dir.is_some(), confinement::SUPPORTED);
+        assert_eq!(plain.app_dir, facts.app_dir);
+        // A run that is not told where the program is may read it all the same.
+        let event = inputs_with(
+            &ConfinementPolicy {
+                mode: ConfinementMode::Off,
+                ..policy.clone()
+            },
+            &CompatibilityFacts::default(),
+            false,
+        );
+        assert_eq!(event.app_dir, program_dir());
+        assert!(event.app_dir.is_some());
+        // Nothing is prepared for a run that will not be confined.
+        assert_eq!(event.temp_dir, None);
+        assert_eq!(
+            inputs(true).go_dirs,
+            [
+                data_dir.join(GO_BUILD_CACHE_DIR),
+                data_dir.join(GO_BUILD_OUTPUT_DIR)
+            ]
+        );
+    }
+
+    // The names the shell gives itself are all a supervisor started from a
+    // process with an environment of its own can see.
+    #[cfg(unix)]
+    #[test]
+    fn the_supervisor_starts_with_an_empty_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        // The shell reads its argument as a script beside it.
+        fs::write(directory.path().join(SUPERVISOR_ARG), "export -p\n").unwrap();
+        assert!(std::env::var_os("PATH").is_some());
+        let output = supervisor_command(Path::new("/bin/sh"))
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let exported = String::from_utf8(output.stdout).unwrap();
+        let names: Vec<_> = exported
+            .lines()
+            .filter_map(|line| line.strip_prefix("export "))
+            .filter_map(|line| line.split('=').next())
+            .filter(|name| !["PWD", "OLDPWD", "SHLVL", "_"].contains(name))
+            .collect();
+        assert_eq!(names, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn only_a_refusal_for_the_sandbox_says_why_a_run_was_unconfined() {
+        assert_eq!(
+            RunnerError::ConfinementRequired(UnconfinedCause::Disabled).confinement(),
+            Confinement::Unconfined(UnconfinedCause::Disabled)
+        );
+        assert_eq!(
+            RunnerError::InvalidEntrypoint.confinement(),
+            Confinement::NotRecorded
+        );
+    }
 }
 
 #[cfg(test)]

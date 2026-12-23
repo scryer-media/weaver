@@ -801,6 +801,12 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         {
             return not_started(failed_result(entry, adapter, started, error.to_string()));
         }
+        let confinement = match self.db.confinement_policy(&settings) {
+            Ok(policy) => policy,
+            Err(error) => {
+                return not_started(failed_result(entry, adapter, started, error.to_string()));
+            }
+        };
         let timeout = entry.time_limit(&settings);
         // The run is live, and its token good, until this is dropped when the
         // attempt is over.
@@ -820,6 +826,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             timeout: Some(timeout),
             termination_grace,
             interpreters: interpreters.clone(),
+            confinement,
             supervisor_executable: self.supervisor_executable.clone(),
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(64);
@@ -852,6 +859,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     output_truncated: result.output_truncated,
                     error_message: result.error_message,
                     finished_at_epoch_ms: now_epoch_ms(),
+                    confinement: result.confinement,
                 };
                 Attempt::Ran(
                     match super::output::retain_output(
@@ -872,7 +880,10 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     },
                 )
             }
-            Err(error) => not_started(failed_result(entry, adapter, started, error.to_string())),
+            Err(error) => not_started(ScriptResult {
+                confinement: error.confinement(),
+                ..failed_result(entry, adapter, started, error.to_string())
+            }),
         }
     }
 
@@ -1076,6 +1087,7 @@ fn unavailable_result(
         output_truncated: false,
         error_message: Some(error.to_string()),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 
@@ -1100,6 +1112,7 @@ fn failed_result(
         output_truncated: false,
         error_message: Some(message),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 

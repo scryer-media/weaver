@@ -980,6 +980,7 @@ export function TextArea({
   rows = 3,
   className,
   secret,
+  disabled,
   onBlur,
   testId,
 }: {
@@ -989,6 +990,7 @@ export function TextArea({
   placeholder?: string;
   rows?: number;
   className?: string;
+  disabled?: boolean;
   /** Keep password managers out, for key material. */
   secret?: boolean;
   onBlur?: () => void;
@@ -1001,12 +1003,13 @@ export function TextArea({
       data-testid={testId}
       aria-label={label}
       placeholder={placeholder}
+      disabled={disabled}
       rows={rows}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
         className,
       )}
     />

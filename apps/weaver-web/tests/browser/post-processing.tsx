@@ -283,6 +283,9 @@ const state = {
     goInterpreter: null as string | null,
     unacceptableExtensions: ["exe", "scr"],
     strictSecurityRefusesExecution: false,
+    confineScripts: true,
+    requireConfinement: false,
+    confinementPaths: ["/srv/library"],
   },
   scripts: {
     scripts: empty ? [] : scripts,
@@ -729,6 +732,7 @@ const run = (
   background: false,
   instanceId: null as string | null,
   instanceName: null as string | null,
+  unconfinedCause: null as string | null,
   ...extra,
 });
 const results = empty
@@ -737,6 +741,7 @@ const results = empty
       run("notify.py", "queue:NZB_ADDED", "SUCCEEDED", "queued fixture job", {
         instanceId: "4",
         instanceName: "Announce",
+        unconfinedCause: "TURNED_OFF",
       }),
       run(
         "notify.py",
@@ -748,6 +753,7 @@ const results = empty
           outputRetained: true,
           instanceId: "1",
           instanceName: "Notify",
+          unconfinedCause: "KERNEL_TOO_OLD",
         },
       ),
       run("cleanup.sh", "post_processing", "WARNING", "removed 2 samples", {
@@ -788,6 +794,7 @@ const recorded = (
   finishedAtEpochMs: 1767225600000 + id * 60000,
   instanceId: null as string | null,
   instanceName: null as string | null,
+  unconfinedCause: null as string | null,
   ...extra,
 });
 const runs = empty
@@ -797,12 +804,14 @@ const runs = empty
         durationMs: 95000,
         instanceId: "6",
         instanceName: "Nightly report",
+        unconfinedCause: "NOT_LINUX",
       }),
       // An instance named after its file reads as the file alone.
       recorded(59, "intake.py", "scan", "SCAN", {
         durationMs: 1500,
         outputRetained: false,
         instanceId: "9",
+        unconfinedCause: "REFUSED",
         instanceName: "intake.py",
       }),
       recorded(58, "notify.py", "post_processing", "POST_PROCESSING", {
@@ -1017,6 +1026,7 @@ function graphql(name: string, variables: Record<string, any>) {
   return {
     data: structuredClone({
       postProcessingSettings: state.settings,
+      platformNetworking: { platform: has("linux") ? "linux" : "macos" },
       categories: state.categories,
       scriptInstances: state.instances.map(view),
       discoveredScripts: state.scripts,

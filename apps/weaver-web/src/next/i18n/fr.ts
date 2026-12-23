@@ -1737,6 +1737,12 @@ export const nextFr: LocaleDictionary = {
     "La tâche est supprimée, ainsi que sa place dans chaque flux. Le fichier du script n'est pas touché.",
   "next.postProcessing.feedGroupNote":
     "s'exécute sur les flux auxquels elle est rattachée",
+  "next.postProcessing.unconfinedChip": "Non confiné",
+  "next.postProcessing.sandbox": "Bac à sable",
+  "next.postProcessing.sandboxScripts":
+    "Exécuter les scripts dans le bac à sable",
+  "next.postProcessing.requireSandbox": "Exiger le bac à sable",
+  "next.postProcessing.sandboxFolders": "Dossiers supplémentaires",
   "next.postProcessing.globalScriptsRun": "Les scripts globaux s'exécutent",
   "next.postProcessing.globalScriptsRunHelp":
     "Un script global est une tâche sans catégorie propre, et s'exécute avant celles de la catégorie. Ce réglage décide s'il s'exécute aussi pour un téléchargement dont la catégorie a ses scripts.",

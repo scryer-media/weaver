@@ -1126,6 +1126,7 @@ fn job_results_and_summary_are_stored_on_the_job_and_read_back() {
         output_truncated: false,
         error_message: Some("exited 3".into()),
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     }];
     // No row for the job yet, so the write is a no-op rather than an error.
     db.save_job_post_processing_results(7, PostProcessingSummary::Warning, &results)
@@ -1281,6 +1282,7 @@ fn finished(instance: &ScriptInstance) -> ScriptResult {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     }
 }
 
@@ -1430,6 +1432,7 @@ fn exit_95_leaves_the_previous_script_status_unchanged() {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1_000,
+        confinement: Default::default(),
     };
     let skipped = result(ScriptStatus::Skipped, 95);
     let failed = result(ScriptStatus::Failed, 94);

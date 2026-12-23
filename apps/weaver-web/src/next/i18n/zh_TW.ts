@@ -1610,6 +1610,11 @@ export const nextZhTw: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "作業會被移除，它在各訂閱來源中的位置也會一併移除。指令碼檔案不受影響。",
   "next.postProcessing.feedGroupNote": "在其附加的訂閱來源上執行",
+  "next.postProcessing.unconfinedChip": "未使用沙箱",
+  "next.postProcessing.sandbox": "沙箱",
+  "next.postProcessing.sandboxScripts": "在沙箱中執行指令碼",
+  "next.postProcessing.requireSandbox": "必須使用沙箱",
+  "next.postProcessing.sandboxFolders": "額外資料夾",
   "next.postProcessing.globalScriptsRun": "全域指令碼的執行時機",
   "next.postProcessing.globalScriptsRunHelp":
     "全域指令碼是沒有自己類別的作業，會先於類別自己的指令碼執行。此設定決定當下載的類別已有指令碼時，全域指令碼是否也要執行。",

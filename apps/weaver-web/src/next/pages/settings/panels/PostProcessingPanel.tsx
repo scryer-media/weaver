@@ -23,6 +23,7 @@ import {
   REAPPLY_SCRIPT_HEADER_MUTATION,
   REORDER_SCRIPT_INSTANCES_MUTATION,
   SCRIPT_INSTANCES_QUERY,
+  SERVER_PLATFORM_QUERY,
   SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION,
   SET_POST_PROCESSING_SETTINGS_MUTATION,
   SET_UP_SCRIPT_FROM_HEADER_MUTATION,
@@ -96,6 +97,9 @@ interface PostProcessingSettings extends EventScriptOptions {
   unacceptableExtensions: string[];
   strictSecurityRefusesExecution: boolean;
   globalScriptsRun: GlobalScriptsRun;
+  confineScripts: boolean;
+  requireConfinement: boolean;
+  confinementPaths: string[];
 }
 
 interface ExecutionForm extends EventScriptOptions {
@@ -107,6 +111,10 @@ interface ExecutionForm extends EventScriptOptions {
   powershellInterpreter: string;
   batchInterpreter: string;
   goInterpreter: string;
+  confineScripts: boolean;
+  requireConfinement: boolean;
+  /** One folder to a line. */
+  confinementPaths: string;
 }
 
 /** The daemon runs between 1 and 128 scripts at once. */
@@ -122,7 +130,18 @@ const DEFAULTS: ExecutionForm = {
   powershellInterpreter: "",
   batchInterpreter: "",
   goInterpreter: "",
+  confineScripts: true,
+  requireConfinement: false,
+  confinementPaths: "",
 };
+
+/** The folders in the form's text, one to a line. */
+function folderLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
 
 function errorText(error: CombinedError): string {
   return error.graphQLErrors[0]?.message ?? error.message;
@@ -139,6 +158,9 @@ export function ScriptConfigurationPanel() {
     query: POST_PROCESSING_SETTINGS_QUERY,
     requestPolicy: "cache-and-network",
   });
+  const [{ data: server }] = useQuery<{
+    platformNetworking: { platform: string };
+  }>({ query: SERVER_PLATFORM_QUERY });
   const [saveState, saveSettings] = useMutation(
     SET_POST_PROCESSING_SETTINGS_MUTATION,
   );
@@ -166,6 +188,9 @@ export function ScriptConfigurationPanel() {
             powershellInterpreter: settings.powershellInterpreter ?? "",
             batchInterpreter: settings.batchInterpreter ?? "",
             goInterpreter: settings.goInterpreter ?? "",
+            confineScripts: settings.confineScripts,
+            requireConfinement: settings.requireConfinement,
+            confinementPaths: settings.confinementPaths.join("\n"),
           }
         : DEFAULTS,
     [settings],
@@ -206,6 +231,13 @@ export function ScriptConfigurationPanel() {
           powershellInterpreter: values.powershellInterpreter.trim() || null,
           batchInterpreter: values.batchInterpreter.trim() || null,
           goInterpreter: values.goInterpreter.trim() || null,
+          confineScripts: values.confineScripts,
+          requireConfinement: values.requireConfinement,
+          // Sent only when edited, so saving another setting never has the
+          // kept folders checked again.
+          ...(values.confinementPaths === source.confinementPaths
+            ? {}
+            : { confinementPaths: folderLines(values.confinementPaths) }),
         },
       }).then((result) => {
         if (result.error) {
@@ -299,6 +331,55 @@ export function ScriptConfigurationPanel() {
         },
       ],
     },
+    // Only Linux can sandbox a script.
+    ...(server?.platformNetworking.platform === "linux"
+      ? [
+          {
+            kind: "section",
+            id: "sandbox",
+            title: t("next.postProcessing.sandbox"),
+            fields: [
+              {
+                id: "confineScripts",
+                label: t("next.postProcessing.sandboxScripts"),
+                control: {
+                  kind: "toggle",
+                  value: values.confineScripts,
+                  // A sandbox that is off cannot be required.
+                  onChange: (next) =>
+                    patch(
+                      next
+                        ? { confineScripts: true }
+                        : { confineScripts: false, requireConfinement: false },
+                    ),
+                },
+              },
+              {
+                id: "requireConfinement",
+                label: t("next.postProcessing.requireSandbox"),
+                control: {
+                  kind: "toggle",
+                  value: values.requireConfinement,
+                  disabled: !values.confineScripts,
+                  onChange: (next) => patch({ requireConfinement: next }),
+                },
+              },
+              {
+                id: "confinementPaths",
+                label: t("next.postProcessing.sandboxFolders"),
+                keywords: values.confinementPaths,
+                control: {
+                  kind: "textarea",
+                  value: values.confinementPaths,
+                  disabled: !values.confineScripts,
+                  rows: 3,
+                  onChange: (next) => patch({ confinementPaths: next }),
+                },
+              },
+            ],
+          } satisfies SettingsBlock,
+        ]
+      : []),
     eventScriptSection(t, values, patch, source),
     {
       kind: "section",

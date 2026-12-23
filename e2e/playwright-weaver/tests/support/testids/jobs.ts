@@ -14,6 +14,7 @@ export const jobIds = {
   // A job's script runs, keyed by the event that started them and how each ended.
   scriptEventGroup: (event: string) => `script-event-${event}`,
   scriptRun: "script-run",
+  scriptRunUnconfined: "script-run-unconfined",
   scriptRunStatus: (status: string) => `script-run-status-${status}`,
 
   // A job's tags: its chips, the editor that adds and takes them off, and

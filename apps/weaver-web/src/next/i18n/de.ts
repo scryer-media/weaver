@@ -1748,6 +1748,11 @@ export const nextDe: LocaleDictionary = {
     "Der Auftrag wird entfernt, zusammen mit seinem Platz in jedem Feed. Die Skriptdatei bleibt unberührt.",
   "next.postProcessing.feedGroupNote":
     "läuft für die Feeds, an die sie angehängt ist",
+  "next.postProcessing.unconfinedChip": "Ohne Sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Skripte in Sandbox ausführen",
+  "next.postProcessing.requireSandbox": "Sandbox erzwingen",
+  "next.postProcessing.sandboxFolders": "Zusätzliche Ordner",
   "next.postProcessing.globalScriptsRun": "Globale Skripte laufen",
   "next.postProcessing.globalScriptsRunHelp":
     "Ein globales Skript ist ein Auftrag ohne eigene Kategorie und läuft vor den Skripten der Kategorie. Hier wird festgelegt, ob es auch für einen Download läuft, dessen Kategorie eigene Skripte hat.",

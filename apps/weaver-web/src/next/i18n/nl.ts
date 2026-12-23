@@ -1734,6 +1734,11 @@ export const nextNl: LocaleDictionary = {
     "De taak wordt verwijderd, samen met zijn plek op elke feed. Het scriptbestand wordt niet aangeraakt.",
   "next.postProcessing.feedGroupNote":
     "draait op de feeds waaraan het gekoppeld is",
+  "next.postProcessing.unconfinedChip": "Zonder sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Scripts in sandbox uitvoeren",
+  "next.postProcessing.requireSandbox": "Sandbox vereisen",
+  "next.postProcessing.sandboxFolders": "Extra mappen",
   "next.postProcessing.globalScriptsRun": "Globale scripts draaien",
   "next.postProcessing.globalScriptsRunHelp":
     "Een globaal script is een taak zonder eigen categorie, en draait vóór de eigen taken van een categorie. Dit bepaalt of het ook draait voor een download waarvan de categorie scripts heeft.",

@@ -1724,6 +1724,11 @@ export const nextCs: LocaleDictionary = {
     "Úloha se odebere i se svým místem ve všech kanálech. Souboru skriptu se to nedotkne.",
   "next.postProcessing.feedGroupNote":
     "spouští se v kanálech, ke kterým je připojena",
+  "next.postProcessing.unconfinedChip": "Bez sandboxu",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Spouštět skripty v sandboxu",
+  "next.postProcessing.requireSandbox": "Vyžadovat sandbox",
+  "next.postProcessing.sandboxFolders": "Další složky",
   "next.postProcessing.globalScriptsRun": "Spouštění globálních skriptů",
   "next.postProcessing.globalScriptsRunHelp":
     "Globální skript je úloha bez vlastní kategorie a běží před vlastními úlohami kategorie. Toto určuje, zda se spustí i pro stahování, jehož kategorie má skripty.",

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::confinement::Confinement;
 use super::directives::{Directive, ScriptOutputEvent};
 use super::events::EventContext;
 use super::executor::{execution_refusal, strict_security_enabled};
@@ -128,6 +129,7 @@ pub struct ScriptTestOutcome {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub error_message: Option<String>,
+    pub confinement: Confinement,
 }
 
 // A test run as it stands.
@@ -219,7 +221,7 @@ impl TestRun {
     fn finish(&self, result: Result<ScriptExecutionResult, RunnerError>, duration: Duration) {
         {
             let mut state = self.state();
-            let (status, exit_code, error_message) = match result {
+            let (status, exit_code, error_message, confinement) = match result {
                 Ok(result) => {
                     state.output = result.output;
                     state.snapshot.log_truncated = result.output_truncated;
@@ -233,15 +235,22 @@ impl TestRun {
                         },
                         result.exit_code,
                         result.error_message,
+                        result.confinement,
                     )
                 }
-                Err(error) => (ScriptStatus::Failed, None, Some(error.to_string())),
+                Err(error) => (
+                    ScriptStatus::Failed,
+                    None,
+                    Some(error.to_string()),
+                    error.confinement(),
+                ),
             };
             state.snapshot.outcome = Some(ScriptTestOutcome {
                 status,
                 exit_code,
                 duration_ms: duration.as_millis() as u64,
                 error_message,
+                confinement,
             });
         }
         self.changed.notify_waiters();
@@ -340,6 +349,7 @@ fn prepare<D: PostprocDatabase>(
         .script_instance_run_inputs(&instance.id)
         .map_err(setup)?
         .ok_or(ScriptTestError::NotFound)?;
+    let confinement = db.confinement_policy(&settings).map_err(setup)?;
     let root = db.post_processing_script_directory().map_err(setup)?;
     let script = resolve_script(&root, &instance.script)
         .map_err(|error| ScriptTestError::Unavailable(error.to_string()))?;
@@ -405,6 +415,7 @@ fn prepare<D: PostprocDatabase>(
                 timeout,
                 termination_grace,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             let (arguments, env) = adapter_contract(&request).map_err(setup)?;
@@ -435,6 +446,7 @@ fn prepare<D: PostprocDatabase>(
                 identity,
                 facts: context.facts,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             (Execution::Event(Box::new(spec)), inputs, Vec::new())

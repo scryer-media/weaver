@@ -3264,6 +3264,9 @@ const POST_PROCESSING_SETTINGS_FIELDS = gql`
     unacceptableExtensions
     strictSecurityRefusesExecution
     globalScriptsRun
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 `;
 
@@ -3323,6 +3326,15 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
     arguments
     commands
     commandsTruncated
+  }
+`;
+
+/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+export const SERVER_PLATFORM_QUERY = gql`
+  query ServerPlatform {
+    platformNetworking {
+      platform
+    }
   }
 `;
 
@@ -3558,6 +3570,7 @@ export const POST_PROCESSING_RESULTS_QUERY = gql`
       errorMessage
       finishedAtEpochMs
       background
+      unconfinedCause
     }
   }
 `;
@@ -3598,6 +3611,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         outputRetained
         errorMessage
         finishedAtEpochMs
+        unconfinedCause
       }
       nextBefore
       total

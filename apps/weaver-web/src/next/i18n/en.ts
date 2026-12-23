@@ -1683,6 +1683,11 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "The job is removed, along with its place on any feed. The script file is not touched.",
   "next.postProcessing.feedGroupNote": "runs on the feeds it is attached to",
+  "next.postProcessing.unconfinedChip": "Unconfined",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Sandbox scripts",
+  "next.postProcessing.requireSandbox": "Require sandbox",
+  "next.postProcessing.sandboxFolders": "Extra folders",
   "next.postProcessing.globalScriptsRun": "Global scripts run",
   "next.postProcessing.globalScriptsRunHelp":
     "A global script is a job with no category of its own, and runs ahead of a category's own. This decides whether it also runs for a download whose category has scripts.",

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::confinement::Confinement;
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
 use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::{InstanceTrigger, ScriptInstance};
@@ -248,6 +249,7 @@ pub struct ScriptRuntime {
     pub(super) tests: super::test_run::TestRuns,
     pub(super) live: std::sync::Arc<super::callbacks::LiveRuns>,
     pub trim: super::output::RetentionTrim,
+    pub confinement: super::confinement::ConfinementState,
 }
 
 #[derive(Clone, Copy)]
@@ -737,6 +739,7 @@ async fn run_entry<D: PostprocDatabase>(
         background,
     ));
     let mut not_started = script.is_err();
+    let mut confinement = Confinement::NotRecorded;
     let (adapter, status, exit_code, (output, output_bytes), output_truncated, error_message) =
         match script {
             // Nothing ran, so nothing failed: the operator is told, and whatever
@@ -761,13 +764,18 @@ async fn run_entry<D: PostprocDatabase>(
                         RunIdentity::of(&entry)
                             .map(|identity| (inputs, identity))
                             .map_err(|error| error.to_string())
+                    })
+                    .and_then(|(inputs, identity)| {
+                        db.confinement_policy(&settings)
+                            .map(|policy| (inputs, identity, policy))
+                            .map_err(|error| error.to_string())
                     });
                 let execution = match prepared {
                     Err(error) => {
                         not_started = true;
                         Err(error)
                     }
-                    Ok((inputs, mut identity)) => {
+                    Ok((inputs, mut identity, policy)) => {
                         let env = context.script_env();
                         let timeout = entry.time_limit(&settings);
                         // The run is live, and its token good, until this is
@@ -803,6 +811,7 @@ async fn run_entry<D: PostprocDatabase>(
                                 batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
                                 go: settings.go_interpreter.as_ref().map(PathBuf::from),
                             },
+                            confinement: policy,
                             supervisor_executable,
                         };
                         let (sender, receiver) = mpsc::channel(64);
@@ -813,9 +822,13 @@ async fn run_entry<D: PostprocDatabase>(
                         execution
                             .map(|mut result| {
                                 requests.settle(&mut result);
+                                confinement = result.confinement;
                                 result
                             })
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| {
+                                confinement = error.confinement();
+                                error.to_string()
+                            })
                     }
                 };
                 match execution {
@@ -859,6 +872,7 @@ async fn run_entry<D: PostprocDatabase>(
         output_truncated,
         error_message,
         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        confinement,
     };
     super::run_metrics::record_finished(&result, !not_started);
     let result = super::output::retain_output(
@@ -1475,6 +1489,10 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The script writes there, which a confined one is not otherwise let.
+        let settings = self.post_processing_settings().unwrap();
+        self.save_script_settings(settings, true, Some(vec![out.to_path_buf()]))
+            .unwrap();
         let supervisor = out.join("supervisor.sh");
         let binary = std::env::current_exe().unwrap();
         let binary = binary.to_str().unwrap().replace('\'', "'\"'\"'");

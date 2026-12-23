@@ -24,6 +24,7 @@ pub enum PostProcessingValidationError {
     DuplicateScriptName,
     InvalidPolicy,
     InvalidUnacceptableExtension,
+    RequiredSandboxOff,
 }
 
 impl fmt::Display for PostProcessingValidationError {
@@ -39,6 +40,9 @@ impl fmt::Display for PostProcessingValidationError {
             Self::InvalidPolicy => "invalid post-processing policy".to_string(),
             Self::InvalidUnacceptableExtension => {
                 "invalid unacceptable extension pattern".to_string()
+            }
+            Self::RequiredSandboxOff => {
+                "the sandbox cannot be required while it is turned off".to_string()
             }
         };
         f.write_str(&message)
@@ -920,6 +924,12 @@ pub struct PostProcessingSettings {
     pub unwanted_extension_action: UnwantedExtensionAction,
     #[serde(default)]
     pub global_scripts_run: GlobalScriptsRun,
+    // Sandbox scripts where the kernel can.
+    #[serde(default = "default_confine_scripts")]
+    pub confine_scripts: bool,
+    // Run no script that could not be sandboxed.
+    #[serde(default)]
+    pub require_confinement: bool,
 }
 
 // What a job comes to when a file it would deliver has an unwanted
@@ -933,6 +943,10 @@ pub enum UnwantedExtensionAction {
     // rest and ends partial, or failed when nothing usable is left.
     #[default]
     DeleteFiles,
+}
+
+fn default_confine_scripts() -> bool {
+    super::confinement::CONFINE_SCRIPTS_DEFAULT
 }
 
 impl Default for PostProcessingSettings {
@@ -949,6 +963,8 @@ impl Default for PostProcessingSettings {
             unacceptable_extensions: default_unacceptable_extensions(),
             unwanted_extension_action: UnwantedExtensionAction::default(),
             global_scripts_run: GlobalScriptsRun::default(),
+            confine_scripts: default_confine_scripts(),
+            require_confinement: false,
         }
     }
 }
@@ -972,6 +988,9 @@ impl PostProcessingSettings {
 
     pub fn validate(&self) -> Result<(), PostProcessingValidationError> {
         self.event_scripts.validate()?;
+        if self.require_confinement && !self.confine_scripts {
+            return Err(PostProcessingValidationError::RequiredSandboxOff);
+        }
         if !(1..=MAX_CONCURRENCY).contains(&self.concurrency) || self.termination_grace_seconds == 0
         {
             return Err(PostProcessingValidationError::InvalidPolicy);
@@ -1221,6 +1240,9 @@ pub struct ScriptResult {
     #[serde(default)]
     pub error_message: Option<String>,
     pub finished_at_epoch_ms: i64,
+    // Whether the script ran in the sandbox.
+    #[serde(default)]
+    pub confinement: super::confinement::Confinement,
 }
 
 impl ScriptResult {
@@ -1363,6 +1385,7 @@ impl PostProcessingResume {
                         output_truncated: false,
                         error_message: None,
                         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                        confinement: Default::default(),
                     });
                 }
                 None => {}

@@ -1703,6 +1703,11 @@ export const nextTr: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "İş, akışlardaki yeriyle birlikte kaldırılır. Betik dosyasına dokunulmaz.",
   "next.postProcessing.feedGroupNote": "bağlı olduğu akışlarda çalışır",
+  "next.postProcessing.unconfinedChip": "Korumalı alan dışında",
+  "next.postProcessing.sandbox": "Korumalı alan",
+  "next.postProcessing.sandboxScripts": "Betikleri korumalı alanda çalıştır",
+  "next.postProcessing.requireSandbox": "Korumalı alanı zorunlu kıl",
+  "next.postProcessing.sandboxFolders": "Ek klasörler",
   "next.postProcessing.globalScriptsRun": "Genel betiklerin çalışması",
   "next.postProcessing.globalScriptsRunHelp":
     "Genel betik, kendi kategorisi olmayan bir iştir ve bir kategorinin kendi işlerinden önce çalışır. Bu ayar, kategorisinin betikleri olan bir indirme için de çalışıp çalışmayacağını belirler.",

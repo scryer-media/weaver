@@ -1771,6 +1771,11 @@ export const nextRu: LocaleDictionary = {
     "Задание удаляется вместе с его местом в лентах. Файл скрипта не затрагивается.",
   "next.postProcessing.feedGroupNote":
     "выполняется для лент, к которым прикреплено",
+  "next.postProcessing.unconfinedChip": "Без песочницы",
+  "next.postProcessing.sandbox": "Песочница",
+  "next.postProcessing.sandboxScripts": "Запускать скрипты в песочнице",
+  "next.postProcessing.requireSandbox": "Требовать песочницу",
+  "next.postProcessing.sandboxFolders": "Дополнительные папки",
   "next.postProcessing.globalScriptsRun": "Запуск глобальных скриптов",
   "next.postProcessing.globalScriptsRunHelp":
     "Глобальный скрипт — это задание без собственной категории; оно выполняется раньше заданий категории. Здесь задаётся, выполняется ли оно также для загрузки, у категории которой есть скрипты.",

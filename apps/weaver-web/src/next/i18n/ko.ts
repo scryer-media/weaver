@@ -1668,6 +1668,11 @@ export const nextKo: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "작업이 제거되며, 피드에 지정된 자리도 함께 제거됩니다. 스크립트 파일은 건드리지 않습니다.",
   "next.postProcessing.feedGroupNote": "연결된 피드에서 실행",
+  "next.postProcessing.unconfinedChip": "샌드박스 없음",
+  "next.postProcessing.sandbox": "샌드박스",
+  "next.postProcessing.sandboxScripts": "샌드박스에서 스크립트 실행",
+  "next.postProcessing.requireSandbox": "샌드박스 필수",
+  "next.postProcessing.sandboxFolders": "추가 폴더",
   "next.postProcessing.globalScriptsRun": "전역 스크립트 실행",
   "next.postProcessing.globalScriptsRunHelp":
     "전역 스크립트는 자체 카테고리가 없는 작업이며, 카테고리의 스크립트보다 먼저 실행됩니다. 카테고리에 스크립트가 있는 다운로드에도 실행할지 여기서 정합니다.",

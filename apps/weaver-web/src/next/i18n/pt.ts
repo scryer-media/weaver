@@ -1722,6 +1722,11 @@ export const nextPt: LocaleDictionary = {
     "O trabalho é removido, junto com o lugar dele em qualquer feed. O arquivo do script não é tocado.",
   "next.postProcessing.feedGroupNote":
     "é executada nos feeds aos quais está anexada",
+  "next.postProcessing.unconfinedChip": "Sem isolamento",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Executar scripts em sandbox",
+  "next.postProcessing.requireSandbox": "Exigir sandbox",
+  "next.postProcessing.sandboxFolders": "Pastas adicionais",
   "next.postProcessing.globalScriptsRun": "Scripts globais são executados",
   "next.postProcessing.globalScriptsRunHelp":
     "Um script global é um trabalho sem categoria própria e é executado antes dos da categoria. Aqui se decide se ele também é executado para um download cuja categoria tem scripts.",

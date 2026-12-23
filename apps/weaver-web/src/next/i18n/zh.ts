@@ -1595,6 +1595,11 @@ export const nextZh: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "作业会被移除，它在各订阅源中的位置也会一并移除。脚本文件不受影响。",
   "next.postProcessing.feedGroupNote": "在其所附加的订阅源上运行",
+  "next.postProcessing.unconfinedChip": "未沙盒化",
+  "next.postProcessing.sandbox": "沙盒",
+  "next.postProcessing.sandboxScripts": "在沙盒中运行脚本",
+  "next.postProcessing.requireSandbox": "必须使用沙盒",
+  "next.postProcessing.sandboxFolders": "额外文件夹",
   "next.postProcessing.globalScriptsRun": "全局脚本运行时机",
   "next.postProcessing.globalScriptsRunHelp":
     "全局脚本是没有自己分类的作业，先于分类自己的脚本运行。此项决定当下载的分类有自己的脚本时，全局脚本是否也运行。",

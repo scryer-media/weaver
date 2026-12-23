@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 184);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 185);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5210,6 +5210,39 @@ mod tests {
             kept,
             [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
         );
+        pool.close().await;
+    }
+
+    // Migration 185 adds the folders scripts may write, with none in it.
+    #[tokio::test]
+    async fn sqlite_migration_185_adds_the_script_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-script-folders.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM script_confinement_paths")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+        for (place, inserted) in [(0, true), (0, false)] {
+            let result = sqlx::query(
+                "INSERT INTO script_confinement_paths (position, path) VALUES (?, '/library')",
+            )
+            .bind(place)
+            .execute(&pool)
+            .await;
+            assert_eq!(result.is_ok(), inserted);
+        }
         pool.close().await;
     }
 

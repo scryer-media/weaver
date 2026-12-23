@@ -1723,6 +1723,11 @@ export const nextIt: LocaleDictionary = {
     "Il processo viene rimosso, insieme al suo posto in ogni feed. Il file dello script non viene toccato.",
   "next.postProcessing.feedGroupNote":
     "viene eseguita sui feed a cui è collegata",
+  "next.postProcessing.unconfinedChip": "Non isolato",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Esegui gli script in sandbox",
+  "next.postProcessing.requireSandbox": "Richiedi sandbox",
+  "next.postProcessing.sandboxFolders": "Cartelle aggiuntive",
   "next.postProcessing.globalScriptsRun": "Gli script globali vengono eseguiti",
   "next.postProcessing.globalScriptsRunHelp":
     "Uno script globale è un processo senza una categoria propria e viene eseguito prima di quelli della categoria. Qui si decide se viene eseguito anche per un download la cui categoria ha i suoi script.",

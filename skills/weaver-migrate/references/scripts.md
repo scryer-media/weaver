@@ -77,6 +77,29 @@ becomes several jobs.
 - Host environment: only `PATH HOME USERPROFILE SYSTEMROOT WINDIR COMSPEC
   PATHEXT TEMP TMP TMPDIR LANG LC_ALL TZ`. Anything else a script read from
   the old client's environment is gone: make it an input.
+- Sandbox, on a Linux host whose kernel has Landlock: a script reads and runs
+  only the system folders, its interpreter and Weaver's program folder. It
+  writes only its own folder (the package, or the scripts directory), the
+  download's folders, the complete folder, a temporary folder of its own
+  (`TMPDIR TEMP TMP NZBOP_TEMPDIR`, removed after the run) and
+  `confinementPaths`. Anything else, `HOME` and Weaver's own folder included,
+  is permission denied. The network is not limited.
+- Sandboxed, a run without a download (schedule, route, quota, URL) works in
+  that temporary folder: files it leaves in its working directory are gone
+  after the run.
+- A script that writes elsewhere (a media library, a log folder): name the
+  folder in `confinementPaths` with `SetScriptSettings`. A list replaces the
+  saved one: send the present folders too. Absolute, at most 32, none holding
+  Weaver's data or config folder, none inside either
+  (`SCRIPT_FOLDER_INSIDE_STATE`).
+- `confinement` on a run: `ENFORCED`, `UNCONFINED` (`unconfinedCause`:
+  `NOT_LINUX` `KERNEL_TOO_OLD` `DISABLED` `REFUSED` `TURNED_OFF`) or
+  `NOT_RECORDED`.
+  `UNCONFINED` scripts still run, unless `requireConfinement` is true
+  (default false): then the run fails and nothing is started.
+- `confineScripts` (default true) false turns the sandbox off for every script.
+  With `requireConfinement` true it is refused (`SANDBOX_REQUIRED_BUT_OFF`):
+  send both false.
 
 ## Variables, every trigger
 

@@ -1691,6 +1691,11 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "Jobbet tas bort, liksom dess plats i alla flöden. Skriptfilen berörs inte.",
   "next.postProcessing.feedGroupNote": "körs på flödena det är kopplat till",
+  "next.postProcessing.unconfinedChip": "Utan sandlåda",
+  "next.postProcessing.sandbox": "Sandlåda",
+  "next.postProcessing.sandboxScripts": "Kör skript i sandlåda",
+  "next.postProcessing.requireSandbox": "Kräv sandlåda",
+  "next.postProcessing.sandboxFolders": "Extra mappar",
   "next.postProcessing.globalScriptsRun": "Globala skript körs",
   "next.postProcessing.globalScriptsRunHelp":
     "Ett globalt skript är ett jobb utan egen kategori och körs före en kategoris egna. Detta avgör om det också körs för en nedladdning vars kategori har skript.",

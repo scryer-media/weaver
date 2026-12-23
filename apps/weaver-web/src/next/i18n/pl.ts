@@ -1805,6 +1805,11 @@ export const nextPl: LocaleDictionary = {
     "Zadanie zostanie usunięte wraz ze swoim miejscem we wszystkich kanałach. Plik skryptu pozostanie nietknięty.",
   "next.postProcessing.feedGroupNote":
     "działa w kanałach, do których jest dołączone",
+  "next.postProcessing.unconfinedChip": "Bez piaskownicy",
+  "next.postProcessing.sandbox": "Piaskownica",
+  "next.postProcessing.sandboxScripts": "Uruchamiaj skrypty w piaskownicy",
+  "next.postProcessing.requireSandbox": "Wymagaj piaskownicy",
+  "next.postProcessing.sandboxFolders": "Dodatkowe foldery",
   "next.postProcessing.globalScriptsRun": "Uruchamianie skryptów globalnych",
   "next.postProcessing.globalScriptsRunHelp":
     "Skrypt globalny to zadanie bez własnej kategorii, uruchamiane przed zadaniami danej kategorii. To ustawienie decyduje, czy działa także dla pobierania, którego kategoria ma skrypty.",

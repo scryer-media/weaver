@@ -558,6 +558,11 @@ async fn async_main() {
         std::process::exit(1);
     }
 
+    // Kept out of every script's reach, with the data directory.
+    db.script_confinement().set_config_dir(
+        std::fs::canonicalize(&restore_locator_dir).unwrap_or_else(|_| restore_locator_dir.clone()),
+    );
+
     match command {
         Command::Download {
             nzb,

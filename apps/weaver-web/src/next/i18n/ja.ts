@@ -1705,6 +1705,11 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "ジョブは削除され、フィードへの割り当てもすべて削除されます。スクリプトファイルには手を加えません。",
   "next.postProcessing.feedGroupNote": "割り当てられたフィードで実行",
+  "next.postProcessing.unconfinedChip": "サンドボックスなし",
+  "next.postProcessing.sandbox": "サンドボックス",
+  "next.postProcessing.sandboxScripts": "スクリプトをサンドボックスで実行",
+  "next.postProcessing.requireSandbox": "サンドボックスを必須にする",
+  "next.postProcessing.sandboxFolders": "追加フォルダー",
   "next.postProcessing.globalScriptsRun": "グローバルスクリプトの実行",
   "next.postProcessing.globalScriptsRunHelp":
     "グローバルスクリプトとは、固有のカテゴリを持たないジョブで、カテゴリのスクリプトより先に実行されます。カテゴリにスクリプトがあるダウンロードでも実行するかどうかをここで決めます。",

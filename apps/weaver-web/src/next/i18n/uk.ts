@@ -1801,6 +1801,11 @@ export const nextUk: LocaleDictionary = {
     "Завдання вилучається разом із його місцем у будь-якій стрічці. Файл скрипту не змінюється.",
   "next.postProcessing.feedGroupNote":
     "виконується на стрічках, до яких його приєднано",
+  "next.postProcessing.unconfinedChip": "Без пісочниці",
+  "next.postProcessing.sandbox": "Пісочниця",
+  "next.postProcessing.sandboxScripts": "Запускати скрипти в пісочниці",
+  "next.postProcessing.requireSandbox": "Вимагати пісочницю",
+  "next.postProcessing.sandboxFolders": "Додаткові папки",
   "next.postProcessing.globalScriptsRun": "Запуск глобальних скриптів",
   "next.postProcessing.globalScriptsRunHelp":
     "Глобальний скрипт — це завдання без власної категорії, яке виконується раніше за власні завдання категорії. Цей параметр визначає, чи виконується воно також для завантаження, категорія якого має скрипти.",

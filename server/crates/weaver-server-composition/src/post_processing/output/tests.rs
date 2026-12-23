@@ -84,6 +84,7 @@ fn result(event: ScriptEventLabel) -> ScriptResult {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1,
+        confinement: Default::default(),
     }
 }
 

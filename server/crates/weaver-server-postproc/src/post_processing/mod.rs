@@ -14,6 +14,7 @@ mod model_tests;
 
 pub mod admission_persistence;
 pub mod callbacks;
+pub mod confinement;
 pub mod database;
 pub mod effects;
 pub mod events;

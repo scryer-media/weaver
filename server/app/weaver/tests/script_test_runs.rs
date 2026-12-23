@@ -87,9 +87,12 @@ fn supervisor() -> Option<PathBuf> {
 }
 
 // A pipe a test script stops at for good: nothing ever writes to it, so the
-// script stays there until its run is cancelled.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// script stays there until its run is cancelled. It is in the complete folder,
+// which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()

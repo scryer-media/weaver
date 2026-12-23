@@ -1606,6 +1606,11 @@ export const nextZhHk: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "工作會被移除，連同它在各摘要上的位置。腳本檔案不受影響。",
   "next.postProcessing.feedGroupNote": "在其所附加的摘要上執行",
+  "next.postProcessing.unconfinedChip": "未使用沙盒",
+  "next.postProcessing.sandbox": "沙盒",
+  "next.postProcessing.sandboxScripts": "在沙盒中執行指令碼",
+  "next.postProcessing.requireSandbox": "必須使用沙盒",
+  "next.postProcessing.sandboxFolders": "額外資料夾",
   "next.postProcessing.globalScriptsRun": "全域腳本的執行",
   "next.postProcessing.globalScriptsRunHelp":
     "全域腳本是沒有自身分類的工作，會先於分類本身的工作執行。此項決定當下載的分類已有腳本時，全域腳本是否仍會執行。",

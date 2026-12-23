@@ -1721,6 +1721,11 @@ export const nextHu: LocaleDictionary = {
     "A feladat törlődik, a hírcsatornákon elfoglalt helyével együtt. A szkriptfájl nem változik.",
   "next.postProcessing.feedGroupNote":
     "azokon a hírcsatornákon fut, amelyekhez csatolva van",
+  "next.postProcessing.unconfinedChip": "Homokozó nélkül",
+  "next.postProcessing.sandbox": "Homokozó",
+  "next.postProcessing.sandboxScripts": "Szkriptek futtatása homokozóban",
+  "next.postProcessing.requireSandbox": "Homokozó megkövetelése",
+  "next.postProcessing.sandboxFolders": "További mappák",
   "next.postProcessing.globalScriptsRun": "Globális szkriptek futtatása",
   "next.postProcessing.globalScriptsRunHelp":
     "A globális szkript saját kategória nélküli feladat, amely a kategória saját feladatai előtt fut. Ez határozza meg, hogy olyan letöltésnél is fut-e, amelynek kategóriájához vannak szkriptek.",

@@ -1776,6 +1776,11 @@ export const nextRo: LocaleDictionary = {
     "Sarcina este eliminată, împreună cu locul ei în orice flux. Fișierul scriptului nu este atins.",
   "next.postProcessing.feedGroupNote":
     "rulează pe fluxurile la care este atașată",
+  "next.postProcessing.unconfinedChip": "Fără sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Rulează scripturile în sandbox",
+  "next.postProcessing.requireSandbox": "Necesită sandbox",
+  "next.postProcessing.sandboxFolders": "Dosare suplimentare",
   "next.postProcessing.globalScriptsRun": "Rularea scripturilor globale",
   "next.postProcessing.globalScriptsRunHelp":
     "Un script global este o sarcină fără categorie proprie și rulează înaintea celor ale unei categorii. Aceasta decide dacă rulează și pentru o descărcare a cărei categorie are scripturi.",

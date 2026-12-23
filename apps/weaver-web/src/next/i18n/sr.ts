@@ -1730,6 +1730,11 @@ export const nextSr: LocaleDictionary = {
     "Посао се уклања, заједно са својим местом на свим фидовима. Датотека скрипте се не дира.",
   "next.postProcessing.feedGroupNote":
     "извршава се на фидовима на које је прикачен",
+  "next.postProcessing.unconfinedChip": "Без изолације",
+  "next.postProcessing.sandbox": "Изоловано окружење",
+  "next.postProcessing.sandboxScripts": "Покрећи скрипте у изолованом окружењу",
+  "next.postProcessing.requireSandbox": "Захтевај изоловано окружење",
+  "next.postProcessing.sandboxFolders": "Додатне фасцикле",
   "next.postProcessing.globalScriptsRun": "Извршавање глобалних скрипти",
   "next.postProcessing.globalScriptsRunHelp":
     "Глобална скрипта је посао без сопствене категорије и извршава се пре сопствених послова категорије. Ово одређује да ли се извршава и за преузимање чија категорија има скрипте.",

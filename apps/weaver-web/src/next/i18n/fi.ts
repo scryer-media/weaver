@@ -1722,6 +1722,11 @@ export const nextFi: LocaleDictionary = {
     "Tehtävä poistetaan yhdessä sen paikan kanssa kaikissa syötteissä. Skriptitiedostoon ei kosketa.",
   "next.postProcessing.feedGroupNote":
     "ajetaan syötteissä, joihin se on liitetty",
+  "next.postProcessing.unconfinedChip": "Ei hiekkalaatikossa",
+  "next.postProcessing.sandbox": "Hiekkalaatikko",
+  "next.postProcessing.sandboxScripts": "Suorita skriptit hiekkalaatikossa",
+  "next.postProcessing.requireSandbox": "Vaadi hiekkalaatikko",
+  "next.postProcessing.sandboxFolders": "Lisäkansiot",
   "next.postProcessing.globalScriptsRun": "Yleisten skriptien ajo",
   "next.postProcessing.globalScriptsRunHelp":
     "Yleinen skripti on tehtävä ilman omaa kategoriaa, ja se ajetaan ennen kategorian omia. Tämä määrää, ajetaanko se myös latauksille, joiden kategorialla on skriptejä.",

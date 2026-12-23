@@ -35,6 +35,11 @@ pub(crate) async fn run(
     let started_at = std::time::Instant::now();
     #[cfg(target_os = "android")]
     crate::android_host::start();
+    // Listed before any script starts, and removed once the port is ours.
+    let left_over_script_dirs =
+        weaver_server_core::post_processing::confinement::left_over_temp_dirs(
+            std::path::Path::new(&config.data_dir),
+        );
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -541,6 +546,11 @@ pub(crate) async fn run(
             .into());
         }
     };
+    tokio::task::spawn_blocking(move || {
+        for directory in left_over_script_dirs {
+            weaver_server_core::post_processing::confinement::remove_temp_dir(&directory);
+        }
+    });
     // Scripts run on this host and call back on the address that was actually
     // bound. An address that means "every interface" is not one to connect
     // to, so loopback stands in for it.
