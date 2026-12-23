@@ -20,6 +20,7 @@ export const nextJa: LocaleDictionary = {
   "next.shell.signOutFailed": "ログアウトに失敗しました",
   "next.shell.reconnectingPolling": "再接続中 — ポーリング中",
   "next.shell.reconnecting": "再接続中",
+  "next.shell.tooManyTabs": "開いているタブが多すぎます",
   "next.shell.connected": "接続済み",
   "next.shell.updateAvailable": "アップデートがあります",
   "next.shell.updateVersion": "v{{version}} が公開されました",
@@ -1286,6 +1287,7 @@ export const nextJa: LocaleDictionary = {
     "アーカイブがサイズまたはレコード数の上限を超えています",
   "next.i2p.issue.empty": "使用できるルーターレコードがありません",
   "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
+  "next.i2p.fetchList": "GitHub から署名済みリストを取得",
   "next.i2p.proposedList": "内蔵の初期リストを使う",
   "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
   "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
@@ -2328,6 +2330,14 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.i2p.fetch.unreachable":
+    "送信ルートから I2P 初期リストに到達できませんでした。",
+  "next.i2p.fetch.notPublished": "I2P 初期リストは公開されていません。",
+  "next.i2p.fetch.status":
+    "I2P 初期リストのホストが予期しない HTTP ステータスを返しました。",
+  "next.i2p.fetch.signature": "I2P 初期リストの署名検証に失敗しました。",
+  "next.i2p.fetch.older":
+    "提供された I2P 初期リストは、この Weaver がすでに確認したものより古いものです。",
   "next.i2p.conflict.changeInProgress":
     "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
   "next.i2p.conflict.stopping":

@@ -368,7 +368,9 @@ fn a_failed_job_nzb_carries_the_pin_beside_the_index_hashes() {
     );
     harness.buffer = PostingBuffer::new(
         crate::driver::article_reservation_bytes(
-            plan.settings.article_bytes,
+            plan.settings
+                .par2_cut
+                .largest_part(plan.settings.article_bytes),
             plan.settings.line_length,
             64,
         )

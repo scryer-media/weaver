@@ -7,7 +7,7 @@
 // stored: each is a function of the seed, the file, the part and its try.
 //
 // Byte form, little-endian. The plan: the magic `WPJP`, a u16 format
-// version (5), the entries named otherwise than they were read (their
+// version (8), the entries named otherwise than they were read (their
 // count, then the first few: set name as read, posted name as an option,
 // set name, each cut for display, and a byte of reasons), then the job's
 // name, folder, the root its set names are read below (a read path, empty
@@ -52,6 +52,7 @@ use crate::archive::{
 };
 use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, WholeFileHashes};
+use crate::geometry::CutStyle;
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
 use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
 use crate::names::{MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename, RenameReasons, Renames};
@@ -73,9 +74,11 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // default; its recovery shapes are saved, so the plan posts as made.
 // 7: a 7z packaging saves whether the archive is encrypted. An older plan's
 // archive is not.
-pub const PLAN_FORMAT_VERSION: u16 = 7;
+// 8: the settings end with how the job's PAR2 files are cut into articles.
+// An older plan's are cut `Fixed`, as its articles so far were.
+pub const PLAN_FORMAT_VERSION: u16 = 8;
 // The plan formats a saved plan is read in.
-pub const PLAN_FORMATS_READ: [u16; 5] = [3, 4, 5, 6, PLAN_FORMAT_VERSION];
+pub const PLAN_FORMATS_READ: [u16; 6] = [3, 4, 5, 6, 7, PLAN_FORMAT_VERSION];
 // Checkpoint 3: each file lists, by the server that accepted them, the
 // parts that still owe a check.
 // 4: a PAR2 set's index file saves the pin of the BLAKE3 index packet the set
@@ -765,6 +768,10 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
             out.u8(u8::from(encrypt));
         }
     }
+    out.u8(match settings.par2_cut {
+        CutStyle::Fixed => 0,
+        CutStyle::Par2PacketAligned => 1,
+    });
 }
 
 fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, ResumeError> {
@@ -814,8 +821,18 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         }),
         _ => return Err(ResumeError::Value("a packaging")),
     };
+    let par2_cut = if version >= 8 {
+        match input.u8()? {
+            0 => CutStyle::Fixed,
+            1 => CutStyle::Par2PacketAligned,
+            _ => return Err(ResumeError::Value("a PAR2 article cut")),
+        }
+    } else {
+        CutStyle::Fixed
+    };
     let settings = JobSettings {
         article_bytes,
+        par2_cut,
         line_length,
         identity: IdentityPlan {
             seed,

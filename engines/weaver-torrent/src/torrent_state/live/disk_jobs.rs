@@ -20,7 +20,7 @@ use crate::{
 
 use super::peer::PeerTx;
 
-use super::{HashJob, Landed, PieceCheck, Stored, StoredPiece, WriteJob, Written};
+use super::{HashJob, Landed, PieceCheck, Returned, Stored, StoredPiece, WriteJob, Written};
 
 impl Drop for Written {
     fn drop(&mut self) {
@@ -186,14 +186,19 @@ impl DiskJob for HashJob {
         let since = std::time::Instant::now();
         self.queued = None;
         let state = self.state.clone();
-        // A check whose run has ended is dropped unrun.
+        let stats = state.shared.spawner.stats().clone();
+        // A check whose run has ended is dropped unrun; the result of a
+        // write is not, for the piece may be the torrent's still.
         let Some(_turn) = state.storage_turn() else {
+            if let Some(returned) = self.stored.take() {
+                self.stored_after_its_run(returned);
+                stats.hash_thread_worked(since);
+            }
             return;
         };
-        let stats = state.shared.spawner.stats().clone();
         // Back from its storage: the piece is had, or not, here.
-        if let Some(stored) = self.stored.take() {
-            match stored {
+        if let Some(returned) = self.stored.take() {
+            match returned.stored {
                 Stored::Written(written, epoch) => self.stored(written, epoch),
                 // Dropped unwritten: fetched again as the job is dropped
                 // (`PieceCheck`).
@@ -230,6 +235,15 @@ impl DiskJob for HashJob {
             Ok(Verdict::Passed) if self.state.files.writes_to_memory() => {
                 let piece = self.chunk.piece_index;
                 let epoch = piece_passing(&state, piece);
+                // Marked within the storage turn, which a pause waits for,
+                // so the pause finds it out for its write.
+                let handed = match state.lock_write("hand_over").get_pieces_mut() {
+                    Ok(pieces) => pieces.hand_over(piece),
+                    Err(e) => {
+                        debug!(?piece, "a passed piece of a run gone: {e:#}");
+                        return;
+                    }
+                };
                 let call = stats.call(DiskOp::PieceWrite);
                 call.bytes(u64::from(state.lengths.piece_length(piece)));
                 state.files.store_verified_piece(
@@ -237,6 +251,7 @@ impl DiskJob for HashJob {
                     StoredPiece {
                         job: Some(self),
                         epoch,
+                        handed,
                     },
                 );
                 drop(call);
@@ -319,7 +334,9 @@ impl HashJob {
 impl StoredPiece {
     /// The storage's write of the piece ended: `written` is its result.
     /// The piece goes back to its torrent's hashing thread, which has it,
-    /// or fetches it again on an error, as a write's error is handled.
+    /// or fetches it again on an error, as a write's error is handled; so
+    /// does a torrent paused, or paused and resumed, since it was handed
+    /// over.
     /// Called from any thread; it waits on nothing.
     pub fn stored(mut self, written: anyhow::Result<()>) {
         let epoch = self.epoch;
@@ -328,7 +345,10 @@ impl StoredPiece {
 
     fn back(&mut self, stored: Stored) {
         if let Some(mut job) = self.job.take() {
-            job.stored = Some(stored);
+            job.stored = Some(Returned {
+                handed: self.handed,
+                stored,
+            });
             let hash = job.state.shared.spawner.hash().clone();
             hash.push(job);
         }

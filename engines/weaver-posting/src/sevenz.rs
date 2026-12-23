@@ -146,8 +146,8 @@ pub(crate) fn sevenz_payload<'a, C: Clock>(
             }
             let parts = parts_of(plan, size)?;
             Built {
-                parts,
                 teed: vec![false; parts.count() as usize],
+                parts,
             }
         }
         None => match build(feed, &work, &path, listed.is_some())? {
@@ -431,6 +431,7 @@ fn build<'a, C: Clock>(
     #[cfg(not(test))]
     let no_room = false;
     let (teed_ref, failed_ref, stopped_ref) = (&teed, &failed, &stopped);
+    let shipped_parts = parts.clone();
     let ship = move |part: u32, raw: &[u8]| -> bool {
         match feed.claim(ARCHIVE, part, false) {
             None => {
@@ -438,7 +439,7 @@ fn build<'a, C: Clock>(
                 false
             }
             Some(Claim::Ship(post_of)) if !no_room => {
-                match feed.ship_part(post_of, parts, raw, None, false) {
+                match feed.ship_part(post_of, &shipped_parts, raw, None, false) {
                     Ok(true) => {
                         teed_ref.borrow_mut()[part as usize] = true;
                         true
@@ -459,9 +460,9 @@ fn build<'a, C: Clock>(
     };
     if !listed {
         *shipping.borrow_mut() = Some(TeeParts {
-            parts,
+            parts: parts.clone(),
             end: archive.coded_at,
-            buf: Vec::with_capacity(usize::try_from(parts.article_bytes()).unwrap_or(0)),
+            buf: Vec::with_capacity(usize::try_from(plan.settings.article_bytes).unwrap_or(0)),
             part: None,
             ship: Box::new(ship),
         });
@@ -577,10 +578,10 @@ fn walk<C: Clock>(
     listed: Option<&RecoveryFile>,
     verified: &dyn Fn(),
 ) -> Result<Option<WholeFileHashes>, JobError> {
-    let parts = built.parts;
+    let parts = &built.parts;
     let count = parts.count();
     let file = files.open(path).map_err(staging)?;
-    let mut raw = Vec::with_capacity(usize::try_from(parts.article_bytes()).unwrap_or(0));
+    let mut raw = Vec::new();
     let read = |raw: &mut Vec<u8>, part: u32| -> Result<(), JobError> {
         let range = parts.range(part);
         #[cfg(test)]
@@ -703,10 +704,9 @@ impl TeeParts<'_> {
             let part = match self.part {
                 Some(part) => part,
                 None => {
-                    let part = u32::try_from(pos / self.parts.article_bytes()).unwrap_or(u32::MAX);
-                    if part >= count {
+                    let Some(part) = self.parts.part_at(pos) else {
                         return true;
-                    }
+                    };
                     let range = self.parts.range(part);
                     if pos == range.start && part != 0 && part + 1 < count && range.end <= self.end
                     {

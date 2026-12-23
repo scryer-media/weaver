@@ -39,10 +39,11 @@ use crate::driver::{
     pipeline_worker,
 };
 use crate::files::{EntryKind, SourceFiles, StagingFiles};
-use crate::geometry::{DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
+use crate::geometry::{CutStyle, DEFAULT_ARTICLE_BYTES, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::identity::IdentityPlan;
 use crate::lanes::PostingLanes;
 use crate::names::{Lines, Renames, Rules, name_walked};
+use crate::par2_layout::{ScanError, recovery_starts};
 use crate::par2_sizing::{
     DEFAULT_RECOVERY_PERCENT, MAX_RECOVERY_PERCENT, MIN_RECOVERY_PERCENT, Par2Shape,
     Par2SizingError, par2_shape,
@@ -84,6 +85,8 @@ impl Recovery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSettings {
     pub article_bytes: u64,
+    // How the PAR2 files the job makes are cut into articles.
+    pub par2_cut: CutStyle,
     pub line_length: usize,
     pub identity: IdentityPlan,
     pub groups: Vec<String>,
@@ -111,6 +114,7 @@ impl JobSettings {
     ) -> Self {
         Self {
             article_bytes: DEFAULT_ARTICLE_BYTES,
+            par2_cut: CutStyle::Par2PacketAligned,
             line_length: DEFAULT_LINE_LENGTH,
             identity,
             groups,
@@ -983,20 +987,46 @@ fn recovery_worker<'b, C: Clock>(
     // The set is made whole before any of it is shipped.
     feed.written(u64::MAX);
     for (offset, file) in made.iter().enumerate() {
-        if !feed
-            .open(
-                work.first + offset as u32,
-                work.files,
-                Path::new(&file.name),
-                file.size,
-            )
-            .map_err(post_error)?
-        {
+        let index = work.first + offset as u32;
+        let name = Path::new(&file.name);
+        let cut = work.plan.settings.par2_cut;
+        let opened = match aligned_starts(work.files, work.set.kind, cut, file)? {
+            Some(starts) => feed.open_par2(index, work.files, name, file.size, &starts),
+            None => feed.open(index, work.files, name, file.size),
+        };
+        if !opened.map_err(post_error)? {
             return Ok(());
         }
     }
     feed.post();
     Ok(())
+}
+
+// Where the recovery packets of `file` start, when its articles are cut at
+// them; none when it takes the fixed cut: by the job's settings, as a PAR3
+// file, or as one that does not read as whole PAR2 packets. The file is
+// there at its listed hash, so a resumed run finds the same. A read that
+// fails is no layout, and fails the job.
+fn aligned_starts(
+    files: &dyn StagingFiles,
+    kind: SetKind,
+    cut: CutStyle,
+    file: &StagedFile,
+) -> Result<Option<Vec<u64>>, JobError> {
+    match (kind, cut) {
+        (SetKind::Par3, _) | (SetKind::Par2, CutStyle::Fixed) => Ok(None),
+        (SetKind::Par2, CutStyle::Par2PacketAligned) => {
+            let name = Path::new(&file.name);
+            match recovery_starts(files, name, file.size) {
+                Ok(starts) => Ok(Some(starts)),
+                Err(ScanError::Layout(_)) => Ok(None),
+                Err(ScanError::Read(source)) => Err(JobError::Recovery(RecoveryError::Read {
+                    path: files.path(name),
+                    source,
+                })),
+            }
+        }
+    }
 }
 
 // The files of `set` the checkpoint lists, in the set's order; none when
@@ -1255,6 +1285,10 @@ fn post_job(plan: &JobPlan, sets: &[RecoverySet]) -> PostJob {
     PostJob {
         files,
         article_bytes: settings.article_bytes,
+        par2_cut: match &plan.par2 {
+            Some(_) => settings.par2_cut,
+            None => CutStyle::Fixed,
+        },
         line_length: settings.line_length,
         identity: settings.identity.clone(),
         groups: settings.groups.clone(),

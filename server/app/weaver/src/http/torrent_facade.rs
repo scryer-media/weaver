@@ -2692,7 +2692,7 @@ fn renamed(result: Result<(), ActionError>) -> Response {
         Ok(()) => ok(),
         Err(ActionError::NotFound(_)) => not_found(),
         Err(ActionError::Forbidden(_)) => forbidden(),
-        Err(error @ (ActionError::Rename(_) | ActionError::Invalid(_))) => {
+        Err(error @ (ActionError::Rename(_) | ActionError::Invalid(_) | ActionError::Moving)) => {
             text(StatusCode::CONFLICT, error.to_string())
         }
         Err(error) => internal(error),
@@ -3881,7 +3881,7 @@ fn answered(views: &[TorrentView], outcome: BTreeMap<JobId, Result<(), ActionErr
     for view in views {
         match outcome.get(&view.job_id) {
             None | Some(Ok(()) | Err(ActionError::NotFound(_))) => {}
-            Some(Err(error @ ActionError::Invalid(_))) => {
+            Some(Err(error @ (ActionError::Invalid(_) | ActionError::Moving))) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Some(Err(ActionError::Forbidden(_))) => return forbidden(),
@@ -3903,7 +3903,7 @@ where
     for view in views {
         match action(torrents.clone(), view).await {
             Ok(()) | Err(ActionError::NotFound(_)) => {}
-            Err(error @ ActionError::Invalid(_)) => {
+            Err(error @ (ActionError::Invalid(_) | ActionError::Moving)) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Err(ActionError::Forbidden(_)) => return forbidden(),
@@ -5485,7 +5485,8 @@ async fn interface_addresses(params: &Params) -> Response {
     }
 }
 
-// Move each torrent the `ids` parameter names to the folder `path` names
+// Move each torrent the `ids` parameter names to the folder `path` names,
+// one still downloading in its incomplete folder once it is complete
 // (qBittorrent `setLocationAction`, `setSavePathAction`).
 async fn set_location(
     ctx: &TorrentFacadeContext,

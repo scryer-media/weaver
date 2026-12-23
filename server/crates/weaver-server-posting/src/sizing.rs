@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use weaver_posting::{
-    FileParts, JobPlan, Par2Shape, PostCheckpoint, par2_names, par3_names, par3_peak_bytes,
+    CutStyle, FileParts, JobPlan, Par2Shape, PostCheckpoint, par2_names, par3_names,
+    par3_peak_bytes,
 };
 use weaver_server_disk::store::{Disk, Location, Stat};
 
@@ -89,6 +90,33 @@ fn recovery_sizes(plan: &JobPlan, posted: &[(&str, u64)]) -> (Vec<u64>, [u64; 2]
     (sizes, staged)
 }
 
+// The articles a plan's PAR2 files take, `sizes` their estimates: the index,
+// then each volume, cut as the plan cuts them. A volume's recovery packets
+// are taken as evenly spread over it, its small packets between them.
+fn par2_articles(plan: &JobPlan, shape: &Par2Shape, sizes: &[u64]) -> u64 {
+    let article = plan.settings.article_bytes;
+    let slice = PACKET_HEADER + RECOVERY_BODY + shape.slice_bytes;
+    let blocks = std::iter::once(0).chain(shape.volumes.iter().copied());
+    sizes
+        .iter()
+        .zip(blocks)
+        .map(|(&size, blocks)| {
+            let parts = match plan.settings.par2_cut {
+                CutStyle::Fixed => FileParts::new(size, article),
+                CutStyle::Par2PacketAligned => {
+                    let blocks = u64::from(blocks);
+                    let small = size.saturating_sub(blocks * slice);
+                    let starts: Vec<u64> = (0..blocks)
+                        .map(|block| block * slice + small * block / blocks)
+                        .collect();
+                    FileParts::par2_aligned(size, article, &starts)
+                }
+            };
+            parts.map_or(0, |parts| u64::from(parts.count()))
+        })
+        .sum()
+}
+
 // What a plan is: payload bytes and articles, recovery bytes and articles.
 // In 7z mode the payload is the archive's estimate, which is also staged; a
 // compressing codec's estimate is the uncompressed size, an upper bound.
@@ -112,12 +140,21 @@ impl PlanSize {
             |size: u64| FileParts::new(size, article).map_or(0, |parts| u64::from(parts.count()));
         let posted = posted(plan);
         let (recovery, staged) = recovery_sizes(plan, &posted);
+        let par2_files = plan
+            .par2
+            .as_ref()
+            .map_or(0, |shape| 1 + shape.volumes.len());
+        let (par2, par3) = recovery.split_at(par2_files);
+        let par2_articles = plan
+            .par2
+            .as_ref()
+            .map_or(0, |shape| par2_articles(plan, shape, par2));
         Self {
             files: plan.files.len(),
             payload_bytes: posted.iter().map(|&(_, size)| size).sum(),
             payload_articles: posted.iter().map(|&(_, size)| parts(size)).sum(),
             recovery_bytes: recovery.iter().sum(),
-            recovery_articles: recovery.iter().map(|&size| parts(size)).sum(),
+            recovery_articles: par2_articles + par3.iter().map(|&size| parts(size)).sum::<u64>(),
             archive_bytes: plan
                 .archive
                 .as_ref()
@@ -327,6 +364,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    // The PAR2 articles a plan states are the ones a run cuts: a recovery
+    // block takes its slice's articles in the aligned cut, and each file is
+    // cut by size alone in the fixed one.
+    #[test]
+    fn the_par2_article_count_follows_the_plans_cut() {
+        let root = tempfile::tempdir().unwrap();
+        let mut plan = plan(root.path(), &[200_000, 70_000], &[1, 2, 4]);
+        assert_eq!(plan.settings.par2_cut, CutStyle::Par2PacketAligned);
+        assert_eq!(PlanSize::of(&plan).recovery_articles, 1 + 1 + 2 + 4);
+        plan.settings.par2_cut = CutStyle::Fixed;
+        assert_eq!(PlanSize::of(&plan).recovery_articles, 1 + 2 + 3 + 5);
     }
 
     // What staging holds of a set is not asked for again: a set listed and

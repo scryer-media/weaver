@@ -44,7 +44,7 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
         // only a cancel Weaver decides on is. One that got here is refused
         // as the queue refuses it.
         ActionError::UnmetGoal(_) => "CONFLICT",
-        ActionError::Invalid(_) => "INVALID_INPUT",
+        ActionError::Invalid(_) | ActionError::Moving => "INVALID_INPUT",
         ActionError::State(message) => {
             tracing::error!(error = %message, "torrent action failed on its state");
             let error = StateError::Database(message.clone());
@@ -221,6 +221,8 @@ impl TorrentsMutation {
     }
 
     /// Move the torrent's directory under `path`; it goes on from there.
+    /// One still downloading in its incomplete folder goes on there, and
+    /// moves under `path` once complete.
     /// A key that only controls may name only a path under the default
     /// save folder or a category's folder.
     #[graphql(guard = "ControlGuard")]

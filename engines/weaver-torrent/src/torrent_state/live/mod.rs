@@ -56,6 +56,7 @@ pub(crate) use rate_tick::RateTick;
 mod admission;
 mod blocks;
 mod disk_jobs;
+mod ended_run;
 mod handler;
 mod i2p_dht;
 pub(crate) mod i2p_pex;
@@ -100,10 +101,9 @@ use tracing::{debug, trace, warn};
 
 use crate::{
     Error,
-    chunk_tracker::{ChunkTracker, HaveNeededSelected},
+    chunk_tracker::{ChunkTracker, HandOver, HaveNeededSelected},
     connection_slots::ConnectionSlot,
     disk::{Block, PeerDisk},
-    file_info::FileInfo,
     file_ops::FileOps,
     limits::Channel,
     peer_connection::AnswerBacklog,
@@ -114,7 +114,7 @@ use crate::{
         swarm::{self},
     },
     stream_connect::ConnectionKind,
-    type_aliases::{FileStorage, PeerHandle, PeerSourceFlag},
+    type_aliases::{PeerHandle, PeerSourceFlag, SharedStorage},
 };
 
 use self::{
@@ -267,7 +267,7 @@ pub struct TorrentStateLive {
 
     // Closed off the uTP threads: the last hold of the run may be a peer's
     // task on one.
-    pub(crate) files: DropOffShard<FileStorage>,
+    pub(crate) files: DropOffShard<SharedStorage>,
     // The read turns of the volume the files are on, asked of the storage
     // when the run begins and again when the files move: every read of the
     // files takes one of them. A connection takes its copy once, when it
@@ -490,7 +490,7 @@ impl TorrentStateLive {
     pub(crate) fn checkpoint(&self) -> anyhow::Result<super::initializing::Checkpoint> {
         let g = self.lock_read("checkpoint");
         Ok(g.get_chunks()?
-            .checkpoint(&*self.files, self.metadata.file_infos.len()))
+            .checkpoint(&**self.files, self.metadata.file_infos.len()))
     }
 
     /// The peer the list held at `from` is held at `to` now: the records of
@@ -573,7 +573,7 @@ impl TorrentStateLive {
     pub(crate) fn file_ops(&self) -> FileOps<'_> {
         FileOps::new(
             &self.metadata,
-            &*self.files,
+            &**self.files,
             self.shared.options.disable_v1_hashes,
         )
     }
@@ -922,28 +922,6 @@ impl Drop for PeerLifetime {
     }
 }
 
-/// The files with bytes in piece `piece`, by index. Files are in torrent
-/// order, so they are the run from the first that ends past the piece's
-/// first byte, found by halving as a torrent may have many thousands of
-/// files and this runs under the torrent's lock for every piece had, to
-/// the last that starts in the piece. An empty file inside that run holds
-/// no piece and adds nothing, but does not end it.
-fn files_in_piece<'a>(
-    file_infos: &'a [FileInfo],
-    lengths: &Lengths,
-    piece: ValidPieceIndex,
-) -> impl Iterator<Item = (usize, &'a FileInfo)> {
-    let piece_start = lengths.piece_offset(piece);
-    let piece = piece.get();
-    let first = file_infos.partition_point(|fi| fi.offset_in_torrent + fi.len <= piece_start);
-    file_infos
-        .iter()
-        .enumerate()
-        .skip(first)
-        .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
-        .take_while(move |(_, fi)| fi.piece_range.start <= piece)
-}
-
 /// What became of a block handed to the disk: dropped, written, or written
 /// as its piece's last, with the piece's download time and senders and the
 /// piece's check, which owns the piece from when it left flight.
@@ -1059,7 +1037,8 @@ struct Written(Option<Arc<PeerDisk>>);
 /// the storage to write (`TorrentStorage::store_verified_piece`). The
 /// storage writes it on a thread of its own and says how the write ended
 /// with [`StoredPiece::stored`]; the piece is had only then, on the hashing
-/// thread, as it would be had the write been made there. Dropped unsaid,
+/// thread, as it would be had the write been made there, whether or not the
+/// torrent was paused meanwhile. Dropped unsaid,
 /// the piece was not written and is fetched again, as a check dropped
 /// unrun is.
 pub struct StoredPiece {
@@ -1067,6 +1046,7 @@ pub struct StoredPiece {
     // The upload epoch taken before the storage was handed the piece, which
     // its refusal is judged at (`handle_disk_error`).
     epoch: u64,
+    handed: HandOver,
 }
 
 /// How the storage's write of a passed piece ended, carried back to the
@@ -1074,6 +1054,13 @@ pub struct StoredPiece {
 pub(crate) enum Stored {
     Written(anyhow::Result<()>, u64),
     Dropped,
+}
+
+/// A passed piece back from its storage: how its write ended, and the
+/// hand-over it was made for.
+struct Returned {
+    handed: HandOver,
+    stored: Stored,
 }
 
 /// The check of a piece whose last block was written. Like the write, it
@@ -1102,7 +1089,7 @@ pub(crate) struct HashJob {
     ended: Option<tokio::sync::oneshot::Sender<()>>,
     // Set on a passed piece its storage has written or dropped: the job is
     // back on the hashing thread to act on that, not to hash.
-    stored: Option<Stored>,
+    stored: Option<Returned>,
     _run: tokio_util::task::task_tracker::TaskTrackerToken,
 }
 

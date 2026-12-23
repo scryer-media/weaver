@@ -19,6 +19,7 @@ export const nextUk: LocaleDictionary = {
   "next.shell.signOutFailed": "Не вдалося вийти",
   "next.shell.reconnectingPolling": "Повторне з'єднання — опитування",
   "next.shell.reconnecting": "Повторне з'єднання",
+  "next.shell.tooManyTabs": "Відкрито забагато вкладок",
   "next.shell.connected": "З'єднано",
   "next.shell.updateAvailable": "Доступне оновлення",
   "next.shell.updateVersion": "Вийшла v{{version}}",
@@ -1376,6 +1377,7 @@ export const nextUk: LocaleDictionary = {
     "Архів перевищує обмеження розміру або кількості записів",
   "next.i2p.issue.empty": "Немає придатних записів маршрутизаторів",
   "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
+  "next.i2p.fetchList": "Отримати підписаний список з GitHub",
   "next.i2p.proposedList": "Використати вбудований стартовий список",
   "next.i2p.editSources":
     "Редагувати джерела HTTPS або використати локальний файл SU3",
@@ -2442,6 +2444,15 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
+  "next.i2p.fetch.unreachable":
+    "Вихідний маршрут не досяг початкового списку I2P.",
+  "next.i2p.fetch.notPublished": "Початковий список I2P не опубліковано.",
+  "next.i2p.fetch.status":
+    "Сервер початкового списку I2P повернув неочікуваний статус HTTP.",
+  "next.i2p.fetch.signature":
+    "Початковий список I2P не пройшов перевірку підпису.",
+  "next.i2p.fetch.older":
+    "Запропонований початковий список I2P старіший за той, який цей Weaver уже бачив.",
   "next.i2p.conflict.changeInProgress":
     "Інша зміна маршрутизатора I2P ще застосовується. Спробуйте ще раз, коли вона завершиться.",
   "next.i2p.conflict.stopping":

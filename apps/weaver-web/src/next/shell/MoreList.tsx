@@ -23,6 +23,7 @@ import {
   settingsPanels,
   settingsRail,
 } from "../pages/settings/panels";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { useSignOut } from "./use-sign-out";
 
@@ -151,11 +152,7 @@ function StatusCard() {
   const loginEnabled = useLoginEnabled();
   const android = androidApp() !== null;
   const { busy, failed, run } = useSignOut();
-  const state = connection.isDisconnected
-    ? connection.isPolling
-      ? t("next.shell.reconnectingPolling")
-      : t("next.shell.reconnecting")
-    : t("next.shell.connected");
+  const state = t(CONNECTION_LABEL[shellConnectionState(connection)]);
   return (
     <Card className="flex flex-col gap-[14px] p-4">
       <div className="flex items-center gap-[14px]">

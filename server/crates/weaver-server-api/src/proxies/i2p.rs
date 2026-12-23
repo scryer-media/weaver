@@ -8,6 +8,7 @@
 
 mod accepted;
 mod settings;
+mod signed_list;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ use accepted::{
 };
 use async_graphql::{Context, Object, Result};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
+use signed_list::I2pFetchedList;
 use status::I2pRouterStatus;
 use std::{
     pin::Pin,
@@ -29,6 +31,7 @@ use std::{
 };
 use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
+use weaver_server_core::i2p_starter::StarterListService;
 use weaver_server_core::proxies::{
     I2pRouteMismatch, I2pSettingsRefusal, NetworkRefusal, ProxyRuntime,
     network_runtime::router::public_endpoint,
@@ -392,6 +395,15 @@ impl I2pQuery {
         weaver_server_core::i2p_starter::PROPOSED
     }
 
+    /// The newest signed starter list downloaded and authenticated since
+    /// Weaver started, if any. No host is contacted and nothing is trusted
+    /// until the operator previews and accepts these exact bytes.
+    #[graphql(name = "i2pSignedList", guard = "AdminGuard")]
+    async fn signed_list(&self, ctx: &Context<'_>) -> Result<Option<I2pFetchedList>> {
+        let latest = ctx.data::<StarterListService>()?.latest();
+        Ok(latest.map(|list| list.as_ref().into()))
+    }
+
     /// Inspect a locally supplied JSON list. No host is contacted and no
     /// changes are saved. The operator must verify the source of the list.
     #[graphql(name = "previewI2pList", guard = "AdminGuard")]
@@ -412,6 +424,15 @@ pub(super) struct I2pMutation;
 
 #[Object]
 impl I2pMutation {
+    /// Download and authenticate the signed starter list through the outbound
+    /// route. Nothing is accepted until the operator previews and confirms
+    /// these exact bytes. A list older than one verified before is refused.
+    #[graphql(name = "fetchI2pList", guard = "AdminGuard")]
+    async fn fetch_list(&self, ctx: &Context<'_>) -> Result<I2pFetchedList> {
+        let list = ctx.data::<StarterListService>()?.fetch_now().await;
+        Ok(list.map_err(signed_list::refused)?.as_ref().into())
+    }
+
     #[graphql(name = "saveI2pRouterSettings", guard = "AdminGuard")]
     async fn save_settings(
         &self,

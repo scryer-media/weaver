@@ -557,6 +557,7 @@ fn view(state: TorrentState) -> TorrentView {
         completed_at_ms: None,
         storage_dir: Some("/complete/tv/a".into()),
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),
@@ -3178,6 +3179,65 @@ async fn a_control_key_moves_only_under_the_save_folders() {
     assert!(content().await.starts_with(&elsewhere));
 }
 
+// A location given to a torrent still downloading in its incomplete folder,
+// by `setLocation` or `setSavePath`, is the save path every read answers
+// with at once, and moves nothing. A refused one changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing() {
+    let rig = rig().await;
+    let service = rig.context.inner.torrents.clone().unwrap();
+    let mut settings = service.settings();
+    settings.torrent.incomplete_dir = Some(rig._dir.path().join("incomplete"));
+    service.set_settings(settings).await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let before = rig.torrents().await[0].clone();
+    let hash = before["hash"].as_str().unwrap().to_owned();
+    let content = Path::new(before["content_path"].as_str().unwrap());
+    assert!(content.starts_with(rig._dir.path().join("incomplete")));
+
+    for (path, form) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+        ),
+        ("/api/v2/torrents/setSavePath", format!("id={hash}&path=")),
+    ] {
+        let refused = rig.post(path, &format!("{form}elsewhere")).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
+    }
+    assert_eq!(rig.torrents().await[0]["save_path"], before["save_path"]);
+
+    for (path, form, name) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+            "first",
+        ),
+        (
+            "/api/v2/torrents/setSavePath",
+            format!("id={hash}&path="),
+            "second",
+        ),
+    ] {
+        let to = rig._dir.path().join(name);
+        let answered = rig
+            .post(
+                path,
+                &format!("{form}{}", url_encode(&to.to_string_lossy())),
+            )
+            .await;
+        assert_eq!(answered.status, StatusCode::OK, "{path}");
+        let shown = rig.torrents().await[0].clone();
+        assert_eq!(shown["save_path"].as_str(), to.to_str(), "{path}");
+        assert_eq!(shown["content_path"], before["content_path"], "{path}");
+        let properties = rig
+            .get(&format!("/api/v2/torrents/properties?hash={hash}"))
+            .await
+            .json();
+        assert_eq!(properties["save_path"], shown["save_path"], "{path}");
+    }
+}
+
 #[tokio::test]
 async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
     let rig = rig().await;
@@ -3306,15 +3366,19 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
         .await;
     assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
     let listed = rig.torrents().await;
-    let saved = |name: &str| {
+    let path = |name: &str, path: &str| {
         let torrent = listed
             .iter()
             .find(|torrent| torrent["name"] == name)
             .unwrap();
-        PathBuf::from(torrent["save_path"].as_str().unwrap())
+        PathBuf::from(torrent[path].as_str().unwrap())
     };
-    assert!(saved("kept.mkv").starts_with(&complete), "{listed:?}");
-    assert!(saved("fetched.mkv").starts_with(&incomplete), "{listed:?}");
+    // Its files are in the temp path; its save path is where they go.
+    for (name, folder) in [("kept.mkv", &complete), ("fetched.mkv", &incomplete)] {
+        let (saved, content) = (path(name, "save_path"), path(name, "content_path"));
+        assert!(saved.starts_with(&complete), "{listed:?}");
+        assert!(content.starts_with(folder), "{listed:?}");
+    }
 
     assert_eq!(
         rig.set_preferences(r#"{"temp_path_enabled":false,"temp_path":""}"#)

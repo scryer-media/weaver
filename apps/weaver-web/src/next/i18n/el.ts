@@ -19,6 +19,7 @@ export const nextEl: LocaleDictionary = {
   "next.shell.signOutFailed": "Η αποσύνδεση απέτυχε",
   "next.shell.reconnectingPolling": "Επανασύνδεση — περιοδικός έλεγχος",
   "next.shell.reconnecting": "Επανασύνδεση",
+  "next.shell.tooManyTabs": "Πάρα πολλές ανοιχτές καρτέλες",
   "next.shell.connected": "Συνδέθηκε",
   "next.shell.updateAvailable": "Διαθέσιμη ενημέρωση",
   "next.shell.updateVersion": "Κυκλοφόρησε η v{{version}}",
@@ -1324,6 +1325,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.limit": "Το αρχείο υπερβαίνει το όριο μεγέθους ή εγγραφών",
   "next.i2p.issue.empty": "Καμία χρήσιμη εγγραφή δρομολογητή",
   "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
+  "next.i2p.fetchList": "Λήψη υπογεγραμμένης λίστας από το GitHub",
   "next.i2p.proposedList": "Χρήση της ενσωματωμένης αρχικής λίστας",
   "next.i2p.editSources": "Επεξεργασία πηγών HTTPS ή χρήση τοπικού αρχείου SU3",
   "next.i2p.httpsLines": "Πηγές HTTPS, ένα URL ανά γραμμή",
@@ -2394,6 +2396,15 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
+  "next.i2p.fetch.unreachable":
+    "Η εξερχόμενη διαδρομή δεν έφτασε στην αρχική λίστα I2P.",
+  "next.i2p.fetch.notPublished": "Η αρχική λίστα I2P δεν έχει δημοσιευτεί.",
+  "next.i2p.fetch.status":
+    "Ο διακομιστής της αρχικής λίστας I2P απάντησε με μη αναμενόμενη κατάσταση HTTP.",
+  "next.i2p.fetch.signature":
+    "Η αρχική λίστα I2P απέτυχε στον έλεγχο υπογραφής.",
+  "next.i2p.fetch.older":
+    "Η αρχική λίστα I2P που προσφέρεται είναι παλαιότερη από μία που έχει ήδη δει αυτό το Weaver.",
   "next.i2p.conflict.changeInProgress":
     "Μια άλλη αλλαγή του δρομολογητή I2P εφαρμόζεται ακόμη. Δοκιμάστε ξανά όταν ολοκληρωθεί.",
   "next.i2p.conflict.stopping":

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::chunk_tracker::files_in_piece;
+use crate::file_info::FileInfo;
 
 #[tokio::test]
 async fn the_sender_of_a_bad_block_is_banned_once_the_piece_passes_and_the_others_are_not() {

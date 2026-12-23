@@ -20,6 +20,7 @@ export const nextKo: LocaleDictionary = {
   "next.shell.signOutFailed": "로그아웃하지 못했습니다",
   "next.shell.reconnectingPolling": "재연결 중 — 폴링 중",
   "next.shell.reconnecting": "재연결 중",
+  "next.shell.tooManyTabs": "열린 탭이 너무 많음",
   "next.shell.connected": "연결됨",
   "next.shell.updateAvailable": "업데이트 가능",
   "next.shell.updateVersion": "v{{version}} 출시됨",
@@ -1261,6 +1262,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
   "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
   "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
+  "next.i2p.fetchList": "GitHub에서 서명된 목록 가져오기",
   "next.i2p.proposedList": "내장 시작 목록 사용",
   "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
   "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
@@ -2277,6 +2279,15 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
+  "next.i2p.fetch.unreachable":
+    "발신 경로가 I2P 시작 목록에 도달하지 못했습니다.",
+  "next.i2p.fetch.notPublished": "I2P 시작 목록이 게시되지 않았습니다.",
+  "next.i2p.fetch.status":
+    "I2P 시작 목록 호스트가 예기치 않은 HTTP 상태를 반환했습니다.",
+  "next.i2p.fetch.signature":
+    "I2P 시작 목록이 서명 검사를 통과하지 못했습니다.",
+  "next.i2p.fetch.older":
+    "제공된 I2P 시작 목록이 이 Weaver가 이미 확인한 목록보다 오래되었습니다.",
   "next.i2p.conflict.changeInProgress":
     "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
   "next.i2p.conflict.stopping":

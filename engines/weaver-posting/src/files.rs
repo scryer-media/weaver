@@ -141,7 +141,7 @@ pub trait WritableFile: SourceFile {
     fn sync_data(&self) -> io::Result<()>;
 }
 
-// An open file read front to back.
+// An open file with a place in it, for a reader that goes front to back.
 pub(crate) struct Forward<'a> {
     file: &'a dyn SourceFile,
     at: u64,
@@ -159,6 +159,28 @@ impl Read for Forward<'_> {
         self.at += read as u64;
         Ok(read)
     }
+}
+
+impl Seek for Forward<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = place(self.file, self.at, to)?;
+        Ok(self.at)
+    }
+}
+
+// Where `to` is in `file`, for a reader or writer that is at `at`.
+fn place(file: &(impl SourceFile + ?Sized), at: u64, to: SeekFrom) -> io::Result<u64> {
+    let (from, by) = match to {
+        SeekFrom::Start(at) => (at, 0),
+        SeekFrom::Current(by) => (at, by),
+        SeekFrom::End(by) => (file.entry()?.len, by),
+    };
+    from.checked_add_signed(by).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a seek to before the start of the file",
+        )
+    })
 }
 
 // A staged file with a place in it, for a writer that seeks.
@@ -187,17 +209,7 @@ impl Write for Cursor {
 
 impl Seek for Cursor {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        let (from, by) = match to {
-            SeekFrom::Start(at) => (at, 0),
-            SeekFrom::Current(by) => (self.at, by),
-            SeekFrom::End(by) => (self.file.entry()?.len, by),
-        };
-        self.at = from.checked_add_signed(by).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a seek to before the start of the file",
-            )
-        })?;
+        self.at = place(&*self.file, self.at, to)?;
         Ok(self.at)
     }
 }

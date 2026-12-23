@@ -235,7 +235,7 @@ fn try_ship_finds_no_room_and_ship_waits_for_a_sent_article() {
         ArticleInput {
             post: Post::first(0, part, 0),
             name,
-            parts,
+            parts: &parts,
             raw: &raw[range.start as usize..range.end as usize],
             file_crc32: None,
         }
@@ -430,7 +430,12 @@ fn a_200_000_part_job_holds_no_more_than_the_buffer() {
     let ledger = Ledger::new(&run, &[0], 1);
     ledger.written(0, u64::MAX);
     ledger
-        .open(&job, &progress, 0, job.files[0].size)
+        .open(
+            &job,
+            &progress,
+            0,
+            FileParts::new(job.files[0].size, job.article_bytes).unwrap(),
+        )
         .expect("the file opens");
 
     let mut shipped = 0u32;
@@ -631,7 +636,7 @@ fn a_failed_resumed_run_lists_the_saved_hashes_of_a_file_it_did_not_read_again()
             let raw = &data[range.start as usize..range.end as usize];
             match feed.claim(0, part, true) {
                 Some(Claim::Skip(post)) => feed
-                    .measure_part(post, parts, raw)
+                    .measure_part(post, &parts, raw)
                     .map_err(|error| error.unwrap_or(PostJobError::Cancelled))?,
                 _ => panic!("a delivered part is skipped"),
             }

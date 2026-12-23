@@ -582,7 +582,8 @@ impl TorrentStateLive {
             .pieces
             .take()
             .context("bug: pausing already paused torrent")?;
-        // into_chunks() will requeue any in-flight pieces
+        // into_chunks() will requeue any in-flight pieces, but none handed to
+        // the storage: the result of its write still comes (`ended_run`).
         let chunk_tracker = piece_tracker.into_chunks();
 
         *self.shared.last_run.lock() = Some(RunCounters {
@@ -599,7 +600,7 @@ impl TorrentStateLive {
         Ok(TorrentStatePaused {
             shared: self.shared.clone(),
             metadata: self.metadata.clone(),
-            files: self.files.take()?,
+            files: self.files.take()?.into(),
             chunk_tracker,
             streams: self.streams.clone(),
             peers,

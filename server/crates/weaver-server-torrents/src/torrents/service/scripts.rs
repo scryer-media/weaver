@@ -37,9 +37,9 @@ pub(crate) fn torrent_event(
     dirs: &ScriptDirs,
 ) -> EventContext {
     let told = |at: &Location| PathBuf::from(at.to_string());
-    let (save, content) = view.folders().unzip();
+    let (holds, content) = view.places().unzip();
     // The folder its scripts run in; what it holds is where it is.
-    let folder = save.as_ref().or(dirs.complete.as_ref());
+    let folder = holds.as_ref().or(dirs.complete.as_ref());
     let content = content.as_ref().map_or_default(told);
     let mut context = EventContext::from_job(
         &JobExecutionContext {

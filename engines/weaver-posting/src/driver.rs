@@ -55,7 +55,7 @@ use crate::cancel::PostCancel;
 use crate::clock::Clock;
 use crate::delivered::DeliveredParts;
 use crate::files::SourceFiles;
-use crate::geometry::{DEFAULT_ARTICLE_BYTES, GeometryError};
+use crate::geometry::{CutStyle, DEFAULT_ARTICLE_BYTES, GeometryError};
 use crate::holds::LaneHolds;
 use crate::identity::{FileRef, IdentityPlan};
 use crate::lanes::PostingLanes;
@@ -274,6 +274,9 @@ impl Default for PostLimits {
 pub struct PostJob {
     pub files: Vec<PostFile>,
     pub article_bytes: u64,
+    // How the PAR2 files the job makes itself are cut: `Fixed` for a job that
+    // makes none.
+    pub par2_cut: CutStyle,
     pub line_length: usize,
     // Message-IDs, subjects, names and From, from the job's seed.
     pub identity: IdentityPlan,
@@ -306,6 +309,7 @@ impl PostJob {
         Self {
             files,
             article_bytes: DEFAULT_ARTICLE_BYTES,
+            par2_cut: CutStyle::Fixed,
             line_length: DEFAULT_LINE_LENGTH,
             identity,
             groups,
@@ -317,6 +321,11 @@ impl PostJob {
             limits: PostLimits::default(),
             nzb_password: None,
         }
+    }
+
+    // The most bytes one of the job's articles carries.
+    pub(crate) fn largest_part(&self) -> u64 {
+        self.par2_cut.largest_part(self.article_bytes)
     }
 }
 
@@ -767,7 +776,7 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             return Err(Halt::Post(PostJobError::NoLanes));
         }
         let per_article =
-            article_reservation_bytes(job.article_bytes, job.line_length, longest_name(job))
+            article_reservation_bytes(job.largest_part(), job.line_length, longest_name(job))
                 .map_err(Halt::Post)?;
         let budget = self.buffer.budget();
         if per_article > budget {
@@ -990,16 +999,17 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         let mut nzb_files = Vec::with_capacity(files.len());
         let mut manifest = Vec::with_capacity(files.len());
         for (index, (file, done)) in job.files.iter().zip(files).enumerate() {
+            let parts = done.parts.count();
             let reference = FileRef {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 total_files,
                 real_name: &file.name,
-                parts: done.parts,
-                file_size: done.size,
+                parts,
+                file_size: done.parts.file_size(),
             };
             // Each file's poster: the From of its first article.
             let poster = job.identity.article(&reference, 0, done.attempt(0)).from;
-            let message_ids: Vec<String> = (0..done.parts)
+            let message_ids: Vec<String> = (0..parts)
                 .map(|part| done.message_id(job, &reference, part))
                 .collect();
             nzb_files.push(NzbFile {
@@ -1020,8 +1030,8 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             });
             manifest.push(PostedFile {
                 name: file.name.clone(),
-                size: done.size,
-                article_size: job.article_bytes,
+                size: done.parts.file_size(),
+                cut: done.parts.posted_cut(),
                 crc32: done.hashes.crc32,
                 blake3: done.hashes.blake3,
                 par2_blake3_pin: pins

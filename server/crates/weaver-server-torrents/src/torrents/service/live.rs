@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::checkpoints::{Ledger, OwedRow, Resume};
+use super::completion::HeldLanding;
 use super::disk_room::DiskHeld;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
@@ -233,6 +234,9 @@ pub struct Live {
     // (`start_waits_on_move`): the move's end makes one pass over the
     // queue for it, and none otherwise.
     pub(super) start_held: bool,
+    // Its landing (`land_complete`) found that move under way: the move's
+    // end begins it.
+    pub(super) landing_held: Option<HeldLanding>,
     // Read from the database at start, and its start not judged yet in
     // this run: one that downloaded before is promised what it has left,
     // unjudged, whether its join or a pass judges it first. False for one
@@ -451,6 +455,7 @@ impl Live {
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
+            landing_held: None,
             restored_unjudged: false,
             removing: false,
             failed_removing: None,
@@ -477,8 +482,9 @@ impl Live {
     }
 
     // Short of complete, with its store holding every file it wants whole:
-    // the next settle completes it. One that wants none has every file it
-    // wants, and completes too (libtorrent `piece_picker::is_finished` with
+    // the next settle completes it once its session counts them too
+    // (`session_counted`). One that wants none has every file it wants, and
+    // completes too (libtorrent `piece_picker::is_finished` with
     // every piece filtered, `update_peer_interest` -> `finished()`,
     // torrent.cpp:5880-5915 at v2.0.15; qBittorrent `handleTorrentFinished`
     // on the `torrent_finished_alert`).
@@ -487,6 +493,26 @@ impl Live {
         !self.complete()
             && self.store.as_ref().is_some_and(|store| {
                 store.has_files(|file| levels.get(file).copied().unwrap_or_default().wanted())
+            })
+    }
+
+    // Whether its session counts every file it wants whole, as its store
+    // does: the store has a piece before the session counts it, and a torrent
+    // complete in between would seed with its last piece still counted out.
+    // The session tells the storage of each file it makes whole, which brings
+    // the settle back. One in no session, or whose session gives no figures,
+    // as while it checks the files, goes by its store alone, as its row does.
+    pub(super) fn session_counted(&self) -> bool {
+        let (Some(attached), Some(layout)) = (&self.attached, &self.layout) else {
+            return true;
+        };
+        attached
+            .handle
+            .file_progress_of(0..layout.file_count())
+            .is_none_or(|counted| {
+                crate::torrents::store::has_files(layout, &counted, |file| {
+                    self.levels.get(file).copied().unwrap_or_default().wanted()
+                })
             })
     }
 
@@ -1011,6 +1037,17 @@ impl Live {
     // to be restored from its checkpoint.
     pub(super) fn awaits_restore(&self) -> bool {
         self.store.is_none() && self.layout.is_some()
+    }
+
+    // Where it moves now that it is complete, while it owes that move.
+    pub(super) fn landing_to(&self) -> Option<&String> {
+        self.record.move_to.as_ref().filter(|_| self.complete())
+    }
+
+    // It downloads where it is not to stay: a location asked for is where
+    // it moves once complete.
+    pub(super) fn lands_later(&self) -> bool {
+        self.record.move_to.is_some() && !self.complete()
     }
 
     // It owes no move to its save folder from here.

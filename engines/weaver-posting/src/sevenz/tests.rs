@@ -87,7 +87,7 @@ fn the_tee_ships_each_whole_middle_part_before_the_coded_folders() {
     let write = |seek_inside: bool| {
         shipped.borrow_mut().clear();
         let shared = Rc::new(RefCell::new(Some(TeeParts {
-            parts,
+            parts: parts.clone(),
             end: 4 * article + 10,
             buf: Vec::new(),
             part: None,

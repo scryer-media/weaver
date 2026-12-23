@@ -1147,12 +1147,7 @@ async fn a_move_that_will_keep_a_file_forgets_the_pieces_before_it_moves() {
     );
     assert_eq!(stats.progress_bytes, 0, "it still has pieces");
     // The move owns the torrent's check until it ends.
-    assert_eq!(
-        rig.service.recheck(job_id).await,
-        Err(ActionError::Invalid(
-            "the torrent is already moving".to_owned()
-        ))
-    );
+    assert_eq!(rig.service.recheck(job_id).await, Err(ActionError::Moving));
     assert_eq!(std::fs::read(taken.join("a.bin")).unwrap(), b"theirs");
     assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), data);
 

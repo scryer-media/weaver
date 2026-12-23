@@ -209,6 +209,7 @@ async fn unpacks_beside_and_seeds(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(&rig.service, job_id, 0..layout.piece_count()).await;
     // Every settle publishes what it did, completion among it.
     published
         .wait_for(|_| {
@@ -843,6 +844,7 @@ async fn an_archive_and_a_plain_file_under_one_recovery_set_unpack_and_complete(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(&rig.service, job_id, 0..layout.piece_count()).await;
     published
         .wait_for(|_| {
             rig.db.get_job_history(job_id.0).unwrap().is_some()
@@ -898,7 +900,7 @@ async fn feed(
         layout.piece_length() as u32,
     )
     .unwrap();
-    for piece in pieces {
+    for piece in pieces.clone() {
         let range = layout.piece_range(piece);
         let index = lengths.try_validate_piece_index(piece).unwrap();
         assert!(storage.reserve_piece(index, &Arc::default()));
@@ -914,6 +916,7 @@ async fn feed(
         }
         storage.on_piece_completed(index).unwrap();
     }
+    session_counted(service, job_id, pieces).await;
 }
 
 // A torrent part delivered when the server stops takes its unpacking back

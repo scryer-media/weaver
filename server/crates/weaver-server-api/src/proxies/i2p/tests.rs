@@ -29,6 +29,8 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
         r#"{ previewI2pList(json:"{}") {sha256} }"#,
         "{ proposedI2pList }",
+        "{ i2pSignedList {release json} }",
+        "mutation {fetchI2pList {release json}}",
         "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
         "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",
         "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",

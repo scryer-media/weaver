@@ -20,6 +20,7 @@ mod blake3_index;
 mod lone;
 mod names;
 mod obfuscation;
+mod par2_cut;
 mod par3;
 mod resume;
 mod sevenz;

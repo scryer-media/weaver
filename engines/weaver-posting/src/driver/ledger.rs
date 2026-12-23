@@ -634,8 +634,7 @@ pub(super) struct Ledger<'b> {
 
 // A delivered file, for its NZB.
 pub(crate) struct FinishedFile {
-    pub(crate) parts: u32,
-    pub(crate) size: u64,
+    pub(crate) parts: FileParts,
     pub(crate) encoded_bytes: Vec<u32>,
     pub(crate) first_accepted: Option<u64>,
     pub(crate) hashes: WholeFileHashes,
@@ -873,8 +872,7 @@ impl<'b> Ledger<'b> {
             .map(|file| {
                 let opened = file.opened.expect("a done job opened every file");
                 FinishedFile {
-                    parts: opened.parts.count(),
-                    size: opened.parts.file_size(),
+                    parts: opened.parts,
                     encoded_bytes: opened.encoded_bytes,
                     first_accepted: file.first_accepted,
                     hashes: file.hashes.expect("a done job read every file"),
@@ -898,21 +896,15 @@ impl<'b> Ledger<'b> {
         }
     }
 
-    // Open file `index` for its owner at `size`: its geometry, and what the
+    // Open file `index` for its owner, cut into `parts`, with what the
     // checkpoint the run started from holds of it.
     pub(super) fn open(
         &self,
         job: &PostJob,
         progress: &PostProgress,
         index: u32,
-        size: u64,
+        parts: FileParts,
     ) -> Result<(), PostJobError> {
-        let name = &job.files[index as usize].name;
-        let parts =
-            FileParts::new(size, job.article_bytes).map_err(|source| PostJobError::Geometry {
-                name: name.clone(),
-                source,
-            })?;
         let result = self.shared.lock().open(job, progress, index, parts);
         self.shared.woken.notify_all();
         result
@@ -1142,7 +1134,7 @@ impl State {
                 source: std::io::Error::other("opened out of its owner's order"),
             });
         }
-        let count = parts.count();
+        let (count, file_size) = (parts.count(), parts.file_size());
         let start = owner.total;
         // Where a check owed by the server `stable` names goes: to it, while
         // the job may post to it (always, when the lanes name no servers);
@@ -1233,7 +1225,7 @@ impl State {
                 total_files: u32::try_from(job.files.len()).unwrap_or(u32::MAX),
                 real_name: name,
                 parts: count,
-                file_size: parts.file_size(),
+                file_size,
             };
             let mut from = 0;
             while let Some(part) = saved
@@ -1293,7 +1285,7 @@ impl State {
         }
         self.opened += 1;
         self.total += u64::from(count);
-        self.bytes += parts.file_size();
+        self.bytes += file_size;
         self.delivered += delivered;
         if self.opened == self.files.len() {
             progress.job_bytes.store(self.bytes, Ordering::Release);
@@ -1370,7 +1362,7 @@ impl State {
             if opened.delivered.get(post.part) {
                 continue;
             }
-            let parts = opened.parts;
+            let parts = opened.parts.clone();
             let file_crc32 = if file.is_last_of_several(post.part) {
                 match file.hashes {
                     Some(hashes) => Some(hashes.crc32),
@@ -1414,7 +1406,7 @@ impl State {
             owner.part += 1;
             return Some(Task::Fresh {
                 post: Post::first(file_index, part, file.attempt(part)),
-                parts: opened.parts,
+                parts: opened.parts.clone(),
                 ship,
             });
         }
