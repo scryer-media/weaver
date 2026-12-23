@@ -108,11 +108,14 @@ impl<F: Family> Engine<F> {
         let mut taken = BTreeSet::new();
         for rule in rules {
             let added = if taken.contains(&rule.id) {
-                Err(vec![unplaced("Another rule has the same id.".to_owned())])
+                Err(vec![unplaced(
+                    DiagnosticCode::DuplicateRule,
+                    "Another rule has the same id.".to_owned(),
+                )])
             } else {
                 check_with::<F>(rule.id, rule.rego, &limits).and_then(|(checked, text)| {
                     compile::load::<F>(&mut template, rule.id, text)
-                        .map_err(|message| vec![unplaced(message)])?;
+                        .map_err(|message| vec![unplaced(DiagnosticCode::Syntax, message)])?;
                     Ok(checked)
                 })
             };
@@ -140,7 +143,7 @@ impl<F: Family> Engine<F> {
             refused.extend(loaded.drain(..).map(|rule| Refused {
                 id: rule.id,
                 revision: rule.revision,
-                diagnostics: vec![unplaced(message.clone())],
+                diagnostics: vec![unplaced(DiagnosticCode::Syntax, message.clone())],
             }));
         }
         template.set_execution_timer_config(ExecutionTimerConfig {
@@ -178,9 +181,9 @@ impl<F: Family> Engine<F> {
 }
 
 /// A refusal that belongs to no place in the source.
-fn unplaced(text: String) -> Diagnostic {
+fn unplaced(code: DiagnosticCode, text: String) -> Diagnostic {
     Diagnostic {
-        code: DiagnosticCode::Syntax,
+        code,
         line: None,
         column: None,
         text,

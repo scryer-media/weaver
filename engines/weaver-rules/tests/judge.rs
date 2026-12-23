@@ -14,7 +14,8 @@ use thing::{
     judge, judge_all, judge_on, keep, source, thing as a_thing,
 };
 use weaver_rules::{
-    Engine, Failure, Family, Input, Limits, Observation, Outcome, OutputProblemKind, RuleId, Scalar,
+    DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
+    OutputProblemKind, RuleId, Scalar,
 };
 
 const SHAPE: &str = r#"package weaver.job.rule_7
@@ -115,7 +116,7 @@ fn a_rule_runs_when_a_fact_it_reads_is_absent() {
 fn a_refused_rule_leaves_the_others() {
     let rules = [
         source(1, "keep := true"),
-        source(2, "keep if input.thing.color"),
+        source(2, "keep if input.thing.shape"),
         source(3, "limit := 3"),
     ];
     let (engine, refused) = Engine::<Thing>::build(&rules);
@@ -135,6 +136,12 @@ fn a_second_rule_under_one_id_is_refused() {
     let (engine, refused) =
         Engine::<Thing>::build(&[source(1, "keep := true"), source(1, "limit := 1")]);
     assert_eq!((engine.rules().len(), refused.len()), (1, 1));
+    let codes: Vec<_> = refused[0]
+        .diagnostics
+        .iter()
+        .map(|found| found.code)
+        .collect();
+    assert_eq!(codes, [DiagnosticCode::DuplicateRule]);
     assert_eq!(decided(&judge_all(&engine, &a_thing())[0].outcome), &keep());
 }
 

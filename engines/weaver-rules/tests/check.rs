@@ -65,7 +65,7 @@ fn every_refusal_names_its_place() {
         ("keep if input.thing[_] == \"a\"", DynamicField, 1, 9),
         ("n := \"done\"\nkeep if input.facts[n]", DynamicFact, 2, 9),
         ("keep if input.other.name", UnknownSection, 1, 9),
-        ("keep if input.thing.color == \"a\"", UnknownField, 1, 9),
+        ("keep if input.thing.shape == \"a\"", UnknownField, 1, 9),
         ("keep if input.facts.age > 1", UnknownFact, 1, 9),
         ("keep if data.weaver.thing.rule_1.keep", OutsideData, 1, 9),
         ("keep if a\na if keep", TooDeep, 1, 1),
@@ -126,7 +126,7 @@ fn a_source_over_a_limit_is_refused() {
 #[test]
 fn every_problem_of_a_rule_is_listed_in_order() {
     use DiagnosticCode::*;
-    let rego = "keep if {\n  input.facts.age > 1\n  input.thing.color == input.other.x\n}";
+    let rego = "keep if {\n  input.facts.age > 1\n  input.thing.shape == input.other.x\n}";
     assert_eq!(
         places(rego),
         [

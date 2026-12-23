@@ -10,6 +10,10 @@ use crate::value::ScalarKind;
 pub struct Field {
     pub name: &'static str,
     pub kind: ScalarKind,
+    /// Every text it may hold. Empty when any text will do.
+    pub choices: &'static [&'static str],
+    /// Whether the input may leave it out. True of every fact.
+    pub missing: bool,
 }
 
 /// An output a rule may set.
@@ -17,6 +21,8 @@ pub struct Field {
 pub struct Head {
     pub name: &'static str,
     pub kind: HeadKind,
+    /// Whether what it asks for cannot be undone.
+    pub destructive: bool,
 }
 
 /// The type of an output and its bounds. The type also fixes what the output

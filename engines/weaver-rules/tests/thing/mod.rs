@@ -38,11 +38,27 @@ pub const INPUT_BYTES: usize = 200;
 pub const REFUSED_NOTE: &str = "refused";
 
 const fn field(name: &'static str, kind: ScalarKind) -> Field {
-    Field { name, kind }
+    Field {
+        name,
+        kind,
+        choices: &[],
+        missing: false,
+    }
+}
+
+const fn fact(name: &'static str, kind: ScalarKind) -> Field {
+    Field {
+        missing: true,
+        ..field(name, kind)
+    }
 }
 
 const fn head(name: &'static str, kind: HeadKind) -> Head {
-    Head { name, kind }
+    Head {
+        name,
+        kind,
+        destructive: false,
+    }
 }
 
 impl Family for Thing {
@@ -52,11 +68,25 @@ impl Family for Thing {
         field("name", ScalarKind::Text),
         field("size", ScalarKind::Uint),
         field("labels", ScalarKind::TextList),
+        field("shift", ScalarKind::Int),
+        Field {
+            choices: &["red", "blue"],
+            ..field("color", ScalarKind::Text)
+        },
+        field("fragile", ScalarKind::Bool),
+        field("weight", ScalarKind::Float),
     ];
     const FACTS: &'static [Field] = &[
-        field("ratio", ScalarKind::Float),
-        field("done", ScalarKind::Bool),
-        field("free", ScalarKind::Uint),
+        fact("ratio", ScalarKind::Float),
+        fact("done", ScalarKind::Bool),
+        fact("free", ScalarKind::Uint),
+        fact("drift", ScalarKind::Int),
+        fact("owner", ScalarKind::Text),
+        Field {
+            choices: &["new", "worn"],
+            ..fact("condition", ScalarKind::Text)
+        },
+        fact("places", ScalarKind::TextList),
     ];
     const HEADS: &'static [Head] = &[
         head("keep", HeadKind::Flag),

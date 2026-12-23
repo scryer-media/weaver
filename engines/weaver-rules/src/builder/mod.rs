@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! A rule described as a form. This crate alone writes it as Rego.
+
+use crate::family::{Family, Field, HeadKind};
+use crate::value::ScalarKind;
+
+mod binary;
+mod codes;
+mod operand;
+mod write;
+
+pub use binary::{Coded, DecodeError, EncodeError, decode, encode};
+pub use codes::{Comparison, Join, OperandKind, Problem, Section};
+pub use write::write;
+
+/// Most conditions in one form.
+pub const MAX_CONDITIONS: usize = 16;
+/// Most texts in one operand or output.
+pub const MAX_SET_ITEMS: usize = 32;
+/// Bytes in one number or text.
+pub const MAX_OPERAND_BYTES: usize = 256;
+/// Bytes in the stored form of a [`Model`].
+pub const MAX_MODEL_BYTES: usize = 65_536;
+
+/// A form as it was filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub join: Join,
+    pub conditions: Vec<Condition>,
+    pub outputs: Vec<Output>,
+}
+
+/// One comparison of a field or fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Condition {
+    pub section: Section,
+    pub name: String,
+    pub comparison: Comparison,
+    /// The number, as it was typed, or the text to compare with.
+    pub value: String,
+    /// The texts to compare with, where there may be more than one.
+    pub values: Vec<String>,
+}
+
+/// One output to set when the conditions hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub head: String,
+    /// The number, as it was typed, or the text. Unused for a flag.
+    pub value: String,
+    /// The texts of a list.
+    pub values: Vec<String>,
+}
+
+/// What is wrong with one row of a form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowProblem {
+    /// Counted from 0 within its own list.
+    pub row: usize,
+    pub problem: Problem,
+}
+
+/// Why a form cannot be written as a rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Problems {
+    pub conditions: Vec<RowProblem>,
+    pub outputs: Vec<RowProblem>,
+    /// `TooMany` conditions, or `Empty` without a condition or an output.
+    pub whole: Option<Problem>,
+}
+
+/// What a form may ask of a field, and what each comparison takes.
+pub fn comparisons(field: &Field) -> &'static [(Comparison, OperandKind)] {
+    use Comparison::*;
+    use OperandKind::{None, Number, Text, TextSet};
+
+    // The last two are for a value that may be missing.
+    let all: &'static [(Comparison, OperandKind)] = match field.kind {
+        ScalarKind::Bool => &[
+            (IsTrue, None),
+            (IsFalse, None),
+            (HasValue, None),
+            (HasNoValue, None),
+        ],
+        ScalarKind::Int | ScalarKind::Uint | ScalarKind::Float => &[
+            (Equals, Number),
+            (NotEquals, Number),
+            (GreaterThan, Number),
+            (GreaterOrEqual, Number),
+            (LessThan, Number),
+            (LessOrEqual, Number),
+            (HasValue, None),
+            (HasNoValue, None),
+        ],
+        ScalarKind::Text if !field.choices.is_empty() => &[
+            (Equals, Text),
+            (NotEquals, Text),
+            (IsOneOf, TextSet),
+            (IsNotOneOf, TextSet),
+            (HasValue, None),
+            (HasNoValue, None),
+        ],
+        ScalarKind::Text => &[
+            (Equals, Text),
+            (NotEquals, Text),
+            (Contains, Text),
+            (NotContains, Text),
+            (IsOneOf, TextSet),
+            (IsNotOneOf, TextSet),
+            (HasValue, None),
+            (HasNoValue, None),
+        ],
+        ScalarKind::TextList => &[
+            (Contains, Text),
+            (NotContains, Text),
+            (ContainsAny, TextSet),
+            (ContainsNone, TextSet),
+            (IsEmpty, None),
+            (IsNotEmpty, None),
+            (HasValue, None),
+            (HasNoValue, None),
+        ],
+    };
+    if field.missing {
+        all
+    } else {
+        &all[..all.len() - 2]
+    }
+}
+
+/// What a form for one family needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schema {
+    pub fields: Vec<SchemaField>,
+    pub heads: Vec<SchemaHead>,
+    pub max_conditions: usize,
+    pub max_set_items: usize,
+    pub max_operand_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaField {
+    pub section: Section,
+    pub name: &'static str,
+    pub kind: ScalarKind,
+    pub comparisons: &'static [(Comparison, OperandKind)],
+    pub choices: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaHead {
+    pub name: &'static str,
+    pub kind: HeadKind,
+    pub destructive: bool,
+}
+
+pub fn schema<F: Family>() -> Schema {
+    let fields = [Section::Subject, Section::Facts]
+        .into_iter()
+        .flat_map(|section| {
+            section.catalog::<F>().iter().map(move |field| SchemaField {
+                section,
+                name: field.name,
+                kind: field.kind,
+                comparisons: comparisons(field),
+                choices: field.choices,
+            })
+        })
+        .collect();
+    let heads = F::HEADS
+        .iter()
+        .map(|head| SchemaHead {
+            name: head.name,
+            kind: head.kind,
+            destructive: head.destructive,
+        })
+        .collect();
+    Schema {
+        fields,
+        heads,
+        max_conditions: MAX_CONDITIONS,
+        max_set_items: MAX_SET_ITEMS,
+        max_operand_bytes: MAX_OPERAND_BYTES,
+    }
+}
+
+impl Section {
+    fn catalog<F: Family>(self) -> &'static [Field] {
+        match self {
+            Self::Subject => F::FIELDS,
+            Self::Facts => F::FACTS,
+        }
+    }
+}

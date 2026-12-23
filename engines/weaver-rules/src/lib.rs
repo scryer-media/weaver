@@ -8,6 +8,7 @@
 //! within a time budget, and hands the outputs it set to a [`Family`], which
 //! says what they mean.
 
+pub mod builder;
 mod builtins;
 mod compile;
 mod depth;
@@ -15,6 +16,7 @@ mod diagnostic;
 mod engine;
 mod family;
 mod input;
+pub mod job;
 mod limits;
 mod output;
 mod references;

@@ -34,10 +34,12 @@ pub enum DiagnosticCode {
     DynamicPattern,
     /// Calls a builtin that rules may not call.
     UnsupportedBuiltin,
+    /// Another rule loaded with it has the same id.
+    DuplicateRule,
 }
 
 impl DiagnosticCode {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Syntax,
         Self::TooLarge,
         Self::InputImport,
@@ -53,6 +55,7 @@ impl DiagnosticCode {
         Self::TooDeep,
         Self::DynamicPattern,
         Self::UnsupportedBuiltin,
+        Self::DuplicateRule,
     ];
 
     /// The stable code an API or a stored record carries.
@@ -73,6 +76,7 @@ impl DiagnosticCode {
             Self::TooDeep => "RULE_TOO_DEEP",
             Self::DynamicPattern => "RULE_DYNAMIC_PATTERN",
             Self::UnsupportedBuiltin => "RULE_UNSUPPORTED_BUILTIN",
+            Self::DuplicateRule => "RULE_DUPLICATE",
         }
     }
 
