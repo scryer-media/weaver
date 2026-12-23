@@ -444,7 +444,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn read_chunk(&self, chunk: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
-        self.state.file_ops().read_chunk(self.addr, chunk, buf)
+        self.state.file_ops().read_chunk(self.addr, chunk, buf)?;
+        self.state
+            .read_right(std::slice::from_ref(chunk))
+            .map_err(|(_, error)| error)
     }
 
     fn read_chunks(
@@ -455,7 +458,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     ) -> std::result::Result<(), (usize, anyhow::Error)> {
         self.state
             .file_ops()
-            .read_chunks(self.addr, chunks, bufs, held)
+            .read_chunks(self.addr, chunks, bufs, held)?;
+        self.state.read_right(chunks)
     }
 
     fn read_turns(&self) -> crate::storage::ReadTurns {

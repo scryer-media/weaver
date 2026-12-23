@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use url::Url;
 use weaver_webrtc::sdp::Description;
 
-/// The session slot moves to the listener. The torrent permit travels
+/// The session slot moves to the listener. The torrent's place travels
 /// further, through the greeting into the live peer task. Weak owners
 /// prevent an in-flight setup admitting into a later run of the same hash.
 pub(crate) struct Reservation {
@@ -28,9 +28,29 @@ pub(crate) struct Reservation {
 pub(crate) enum ReservedFor {
     Live(
         std::sync::Weak<crate::torrent_state::TorrentStateLive>,
-        tokio::sync::OwnedSemaphorePermit,
+        TorrentPlace,
     ),
     Fetch(std::sync::Weak<crate::session::FetchingMagnet>),
+}
+
+/// The place under its torrent's connection cap a setup goes on with.
+pub(crate) enum TorrentPlace {
+    /// Held from before the setup.
+    Held(tokio::sync::OwnedSemaphorePermit),
+    /// None: the torrent was full. Once the peer's handshake is in, the
+    /// connection displaces one that ranks lower or is refused, as any
+    /// incoming connection is.
+    AtAdmission,
+}
+
+/// Whose offer a setup starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfferedBy {
+    /// The peer's, which we answer: an incoming connection.
+    Peer,
+    /// Ours, which the peer answered: one we opened, which displaces no
+    /// other.
+    Us,
 }
 
 pub(crate) struct Offer {
@@ -126,4 +146,4 @@ pub(crate) use fixture::Fixture;
 #[cfg(test)]
 mod interop;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -37,7 +37,7 @@ seconds apart.
 | `pipeline-internals.json`, `pipeline-turn-phases.json` | Pipeline internals |
 | `database.json` | Database facts |
 | `nzb-reports.json` | Per-job NZB reports |
-| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, capacity caveat, error |
+| `host.json` | OS, architecture, deployment, cores, CPU and memory limits, storage per role (`data`, `intermediate`, `complete`): class, filesystem, total, used, free, capacity caveat, error. Linux adds `send_buffer_limits`: `wmem_max` and `tcp_wmem` in bytes, or `not_readable` |
 | log files | Weaver's log files under their own names, rotated `.gz` included; each kept to its last 32 MiB; an oversized `.gz` is left out |
 | `config/config-N.toml` | Each TOML file in the data folder, redacted; one that cannot be parsed is left out |
 
@@ -131,5 +131,6 @@ A result is capped at 32 KiB (`MCP_RESULT_TOO_LARGE`).
 | Server unreachable | `server-health.json`, `service-log.txt`, log files |
 | Disk full | `host.json` storage, `system-info.json` |
 | Torrent not connecting | `service-log.txt`, log files, `settings.json` |
+| Slow torrent upload over TCP | `metrics-1.txt`, `metrics-2.txt`: `weaver_torrent_tcp_send_seconds_total` per route (`send_buffer` against `busy`; Linux only), `weaver_torrent_tcp_send_buffer_sockets_total` (`capped`: the host grants less than `tcpSendBufferBytes` asks), `weaver_torrent_tcp_send_buffer_asked_bytes`, `weaver_torrent_tcp_send_buffer_granted_bytes`; `host.json` `send_buffer_limits` |
 
 Never `cat` a member. Count, filter and cap with jq or `log-search.sh`.

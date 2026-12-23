@@ -1,11 +1,12 @@
 #!/bin/sh
-# Set a news server's username or password in a variables file
+# Set a news server's username or password, or an indexer's API key (apiKey),
+# in a variables file
 # ({"input": {...}}) without the value passing through the command line or
 # stdout.
 #
 # Usage:
-#   add-secret.sh <vars-in.json> <username|password> <vars-out.json> --file <path>
-#   add-secret.sh <vars-in.json> <username|password> <vars-out.json> --env <VARIABLE>
+#   add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --file <path>
+#   add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --env <VARIABLE>
 #
 #   --file reads the value from a file the operator wrote (one trailing
 #          newline is removed).
@@ -17,16 +18,16 @@
 # output path.
 set -eu
 
-in=${1:?usage: add-secret.sh <vars-in.json> <username|password> <vars-out.json> --file <path> | --env <VARIABLE>}
+in=${1:?usage: add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --file <path> | --env <VARIABLE>}
 field=${2:?missing field}
 out=${3:?missing output path}
 mode=${4:?missing --file or --env}
 src=${5:?missing secret source}
 
 case "$field" in
-  username | password) ;;
+  username | password | apiKey) ;;
   *)
-    echo "field must be username or password" >&2
+    echo "field must be username, password or apiKey" >&2
     exit 2
     ;;
 esac

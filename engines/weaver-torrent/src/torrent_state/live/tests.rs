@@ -8,6 +8,7 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod ended_run;
 mod i2p_dht;
 mod i2p_links;
 mod i2p_pex;

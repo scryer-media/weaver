@@ -121,7 +121,9 @@ impl Resolver {
             .min()
     }
 
-    pub(super) fn expire(&mut self, now: Instant) {
+    /// Ends the probes past their time, and gives back their reply tags.
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<[u8; 8]> {
+        let mut ended = Vec::new();
         if self.retry.is_some_and(|at| at <= now) {
             self.retry = None;
         }
@@ -129,26 +131,28 @@ impl Resolver {
             if at > now {
                 break;
             }
-            self.cancel(hash);
+            ended.push(self.cancel(hash));
         }
+        ended
     }
 
-    fn cancel(&mut self, hash: RouterHash) {
+    fn cancel(&mut self, hash: RouterHash) -> [u8; 8] {
         let p = self.pending.remove(&hash).unwrap();
         self.deadlines.remove(&(p.until, hash));
-        self.tags.remove(&p.request.tag());
+        let tag = p.request.tag();
+        self.tags.remove(&tag);
         let _ = self.records.as_mut().unwrap().cancel_lookup(&p.request);
+        tag
     }
 
-    pub(super) fn retain_paths(&mut self, live: &HashSet<TunnelId>) {
+    /// Ends the probes whose reply tunnel is gone, as `expire` does.
+    pub(super) fn retain_paths(&mut self, live: &HashSet<TunnelId>) -> Vec<[u8; 8]> {
         let stale: Vec<_> = self
             .pending
             .iter()
             .filter_map(|(&hash, p)| (!live.contains(&p.inbound)).then_some(hash))
             .collect();
-        for hash in stale {
-            self.cancel(hash);
-        }
+        stale.into_iter().map(|hash| self.cancel(hash)).collect()
     }
 
     pub(super) fn closest(&mut self, target: DestHash, seconds: u64) -> Vec<RouterHash> {
@@ -234,6 +238,8 @@ impl Resolver {
         Ok(())
     }
 
+    /// Ends the probe `serial` with its result, and gives back its reply
+    /// tag; none when it had ended before.
     pub(super) fn complete(
         &mut self,
         hash: RouterHash,
@@ -242,13 +248,14 @@ impl Resolver {
         generation: Generation,
         now: Instant,
         now_ms: u64,
-    ) {
+    ) -> Option<[u8; 8]> {
         if self.pending.get(&hash).is_none_or(|p| p.serial != serial) {
-            return;
+            return None;
         }
         let pending = self.pending.remove(&hash).unwrap();
         self.deadlines.remove(&(pending.until, hash));
-        self.tags.remove(&pending.request.tag());
+        let tag = pending.request.tag();
+        self.tags.remove(&tag);
         let records = self.records.as_mut().unwrap();
         match result {
             Ok(checked) if pending.until > now => {
@@ -271,6 +278,7 @@ impl Resolver {
                 }
             }
         }
+        Some(tag)
     }
 
     pub(super) fn validate(

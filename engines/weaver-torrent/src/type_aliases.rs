@@ -109,6 +109,9 @@ pub(crate) struct PeerSource {
 }
 pub type FileInfos = Vec<FileInfo>;
 pub(crate) type FileStorage = Box<dyn TorrentStorage>;
+/// The storage of a torrent whose files were checked: shared, so it is told
+/// what became of a piece with no lock of the torrent held.
+pub(crate) type SharedStorage = std::sync::Arc<dyn TorrentStorage>;
 
 pub type BoxAsyncReadVectored = Box<dyn AsyncReadVectored + Unpin + Send + 'static>;
 pub type BoxAsyncWrite = Box<dyn AsyncWrite + Unpin + Send + 'static>;

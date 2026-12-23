@@ -33,7 +33,7 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -79,7 +79,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -104,7 +104,7 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     outputDir
     createdAt
@@ -133,7 +133,7 @@ export const HISTORY_TABLE_ITEM_FIELDS = `
     status: state
     totalBytes
     health
-    category
+    category: storedCategory
     completedAt
     deleteOperation {
       operationId
@@ -1852,6 +1852,7 @@ const TORRENT_SETTINGS_FIELDS = `
       connectionsLimit
       unchokeSlotsLimit
       connectionSpeed
+      tcpSendBufferBytes
       allowMultipleConnectionsPerIp
       peerTcp
       peerUtp
@@ -1876,6 +1877,8 @@ const TORRENT_SETTINGS_FIELDS = `
       dontCountSlowTorrents
       slowDownloadRateKib
       slowInactiveSecs
+      crossSeedMatch
+      crossSeedSearch
     }
   }
   ${SEEDING_POLICY_FIELDS}
@@ -2187,6 +2190,9 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
       routeConsumer
       sequential
       firstLastPieceFirst
+      crossSeedOf
+      crossSeedOrigin
+      crossSeedLink
       trackers {
         tier
         url
@@ -2205,6 +2211,120 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
     }
   }
   ${SEEDING_POLICY_FIELDS}
+`;
+
+/** The name of the torrent a cross-seed was made from. */
+export const CROSS_SEED_SOURCE_QUERY = gql`
+  query CrossSeedSource($id: Int!) {
+    torrent(id: $id) {
+      id
+      name
+    }
+  }
+`;
+
+/** The cross-seeds made from a torrent, a page of them. */
+export const TORRENT_CROSS_SEEDS_QUERY = gql`
+  query TorrentCrossSeeds($id: Int!, $first: Int, $after: String) {
+    torrent(id: $id) {
+      id
+      crossSeeds(first: $first, after: $after) {
+        items {
+          id
+          name
+          state
+          trackers {
+            url
+          }
+        }
+        nextCursor
+        totalCount
+      }
+    }
+  }
+`;
+
+/** The items cross-seeds were asked for, the newest first. */
+export const CROSS_SEED_SNATCHES_QUERY = gql`
+  query CrossSeedSnatches($first: Int, $after: String) {
+    crossSeedSnatches(first: $first, after: $after) {
+      items {
+        state
+        decision
+        at
+        origin
+        attempts
+      }
+      nextCursor
+    }
+  }
+`;
+
+const CROSS_SEED_INDEXER_FIELDS = gql`
+  fragment CrossSeedIndexerFields on CrossSeedIndexer {
+    id
+    name
+    url
+    hasApiKey
+    enabled
+    categories
+    snoozedUntil
+    lastSweepAt
+  }
+`;
+
+/** The indexers searched for cross-seeds. */
+export const CROSS_SEED_INDEXERS_QUERY = gql`
+  query CrossSeedIndexers {
+    crossSeedIndexers {
+      ...CrossSeedIndexerFields
+    }
+  }
+  ${CROSS_SEED_INDEXER_FIELDS}
+`;
+
+export const ADD_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation AddCrossSeedIndexer($input: CrossSeedIndexerInput!) {
+    addCrossSeedIndexer(input: $input) {
+      id
+    }
+  }
+`;
+
+export const UPDATE_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation UpdateCrossSeedIndexer($id: Int!, $input: CrossSeedIndexerInput!) {
+    updateCrossSeedIndexer(id: $id, input: $input) {
+      id
+    }
+  }
+`;
+
+export const DELETE_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation DeleteCrossSeedIndexer($id: Int!) {
+    deleteCrossSeedIndexer(id: $id)
+  }
+`;
+
+/** Asks an indexer what it offers, on the route its searches take. */
+export const TEST_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation TestCrossSeedIndexer($id: Int!) {
+    testCrossSeedIndexer(id: $id) {
+      status
+      httpStatus
+      snoozedUntil
+    }
+  }
+`;
+
+/** How closely a cross-seed is matched unless its add says otherwise. */
+export const CROSS_SEED_MATCH_QUERY = gql`
+  query CrossSeedMatch {
+    settings {
+      torrent {
+        crossSeedMatch
+      }
+    }
+  }
 `;
 
 /** The files a torrent's detail shows: one page of them, sent at once and again when they move. */

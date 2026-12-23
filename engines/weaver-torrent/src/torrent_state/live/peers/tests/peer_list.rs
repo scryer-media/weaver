@@ -388,7 +388,7 @@ fn index_run(seed: u64) {
             }
             listed_candidates += 1;
             if peer.ever_closed()
-                && peer.connect_rank(&ranking, finished).3 == 0
+                && peer.connect_rank(&ranking, finished).last_close == 0
                 && peer.reconnect_at().is_some_and(|due| due > at)
             {
                 dated_back_waiting += 1;

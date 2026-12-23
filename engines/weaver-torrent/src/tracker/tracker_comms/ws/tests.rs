@@ -612,8 +612,12 @@ async fn move_tracker(case: Move) {
         assert!(sent["peer_id"].as_str().unwrap().starts_with("-WV"));
         assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
     }
-    let handed = old.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    let leave = id.announcing.leaving();
+    let from = Default::default();
+    assert!(
+        old.status
+            .hand_over(&id.announcing, leave, id.peer_id, from)
+    );
     drop(old);
     if case == Move::Withheld {
         first.send(Message::Ping(Default::default())).await.unwrap();
@@ -653,6 +657,9 @@ async fn move_tracker(case: Move) {
         manual(next_stats),
         StoppedAnnounces::default(),
     );
+    // Asked for: it would wait for the tracker's `min interval`.
+    assert!(futures::poll!(new.peers.next()).is_pending());
+    new.status.reannounce(Duration::ZERO, None, true);
     // Let the new run choose its event before the old reply is available.
     assert!(futures::poll!(new.peers.next()).is_pending());
     if matches!(
@@ -1728,10 +1735,16 @@ async fn local_reference_tracker_lifecycle() {
     let shared = accepted(&mut moving).await;
     let (mut sibling, sibling_stats) = start(old, 66, &identity());
     assert!(Arc::ptr_eq(&shared, &accepted(&mut sibling).await));
-    let handed = moving.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    let leave = id.announcing.leaving();
+    let from = Default::default();
+    assert!(
+        moving
+            .status
+            .hand_over(&id.announcing, leave, id.peer_id, from)
+    );
     drop(moving);
     let (mut moved, stats) = start(route(), 65, &id);
+    moved.status.reannounce(Duration::ZERO, None, true);
     let new = accepted(&mut moved).await;
     assert!(!Arc::ptr_eq(&shared, &new));
     assert!(!shared.closed.is_cancelled());

@@ -93,6 +93,37 @@ impl Fixture {
         .unwrap();
         (pump, port, sim, _caps, opening)
     }
+    /// The peer reads our opening, the packet next out, and answers it.
+    async fn answer(&mut self, remote: &mut Crypto, seed: u64) -> Vec<bytes::Bytes> {
+        let data = self.deliver(remote);
+        self.reply_to(remote, seed).await;
+        data
+    }
+
+    /// The peer reads the packet next out.
+    fn deliver(&mut self, remote: &mut Crypto) -> Vec<bytes::Bytes> {
+        let Ok(Out::Packet(packet, _)) = self.port.out.try_recv() else {
+            panic!("missing packet")
+        };
+        let now = seconds(self.pump.env.as_ref().unwrap()).unwrap();
+        remote.receive(packet.wire.message(), now).unwrap().data
+    }
+
+    /// The peer's garlic, with nothing for a stream, reaches the pump.
+    async fn reply_to(&mut self, remote: &mut Crypto, seed: u64) {
+        let mut env = self.sim.env(seed);
+        let now = seconds(&env).unwrap();
+        let us = self.pump.crypto.as_ref().unwrap().keys.hash;
+        let sent = remote.send(&mut env, us, None, now).unwrap();
+        let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+        let charge = self.budget.charge(Class::Reassembly, wire.len()).unwrap();
+        self.pump.event(Input::Packet(wire, charge)).await.unwrap();
+        // What the reply itself draws is read, so the next is the caller's.
+        while let Ok(Out::Packet(packet, _)) = self.port.out.try_recv() {
+            remote.receive(packet.wire.message(), now).unwrap();
+        }
+    }
+
     async fn dial(&mut self, peer: DestHash) -> Caller {
         let (reply, rx) = oneshot::channel();
         let (waiting, gone) = oneshot::channel();
@@ -183,7 +214,6 @@ async fn unreadable_packets_never_count_as_stream_traffic() {
     assert!(matches!(f.pump.input.try_recv(), Ok(Input::Packet(..))));
     assert_eq!(f.budget.used(Class::Reassembly), baseline);
     assert_eq!(f.pump.counts.streams.read().received, 0);
-    assert_eq!(f.port.received_bytes(), 0);
     assert_eq!(f.pump.counts.directory.read().received, 0);
 }
 
@@ -600,17 +630,13 @@ async fn a_sealed_packet_waiting_for_links_is_charged_to_control() {
 
 #[tokio::test]
 async fn paced_packets_require_the_exact_current_signed_lease() {
-    let mut f = Fixture::new().await;
-    let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
     let first = lease(NOW + 600)[0];
     let second = Lease { tunnel: 3, ..first };
-    let wire = keys.sign(&[first, second], NOW).unwrap();
-    let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
-        .unwrap()
-        .verify(NOW)
-        .unwrap();
-    let crypto = f.pump.crypto.as_mut().unwrap();
-    crypto.cache.insert(&f.budget, &record, NOW).unwrap();
+    let mut remote = remote_peer_on(&mut f, 311, &[first, second]);
+    let peer = remote.keys.hash;
+    f.pump.transmit(peer, None).await.unwrap();
+    f.answer(&mut remote, 312).await;
     let via = crate::tunnels::TunnelId::fixture(123);
     f.port.outbound.send_replace(Arc::new(Offer {
         ids: vec![via],
@@ -622,7 +648,7 @@ async fn paced_packets_require_the_exact_current_signed_lease() {
             lease: requested,
         };
         f.pump
-            .transmit_on(keys.hash, None, Some(Dispatch::fixture(path)))
+            .transmit_on(peer, None, Some(Dispatch::fixture(path)))
             .await
             .unwrap();
         let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
@@ -644,7 +670,7 @@ async fn paced_packets_require_the_exact_current_signed_lease() {
             lease: requested,
         };
         f.pump
-            .transmit_on(keys.hash, None, Some(Dispatch::fixture(path)))
+            .transmit_on(peer, None, Some(Dispatch::fixture(path)))
             .await
             .unwrap();
         assert!(f.port.out.try_recv().is_err());
@@ -1139,6 +1165,183 @@ async fn an_unanswered_syn_moves_to_the_next_lease_and_is_answered_there() {
     })));
 }
 
+// The peer's end of the streams, listening.
+fn peer_streams(remote: &Crypto) -> Streams {
+    let budget = Budget::configured(64).unwrap();
+    let mut peer = Streams::new(
+        remote.keys.destination.clone(),
+        remote.keys.signing.clone(),
+        budget.clone(),
+        Arc::new(Workers::new(budget).unwrap()),
+        Generation(3),
+    )
+    .unwrap();
+    peer.listen(0).unwrap();
+    peer
+}
+
+// Send everything the streams have ready.
+async fn send_ready(f: &mut Fixture) {
+    while f.pump.send_turn().await.unwrap() {}
+}
+
+// The peer accepts each SYN and its answer reaches the pump.
+async fn accept(
+    f: &mut Fixture,
+    remote: &mut Crypto,
+    peer: &mut Streams,
+    env: &mut SimEnv,
+    syns: Vec<bytes::Bytes>,
+) -> Vec<(DestHash, Opened)> {
+    let mut accepted = Vec::new();
+    let us = f.pump.crypto.as_ref().unwrap().keys.hash;
+    for syn in syns {
+        peer.input(env, us, syn).await.unwrap();
+        accepted.push(peer.accept().unwrap());
+        let answer = peer.output(env).await.unwrap().unwrap();
+        let now = seconds(env).unwrap();
+        let sent = remote.send(env, us, Some(&answer.data), now).unwrap();
+        let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+        let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+        f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+    }
+    accepted
+}
+
+#[tokio::test]
+async fn five_streams_to_one_destination_share_its_first_opening() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut remote = remote_peer(&mut f, 330);
+    let mut peer = peer_streams(&remote);
+    let mut env = f.sim.env(331);
+    let mut callers = Vec::new();
+    for _ in 0..5 {
+        callers.push(f.dial(remote.keys.hash).await);
+    }
+    send_ready(&mut f).await;
+    // One new session message; the other four SYNs wait for its answer.
+    let first = f.deliver(&mut remote);
+    assert_eq!(first.len(), 1);
+    assert!(f.port.out.try_recv().is_err());
+    assert_eq!(f.pump.deferred, 4);
+    let _one = accept(&mut f, &mut remote, &mut peer, &mut env, first).await;
+    f.pump.resume().await.unwrap();
+    assert_eq!((f.pump.deferred, f.pump.held.len()), (0, 0));
+    let mut rest = Vec::new();
+    while let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() {
+        rest.extend(remote.receive(packet.wire.message(), NOW).unwrap().data);
+    }
+    assert_eq!(rest.len(), 4);
+    // All on the one session.
+    assert_eq!(
+        remote.sessions_with(&f.pump.crypto.as_ref().unwrap().keys.hash),
+        1
+    );
+    let _rest = accept(&mut f, &mut remote, &mut peer, &mut env, rest).await;
+    for caller in callers {
+        assert!(caller.await.unwrap().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_to_the_first_opening_carries_every_stream() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut remote = remote_peer(&mut f, 332);
+    let to = remote.keys.hash;
+    let mut peer = peer_streams(&remote);
+    let mut env = f.sim.env(333);
+    let mut callers = Vec::new();
+    for _ in 0..5 {
+        callers.push(f.dial(to).await);
+    }
+    send_ready(&mut f).await;
+    let first = f.deliver(&mut remote);
+    // Unanswered for as long as three resends: one opening each.
+    for n in 2..=4 {
+        f.sim
+            .advance(Duration::from_secs(u64::from(OPENING_RESEND)));
+        f.pump.resume().await.unwrap();
+        send_ready(&mut f).await;
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.peer == to));
+        assert!(f.port.out.try_recv().is_err());
+        assert_eq!(f.pump.crypto.as_ref().unwrap().openings_held(&to).0, n);
+    }
+    let mut accepted = accept(&mut f, &mut remote, &mut peer, &mut env, first).await;
+    // Each stream's SYN goes on the session, held or sent again.
+    while accepted.len() < 5 {
+        f.pump.resume().await.unwrap();
+        send_ready(&mut f).await;
+        let now = seconds(&env).unwrap();
+        let us = f.pump.crypto.as_ref().unwrap().keys.hash;
+        while let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() {
+            for data in remote.receive(packet.wire.message(), now).unwrap().data {
+                peer.input(&mut env, us, data).await.unwrap();
+            }
+        }
+        while let Some(stream) = peer.accept() {
+            accepted.push(stream);
+        }
+        while let Some(answer) = peer.output(&env).await.unwrap() {
+            let sent = remote.send(&mut env, us, Some(&answer.data), now).unwrap();
+            let wire = crate::tunnels::Standard::encode(sent.wire.message()).unwrap();
+            let charge = f.budget.charge(Class::Reassembly, wire.len()).unwrap();
+            f.pump.event(Input::Packet(wire, charge)).await.unwrap();
+        }
+        f.sim.advance(Duration::from_secs(1));
+    }
+    assert_eq!(
+        remote.sessions_with(&f.pump.crypto.as_ref().unwrap().keys.hash),
+        1
+    );
+    for caller in callers {
+        assert!(caller.await.unwrap().is_ok());
+    }
+}
+
+// Ten thousand first packets to one peer, again at every resend for longer
+// than an opening lives, none answered.
+#[tokio::test]
+async fn first_packets_to_a_silent_peer_hold_bounded_memory() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let to = remote_peer(&mut f, 334).keys.hash;
+    let _caller = f.dial(to).await;
+    let (syn, _) = f.pump.next_stream().await.unwrap().unwrap();
+    let bound = f.budget.dials_per_address();
+    assert!(bound < 10_000);
+    let control = f.budget.used(Class::Control);
+    let mut most = (0, 0);
+    let mut one = None;
+    for _ in 0..2 * sessions::MAX_OPENINGS {
+        for _ in 0..10_000 {
+            f.pump.transmit(to, Some(syn.clone())).await.unwrap();
+            assert!(f.port.out.len() <= 1);
+        }
+        // One opening left, whatever was sent.
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.peer == to));
+        assert!(f.port.out.try_recv().is_err());
+        assert_eq!(f.pump.deferred, bound);
+        assert!(f.budget.used(Class::Control) - control <= bound * HELD_BYTES);
+        let held = f.pump.crypto.as_ref().unwrap().openings_held(&to);
+        one.get_or_insert(held.1);
+        most = most.max(held);
+        // Unanswered: the first packet held starts the next.
+        f.sim
+            .advance(Duration::from_secs(u64::from(OPENING_RESEND)));
+        f.pump.resume().await.unwrap();
+    }
+    assert_eq!(most.0, sessions::MAX_OPENINGS);
+    assert_eq!(most.1, sessions::MAX_OPENINGS * one.unwrap());
+    // Nothing more is sent: what waits and the openings go.
+    f.sim
+        .advance(Duration::from_secs(u64::from(OPENING_RESEND)) * 20);
+    f.pump.resume().await.unwrap();
+    let now = seconds(f.pump.env.as_ref().unwrap()).unwrap();
+    f.pump.crypto.as_mut().unwrap().expire(now);
+    assert_eq!((f.pump.deferred, f.pump.held.len()), (0, 0));
+    assert_eq!(f.budget.used(Class::Control), control);
+    assert_eq!(f.pump.crypto.as_ref().unwrap().openings_held(&to), (0, 0));
+}
+
 // Each way a dial ends is counted once, typed, on the stream counts.
 #[tokio::test]
 async fn each_dial_end_is_counted_by_its_cause() {
@@ -1265,6 +1468,9 @@ mod datagram_ports {
             let data = remote.receive(message, NOW).unwrap().data;
             let mut envelope = datagram::unwrap(&data[0]).unwrap();
             assert_eq!((envelope.from_port, envelope.to_port), (7000, 6969));
+            if sender == Sender::Raw {
+                f.reply_to(&mut remote, 612).await;
+            }
             match sender {
                 Sender::Raw => {
                     assert_eq!(envelope.kind, Kind::Raw);
@@ -1393,6 +1599,35 @@ mod datagram_ports {
             assert_eq!(f.pump.ports.unreported(loss), 1, "{loss:?}");
         }
         assert_eq!(f.pump.counts.unclassified.read().discarded, 0);
+    }
+
+    #[tokio::test]
+    async fn datagrams_behind_an_unanswered_opening_go_on_its_session_or_are_counted_lost() {
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+        let mut remote = remote_peer(&mut f, 615);
+        let peer = remote.keys.hash;
+        let _rx = bind(&mut f, 7000).await;
+        for _ in 0..3 {
+            send(&mut f, peer, 7000, Sender::Hashed).await;
+        }
+        assert_eq!(f.deliver(&mut remote).len(), 1);
+        assert!(f.port.out.try_recv().is_err());
+        assert_eq!(f.pump.deferred_datagrams, 2);
+        // Unanswered: the first one held starts the next opening.
+        f.sim
+            .advance(Duration::from_secs(u64::from(OPENING_RESEND)));
+        f.pump.resume().await.unwrap();
+        assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(p, _)) if p.turn == 1));
+        assert!(f.port.out.try_recv().is_err());
+        // The other waits no longer than that one opening.
+        assert_eq!((f.pump.deferred_datagrams, f.pump.held.len()), (0, 0));
+        assert_eq!(f.pump.ports.unreported(DatagramLoss::Unreachable), 1);
+        // The first opening's answer still opens the session.
+        f.reply_to(&mut remote, 616).await;
+        for _ in 0..3 {
+            send(&mut f, peer, 7000, Sender::Hashed).await;
+            assert_eq!(f.deliver(&mut remote).len(), 1);
+        }
     }
 
     #[tokio::test]

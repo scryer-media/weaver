@@ -122,6 +122,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 weaver-server-composition = { path = ".", features = ["pipeline-test-fixtures"] }
+weaver-server-cross-seed = { path = "../weaver-server-cross-seed" }
 weaver-server-torrent-store = { path = "../weaver-server-torrent-store", features = ["test-support"] }
 weaver-server-rss = { path = "../weaver-server-rss", features = ["test-support"] }
 weaver-server-net = { path = "../weaver-server-net", features = ["test-support"] }

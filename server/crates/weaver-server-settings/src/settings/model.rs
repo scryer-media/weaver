@@ -909,6 +909,10 @@ pub struct TorrentConfig {
     // Outgoing connects each route's session begins per second (libtorrent
     // `connection_speed`).
     pub connection_speed: NonZeroU32,
+    // The send buffer, in bytes, each peer's TCP socket asks its host for
+    // (libtorrent `send_socket_buffer_size`); 0 leaves the socket as the
+    // host makes it.
+    pub tcp_send_buffer_bytes: u32,
     // Whether peers at one address may each hold a connection to a torrent
     // (libtorrent `allow_multiple_connections_per_ip`).
     pub allow_multiple_connections_per_ip: bool,
@@ -969,6 +973,12 @@ pub struct TorrentConfig {
     // How long, in seconds, it stays under that rate before it is slow
     // (libtorrent `auto_manage_startup`'s inactivity timer).
     pub slow_inactive_secs: u32,
+    // How the files of a torrent made from one held here are matched to that
+    // one's, when what asked for it does not say.
+    pub cross_seed_match: CrossSeedMatch,
+    // Whether the indexers are searched for cross-seeds of the torrents held
+    // here.
+    pub cross_seed_search: bool,
 }
 
 impl TorrentConfig {
@@ -1056,6 +1066,12 @@ impl TorrentConfig {
                     .to_owned(),
             );
         }
+        if i32::try_from(self.tcp_send_buffer_bytes).is_err() {
+            errors.push(format!(
+                "torrent.tcp_send_buffer_bytes must be at most {}",
+                i32::MAX
+            ));
+        }
         for node in self.dht_bootstrap_nodes() {
             let port = node
                 .rsplit_once(':')
@@ -1134,6 +1150,7 @@ impl Default for TorrentConfig {
             connections_limit: TorrentLimit::Count(NonZeroU32::new(200).unwrap()),
             unchoke_slots_limit: TorrentLimit::Count(NonZeroU32::new(8).unwrap()),
             connection_speed: NonZeroU32::new(30).unwrap(),
+            tcp_send_buffer_bytes: 0,
             allow_multiple_connections_per_ip: false,
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
@@ -1161,6 +1178,8 @@ impl Default for TorrentConfig {
             dont_count_slow_torrents: false,
             slow_download_rate_kib: 2,
             slow_inactive_secs: 60,
+            cross_seed_match: CrossSeedMatch::default(),
+            cross_seed_search: false,
         }
     }
 }
@@ -1503,6 +1522,36 @@ impl TorrentEncryption {
             "disabled" => Some(Self::Disabled),
             _ => None,
         }
+    }
+}
+
+// How the files of a torrent are matched to those of one held here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedMatch {
+    // Every file has a partner of its size at its own path.
+    Strict,
+    // Files may be named and laid out otherwise.
+    #[default]
+    Flexible,
+    // As flexible, and a small part of the content may be missing: it is
+    // downloaded.
+    Partial,
+}
+
+impl CrossSeedMatch {
+    pub const ALL: [Self; 3] = [Self::Strict, Self::Flexible, Self::Partial];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Flexible => "flexible",
+            Self::Partial => "partial",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
     }
 }
 

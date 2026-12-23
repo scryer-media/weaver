@@ -545,6 +545,7 @@ fn stored_torrents(db: &Database, count: u64) {
             content_layout: None,
             files_dir: None,
             seed_mode: false,
+            cross_seed: None,
             move_to: None,
             queue_position: job_id as i64,
             pool_member: None,

@@ -26,7 +26,7 @@ export const NEXT_HISTORY_PAGE_QUERY = gql`
         downloadedBytes
         health
         hasPassword
-        category
+        category: storedCategory
         tags
         createdAt
         completedAt

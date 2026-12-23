@@ -21,8 +21,7 @@ use crate::jobs::JobId;
 use crate::torrents::files::{self, Files};
 use crate::torrents::intake::Holds;
 use crate::torrents::layout::{PieceFile, PieceLayout, layout_of};
-use crate::torrents::model::Adopted;
-use crate::torrents::relocate::Existing;
+use crate::torrents::relocate::{Existing, Shares};
 use crate::torrents::service::{Listed, delete_written, deletion, move_listed};
 use crate::torrents::store::{Kept, TorrentStore};
 use weaver_torrent::storage::{
@@ -34,6 +33,8 @@ mod bench;
 mod blocks;
 #[cfg(unix)]
 mod memory;
+#[cfg(unix)]
+mod own;
 mod pause;
 
 fn accountant(resident_limit: u64) -> Arc<HoldsAccountant> {
@@ -316,6 +317,181 @@ fn a_kept_store_gives_the_session_the_pieces_it_has() {
     let placed = store_in(&shim.layout, shim.dir.path(), None);
     assert!(placed.initial_have(true).is_none());
     assert_eq!(placed.initial_have(false).unwrap().count_ones(), 0);
+}
+
+// A torrent whose files are another's too, as a hard link places them: no
+// write reaches them, a piece that fails its check is an error and not one
+// to fetch, and after one failed or lost the next start checks them all.
+#[test]
+fn files_linked_from_another_torrent_are_never_written() {
+    use crate::torrents::model::WritePolicy;
+    use crate::torrents::store::LinkedFault;
+
+    let (source, torrent) = three_files();
+    for piece in 0..5 {
+        source.complete(piece, &torrent);
+    }
+    let kept = source.store.kept();
+    source.store.forget_now();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.bin", "b.bin", "c.bin"] {
+        std::fs::hard_link(source.dir.path().join(name), dir.path().join(name)).unwrap();
+    }
+    let linked = |kept: Option<&Kept>| {
+        Arc::new(
+            TorrentStore::new(
+                Arc::clone(&source.layout),
+                Files::new(
+                    &source.layout,
+                    &Default::default(),
+                    dir.path().to_path_buf(),
+                )
+                .unwrap(),
+                kept,
+                None,
+                crate::torrents::writes::Writes::for_test(),
+            )
+            .under(WritePolicy::Linked),
+        )
+    };
+    let fault = |refused: anyhow::Error| refused.downcast_ref::<LinkedFault>().copied().unwrap();
+
+    let store = linked(None);
+    let other = noise(4200, 9);
+    let piece = Bytes::copy_from_slice(&other[..1024]);
+    assert_eq!(
+        fault(store.verified(0, &piece).unwrap_err()),
+        LinkedFault::Write
+    );
+    let (told, heard) = std::sync::mpsc::channel();
+    Arc::clone(&store).store(
+        0,
+        piece,
+        None,
+        Box::new(move |written| told.send(written).unwrap()),
+    );
+    assert_eq!(
+        fault(heard.recv().unwrap().unwrap_err()),
+        LinkedFault::Write
+    );
+    assert_eq!(
+        fault(store.write_block(0, 0, 0, 0, &other[..100]).unwrap_err()),
+        LinkedFault::Write
+    );
+    assert_eq!(store.count(), 0);
+    assert_eq!(store.linked_fault(), Some(LinkedFault::Write));
+    store.forget_now();
+
+    let store = linked(Some(&kept));
+    assert_eq!(store.linked_fault(), None);
+    // A file of its length already is made no longer.
+    store.grow(0, 1000).unwrap();
+    assert_eq!(
+        fault(store.failed(2).unwrap_err()),
+        LinkedFault::Changed { piece: 2 }
+    );
+    assert_eq!(
+        store.linked_fault(),
+        Some(LinkedFault::Changed { piece: 2 })
+    );
+    assert!(store.has(2));
+    let after = store.kept();
+    // A check of every piece says anew.
+    store.checking().unwrap();
+    assert_eq!(store.linked_fault(), None);
+    store.forget_now();
+    // Nor does the next start take the rest as they were.
+    let store = linked(Some(&after));
+    assert_eq!(store.drop_unbacked(), Some(0));
+    assert!(store.initial_have(false).is_none());
+    store.forget_now();
+
+    assert_eq!(
+        [
+            std::fs::read(source.dir.path().join("a.bin")).unwrap(),
+            std::fs::read(source.dir.path().join("b.bin")).unwrap(),
+            std::fs::read(source.dir.path().join("c.bin")).unwrap(),
+        ]
+        .concat(),
+        torrent
+    );
+
+    // Cut short: a store that may write fetches the pieces it lost, and
+    // this one vouches for none, so its session checks them all.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("b.bin"))
+        .unwrap()
+        .set_len(2499)
+        .unwrap();
+    let store = linked(Some(&kept));
+    assert_eq!(store.drop_unbacked(), Some(1));
+    assert!(store.initial_have(false).is_none());
+    store.forget_now();
+    let store = store_in(&source.layout, dir.path(), Some(&kept));
+    assert_eq!(store.drop_unbacked(), Some(1));
+    assert!(store.initial_have(false).is_some());
+}
+
+// A torrent some of whose files are another's: a piece with a byte of one of
+// those is not written and, failed, is an error; one of its own files alone
+// is written and fetched again as any is.
+#[test]
+fn a_file_not_linked_is_written_beside_those_that_are() {
+    use crate::torrents::model::{LinkedFiles, WritePolicy};
+    use crate::torrents::store::LinkedFault;
+
+    let (source, torrent) = three_files();
+    let dir = tempfile::tempdir().unwrap();
+    for piece in 0..5 {
+        source.complete(piece, &torrent);
+    }
+    source.store.forget_now();
+    let theirs = source.dir.path().join("a.bin");
+    std::fs::hard_link(&theirs, dir.path().join("a.bin")).unwrap();
+    let store = Arc::new(
+        TorrentStore::new(
+            Arc::clone(&source.layout),
+            Files::new(
+                &source.layout,
+                &Default::default(),
+                dir.path().to_path_buf(),
+            )
+            .unwrap(),
+            None,
+            None,
+            crate::torrents::writes::Writes::for_test(),
+        )
+        .under(WritePolicy::PartlyLinked(LinkedFiles::of(3, [0]))),
+    );
+    let fault = |refused: anyhow::Error| refused.downcast_ref::<LinkedFault>().copied().unwrap();
+    let piece = |piece: usize| {
+        let end = torrent.len().min((piece + 1) * 1024);
+        Bytes::copy_from_slice(&torrent[piece * 1024..end])
+    };
+    assert_eq!(store.left(), 4200);
+    for own in 1..5 {
+        store.verified(own as u32, &piece(own)).unwrap();
+    }
+    assert_eq!(store.left(), 1024);
+    assert_eq!(store.linked_fault(), None);
+    // The first piece ends in the second file.
+    assert_eq!(
+        fault(store.verified(0, &piece(0)).unwrap_err()),
+        LinkedFault::Write
+    );
+    store.checking().unwrap();
+    store.failed(3).unwrap();
+    assert!(!store.has(3));
+    assert_eq!(store.linked_fault(), None);
+    assert_eq!(
+        fault(store.failed(0).unwrap_err()),
+        LinkedFault::Changed { piece: 0 }
+    );
+    store.forget_now();
+    assert_eq!(std::fs::read(theirs).unwrap(), torrent[..1000]);
+    let own = std::fs::read(dir.path().join("b.bin")).unwrap();
+    assert_eq!(own[24..], torrent[1024..3500]);
 }
 
 // libtorrent `storage_utils::verify_resume_data`: the pieces kept are had
@@ -713,13 +889,8 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
     shim.store.forget_now();
 
-    let written = deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &["out/member.txt".to_owned()],
-        None,
-    );
-    delete_written(&written);
+    let written = deletion(shim.store.files(), &["out/member.txt".to_owned()], None);
+    delete_written(&written, &Default::default());
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -727,29 +898,21 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     assert_eq!(left, ["notes.txt"]);
 
     std::fs::remove_file(dir.join("notes.txt")).unwrap();
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     assert!(!dir.exists());
 }
 
-// A file that was where the torrent's files go before Weaver opened it is
-// never deleted with them, nor is a folder that was there: only what Weaver
-// made goes, and each folder it made that this leaves empty.
+// Whoever made a file the torrent lists, it goes with the torrent's files,
+// and each folder that leaves empty goes, one that was there before too. A
+// folder there before that still holds something stays with it.
 #[test]
-fn deleting_a_torrents_files_leaves_what_was_there_before_it() {
+fn deleting_a_torrents_files_takes_those_there_before_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("kept")).unwrap();
-    std::fs::write(dir.path().join("kept/a.bin"), b"the operator's").unwrap();
-    std::fs::create_dir_all(dir.path().join("empty")).unwrap();
-    let names = [
-        "kept/a.bin".to_owned(),
-        "kept/b.bin".to_owned(),
-        "made/c.bin".to_owned(),
-        "empty/d.bin".to_owned(),
-    ];
-    let adopted = files::adopted(dir.path(), &names);
-    assert_eq!(adopted.files, ["kept/a.bin"]);
-    assert!(!adopted.all_files);
-
+    std::fs::write(dir.path().join("kept/a.bin"), b"there before").unwrap();
+    std::fs::write(dir.path().join("kept/notes.txt"), b"notes").unwrap();
+    std::fs::create_dir_all(dir.path().join("empty/deep")).unwrap();
+    let names = ["kept/a.bin", "kept/b.bin", "made/c.bin", "empty/deep/d.bin"];
     let shim = shim_in(
         dir,
         1024,
@@ -761,12 +924,44 @@ fn deleting_a_torrents_files_leaves_what_was_there_before_it() {
     }
     let dir = shim.dir.path().to_path_buf();
     shim.store.forget_now();
-    delete_written(&deletion(shim.store.files(), &adopted, &[], None));
+    delete_written(
+        &deletion(shim.store.files(), &[], None),
+        &Default::default(),
+    );
 
     let mut left: Vec<_> = walkdir(&dir);
     left.sort();
-    assert_eq!(left, ["empty", "kept", "kept/a.bin"]);
-    assert!(dir.exists());
+    assert_eq!(left, ["kept", "kept/notes.txt"]);
+}
+
+// A copy of a file its job began and did not end goes with the torrent's
+// files, in the folder of each of them, a file that stays too; another
+// job's copy stays.
+#[test]
+fn deleting_a_torrents_files_takes_the_copies_its_job_left() {
+    use weaver_server_disk::runtime::fs::move_copy_name;
+    let names = ["a.bin", "sub/b.bin", "stays/c.bin"];
+    let shim = shim(1024, names.iter().map(|name| file(name, 1024)).collect());
+    let torrent = noise(3072, 5);
+    for piece in 0..3 {
+        shim.complete(piece, &torrent);
+    }
+    let dir = shim.dir.path().to_path_buf();
+    shim.store.forget_now();
+    for name in names {
+        let folder = dir.join(name).parent().unwrap().to_path_buf();
+        std::fs::write(folder.join(move_copy_name(7, 0)), b"part").unwrap();
+    }
+    std::fs::write(dir.join("stays").join(move_copy_name(8, 0)), b"part").unwrap();
+    let mut written = deletion(shim.store.files(), &[], None);
+    written.owner = Some(JobId(7));
+    let stays = dir.join("stays/c.bin");
+    written.paths.retain(|path| *path != stays);
+    written.spared.push(stays);
+    delete_written(&written, &Default::default());
+    let mut left = walkdir(&dir);
+    left.sort();
+    assert_eq!(left, ["stays", "stays/.wvr-8-0", "stays/c.bin"]);
 }
 
 // libtorrent `storage_utils::delete_one_file`: a torrent's file is removed
@@ -788,12 +983,14 @@ fn deleting_a_torrents_files_leaves_a_folder_where_a_file_was() {
     std::fs::create_dir_all(dir.join("out/inner")).unwrap();
     std::fs::write(dir.join("out/inner/member.txt"), b"unpacked").unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &["out/inner/member.txt".to_owned()],
-        None,
-    ));
+    delete_written(
+        &deletion(
+            shim.store.files(),
+            &["out/inner/member.txt".to_owned()],
+            None,
+        ),
+        &Default::default(),
+    );
     let mut left = walkdir(&dir);
     left.sort();
     assert_eq!(left, ["a.bin", "a.bin/deep", "a.bin/deep/photo.jpg"]);
@@ -828,7 +1025,7 @@ fn deleting_a_torrents_files_leaves_a_folder_or_link_where_an_output_was() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("linked")).unwrap();
 
-    let written = deletion(shim.store.files(), &Adopted::default(), &outputs, None);
+    let written = deletion(shim.store.files(), &outputs, None);
     let listed: Vec<String> = crate::torrents::service::listed_files(&written)
         .into_iter()
         .map(|file| file.path)
@@ -841,7 +1038,7 @@ fn deleting_a_torrents_files_leaves_a_folder_or_link_where_an_output_was() {
         ],
         "only the files are listed, each to go as a file"
     );
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     assert!(!dir.join("a.bin").exists());
     assert!(!dir.join("real.txt").exists());
     assert_eq!(
@@ -875,12 +1072,10 @@ fn deleting_a_torrents_files_follows_no_link_inside_its_folder() {
     std::fs::remove_dir_all(dir.join("sub")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("sub")).unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &["sub/member.txt".to_owned()],
-        None,
-    ));
+    delete_written(
+        &deletion(shim.store.files(), &["sub/member.txt".to_owned()], None),
+        &Default::default(),
+    );
     assert!(!dir.join("b.bin").exists(), "its own file goes");
     assert_eq!(
         std::fs::read(elsewhere.path().join("a.bin")).unwrap(),
@@ -924,12 +1119,10 @@ fn deleting_a_torrents_files_never_follows_a_link_outside() {
     std::fs::create_dir_all(dir.join("mid")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path().join("deep"), dir.join("mid/deep")).unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &[],
-        None,
-    ));
+    delete_written(
+        &deletion(shim.store.files(), &[], None),
+        &Default::default(),
+    );
     assert!(
         std::fs::symlink_metadata(dir.join("a.bin")).is_err(),
         "the link at a listed name goes, as a link"
@@ -1053,6 +1246,7 @@ fn move_plain(store: &TorrentStore, to: PathBuf) -> crate::torrents::service::Mo
         existing: Existing::Keep,
         to_made: false,
         forgot: false,
+        shares: &Shares::default(),
     };
     move_listed(store, moving, to, |_| Ok(())).unwrap()
 }
@@ -1107,6 +1301,7 @@ fn move_with(
         existing,
         to_made: std::fs::symlink_metadata(to).is_err(),
         forgot: false,
+        shares: &Shares::default(),
     };
     std::fs::create_dir_all(to).unwrap();
     move_listed(store, moving, to.to_path_buf(), record)
@@ -1240,6 +1435,7 @@ fn a_move_that_kept_a_file_unseen_shuts_the_files_until_the_pieces_are_forgotten
             existing: Existing::Keep,
             to_made: false,
             forgot,
+            shares: &Shares::default(),
         };
         let went = move_listed(&shim.store, moving, moved.clone(), |_| Ok(())).unwrap();
         assert_eq!(went.kept, ["b.bin"]);
@@ -1285,6 +1481,7 @@ fn files_left_shut_join_a_session_with_every_piece_to_check() {
         existing: Existing::Keep,
         to_made: false,
         forgot: false,
+        shares: &Shares::default(),
     };
     move_listed(&shim.store, moving, moved, |_| Ok(())).unwrap();
     assert!(shim.store.files().is_shut());
@@ -1298,13 +1495,11 @@ fn files_left_shut_join_a_session_with_every_piece_to_check() {
     assert_eq!(buf, torrent[..16]);
 }
 
-// What was at the new place before a move is told by the move and outlives
-// it: the place itself only when it was there, a folder there that only
-// unpacked files go in, and a folder of the torrent's own files that was
-// there. A move that ends unrecorded removes the folders it made and none
-// that was there.
+// A move that ends unrecorded removes the folders it made at the new place
+// and none that was there: not a folder of the torrent's own files, nor one
+// only unpacked files go in.
 #[test]
-fn folders_at_the_new_place_before_a_move_are_told_and_stay() {
+fn folders_at_the_new_place_before_a_move_outlive_one_that_ends_unrecorded() {
     let files = || vec![file("in/a.bin", 1000), file("made/b.bin", 1000)];
     let unpacked = |placed: &Path| {
         std::fs::create_dir_all(placed.join("subs")).unwrap();
@@ -1315,30 +1510,7 @@ fn folders_at_the_new_place_before_a_move_are_told_and_stay() {
     let outputs = ["subs/a.srt", "extras/e.txt"];
     let torrent = noise(2000, 23);
 
-    // A place the move makes, with nothing in it before.
-    let shim_new = shim(1024, files());
-    shim_new.complete(0, &torrent);
-    shim_new.complete(1, &torrent);
-    unpacked(shim_new.dir.path());
     let root = tempfile::tempdir().unwrap();
-    let to = root.path().join("new");
-    let went = move_with(&shim_new.store, &to, &outputs, Existing::Keep, |_| Ok(())).unwrap();
-    assert!(went.dirs.is_empty(), "{:?}", went.dirs);
-
-    // A place that was there, with a folder of the torrent's files and one
-    // only an unpacked file goes in.
-    let shim_there = shim(1024, files());
-    shim_there.complete(0, &torrent);
-    shim_there.complete(1, &torrent);
-    unpacked(shim_there.dir.path());
-    let to = root.path().join("there");
-    std::fs::create_dir_all(to.join("in")).unwrap();
-    std::fs::create_dir_all(to.join("subs")).unwrap();
-    let went = move_with(&shim_there.store, &to, &outputs, Existing::Keep, |_| Ok(())).unwrap();
-    assert_eq!(went.dirs, ["", "in", "subs"]);
-
-    // The same place, the move unrecorded: what it made there goes, and
-    // the folders that were there stay, empty as they were.
     let shim_back = shim(1024, files());
     shim_back.complete(0, &torrent);
     shim_back.complete(1, &torrent);
@@ -1916,7 +2088,13 @@ async fn a_torrent_moving_holds_up_no_other_torrent_of_its_session() {
                         .iter()
                         .map(|name| (dir.join(name), moved.join(name)))
                         .collect();
-                    crate::torrents::relocate::move_files(dir, &moves, Existing::Keep)?;
+                    crate::torrents::relocate::move_files(
+                        &weaver_server_disk::runtime::fs::JobMoves::of(1),
+                        dir,
+                        &moves,
+                        Existing::Keep,
+                        &Shares::default(),
+                    )?;
                     Ok::<_, anyhow::Error>((moved, ()))
                 },
                 |_| false,

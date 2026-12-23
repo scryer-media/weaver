@@ -10,13 +10,21 @@ use crate::events::VerifyMiss;
 use weaver_i2p_proto::routing;
 
 impl Transport {
-    /// Ends a lookup: every query of it is forgotten.
-    pub(super) fn take_batch(&mut self, target: DestHash) -> Batch {
+    /// A query that takes no answer any more: its tag alone is kept, so an
+    /// answer on its way is known for what it is.
+    pub(super) fn spend(&mut self, tag: [u8; 8], now: Instant) {
+        let limit = MAX_ASKED * self.budget.lookups_per_address();
+        self.spent.keep(&self.budget, limit, tag, now + LATE_ANSWER);
+    }
+
+    /// Ends a lookup: every query of it takes no answer any more.
+    pub(super) fn take_batch(&mut self, target: DestHash, now: Instant) -> Batch {
         let batch = self.batches.remove(&target).unwrap();
         self.lookup_deadlines.remove(&(batch.wake, target));
         for tag in batch.tags.iter().chain(&batch.lapsed) {
             if let Some(query) = self.lookups.remove(tag) {
                 self.query_deadlines.remove(&(query.until, *tag));
+                self.spend(*tag, now);
             }
         }
         batch
@@ -93,7 +101,7 @@ impl Transport {
         let now = env.now();
         match result {
             Completion::Router(hash, serial, checked) => {
-                self.resolver.complete(
+                let ended = self.resolver.complete(
                     hash,
                     serial,
                     checked,
@@ -101,6 +109,9 @@ impl Transport {
                     now,
                     u64::from(seconds(env)?) * 1000,
                 );
+                if let Some(tag) = ended {
+                    self.spend(tag, now);
+                }
                 // A lookup that named it asks it as soon as it is held, in
                 // the next free place by distance. At most the address's
                 // lookup limit.
@@ -124,7 +135,7 @@ impl Transport {
                     Ok((permit, record)) => {
                         self.counts
                             .lease(crate::driver::metrics::LeaseEvent::Found, 1);
-                        let batch = self.take_batch(target);
+                        let batch = self.take_batch(target, now);
                         let end = crate::events::LookupEnd::Found;
                         self.lookup_ended(&batch.attempt, batch.tally, end, now);
                         self.misses.found(&target);
@@ -164,6 +175,7 @@ impl Transport {
     pub(super) fn negative(&mut self, tag: [u8; 8], hints: &[RouterHash], now: Instant) {
         self.answered(tag, now);
         let query = self.lookups.remove(&tag).unwrap();
+        self.spend(tag, now);
         let batch = self.batches.get_mut(&query.target).unwrap();
         batch.tags.retain(|t| *t != tag);
         batch.lapsed.retain(|t| *t != tag);
@@ -324,7 +336,7 @@ impl Transport {
     // Ends a lookup taken out of `batches` with what its floodfills said.
     fn end(&mut self, target: DestHash, batch: Batch, now: Instant) -> Result<Option<Outgoing>> {
         self.batches.insert(target, batch);
-        let batch = self.take_batch(target);
+        let batch = self.take_batch(target, now);
         let end = match batch.attempt.answers.missed() {
             Some(missed) => {
                 self.misses.missed(&self.budget, target, missed, now);
@@ -800,11 +812,12 @@ impl Transport {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::Verified, 1);
             let verify = self.verify.as_mut().unwrap();
+            verify.query = None;
+            verify.at = env.now() + VERIFY_EVERY;
             let ms = super::millis(env.now().saturating_duration_since(verify.sent));
             self.events
                 .emit(super::lease_event(super::LeaseSet::Verified { ms }));
-            verify.query = None;
-            verify.at = env.now() + VERIFY_EVERY;
+            self.spend(tag, env.now());
         }
         Ok(())
     }
@@ -822,6 +835,7 @@ impl Transport {
         } else {
             self.verify_failed(now, VerifyMiss::Unanswered);
         }
+        self.spend(query.tag, now);
     }
 
     /// Send the record again at once, to floodfills not yet sent it.
@@ -829,6 +843,9 @@ impl Transport {
         let Some(verify) = self.verify.take() else {
             return;
         };
+        if let Some(query) = &verify.query {
+            self.spend(query.tag, now);
+        }
         self.counts.verify_failed(cause);
         self.events
             .emit(super::lease_event(super::LeaseSet::VerifyFailed { cause }));

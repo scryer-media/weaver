@@ -13,9 +13,10 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, ContentLayout, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig,
-    PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
-    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    Config, ContentLayout, CrossSeedMatch, DeliveryNamingOverrides, DirectStoreOverrides, Leaf,
+    MetricsConfig, PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides,
+    SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
+    TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -172,6 +173,10 @@ impl SettingsEdit {
                 torrent.connection_speed.to_string(),
             ),
             (
+                "torrent.tcp_send_buffer_bytes",
+                torrent.tcp_send_buffer_bytes.to_string(),
+            ),
+            (
                 "torrent.stop_tracker_timeout_secs",
                 torrent.stop_tracker_timeout_secs.to_string(),
             ),
@@ -201,6 +206,14 @@ impl SettingsEdit {
             (
                 "torrent.slow_inactive_secs",
                 torrent.slow_inactive_secs.to_string(),
+            ),
+            (
+                "torrent.cross_seed_match",
+                torrent.cross_seed_match.as_str().to_owned(),
+            ),
+            (
+                "torrent.cross_seed_search",
+                torrent.cross_seed_search.to_string(),
             ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
@@ -813,6 +826,8 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.unchoke_slots_limit),
         connection_speed: parsed_setting(settings, "torrent.connection_speed")
             .unwrap_or(defaults.connection_speed),
+        tcp_send_buffer_bytes: parsed_setting(settings, "torrent.tcp_send_buffer_bytes")
+            .unwrap_or(defaults.tcp_send_buffer_bytes),
         allow_multiple_connections_per_ip: parsed_setting(
             settings,
             "torrent.allow_multiple_connections_per_ip",
@@ -871,6 +886,12 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.slow_download_rate_kib),
         slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
             .unwrap_or(defaults.slow_inactive_secs),
+        cross_seed_match: settings
+            .get("torrent.cross_seed_match")
+            .and_then(|v| CrossSeedMatch::parse(v))
+            .unwrap_or(defaults.cross_seed_match),
+        cross_seed_search: parsed_setting(settings, "torrent.cross_seed_search")
+            .unwrap_or(defaults.cross_seed_search),
     }
 }
 

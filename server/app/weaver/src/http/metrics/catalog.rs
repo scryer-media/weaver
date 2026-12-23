@@ -945,6 +945,17 @@ metric_families! {
         "The connections counted in weaver_torrent_incoming_connections_total as already_connected, by the connection we had with the peer (dialling: one we were still making; ours: one we made; theirs: one it made), our listen port against the peer's (ours_lower, ours_higher, equal) and whether the connection came from that peer's very address, port included (same) or another port at it (other). Where two ends connect to each other at once, libtorrent keeps the connection made by the end with the lower port; from=same is turned away whatever the ports.");
     TORRENT_UNCHOKE_SLOTS_HELD = ("weaver_torrent_session_unchoke_slots_held", Gauge,
         ["route"], "Upload slots the session's unchoked peers hold now, across every torrent.");
+    TORRENT_SEND_BUFFER_SOCKETS = ("weaver_torrent_tcp_send_buffer_sockets_total", Counter,
+        ["route", "result"],
+        "TCP peer connections of the session whose socket asked the host for the send buffer the settings name since it opened, by what came of it: granted, capped (the host holds sockets to less) or failed (the socket kept its own). None is counted while the setting is 0, nor for a connection inside a tunnel.");
+    TORRENT_SEND_BUFFER_ASKED = ("weaver_torrent_tcp_send_buffer_asked_bytes", Gauge, ["route"],
+        "The send buffer the newest socket counted in weaver_torrent_tcp_send_buffer_sockets_total asked for.");
+    TORRENT_SEND_BUFFER_GRANTED = ("weaver_torrent_tcp_send_buffer_granted_bytes", Gauge,
+        ["route", "bound"],
+        "The least (smallest) and the most (largest) send buffer the sockets counted in weaver_torrent_tcp_send_buffer_sockets_total got since the session opened, in the bytes asked for: on Linux, half of what the host reads back.");
+    TORRENT_SEND_SECONDS = ("weaver_torrent_tcp_send_seconds_total", Counter,
+        ["route", "state"],
+        "Time the session's TCP peer sockets had bytes unsent or unacknowledged (busy), and how much of it they waited for room in their own send buffer (send_buffer) or for the peer to take more (receive_window), as the kernel counts it. Each socket is read when a write finds its buffer full, once a second at most, and when it closes. Linux only, and only for a connection straight to its peer.");
     TORRENT_WEB_SEED_REQUESTS = ("weaver_torrent_web_seed_requests_total", Counter,
         ["route", "result"],
         "HTTP requests the session sent to web seeds since it opened, by how each ended: ok (200 or 206), redirect (followed by a request of its own), unavailable (503), rejected (any other status), timeout or failed (not sent, or no answer read).");

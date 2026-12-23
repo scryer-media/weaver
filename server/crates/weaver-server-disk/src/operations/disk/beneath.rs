@@ -43,15 +43,50 @@ pub struct Look {
     pub modified: Option<SystemTime>,
 }
 
+// Why a file was not opened or looked at.
+#[derive(Debug, thiserror::Error)]
+pub enum BeneathError {
+    // Its name leads outside its folder.
+    #[error("{} leads outside {} through a link, so it is not opened", .name.display(), .root.display())]
+    Outside { root: PathBuf, name: PathBuf },
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+impl BeneathError {
+    // The one `error` carries, when it was made from one.
+    pub fn carried(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    fn outside(root: &Path, name: &Path) -> Self {
+        Self::Outside {
+            root: root.to_path_buf(),
+            name: name.to_path_buf(),
+        }
+    }
+}
+
+// For a caller whose own error is the system's: `BeneathError::carried`
+// reads the refusal back.
+impl From<BeneathError> for io::Error {
+    fn from(error: BeneathError) -> Self {
+        match error {
+            BeneathError::Outside { .. } => Self::new(io::ErrorKind::InvalidInput, error),
+            BeneathError::Io(error) => error,
+        }
+    }
+}
+
 // The file `name`, a relative path, under `root`.
-pub fn open(root: &Path, name: &Path, access: Access) -> io::Result<File> {
+pub fn open(root: &Path, name: &Path, access: Access) -> Result<File, BeneathError> {
     let dir = folder(root, access)?;
     beneath(root, name, |name| open_in(&dir, name, access))
 }
 
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
-pub fn look(root: &Path, name: &Path) -> io::Result<Look> {
+pub fn look(root: &Path, name: &Path) -> Result<Look, BeneathError> {
     let dir = folder(root, Access::Read)?;
     let found = beneath(root, name, |name| dir.metadata(name))?;
     Ok(Look {
@@ -62,6 +97,13 @@ pub fn look(root: &Path, name: &Path) -> io::Result<Look> {
             .ok()
             .map(cap_std::time::SystemTime::into_std),
     })
+}
+
+// Where the file `name` under `root` is, with no link on the way: for a step
+// that works by path, as `resolves_inside` is.
+pub fn real_path(root: &Path, name: &Path) -> Result<PathBuf, BeneathError> {
+    let inside = resolved(root, name)?.ok_or_else(|| BeneathError::outside(root, name))?;
+    Ok(std::fs::canonicalize(root)?.join(inside))
 }
 
 // Whether `path`, a path under `root` by name, resolves inside `root` as far
@@ -79,28 +121,6 @@ pub fn resolves_inside(root: &Path, path: &Path) -> io::Result<bool> {
     Ok(resolved(root, name)?.is_some())
 }
 
-// Whether `error` is the refusal of a name that leads outside its folder.
-pub fn is_outside(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::InvalidInput
-        && error
-            .get_ref()
-            .is_some_and(|inner| inner.to_string().contains(OUTSIDE))
-}
-
-const OUTSIDE: &str = "through a link, so it is not opened";
-
-// Why a name was refused.
-fn outside(root: &Path, name: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!(
-            "{} leads outside {} {OUTSIDE}",
-            name.display(),
-            root.display()
-        ),
-    )
-}
-
 // The folder, made first for a write when it is not there.
 fn folder(root: &Path, access: Access) -> io::Result<Dir> {
     match Dir::open_ambient_dir(root, ambient_authority()) {
@@ -114,27 +134,31 @@ fn folder(root: &Path, access: Access) -> io::Result<Dir> {
 
 // `run` on `name` from the folder's handle; on a refusal to leave it, again
 // on the path `name` resolves to, when that is inside.
-fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+fn beneath<T>(
+    root: &Path,
+    name: &Path,
+    run: impl Fn(&Path) -> io::Result<T>,
+) -> Result<T, BeneathError> {
     if !name
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err(outside(root, name));
+        return Err(BeneathError::outside(root, name));
     }
     match run(name) {
         Err(error) if refused(&error) => {
             let Some(inside) = resolved(root, name)? else {
-                return Err(outside(root, name));
+                return Err(BeneathError::outside(root, name));
             };
             run(&inside).map_err(|error| {
                 if escaped(&error) {
-                    outside(root, name)
+                    BeneathError::outside(root, name)
                 } else {
-                    error
+                    error.into()
                 }
             })
         }
-        done => done,
+        done => Ok(done?),
     }
 }
 
@@ -146,7 +170,8 @@ fn refused(error: &io::Error) -> bool {
     )
 }
 
-// The walk's refusal to leave the folder, and no other permission error.
+// The walk's refusal to leave the folder, and no other permission error. The
+// library says so by its text alone, which is read here and nowhere else.
 fn escaped(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::CrossesDevices
         || (error.kind() == io::ErrorKind::PermissionDenied
@@ -219,15 +244,15 @@ mod tests {
         (top, save, away)
     }
 
-    fn refused_outside(error: &io::Error) -> bool {
-        error.kind() == io::ErrorKind::InvalidInput && error.to_string().contains("leads outside")
+    fn refused_outside(error: &BeneathError) -> bool {
+        matches!(error, BeneathError::Outside { .. })
     }
 
-    fn write(root: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-        open(root, Path::new(name), Access::Write)?.write_all(bytes)
+    fn write(root: &Path, name: &str, bytes: &[u8]) -> Result<(), BeneathError> {
+        Ok(open(root, Path::new(name), Access::Write)?.write_all(bytes)?)
     }
 
-    fn read(root: &Path, name: &str) -> io::Result<Vec<u8>> {
+    fn read(root: &Path, name: &str) -> Result<Vec<u8>, BeneathError> {
         let mut out = Vec::new();
         open(root, Path::new(name), Access::Read)?.read_to_end(&mut out)?;
         Ok(out)
@@ -294,10 +319,10 @@ mod tests {
     fn a_write_makes_the_folder_and_a_read_does_not() {
         let (_top, save, _away) = places();
         let fresh = save.join("fresh");
-        assert_eq!(
-            read(&fresh, "a.bin").unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert!(matches!(
+            read(&fresh, "a.bin").unwrap_err(),
+            BeneathError::Io(error) if error.kind() == io::ErrorKind::NotFound
+        ));
         assert!(!fresh.exists());
         write(&fresh, "sub/a.bin", b"x").unwrap();
         assert_eq!(std::fs::read(fresh.join("sub/a.bin")).unwrap(), b"x");
@@ -315,6 +340,26 @@ mod tests {
             );
         }
         assert!(!away.join("x").exists());
+    }
+
+    // The refusal goes through a caller whose own error is the system's and
+    // is read back by its kind; no other error of the same kind is one.
+    #[test]
+    fn a_refusal_is_read_back_from_the_error_that_carries_it() {
+        let (_top, save, away) = places();
+        symlink(&away, save.join("out")).unwrap();
+        let refused = look(&save, Path::new("out/a.bin")).unwrap_err();
+        let carried = io::Error::from(refused);
+        assert_eq!(carried.kind(), io::ErrorKind::InvalidInput);
+        assert!(matches!(
+            BeneathError::carried(&carried),
+            Some(BeneathError::Outside { name, .. }) if name == Path::new("out/a.bin")
+        ));
+        let same_words = io::Error::new(io::ErrorKind::InvalidInput, carried.to_string());
+        assert!(BeneathError::carried(&same_words).is_none());
+        let missing = io::Error::from(look(&save, Path::new("none")).unwrap_err());
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert!(BeneathError::carried(&missing).is_none());
     }
 
     // What a move asks: a path that resolves inside, through a link or not,

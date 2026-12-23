@@ -52,6 +52,11 @@ const BANNED: &[&str] = &[
 // call there is the route itself, or reaches only this machine; tests open
 // their sockets through the shared loopback fixtures.
 const LIFTED: &[(&str, usize)] = &[
+    // The Linux lab's routers bind the source address of their namespace.
+    (
+        "engines/weaver-i2p-router/src/tcp/tests/torrent/multi/native.rs",
+        1,
+    ),
     ("engines/weaver-nntp/benches/body_server_availability.rs", 1),
     ("engines/weaver-nntp/src/address_plan.rs", 1),
     ("engines/weaver-nntp/src/route_dialer.rs", 1),

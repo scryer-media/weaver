@@ -1687,6 +1687,19 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="tcp",held="theirs",ports="equal",from="other"}} 0"#
         ),
         format!("weaver_torrent_session_unchoke_slots_held{{{ROUTE}}} 87"),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="granted"}} 110"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="capped"}} 111"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="failed"}} 112"#),
+        format!("weaver_torrent_tcp_send_buffer_asked_bytes{{{ROUTE}}} 16777216"),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="smallest"}} 4194304"#
+        ),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="largest"}} 16777216"#
+        ),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="busy"}} 2.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="send_buffer"}} 1.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="receive_window"}} 0.5"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="ok"}} 88"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="rejected"}} 89"#),
         format!("weaver_torrent_web_seed_received_bytes_total{{{ROUTE}}} 90"),

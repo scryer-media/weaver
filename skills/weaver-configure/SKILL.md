@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, and adds or edits a category's name, folder and aliases - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, or add or edit a download category, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, and sets up the indexers searched for cross-seeds - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, or have indexers searched for cross-seeds, on their own Weaver server.
 ---
 
-# Configure news servers and categories
+# Configure news servers and categories, add cross-seeds
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -16,7 +16,8 @@ is shown to the operator first and waits for a yes.
 - `S` = this skill's directory (absolute). Work in a separate directory the
   operator agrees to, so output never lands inside the skill. Files that hold
   a login go in a private subdirectory of it.
-- Scope: `ADMIN` (**Full administration**) for every operation, reads too.
+- Scope: `ADMIN` (**Full administration**) for every operation, reads too,
+  except `SubmitCrossSeed`: `CONTROL` is enough.
 - Local tools: `jq`.
 
 ## Operations
@@ -33,6 +34,13 @@ is shown to the operator first and waits for a yes.
 | `ListCategories` | `categories` | ADMIN |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
+| `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
+| `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
+| `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
+| `UpdateCrossSeedIndexer` | `updateCrossSeedIndexer` | ADMIN |
+| `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
+| `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
+| `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -42,11 +50,11 @@ Each file's leading comment gives its purpose and a variables example.
   skill.
 - Every write needs the operator's yes on a summary from
   `scripts/show-change.sh`: names, hosts, ports, connection counts. Never a
-  password or username.
+  password, username or API key.
 - A connection test contacts the operator's news provider. `AddServer` and
   `UpdateServer` on an active server test before saving, and
   `TestServerConnection` always does. Each needs a yes that names the host.
-- Logins only from a file or environment variable the operator set, via
+- Logins and API keys only from a file or environment variable the operator set, via
   `scripts/add-secret.sh`. Never ask for one in the conversation, never print
   one, never put one on a command line.
 - Updates replace the record. Build the input from the stored state, change
@@ -58,7 +66,8 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing").
+  (references, "Removing"). An indexer is removed only when the operator asks
+  for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -114,6 +123,141 @@ Each file's leading comment gives its purpose and a variables example.
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they
    can dispose of them. Do not remove them yourself.
+
+## Add a cross-seed
+
+`SubmitCrossSeed` adds a .torrent whose files are those of a complete torrent
+held here: it seeds them and downloads nothing, but for what a `PARTIAL` match
+lacks. It takes the .torrent file, not a magnet.
+
+1. Name the file and the match mode, and wait for a yes: a cross-seed
+   announces to its trackers once added. `STRICT` pairs files by path, name
+   and length; `FLEXIBLE` by length, whatever their names; `PARTIAL` as
+   `FLEXIBLE`, and up to 2 percent of the content may be missing here, which
+   is downloaded. Left out, `matchMode` is the server's `crossSeedMatch`
+   setting, `FLEXIBLE` unless changed. Under any, the files held are proven
+   to be the torrent's own before it is added.
+2. Build the variables from the file and send them:
+
+   ```sh
+   base64 < file.torrent | tr -d '\n' | jq -Rs '{input: {source: {metainfoBase64: .}}}' > vars.json
+   sh "$G" "$S"/operations/SubmitCrossSeed.graphql vars.json > result.json
+   jq '.data.submitCrossSeed' result.json
+   ```
+
+3. `added` gives its id, the torrent it was made from (`sourceId`), the
+   `proof` and the `link`. `start` is what it does first: `SEEDS`;
+   `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
+   `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
+   operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
+   here as `id`, is public, and gained `count` trackers of the file; `leftOut`
+   more were not added, for the torrent is on I2P and they are not, or the
+   other way round. `trackersLeftOut`: the same, but every tracker it lacks
+   was left out for that, so it gained none. Otherwise
+   `refusal.code` says why, and nothing was added:
+   `references/refusal-codes.md`, "Cross-seeds".
+
+### Where its files are
+
+A cross-seed gets clones of the files held, or hard links where the disk
+makes no clones, in a folder of its own. Where the disk can make neither, one
+that lacks nothing gets no folder: it seeds the files held where they are,
+under the names they have, and its `link` says `IN_PLACE`. One that lacks a
+file is then refused (`LINKS_NOT_SUPPORTED`).
+
+Weaver writes to no file of one in place. Either of the two torrents removed
+with its files leaves those the other lists; the last one takes them. One
+moved gets copies. A file both list is not renamed (`SHARED_FILE`).
+
+## Search indexers for cross-seeds
+
+Off until switched on. On, every complete torrent that is no cross-seed itself
+is searched for, by its name, on each enabled Torznab indexer: at once when
+its download ends, and in a pass once a day. What is found is added as a
+cross-seed only if it is of about the size of the torrent searched for and
+its files match and are proven, as for a `MATCH` rule below.
+
+An indexer is asked for one thing every 30 seconds, be it a search, a test or
+a .torrent from its own host, and for at most 400 searches a pass. A
+torrent is searched for again on one after 3 days, and no more 2 weeks after
+the first time. An indexer that answers with a rate limit is left alone for as
+long as it says, or 1 hour (`snoozedUntil`). So is one that found a .torrent
+whose host answers so, be that its own host or not: the torrent searched for
+is searched for again once that is over. For a feed's item or an announced
+release a rate limit is a failed request like any other.
+
+1. The searches have a route of their own, **Cross-seed search** under
+   **Settings → Networking → Routes** in the web UI. It is closed until the
+   operator saves it there, and nothing is asked before that.
+2. `AddCrossSeedIndexer`, after a yes naming the host. The API key goes in
+   with `sh "$S"/scripts/add-secret.sh vars.json apiKey vars.json --file <path>`,
+   never in the URL. `show-change.sh` shows the rest.
+3. `TestCrossSeedIndexer`, after a yes naming the host. `status` is `OK` or
+   the cause: `references/refusal-codes.md`, "Indexers".
+4. `SetCrossSeedSearch` with `{"enabled": true}`, after a yes: what is found
+   is added and announced without asking again.
+
+What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
+
+## Announce releases from another program
+
+A program that hears of new releases can post each to `POST /api/announce`,
+with a CONTROL key in the `X-Api-Key` header (never in the URL). The body is
+a JSON object of at most 64 KiB:
+
+| Field | Value |
+|---|---|
+| `name` | The release's name. Required |
+| `link` | The `http` or `https` URL of its .torrent. Required |
+| `tracker` | What the program calls the tracker. Required |
+| `guid` | Which release of that tracker's it is. The link when left out |
+| `cookie` | Sent with the request for the link, to its host only |
+| `size` | Its size in bytes |
+
+Any other field is refused. The link is asked for only when a complete
+torrent held here has a name of the same letters and digits, whatever their
+case, their accents and what is between them, and is of about `size` when that
+is given. When the torrent held is one file and its name ends as the file's
+does (`.iso`), `name` may leave that ending out. `name` may also have an
+ending of its own, three or four letters with at most one digit, that the
+torrent held has not. It is asked for on the route a torrent added by that
+URL takes, and is added as a cross-seed only if its files match and are
+proven. The answer waits for none of that:
+
+| Status | Meaning |
+|---|---|
+| 200 | The release is a torrent here |
+| 202 | It is to be asked for, or is not settled yet |
+| 204 | Nothing here is like it, or nothing came of it |
+| 400 `INVALID_INPUT` | The body is no announce; `error` says why |
+| 401, 403 | The key is missing, unknown or a READ key |
+| 413 `UPLOAD_TOO_LARGE` | The body is over 64 KiB |
+| 503 `TORRENTS_DISABLED` | Torrents take no new ones now |
+| 503 `ANNOUNCES_FULL` | 64 releases wait to be asked for, or 16 of the link's host; announce it again later |
+
+The same `tracker` and `guid` announced again is answered from what came of it
+and not asked for again, but for one whose .torrent did not come: that is
+asked for again by itself 1 hour after the first request and 6 hours after the
+second, and no more after the third. One Weaver stopped before it had, or
+before it asked again, is asked for again at the next announce once that wait
+is over, three times at most in all. A
+request that never left, as with no route, does not count, and is made once
+there is a route.
+
+The operator sets the other program up; this skill does not post to it.
+
+## Match the items of a feed
+
+RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
+item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
+only when a complete torrent held here is of about its size, and is added
+only if its files match and are proven; nothing is downloaded, but for what a
+`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule, a search or an
+announce in category `tv` is stored in `tv`, and is reported in `tv.cross-seed`
+by the qBittorrent and NZBGet APIs and as `category` in the queue and history
+here, one made in no category in `cross-seed`, and one stored in a category
+whose own name ends in `.cross-seed` in that; one added with `SubmitCrossSeed`
+is reported in `tv`.
 
 ## Stop and ask
 

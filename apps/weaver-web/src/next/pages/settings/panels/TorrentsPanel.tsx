@@ -18,6 +18,7 @@ import {
   UPDATE_TORRENT_SETTINGS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
 import {
   UNPACK_CHOICES,
   contentLayoutOptions,
@@ -73,6 +74,7 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
+import { useCrossSeedIndexers } from "./CrossSeedIndexers";
 import {
   GoalControl,
   INHERIT,
@@ -2032,6 +2034,7 @@ interface TorrentConnection {
   connectionsLimit: number | null;
   unchokeSlotsLimit: number | null;
   connectionSpeed: number;
+  tcpSendBufferBytes: number;
   allowMultipleConnectionsPerIp: boolean;
   peerTcp: boolean;
   peerUtp: boolean;
@@ -2062,6 +2065,10 @@ interface TorrentConnection {
   dontCountSlowTorrents: boolean;
   slowDownloadRateKib: number;
   slowInactiveSecs: number;
+  /** How closely a cross-seed's files must be named as those here. */
+  crossSeedMatch: CrossSeedMatch;
+  /** Whether the indexers are searched for cross-seeds. */
+  crossSeedSearch: boolean;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -2078,7 +2085,28 @@ function connectionOf(
     return { ...DEFAULT_CONNECTION };
   }
   const { basePortPinned: _pinned, ...connection } = torrent;
-  return { ...DEFAULT_CONNECTION, ...connection };
+  return {
+    ...DEFAULT_CONNECTION,
+    ...connection,
+    stunServer: stunLines(connection.stunServer),
+  };
+}
+
+/** The saved comma-separated STUN servers, one to a line for the form. */
+function stunLines(saved: string): string {
+  return stunEntries(saved).join("\n");
+}
+
+/** The form's STUN servers as they are saved: comma-separated. */
+function stunSaved(lines: string): string {
+  return stunEntries(lines).join(",");
+}
+
+function stunEntries(text: string): string[] {
+  return text
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
 }
 
 interface TorrentForm {
@@ -2100,12 +2128,13 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   connectionsLimit: 200,
   unchokeSlotsLimit: 8,
   connectionSpeed: 30,
+  tcpSendBufferBytes: 0,
   allowMultipleConnectionsPerIp: false,
   peerTcp: true,
   peerUtp: true,
   webrtc: false,
   stunServer:
-    "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478",
+    "stun.cloudflare.com:3478\nstun.l.google.com:19302\nglobal.stun.twilio.com:3478",
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
@@ -2125,10 +2154,15 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   dontCountSlowTorrents: false,
   slowDownloadRateKib: 2,
   slowInactiveSecs: 60,
+  crossSeedMatch: "FLEXIBLE",
+  crossSeedSearch: false,
 };
 
 /** The SSL port an operator's own starts from. */
 const DEFAULT_SSL_PORT = 4433;
+const BYTES_PER_KIB = 1024;
+// The server takes at most 2^31 - 1 bytes.
+const MAX_TCP_SEND_BUFFER_KIB = 2 ** 21 - 1;
 
 /** The transport switches; one off locks both preferences to the other. */
 const TRANSPORT_SWITCHES = [
@@ -2189,11 +2223,15 @@ function connectionChanges(
   form: TorrentConnection,
   saved: TorrentConnection,
 ): Partial<TorrentConnection> {
-  return Object.fromEntries(
+  const changes = Object.fromEntries(
     (Object.keys(form) as (keyof TorrentConnection)[])
-      .filter((key) => form[key] !== saved[key])
+      .filter((key) => key !== "stunServer" && form[key] !== saved[key])
       .map((key) => [key, form[key]]),
   ) as Partial<TorrentConnection>;
+  const stunServer = stunSaved(form.stunServer);
+  return stunServer === stunSaved(saved.stunServer)
+    ? changes
+    : { ...changes, stunServer };
 }
 
 export function TorrentsPanel() {
@@ -2234,6 +2272,7 @@ export function TorrentsPanel() {
     data?.settings?.uploadCap ?? null,
   );
   const torrentRoutes = useTorrentRoutes(t);
+  const crossSeedIndexers = useCrossSeedIndexers(t);
 
   const source = useMemo<TorrentForm | null>(() => {
     const settings = data?.settings;
@@ -2499,8 +2538,8 @@ export function TorrentsPanel() {
                   help: t("next.torrents.stunServerHelp"),
                   keywords: "stun webrtc webtorrent udp",
                   control: {
-                    kind: "text",
-                    mono: true,
+                    kind: "textarea",
+                    rows: 4,
                     value: values.torrent.stunServer,
                     onChange: (stunServer) => typeTorrent({ stunServer }),
                     onCommit: commitTyped,
@@ -2865,6 +2904,39 @@ export function TorrentsPanel() {
             },
             {
               kind: "section",
+              id: "crossSeeds",
+              title: t("next.nav.crossSeeds"),
+              fields: [
+                {
+                  id: "crossSeedMatch",
+                  label: t("next.crossSeed.matchMode"),
+                  keywords: "cross seed match strict flexible",
+                  control: {
+                    kind: "select",
+                    value: values.torrent.crossSeedMatch,
+                    options: crossSeedMatchOptions(t),
+                    onChange: (choice) =>
+                      patchTorrent({
+                        crossSeedMatch: choice as CrossSeedMatch,
+                      }),
+                  },
+                },
+                {
+                  id: "crossSeedSearch",
+                  label: t("next.crossSeed.search"),
+                  keywords: "cross seed search indexer torznab",
+                  control: {
+                    kind: "toggle",
+                    value: values.torrent.crossSeedSearch,
+                    onChange: (crossSeedSearch) =>
+                      patchTorrent({ crossSeedSearch }),
+                  },
+                },
+              ],
+            },
+            crossSeedIndexers.block,
+            {
+              kind: "section",
               id: "advanced",
               title: t("next.torrents.advanced"),
               fields: [
@@ -2879,6 +2951,28 @@ export function TorrentsPanel() {
                     onChange: (next) =>
                       patchTorrent({
                         connectionSpeed: Math.max(1, Math.round(next)),
+                      }),
+                  },
+                },
+                {
+                  id: "tcpSendBufferBytes",
+                  label: t("next.torrents.tcpSendBuffer"),
+                  keywords: "tcp socket send buffer upload",
+                  control: {
+                    kind: "number",
+                    value: Math.round(
+                      values.torrent.tcpSendBufferBytes / BYTES_PER_KIB,
+                    ),
+                    min: 0,
+                    max: MAX_TCP_SEND_BUFFER_KIB,
+                    suffix: "KiB",
+                    onChange: (next) =>
+                      patchTorrent({
+                        tcpSendBufferBytes:
+                          Math.min(
+                            MAX_TCP_SEND_BUFFER_KIB,
+                            Math.max(0, Math.round(next)),
+                          ) * BYTES_PER_KIB,
                       }),
                   },
                 },
@@ -2968,6 +3062,7 @@ export function TorrentsPanel() {
         testId={testIds.dialog("enable-torrents")}
       />
       {trackerRules.overlays}
+      {crossSeedIndexers.overlays}
       <TorrentsOffDialog
         open={asking && !forcing}
         asksHow={asksHow}

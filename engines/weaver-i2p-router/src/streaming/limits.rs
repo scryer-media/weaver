@@ -117,10 +117,6 @@ pub struct MeterSample {
     /// Bytes per second.
     pub rate: u64,
     pub loss: bool,
-    /// Bytes per second.
-    pub ceiling: u64,
-    /// The ceiling is the hop's tunnel-build bandwidth grant.
-    pub granted: bool,
     pub phase: Phase,
 }
 
@@ -205,7 +201,7 @@ impl fmt::Display for LimitSample {
         let m = self.meters.unwrap_or_default();
         write!(
             f,
-            "limits stream={} at_ms={} t_ms={} end={} sent={} resent={} heard={} advanced={} cap_B={} flight_B={} span={} srtt_ms={} min_rtt_ms={} rto_ms={} ack_wait_ms={} local_Bps={} local_cap_Bps={} granted={} local_loss={} via_moves={} lease_moves={} lease_Bps={} lease_loss={}",
+            "limits stream={} at_ms={} t_ms={} end={} sent={} resent={} heard={} advanced={} cap_B={} flight_B={} span={} srtt_ms={} min_rtt_ms={} rto_ms={} ack_wait_ms={} local_Bps={} local_loss={} via_moves={} lease_moves={} lease_Bps={} lease_loss={}",
             self.stream,
             self.at.as_millis(),
             self.age.as_millis(),
@@ -222,8 +218,6 @@ impl fmt::Display for LimitSample {
             w.rto.as_millis(),
             ms(w.ack_wait),
             m.local.rate,
-            m.local.ceiling,
-            m.local.granted,
             m.local.loss,
             self.via_moves,
             self.lease_moves,

@@ -154,10 +154,7 @@ impl Registry {
         let retry = self.retry.clone();
         let task = runtime.handle.spawn(async move {
             let mut failures = 0u32;
-            loop {
-                let Some(changed) = signal.upgrade() else {
-                    break;
-                };
+            while let Some(changed) = signal.upgrade() {
                 let Some(runtime) = weak.upgrade() else { break };
                 runtime.refresh_i2p_rates().await;
                 runtime.start_relay().await;

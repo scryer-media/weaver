@@ -154,7 +154,6 @@ pub struct Request {
     reply_id: u32,
     count: u8,
     hops: Vec<Pending>,
-    minimums: [u32; MAX],
     garlic: Option<Garlic>,
     creator: Option<(u8, Digest)>,
 }
@@ -172,28 +171,6 @@ impl Request {
         record_count: u8,
         entropy: &[u8; ENTROPY_LEN],
     ) -> Result<(Self, Vec<u8>), Error> {
-        Self::create_with_bandwidth(
-            path,
-            direction,
-            now_secs,
-            reply_id,
-            record_count,
-            entropy,
-            0,
-        )
-    }
-
-    /// Supply this pool's measured bytes per second per tunnel. Each hop
-    /// gets its own randomized request. Idle and new paths send no options.
-    pub fn create_with_bandwidth(
-        path: &[Hop],
-        direction: Direction,
-        now_secs: u64,
-        reply_id: u32,
-        record_count: u8,
-        entropy: &[u8; ENTROPY_LEN],
-        bytes_per_second: u32,
-    ) -> Result<(Self, Vec<u8>), Error> {
         let count = usize::from(record_count);
         let (target, target_id) = match direction {
             Direction::Inbound { local, receive_id } => (local, receive_id),
@@ -208,7 +185,6 @@ impl Request {
             reply_id,
             count: record_count,
             hops: Vec::with_capacity(path.len()),
-            minimums: [0; MAX],
             garlic: None,
             creator: None,
         };
@@ -267,21 +243,14 @@ impl Request {
             } else {
                 clear[52..56].copy_from_slice(&reply_id.to_be_bytes());
             }
-            if bytes_per_second > 7000 {
-                // Independent draws outside the key and padding regions.
-                let rate = u64::from(bytes_per_second);
-                let spread = rate * 2 / 5;
-                let jitter = |bytes: &[u8]| {
-                    let draw = u32::from_be_bytes(bytes.try_into().unwrap());
-                    (u64::from(draw) * spread) >> 32
-                };
-                let minimum = ((rate - jitter(&seed[132..136])) / 1000) as u32;
-                let requested = ((rate + spread + jitter(&seed[136..140])) / 1000) as u32;
-                request.minimums[index] = minimum;
-                participate::options::encode(&mut clear, &[(b'm', minimum), (b'r', requested)]);
-            } else {
-                participate::options::encode(&mut clear, &[]);
-            }
+            // No bandwidth options, as i2pd (`TunnelConfig.cpp:113`) and
+            // emissary (`build/short.rs:146`) send. A Java hop that is
+            // asked grants at most a twentieth of its share and never more
+            // than the request (`BuildHandler.java:974-996`), then drops
+            // above it (`TunnelParticipant.java:76-82`). One stream uses one
+            // lease, so a request sized from the address's average would cap
+            // the busy tunnel below what it carries.
+            clear.extend_from_slice(&[0, 0]);
             let padding = 154 - clear.len();
             clear.extend_from_slice(&seed[36..36 + padding]);
 
@@ -314,21 +283,10 @@ impl Request {
     /// in a type 11 one-time garlic message. The inner ID names the request.
     /// Return authenticated AES keys in the original path order.
     pub fn finish(self, reply: &Message<'_>, now_ms: u64) -> Result<Vec<Layer>, Error> {
-        self.finish_with_bandwidth(reply, now_ms)
-            .map(|(layers, _)| layers)
-    }
-
-    /// Return the lowest explicit grant in decimal KB/s. A hop that
-    /// ignores the optional request contributes no limit.
-    pub fn finish_with_bandwidth(
-        self,
-        reply: &Message<'_>,
-        now_ms: u64,
-    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
         self.finish_with_replies(reply, now_ms, &mut Replies::default())
     }
 
-    /// As [`Self::finish_with_bandwidth`], and on [`Error::Rejected`] fill
+    /// As [`Self::finish`], and on [`Error::Rejected`] fill
     /// `replies` with every hop's code, refusing or not. Nothing is written
     /// unless every slot authenticated.
     pub fn finish_with_replies(
@@ -336,7 +294,7 @@ impl Request {
         reply: &Message<'_>,
         now_ms: u64,
         replies: &mut Replies,
-    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
+    ) -> Result<Vec<Layer>, Error> {
         if crate::i2np::expired(reply.expiration_ms, now_ms) {
             return Err(Error::Expired);
         }
@@ -355,7 +313,7 @@ impl Request {
         reply: &Message<'_>,
         now_ms: u64,
         replies: &mut Replies,
-    ) -> Result<(Vec<Layer>, Option<u32>), Error> {
+    ) -> Result<Vec<Layer>, Error> {
         let kind = if self.garlic.is_some() {
             MessageType::OutboundTunnelBuildReply
         } else {
@@ -372,7 +330,6 @@ impl Request {
             return Err(Error::InvalidReply);
         }
         let mut rejection = None;
-        let mut bandwidth: Option<u32> = None;
         let mut codes = Replies::default();
         for (index, hop) in self.hops.iter().enumerate() {
             let start = 1 + usize::from(hop.slot) * WIDTH;
@@ -395,11 +352,6 @@ impl Request {
                     hop: index,
                     code: Code::from_wire(code),
                 });
-            } else if self.minimums[index] > 0
-                && let Some(grant) =
-                    participate::options::grant(&body[2..2 + len], self.minimums[index])?
-            {
-                bandwidth = Some(bandwidth.map_or(grant, |prior| prior.min(grant)));
             }
         }
         // Each participant has removed one mask from the creator's
@@ -416,10 +368,7 @@ impl Request {
             *replies = codes;
             return Err(error);
         }
-        Ok((
-            self.hops.into_iter().map(|hop| hop.layer).collect(),
-            bandwidth,
-        ))
+        Ok(self.hops.into_iter().map(|hop| hop.layer).collect())
     }
 }
 

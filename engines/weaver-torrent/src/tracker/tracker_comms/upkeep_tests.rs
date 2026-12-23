@@ -16,8 +16,8 @@ use super::tests::{
     order, query_param, read_announce, respond, short_of_a_seed, start,
 };
 use super::{
-    AnnounceErrorKind, ReannounceDelay, StoppedAnnounces, SupportedTracker, ToldPorts,
-    TrackerAnnounce, TrackerCommsStats, TrackerList, TrackerTask,
+    AnnounceErrorKind, ReannounceDelay, Stands, StoppedAnnounces, SupportedTracker, TierRule,
+    ToldPorts, TrackerAnnounce, TrackerCommsStats, TrackerList, TrackerTask,
 };
 use super::{Entry, RowIndex, replaced_rows, unique, write_answered, write_rows};
 
@@ -274,37 +274,59 @@ fn tracker_upkeep_by_sets_matches_the_list_walked_per_tracker() {
         rng ^= rng << 17;
         rng
     };
-    let names: Vec<String> = (0..14).map(|i| format!("t{i}")).collect();
-    let tiers = |next: &mut dyn FnMut() -> u64| -> Vec<Vec<SupportedTracker>> {
+    let names: Vec<String> = (0..14)
+        .map(|i| match i % 3 {
+            0 => format!("t{i}.i2p"),
+            _ => format!("t{i}"),
+        })
+        .collect();
+    let under = |rule: TierRule, name: &str| {
+        let tracker = http(name);
+        SupportedTracker {
+            stands: Stands::under(rule, &tracker.url),
+            ..tracker
+        }
+    };
+    let tiers = |rule: TierRule, next: &mut dyn FnMut() -> u64| -> Vec<Vec<SupportedTracker>> {
         (0..1 + next() % 4)
             .map(|_| {
                 (0..next() % 6)
-                    .map(|_| http(&names[(next() % 14) as usize]))
+                    .map(|_| under(rule, &names[(next() % 14) as usize]))
                     .collect()
             })
             .collect()
     };
+    // Those that stand for a tier are walked before those that stand alone.
+    let walk_order = |tiers: &[Vec<SupportedTracker>]| -> Vec<Vec<SupportedTracker>> {
+        let mut tiers = tiers.to_vec();
+        for tier in &mut tiers {
+            tier.sort_by_key(|t| t.stands == Stands::Alone);
+        }
+        tiers
+    };
     let stats = live(0, 90, false);
-    for run in 0..30 {
+    for run in 0..60 {
+        // The two rules in turn, and an edit may change to the other.
+        let rules = [TierRule::OnePerTier, TierRule::EveryI2p];
         let mut now = Instant::now();
-        let first = tiers(&mut next);
+        let first = tiers(rules[run % 2], &mut next);
         let mut sets = TrackerList::new(
             &first,
             now,
             &crate::tracker::AnnounceShape::WEAVER,
             short_of_a_seed(),
         );
-        let mut walked = listed_new(&first, now);
+        let mut walked = listed_new(&walk_order(&first), now);
         assert_eq!(format!("{sets:?}"), format!("{walked:?}"), "run {run}");
         for step in 0..300 {
             let r = next();
             let tracker = http(&names[(r >> 8) as usize % 14]);
             match r % 6 {
                 0 => {
-                    let to = tiers(&mut next);
+                    let to = tiers(rules[(next() % 2) as usize], &mut next);
                     assert_eq!(
                         sets.replace(&to, now),
-                        listed_replace(&mut walked, &to, now),
+                        listed_replace(&mut walked, &walk_order(&to), now),
                         "run {run} step {step}"
                     );
                     let flat: Vec<&SupportedTracker> = to.iter().flatten().collect();
@@ -333,11 +355,17 @@ fn tracker_upkeep_by_sets_matches_the_list_walked_per_tracker() {
                         entry.fails = entry.fails.saturating_add(1).min(127);
                         entry.next_announce =
                             now + tracker.protocol.retry(entry.fails, Duration::from_secs(5));
-                        let end = walked
-                            .entries
-                            .iter()
-                            .rposition(|e| e.tier == entry.tier)
-                            .map_or(i, |last| last + 1);
+                        // One that stands alone has no others to go behind.
+                        let end = match entry.tracker.stands {
+                            Stands::Alone => i,
+                            Stands::ForTier => walked
+                                .entries
+                                .iter()
+                                .rposition(|e| {
+                                    e.tier == entry.tier && e.tracker.stands == Stands::ForTier
+                                })
+                                .map_or(i, |last| last + 1),
+                        };
                         walked.entries.insert(end, entry);
                         walked.reindex();
                     }
@@ -354,14 +382,15 @@ fn tracker_upkeep_by_sets_matches_the_list_walked_per_tracker() {
             let mut blocked = None;
             let mut timer = None;
             for e in &walked.entries {
-                if blocked == Some(e.tier) || e.tracker.not_used.is_some() {
+                let for_tier = e.tracker.stands == Stands::ForTier;
+                if (for_tier && blocked == Some(e.tier)) || e.tracker.not_used.is_some() {
                     continue;
                 }
                 if !e.waits() {
                     let at = e.next_announce.max(e.min_announce);
                     timer = Some(timer.map_or(at, |t: Instant| t.min(at)));
                 }
-                if e.waits() || e.is_working() {
+                if for_tier && (e.waits() || e.is_working()) {
                     blocked = Some(e.tier);
                 }
             }

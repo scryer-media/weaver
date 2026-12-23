@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  categoryNumbers,
+  crossSeedAddedText,
+  crossSeedOriginKey,
+  crossSeedRefusalText,
+  crossSeedStateKey,
+  indexerTestText,
+  snatchDecisionKey,
+  type CrossSeedOrigin,
+  type CrossSeedRefusal,
+  type CrossSeedRefusalCode,
+  type CrossSeedRefusalReason,
+  type SnatchDecision,
+} from "../src/lib/cross-seeds.ts";
+import { formatSize } from "../src/next/data/format.ts";
+import { nextEn } from "../src/next/i18n/en.ts";
+
+const schema = readFileSync(
+  new URL("../../../api/graphql/schema.graphql", import.meta.url),
+  "utf8",
+);
+
+/** The values the served schema gives an enum. */
+function served(name: string): string[] {
+  const body = schema.split(`\nenum ${name} {\n`)[1]?.split("\n}")[0];
+  assert.ok(body, name);
+  return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((value) => value[1]);
+}
+
+const t = (key: string, values: Record<string, unknown> = {}) =>
+  ((nextEn as Record<string, string>)[key] ?? key).replace(
+    /\{\{(\w+)\}\}/g,
+    (_, name: string) => String(values[name]),
+  );
+
+const refusal = (over: Partial<CrossSeedRefusal>): CrossSeedRefusal => ({
+  code: "NOT_PROVEN",
+  reason: "SOURCE_UNCHECKED",
+  torrentId: null,
+  missingBytes: null,
+  contentBytes: null,
+  ...over,
+});
+
+test("a refusal reads as its code, its reason and the torrent it names", () => {
+  assert.equal(
+    crossSeedRefusalText(t, formatSize, refusal({ torrentId: 7 })),
+    "Files not proven alike · Source needs a recheck · #7",
+  );
+});
+
+test("a reason that says no more than its code is left out", () => {
+  assert.equal(
+    crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: "ALREADY_HELD", reason: "ALREADY_HELD", torrentId: 7 }),
+    ),
+    "Already here · #7",
+  );
+  assert.equal(
+    crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: "NOTHING_ALIKE", reason: "NO_FILE_ALIKE" }),
+    ),
+    "No torrent with such a file",
+  );
+});
+
+test("a partial match refused says how much is missing, and of what", () => {
+  assert.equal(
+    crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({
+        code: "NO_MATCH",
+        reason: "TOO_MUCH_MISSING",
+        torrentId: 7,
+        missingBytes: 3072,
+        contentBytes: 102400,
+      }),
+    ),
+    "Files do not match · Too much is missing · 3.0 KB / 100 KB · #7",
+  );
+  assert.equal(
+    crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: "NOT_PLACED", reason: "SHARED_PIECE", torrentId: 7 }),
+    ),
+    "Files could not be linked · A missing file shares a piece with a linked one · #7",
+  );
+});
+
+test("every origin, decision and reason the server names has a text", () => {
+  const en = nextEn as Record<string, string>;
+  const origins = served("CrossSeedOrigin");
+  assert.ok(origins.includes("ANNOUNCE"));
+  for (const origin of origins) {
+    const key = crossSeedOriginKey(origin as CrossSeedOrigin);
+    assert.ok(en[key], origin);
+  }
+  for (const decision of served("CrossSeedSnatchDecision")) {
+    const key = snatchDecisionKey(decision as SnatchDecision);
+    assert.ok(en[key], decision);
+  }
+  for (const reason of served("CrossSeedRefusalReason")) {
+    const text = crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ reason: reason as CrossSeedRefusalReason }),
+    );
+    assert.ok(!text.includes("next.") && !text.includes("undefined"), reason);
+  }
+  for (const code of served("CrossSeedRefusalCode")) {
+    const text = crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: code as CrossSeedRefusalCode }),
+    );
+    assert.ok(!text.includes("next.") && !text.includes("undefined"), code);
+  }
+});
+
+test("one added says what is left of it, and whether it waits", () => {
+  const added = { sourceId: 7, bytesLeft: 2048 };
+  assert.equal(
+    crossSeedAddedText(t, formatSize, {
+      ...added,
+      start: "SEEDS",
+      bytesLeft: 0,
+    }),
+    "Added as a cross-seed of #7",
+  );
+  assert.equal(
+    crossSeedAddedText(t, formatSize, { ...added, start: "DOWNLOADS" }),
+    "Added as a cross-seed of #7 · 2.0 KB left, downloads once checked",
+  );
+  assert.equal(
+    crossSeedAddedText(t, formatSize, { ...added, start: "WAITS" }),
+    "Added as a cross-seed of #7 · 2.0 KB left, resume it to download",
+  );
+});
+
+test("a listed cross-seed's state is named as the queue names it", () => {
+  assert.equal(crossSeedStateKey("SEEDING"), "status.seeding");
+  assert.equal(crossSeedStateKey("STOPPED"), "next.quota.stopped");
+  assert.equal(crossSeedStateKey("FILES_MISSING"), "next.torrent.filesMissing");
+});
+
+test("a test of an indexer reads as what it found and until when it is left alone", () => {
+  const said = { httpStatus: null, snoozedUntil: null };
+  const at = (time: string) => `<${time}>`;
+  assert.equal(indexerTestText(t, at, { ...said, status: "OK" }), "Answers");
+  assert.equal(
+    indexerTestText(t, at, { ...said, status: "HTTP_ERROR", httpStatus: 502 }),
+    "HTTP 502",
+  );
+  assert.equal(
+    indexerTestText(t, at, {
+      ...said,
+      status: "RATE_LIMITED",
+      snoozedUntil: "9",
+    }),
+    "Too many requests · Paused until <9>",
+  );
+});
+
+test("the categories typed are numbers, or nothing is sent", () => {
+  assert.deepEqual(categoryNumbers(""), []);
+  assert.deepEqual(categoryNumbers(" 2000, 5030,"), [2000, 5030]);
+  assert.equal(categoryNumbers("2000, tv"), null);
+  assert.equal(categoryNumbers("-1"), null);
+});
+
+test("the queue and history are read in the category a job is stored in", () => {
+  // `category` of either is what an app that watches one is told.
+  for (const [file, rows] of [
+    ["../src/graphql/queries.ts", 4],
+    ["../src/next/data/queries.ts", 1],
+  ] as const) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    const read = [
+      ...text.matchAll(
+        /^( *)(?:fragment \w+ on (?:Queue|History)Item|items) \{\n([\s\S]*?)\n\1\}$/gm,
+      ),
+    ].map((row) => row[2].split("\n").map((line) => line.trim()));
+    const stored = read.filter((row) =>
+      row.includes("category: storedCategory"),
+    );
+    assert.equal(stored.length, rows, file);
+    assert.ok(!read.some((row) => row.includes("category")), file);
+  }
+});

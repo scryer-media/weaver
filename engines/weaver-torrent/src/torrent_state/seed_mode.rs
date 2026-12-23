@@ -18,6 +18,7 @@ use bitvec::vec::BitVec;
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
+use super::rewritten::{Doubt, Rewritten, Turn};
 use crate::core::lengths::ValidPieceIndex;
 use crate::type_aliases::BF;
 
@@ -29,6 +30,9 @@ pub(crate) struct SeedMode {
     // piece that is `verifying_piece`, peer_connection.cpp:5316, v2.0.15,
     // and every peer's request for it is answered from the one hash job).
     checking: Arc<Mutex<Verdicts>>,
+    // The pieces another writer of the files wrote over, in seed mode or
+    // out of it: each is checked before it is served again.
+    rewritten: Arc<Rewritten>,
 }
 
 type Verdicts = HashMap<u32, broadcast::Sender<bool>>;
@@ -49,9 +53,11 @@ enum Phase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ask {
     Served,
-    // In seed mode and not yet checked: it is checked first.
+    // In seed mode and not yet checked, or written over since: it is
+    // checked first.
     Unchecked,
-    // Seed mode was left on a failure: not served.
+    // Seed mode was left on a failure, or the piece is being written over
+    // or failed after it was: not served.
     Refused,
 }
 
@@ -155,7 +161,36 @@ impl SeedMode {
                 Phase::Off
             }),
             checking: Arc::default(),
+            rewritten: Arc::default(),
         }
+    }
+
+    // The same, with the pieces another writer of the files writes over
+    // told in `rewritten`.
+    pub(crate) fn beside(mut self, rewritten: Option<Arc<Rewritten>>) -> Self {
+        if let Some(rewritten) = rewritten {
+            self.rewritten = rewritten;
+        }
+        self
+    }
+
+    // The write `piece` waits on a check for, when it was written over.
+    pub(crate) fn rewritten(&self, piece: ValidPieceIndex) -> Option<Turn> {
+        match self.rewritten.doubt(piece.get()) {
+            Doubt::Unchecked(turn) => Some(turn),
+            Doubt::None | Doubt::Refused => None,
+        }
+    }
+
+    // The check of a piece written over, begun as `turn` stood, ended.
+    pub(crate) fn checked_again(&self, piece: ValidPieceIndex, turn: Turn, passed: bool) {
+        self.rewritten.checked(piece.get(), turn, passed);
+    }
+
+    // Whether what was just read of `piece` may be sent: no write came over
+    // it since it was found right.
+    pub(crate) fn unwritten(&self, piece: ValidPieceIndex) -> bool {
+        self.rewritten.doubt(piece.get()) == Doubt::None
     }
 
     // The pieces that passed their check, while seed mode lasts.
@@ -182,7 +217,13 @@ impl SeedMode {
     // What a peer asking for `piece` is answered: served, checked first,
     // or refused once seed mode was left on a failure.
     pub(crate) fn ask(&self, piece: ValidPieceIndex) -> Ask {
+        let written_over = match self.rewritten.doubt(piece.get()) {
+            Doubt::None => false,
+            Doubt::Unchecked(_) => true,
+            Doubt::Refused => return Ask::Refused,
+        };
         match &*self.unchecked.lock() {
+            Phase::Off | Phase::On(_) if written_over => Ask::Unchecked,
             Phase::Off => Ask::Served,
             Phase::On(Unchecked { bits, .. }) => {
                 if bits.get(piece.get() as usize).is_some_and(|bit| *bit) {

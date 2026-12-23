@@ -73,6 +73,7 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM servers WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
+                "SELECT api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
                 VPN_ACCOUNT_SESSIONS_SQL,
                 VPN_ACCOUNT_TUNNELS_SQL,
                 OIDC_CLIENT_SECRET_SQL,
@@ -145,6 +146,10 @@ impl StoredCredentialQueries for Database {
                 (
                     "proxy",
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
+                ),
+                (
+                    "cross-seed indexer",
+                    "SELECT id, api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
                 ),
                 ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
                 ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),

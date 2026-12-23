@@ -6,10 +6,12 @@
 // Weaver authors from 2026-10-20 onward.
 
 pub mod info;
+mod refused;
 pub mod stats;
+mod withdrawn;
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +31,7 @@ use tokio::time::Instant;
 use crate::mse::Encryption;
 use crate::peer_book::BookEntry;
 use crate::peer_connection::WriterRequest;
+use crate::peer_handle::Candidate;
 use crate::peer_protocol::extended::ut_pex::{
     PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED, PEX_UTP, PexPeerInfo,
 };
@@ -38,10 +41,14 @@ use crate::type_aliases::{BF, PeerHandle, PeerSourceFlag, PeerSources};
 
 use super::PeerStates;
 use super::choker::Transfer;
-use super::peers::connect_order::{ConnectRank, ConnectRanking, source_rank};
+use super::peers::connect_order::{
+    ConnectRank, ConnectRanking, Introduction, Locality, SeedFlag, TransportRank, source_rank,
+};
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
+use refused::RefusedPieces;
 use stats::atomic::PeerCountersAtomic;
+use withdrawn::Withdrawn;
 
 pub(crate) type InflightRequest = ChunkInfo;
 pub(crate) type PeerRx = UnboundedReceiver<WriterRequest>;
@@ -247,11 +254,21 @@ const I2P_MIN_REQUEST_QUEUE: usize = 5;
 // and drops a peer only after 8 minutes without activity
 // (`PeerCoordinator.MAX_INACTIVE`, `Peer.isInactive`).
 const I2P_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-// The most of a peer's round trip that its queue over I2P covers.
-const I2P_MAX_BASE_ROUND_TRIP: Duration = Duration::from_secs(10);
+// The requests outstanding to a peer over I2P cover this long of its
+// delivery. i2pd's stream sender does not grow its window while its send
+// buffer is empty (`libi2pd/Streaming.cpp:888`, `m_IsBufferEmpty`), so a peer
+// short of our requests is held to the pace it has: the queue keeps blocks
+// waiting at the peer beyond those on the path.
+const I2P_REQUEST_QUEUE_TIME: Duration = Duration::from_secs(13);
 // libtorrent `peer_connection::second_tick`: slow start ends once the payload
-// a peer delivered in a second rose by no more than this over the second
-// before.
+// a peer delivered in a span of this long rose by no more than
+// `SLOW_START_SLACK` over the span before.
+const SLOW_START_SPAN: Duration = Duration::from_secs(1);
+// The same over I2P, where blocks arrive in bursts a round trip of a second
+// or more apart: a single second may hold none of them.
+const I2P_SLOW_START_SPAN: Duration = Duration::from_secs(5);
+// How much more payload than the span before, in bytes, a span must bring for
+// slow start to go on.
 const SLOW_START_SLACK: u64 = 5000;
 
 // libtorrent `settings_pack::piece_timeout`: with requests outstanding, how
@@ -259,6 +276,15 @@ const SLOW_START_SLACK: u64 = 5000;
 // it is snubbed (`peer_connection::second_tick`), whatever its request
 // timeout.
 const PIECE_TIMEOUT: Duration = Duration::from_secs(20);
+
+// How long a peer that unchokes us, that we want pieces of and that is not
+// snubbed may go without a request from us: past it, one goes out beyond the
+// queue we aim for. A libtorrent seed ends the connection of a peer it unchoked that has
+// asked it for nothing for 60 s, once it has answered every request
+// (peer_connection.cpp:5044-5066, `timed_out_no_request`), and it counts from
+// when it wrote its answers, which a slow path may still be delivering. Half
+// of its 60 s leaves the request time to cross such a path.
+const REQUEST_CADENCE: Duration = Duration::from_secs(30);
 
 // libtorrent `peer_connection::second_tick`: how long a seed waits on an
 // interested peer it unchoked to ask for a block, or to be sent the last one
@@ -772,22 +798,48 @@ impl Peer {
 
     /// Where the peer stands among connect candidates due together while we
     /// are `finished` or not; see [`ConnectRank`]. libtorrent
-    /// `peer_list::compare_peer` (peer_list.cpp:110-142) takes every step
+    /// `peer_list::compare_peer` (peer_list.cpp:89-120 in 2.1) takes every step
     /// but the first: a holepunch introduction connects at once there
     /// (`bt_peer_connection::on_holepunch` calls `torrent::connect_to_peer`),
-    /// not through the candidates, so here it goes before them.
+    /// not through the candidates, so here it goes before them. A peer on
+    /// I2P has no IP address, and I2P PEX carries no flags, so it is ranked
+    /// by its failures, its last close and its sources.
     pub(crate) fn connect_rank(&self, order: &ConnectRanking, finished: bool) -> ConnectRank {
-        // Only a peer at an address is a connect candidate.
-        let addr = self.addr.addr();
-        (
-            !self.holepunch,
-            self.failcount,
-            !addr.is_some_and(|addr| is_local(addr.ip())),
-            order.session_seconds(self.last_connected),
-            finished && self.maybe_upload_only,
-            Reverse(source_rank(self.sources)),
-            Reverse(addr.map_or(0, |addr| order.peer_rank(addr))),
-        )
+        let (introduction, locality, seed, transport) = match self.addr.candidate() {
+            Some(Candidate::Ip(addr)) => (
+                if self.holepunch {
+                    Introduction::Holepunch
+                } else {
+                    Introduction::None
+                },
+                if is_local(addr.ip()) {
+                    Locality::Local
+                } else {
+                    Locality::Remote
+                },
+                match (finished, self.maybe_upload_only) {
+                    (false, _) => SeedFlag::DoesNotApply,
+                    (true, true) => SeedFlag::Flagged,
+                    (true, false) => SeedFlag::Unflagged,
+                },
+                TransportRank::Priority(order.peer_rank(addr)),
+            ),
+            Some(Candidate::I2p(_) | Candidate::Rtc(_)) | None => (
+                Introduction::DoesNotApply,
+                Locality::DoesNotApply,
+                SeedFlag::DoesNotApply,
+                TransportRank::DoesNotApply,
+            ),
+        };
+        ConnectRank {
+            introduction,
+            failures: self.failcount,
+            locality,
+            last_close: order.session_seconds(self.last_connected),
+            seed,
+            source: source_rank(self.sources),
+            transport,
+        }
     }
 
     /// The connections that failed in a row.
@@ -1155,6 +1207,11 @@ impl Peer {
 
     pub(crate) fn trust(&self) -> Trust {
         self.trust
+    }
+
+    /// [`Self::piece_passed`] for a peer on the list of no run.
+    pub(crate) fn credited(&mut self) {
+        self.trust.piece_passed();
     }
 
     /// A piece the peer sent a block of passed its hash check.
@@ -1559,19 +1616,24 @@ pub(crate) struct LivePeerState {
     // learned of the pieces holds while it reads the same.
     pub pieces_stamp: u64,
 
-    // When the peer sends us data this is used to track if we asked for it,
-    // with when each request was sent.
-    inflight_requests: HashMap<InflightRequest, Instant>,
+    // When the peer sends us data this is used to track if we asked for it.
+    inflight_requests: HashSet<InflightRequest>,
 
     // Whether `inflight_requests` holds any, for the connection's reader to
     // read without the peer map: it offers block buffers only then. Kept by
     // `requests_changed` after each change to the set.
     requests_outstanding: Arc<std::sync::atomic::AtomicBool>,
 
-    // Bounded tolerance for chunks that arrive after we cancel requests.
-    // This is intentionally approximate: we track a count instead of storing every
-    // canceled chunk, so a peer is not disconnected for racing our cancel messages.
-    late_cancelled_request_tolerance: u32,
+    // The requests we stopped waiting for and the peer has not answered, so
+    // a peer is not disconnected for answering one late, and its Reject is
+    // not taken for the answer to a newer request for the block.
+    withdrawn: Withdrawn,
+
+    // The pieces the peer has and rejected a request for while it did not
+    // choke us: it is not asked for them until it announces them again or
+    // unchokes us, but for one at a time while nothing else can be asked of
+    // it.
+    refused: RefusedPieces,
 
     // When we began waiting for the peer's next block: the request that found
     // none outstanding, or the last requested block to arrive. Read only while
@@ -1583,6 +1645,10 @@ pub(crate) struct LivePeerState {
     // are outstanding.
     last_piece: Instant,
 
+    // When a request last went to the peer. Read only while requests are
+    // outstanding.
+    last_request: Instant,
+
     // The peer's reads wait on the download limits (libtorrent: the download
     // channel lacks `peer_info::bw_network`), and when they last resumed.
     waiting_for_download_quota: bool,
@@ -1593,9 +1659,6 @@ pub(crate) struct LivePeerState {
 
     // How long the peer takes to deliver a block, which sets its request timeout.
     block_time: BlockTime,
-    // The shortest time from a request being sent to its block arriving over
-    // the last 15 to 30 s.
-    base_round_trip: WindowMin,
 
     // While the peer is in slow start; None once it is over.
     slow_start: Option<SlowStart>,
@@ -1616,6 +1679,11 @@ pub(crate) struct LivePeerState {
     // The requests the peer sent that we could not serve since we last
     // choked it (libtorrent `peer_connection::m_num_invalid_requests`).
     invalid_requests: u16,
+
+    // The writer is past what the connection opens with: the bitfield is
+    // being written, or there is none to write (libtorrent
+    // `bt_peer_connection::m_sent_bitfield`).
+    opened: bool,
 
     // While we super-seed, the two pieces we last told the peer we have,
     // the newer first (libtorrent `peer_connection::m_superseed_piece`).
@@ -1775,20 +1843,22 @@ impl LivePeerState {
             pieces_stamp: next_pieces_stamp(),
             inflight_requests: Default::default(),
             requests_outstanding: Arc::default(),
-            late_cancelled_request_tolerance: 0,
+            withdrawn: Withdrawn::default(),
+            refused: RefusedPieces::default(),
             waiting_since: Instant::now(),
             last_piece: Instant::now(),
+            last_request: now,
             waiting_for_download_quota: false,
             waiting_for_room: false,
             reads_resumed: Instant::now(),
             block_time: BlockTime::default(),
-            base_round_trip: WindowMin::new(Instant::now()),
-            slow_start: Some(SlowStart::new(now)),
+            slow_start: Some(SlowStart::new(now, slow_start_span(connection_kind))),
             snubbed: false,
             request_slots_changed: Default::default(),
             upload_queue: Default::default(),
             upload: Arc::default(),
             invalid_requests: 0,
+            opened: false,
             super_seeded: [None; 2],
             pieces_known: false,
             first_pieces_pending: false,
@@ -1948,6 +2018,18 @@ impl LivePeerState {
         self.first_pieces_pending = false;
     }
 
+    /// The writer is about to read what we have for the bitfield the
+    /// connection opens with: from now on the peer is told of each piece.
+    pub(crate) fn open(&mut self) {
+        self.opened = true;
+    }
+
+    /// Whether a HAVE tells the peer what the bitfield its connection opens
+    /// with does not. Never for a web seed, which is sent neither.
+    pub(crate) fn hears_haves(&self) -> bool {
+        self.opened
+    }
+
     /// The connection opened with the super-seed view: until its first
     /// pieces are handed, the peer is owed every piece when super-seeding
     /// ends.
@@ -2012,7 +2094,7 @@ impl LivePeerState {
     pub fn download_wanted(&self) -> u64 {
         let outstanding: u64 = self
             .inflight_requests
-            .keys()
+            .iter()
             .map(|chunk| u64::from(chunk.size))
             .sum();
         let at_rate = u64::try_from(
@@ -2024,7 +2106,7 @@ impl LivePeerState {
 
     /// Whether we asked the peer for `chunk` and wait for it still.
     pub fn has_inflight_request(&self, chunk: &ChunkInfo) -> bool {
-        self.inflight_requests.contains_key(chunk)
+        self.inflight_requests.contains(chunk)
     }
 
     /// The connection as it ends, for the session's counts.
@@ -2082,26 +2164,20 @@ impl LivePeerState {
     /// [`REQUEST_QUEUE_TIME`] at the pace it has delivered them. At least
     /// [`MIN_REQUEST_QUEUE`] while it is not snubbed.
     ///
-    /// Over I2P the blocks it delivers in [`REQUEST_QUEUE_TIME`] and its
-    /// base round trip, the shortest send-to-arrival time of the last 15 to
-    /// 30 s in which blocks arrived, held to [`I2P_MAX_BASE_ROUND_TRIP`]; at least
-    /// [`I2P_MIN_REQUEST_QUEUE`]. Where the path's latency limits the peer,
-    /// the base is that latency and 3 s of blocks wait beyond those on the
-    /// path. Where its upload limits it, our own requests waiting at the peer
-    /// lengthen the base, and the queue grows with it only to the cap: above
-    /// the floor, a peer never holds more than 13 s of blocks at the pace it
-    /// delivers them.
+    /// Over I2P, after slow start, the blocks it delivers in
+    /// [`I2P_REQUEST_QUEUE_TIME`], and at least [`I2P_MIN_REQUEST_QUEUE`]: a
+    /// sender whose buffer runs empty stops growing its stream's window
+    /// (i2pd `libi2pd/Streaming.cpp:888`), so requests wait at the peer
+    /// beyond those on the path.
+    ///
+    /// A peer may hold more: its queue may shrink under what was asked of it,
+    /// and [`Self::is_owed_a_request`] goes past it.
     pub fn desired_queue_size(&self, max: usize) -> usize {
         if self.snubbed {
             return 1;
         }
         let (window, least) = if self.over_i2p() {
-            let base = self
-                .base_round_trip
-                .at()
-                .unwrap_or(Duration::ZERO)
-                .min(I2P_MAX_BASE_ROUND_TRIP);
-            (REQUEST_QUEUE_TIME + base, I2P_MIN_REQUEST_QUEUE)
+            (I2P_REQUEST_QUEUE_TIME, I2P_MIN_REQUEST_QUEUE)
         } else {
             (REQUEST_QUEUE_TIME, MIN_REQUEST_QUEUE)
         };
@@ -2122,25 +2198,38 @@ impl LivePeerState {
         }
     }
 
-    /// Whether the peer may hold another request, at most `max` in all.
+    /// Whether the peer may hold another request, at most `max` in all: its
+    /// queue is short of [`Self::desired_queue_size`], or it is owed one
+    /// ([`Self::is_owed_a_request`]).
     pub fn can_hold_another_request(&self, max: usize) -> bool {
         self.requested_inflight_count() < self.desired_queue_size(max)
+            || self.is_owed_a_request(max)
+    }
+
+    /// Whether the peer, its queue as long as we aim for, is to be sent one
+    /// request more all the same: it unchokes us, we want pieces of it, and
+    /// it was sent none for [`REQUEST_CADENCE`]. Never past `max` requests in
+    /// all, and never while it is snubbed: a peer that delivers nothing takes
+    /// no new piece.
+    pub fn is_owed_a_request(&self, max: usize) -> bool {
+        let outstanding = self.requested_inflight_count();
+        !self.choked_by_peer
+            && self.interesting
+            && !self.snubbed
+            && outstanding < max
+            && self.last_request.elapsed() >= REQUEST_CADENCE
+            && outstanding >= self.desired_queue_size(max)
     }
 
     pub fn add_inflight_request(&mut self, chunk: ChunkInfo) -> bool {
         let none_outstanding = self.inflight_requests.is_empty();
         let now = Instant::now();
-        let added = match self.inflight_requests.entry(chunk) {
-            std::collections::hash_map::Entry::Occupied(_) => false,
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(now);
-                true
-            }
-        };
+        let added = self.inflight_requests.insert(chunk);
         if added {
             // A request sent restarts the piece timeout (libtorrent
             // `peer_connection::send_block_requests` sets `m_last_piece`).
             self.last_piece = now;
+            self.last_request = now;
             if none_outstanding {
                 // The wait for a block starts now, and the request timeout
                 // with it (`m_requested`).
@@ -2231,12 +2320,11 @@ impl LivePeerState {
             .slow_start
             .and_then(|s| s.at(now))
             .map(|s| s.delivered(chunk.size));
-        let answer = if let Some(sent) = self.inflight_requests.remove(chunk) {
+        let answer = if self.inflight_requests.remove(chunk) {
             self.requests_changed();
-            self.base_round_trip.add(now, now - sent);
             RemoveInflightRequestResult::Expected
         } else {
-            self.answer_to_no_request()
+            self.answer_to_no_request(chunk)
         };
         if matches!(answer, RemoveInflightRequestResult::Unexpected) {
             return answer;
@@ -2254,25 +2342,104 @@ impl LivePeerState {
         answer
     }
 
-    /// The peer rejected our request for `chunk` (BEP 6). That answers the
-    /// request as a block would, but says nothing of how fast the peer
-    /// delivers.
-    pub fn reject_inflight_request(&mut self, chunk: &ChunkInfo) -> RemoveInflightRequestResult {
-        if self.inflight_requests.remove(chunk).is_some() {
-            self.requests_changed();
+    /// The peer rejected a request for `chunk` (BEP 6). That answers the
+    /// oldest request for the block it has not answered, so the outstanding
+    /// one only when every one before it is. It says nothing of how fast the
+    /// peer delivers.
+    ///
+    /// The peer will not serve the rejected piece now: the other requests
+    /// for it are taken back too, and the piece is no longer one the peer
+    /// lets us fetch while it chokes us, or, unchoked, one it suggests
+    /// (libtorrent `peer_connection::incoming_reject_request`). A piece it
+    /// rejects unchoked, and did not let us fetch choked, is one it refuses:
+    /// it is not asked of it again until it announces it
+    /// ([`Self::announced`]) or unchokes us ([`Self::forget_refusals`]), or
+    /// nothing else can be asked of it ([`Self::refusal_to_retry`]). Choking
+    /// us, it rejects whatever is pending, which says nothing of the piece.
+    pub(crate) fn request_rejected(&mut self, chunk: &ChunkInfo) -> RejectedRequest {
+        if self.withdrawn.answer_block(*chunk) {
+            // It may be the last answer a retry waited for.
             self.request_slots_changed.notify_waiters();
-            return RemoveInflightRequestResult::Expected;
+            return RejectedRequest::Withdrawn;
         }
-        self.answer_to_no_request()
+        if !self.inflight_requests.remove(chunk) {
+            return if self.withdrawn.answer_any() {
+                RejectedRequest::Withdrawn
+            } else {
+                RejectedRequest::NeverSent
+            };
+        }
+        let piece = chunk.piece_index;
+        let allowed = self.allowed_fast_from_peer.len();
+        self.allowed_fast_from_peer.retain(|p| *p != piece);
+        let was_allowed = self.allowed_fast_from_peer.len() != allowed;
+        if !self.choked_by_peer {
+            self.suggested.retain(|p| *p != piece);
+            if !was_allowed {
+                self.refused.insert(piece);
+            }
+        }
+        self.take_inflight_requests_for_piece(piece);
+        self.requests_changed();
+        self.request_slots_changed.notify_waiters();
+        RejectedRequest::Outstanding
     }
 
-    /// The peer answered a request that is not outstanding: late when we had
-    /// stopped waiting for it, unexpected when we never sent it.
-    fn answer_to_no_request(&mut self) -> RemoveInflightRequestResult {
-        if self.late_cancelled_request_tolerance > 0 {
-            // This may be any unexpected chunk, not necessarily the exact canceled
-            // one, but the tolerance is bounded by cancels we sent.
-            self.late_cancelled_request_tolerance -= 1;
+    /// Whether the peer refuses `piece`.
+    pub(crate) fn refuses(&self, piece: ValidPieceIndex) -> bool {
+        self.refused.contains(piece)
+    }
+
+    /// The peer announced `piece`: it may be asked for it again. Whether it
+    /// had refused it.
+    pub(crate) fn announced(&mut self, piece: ValidPieceIndex) -> bool {
+        self.refused.remove(piece)
+    }
+
+    /// The peer unchoked us, or announced all its pieces anew: it may be
+    /// asked for any of them.
+    pub(crate) fn forget_refusals(&mut self) {
+        self.refused = RefusedPieces::default();
+    }
+
+    /// The refused piece to ask the peer for again, of those `may` accepts:
+    /// the one it rejected longest ago. A peer may reject for a passing
+    /// reason, a full request queue say, and be the only one with the piece.
+    /// Asked only when nothing else can be asked of it, and once it answered
+    /// every request for the pieces it refuses, so each round of requests
+    /// waits for the answers to the last (libtorrent
+    /// `peer_connection::incoming_reject_request` picks again once its
+    /// request queue is empty and fewer than two requests are outstanding).
+    pub(crate) fn refusal_to_retry(
+        &self,
+        may: impl Fn(ValidPieceIndex) -> bool,
+    ) -> Option<ValidPieceIndex> {
+        if !self.may_retry_refusal() {
+            return None;
+        }
+        self.refused.oldest(may)
+    }
+
+    fn may_retry_refusal(&self) -> bool {
+        self.refused.len() > 0
+            && !self.choked_by_peer
+            && self.inflight_requests.is_empty()
+            && !self.withdrawn.any(|piece| self.refused.contains(piece))
+    }
+
+    /// What of the refusals a pick reads: how many there are, and whether
+    /// one may be retried.
+    pub(crate) fn refusals(&self) -> (usize, bool) {
+        (self.refused.len(), self.may_retry_refusal())
+    }
+
+    /// The peer answered with `chunk`, for which no request is outstanding:
+    /// late when we had stopped waiting for one, unexpected when we never
+    /// sent it.
+    fn answer_to_no_request(&mut self, chunk: &ChunkInfo) -> RemoveInflightRequestResult {
+        // This may be any block, not only one taken back, but no more of
+        // them than we took back.
+        if self.withdrawn.answer(*chunk) {
             RemoveInflightRequestResult::LateCanceled
         } else {
             RemoveInflightRequestResult::Unexpected
@@ -2283,48 +2450,55 @@ impl LivePeerState {
     /// asked of in the end game. The peer is told; a copy already on its
     /// way is let through as late (libtorrent `peer_connection::cancel_request`).
     pub fn cancel_inflight_request(&mut self, chunk: &ChunkInfo) {
-        if self.inflight_requests.remove(chunk).is_some() {
+        if self.inflight_requests.remove(chunk) {
             let _ = self
                 .tx
                 .send(WriterRequest::Message(Message::Cancel(wire_request(chunk))));
-            self.late_cancelled_request_tolerance += 1;
+            self.withdrawn.add(*chunk, self.fast);
             self.requests_changed();
             self.request_slots_changed.notify_waiters();
         }
     }
 
     pub fn cancel_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) {
-        let tx = &self.tx;
-        let late_cancelled_request_tolerance = &mut self.late_cancelled_request_tolerance;
-        let before = self.inflight_requests.len();
-        self.inflight_requests.retain(|req, _| {
-            if req.piece_index == piece {
-                let _ = tx.send(WriterRequest::Message(Message::Cancel(wire_request(req))));
-                *late_cancelled_request_tolerance += 1;
-                false
-            } else {
-                true
-            }
-        });
-
-        if self.inflight_requests.len() != before {
-            self.requests_changed();
-            self.request_slots_changed.notify_waiters();
+        for request in self.take_inflight_requests_for_piece(piece) {
+            let _ = self
+                .tx
+                .send(WriterRequest::Message(Message::Cancel(wire_request(
+                    &request,
+                ))));
         }
+    }
+
+    /// Stops waiting for the requests for blocks of `piece` outstanding to
+    /// the peer and returns them, as [`Self::take_inflight_requests`].
+    fn take_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) -> Vec<InflightRequest> {
+        let taken: Vec<_> = self
+            .inflight_requests
+            .extract_if(|request| request.piece_index == piece)
+            .collect();
+        self.withdrew(&taken);
+        taken
     }
 
     /// Stops waiting for every request outstanding to the peer and returns
     /// them. A block the peer already had on its way is let through as late.
     pub fn take_inflight_requests(&mut self) -> Vec<InflightRequest> {
-        let taken: Vec<_> = self.inflight_requests.drain().map(|(req, _)| req).collect();
-        self.late_cancelled_request_tolerance = self
-            .late_cancelled_request_tolerance
-            .saturating_add(u32::try_from(taken.len()).unwrap_or(u32::MAX));
-        if !taken.is_empty() {
-            self.requests_changed();
-            self.request_slots_changed.notify_waiters();
-        }
+        let taken: Vec<_> = self.inflight_requests.drain().collect();
+        self.withdrew(&taken);
         taken
+    }
+
+    /// `taken` are outstanding no longer, and not answered.
+    fn withdrew(&mut self, taken: &[InflightRequest]) {
+        if taken.is_empty() {
+            return;
+        }
+        for request in taken {
+            self.withdrawn.add(*request, self.fast);
+        }
+        self.requests_changed();
+        self.request_slots_changed.notify_waiters();
     }
 
     /// `inflight_requests` changed: the flag the connection's reader reads
@@ -2356,11 +2530,11 @@ impl LivePeerState {
     }
 
     pub fn inflight_requests(&self) -> impl Iterator<Item = &InflightRequest> {
-        self.inflight_requests.keys()
+        self.inflight_requests.iter()
     }
 
     pub fn inflight_requests_debug(&self) -> impl std::fmt::Debug + '_ {
-        InflightDebug(&self.inflight_requests)
+        &self.inflight_requests
     }
 
     /// The peer asked us for `chunk`, a block of a piece of `chunks_per_piece`
@@ -2768,121 +2942,83 @@ fn wire_request(chunk: &ChunkInfo) -> Request {
     }
 }
 
+/// The request a Reject answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RejectedRequest {
+    /// The one outstanding for the block.
+    Outstanding,
+    /// One we had stopped waiting for.
+    Withdrawn,
+    /// None: we never asked for the block.
+    NeverSent,
+}
+
 pub(crate) enum RemoveInflightRequestResult {
     Expected,
     LateCanceled,
     Unexpected,
 }
 
-/// The shortest sample over the last 15 to 30 s: the shortest of the 15 s
-/// span being counted and of the one before it.
-#[derive(Debug)]
-struct WindowMin {
-    // When the span being counted began.
-    since: Instant,
-    current: Option<Duration>,
-    previous: Option<Duration>,
-}
-
-impl WindowMin {
-    const SPAN: Duration = Duration::from_secs(15);
-
-    fn new(now: Instant) -> Self {
-        Self {
-            since: now,
-            current: None,
-            previous: None,
-        }
-    }
-
-    /// The spans as they stand at `now`: when it began, the one being
-    /// counted, and the one before.
-    fn spans(&self, now: Instant) -> (Instant, Option<Duration>, Option<Duration>) {
-        if now < self.since + Self::SPAN {
-            (self.since, self.current, self.previous)
-        } else if now < self.since + 2 * Self::SPAN {
-            (self.since + Self::SPAN, None, self.current)
-        } else {
-            (now, None, None)
-        }
-    }
-
-    fn add(&mut self, now: Instant, sample: Duration) {
-        let (since, current, previous) = self.spans(now);
-        self.since = since;
-        self.current = Some(current.map_or(sample, |c| c.min(sample)));
-        self.previous = previous;
-    }
-
-    /// The shortest sample of the two spans as the last sample left them;
-    /// None without one. Spans turn over only as samples arrive, so a peer
-    /// that goes silent keeps the base it had.
-    fn at(&self) -> Option<Duration> {
-        match (self.current, self.previous) {
-            (Some(c), Some(p)) => Some(c.min(p)),
-            (one, None) | (None, one) => one,
-        }
-    }
-}
-
-/// The requests outstanding to a peer, written as the set of them.
-struct InflightDebug<'a>(&'a HashMap<InflightRequest, Instant>);
-
-impl std::fmt::Debug for InflightDebug<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_set().entries(self.0.keys()).finish()
+/// How long the spans are that slow start compares over `kind`.
+fn slow_start_span(kind: ConnectionKind) -> Duration {
+    match kind {
+        ConnectionKind::I2p => I2P_SLOW_START_SPAN,
+        ConnectionKind::Tcp | ConnectionKind::Utp | ConnectionKind::Rtc => SLOW_START_SPAN,
     }
 }
 
 /// Slow start (libtorrent `peer_connection::m_slow_start`): the requests
 /// outstanding to a peer grow by one with each block it delivers, from
-/// [`INITIAL_REQUEST_QUEUE`], until a second's payload from it rises by no
-/// more than [`SLOW_START_SLACK`] over the second before's. The seconds are
+/// [`INITIAL_REQUEST_QUEUE`], until a span's payload from it rises by no
+/// more than [`SLOW_START_SLACK`] over the span before's. The spans are
 /// the peer's own, counted from when its connection went live (libtorrent
-/// `peer_connection::second_tick`).
+/// `peer_connection::second_tick`): a second each, or
+/// [`I2P_SLOW_START_SPAN`] over I2P.
 #[derive(Debug, Clone, Copy)]
 struct SlowStart {
     queue: usize,
-    // When the second being counted began.
-    second: Instant,
-    // The payload the peer delivered in that second, and in the one before
+    // How long each span is, in whole seconds.
+    span: Duration,
+    // When the span being counted began.
+    since: Instant,
+    // The payload the peer delivered in that span, and in the one before
     // (libtorrent `statistics::last_payload_downloaded`,
     // `peer_connection::m_downloaded_last_second`).
-    this_second: u64,
-    last_second: u64,
+    this_span: u64,
+    last_span: u64,
 }
 
 impl SlowStart {
-    const SECOND: Duration = Duration::from_secs(1);
-
-    fn new(now: Instant) -> Self {
+    fn new(now: Instant, span: Duration) -> Self {
         Self {
             queue: INITIAL_REQUEST_QUEUE,
-            second: now,
-            this_second: 0,
-            last_second: 0,
+            span,
+            since: now,
+            this_span: 0,
+            last_span: 0,
         }
     }
 
-    /// Slow start as it stands at `now`, the seconds ended since counted;
+    /// Slow start as it stands at `now`, the spans ended since counted;
     /// None when one of them ended it: the peer had delivered payload the
-    /// second before, and no more than [`SLOW_START_SLACK`] less than in it.
+    /// span before, and no more than [`SLOW_START_SLACK`] less than in it.
     fn at(self, now: Instant) -> Option<Self> {
         let mut s = self;
-        while now >= s.second + Self::SECOND {
-            if s.last_second > 0 && s.last_second + SLOW_START_SLACK >= s.this_second {
+        while now >= s.since + s.span {
+            if s.last_span > 0 && s.last_span + SLOW_START_SLACK >= s.this_span {
                 return None;
             }
-            if s.last_second == 0 && s.this_second == 0 {
-                // No payload, nor any in the seconds still to end: none of
+            if s.last_span == 0 && s.this_span == 0 {
+                // No payload, nor any in the spans still to end: none of
                 // them ends slow start.
-                s.second += Duration::from_secs((now - s.second).as_secs());
+                let elapsed = (now - s.since).as_secs();
+                s.since += Duration::from_secs(elapsed - elapsed % s.span.as_secs());
                 break;
             }
             s = Self {
-                second: s.second + Self::SECOND,
-                this_second: 0,
-                last_second: s.this_second,
+                since: s.since + s.span,
+                this_span: 0,
+                last_span: s.this_span,
                 ..s
             };
         }
@@ -2893,7 +3029,7 @@ impl SlowStart {
     fn delivered(self, len: u32) -> Self {
         Self {
             queue: self.queue + 1,
-            this_second: self.this_second + u64::from(len),
+            this_span: self.this_span + u64::from(len),
             ..self
         }
     }
@@ -2951,21 +3087,24 @@ impl BlockTime {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
-
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::time::Instant;
 
+    use super::super::peers::connect_order::{ConnectOrder, OurEndpoints};
     use super::{
-        INACTIVITY_TIMEOUT, LivePeerState, NO_REQUEST_TIMEOUT, TimedOut, Trust, allowed_fast_set,
-        stats, unbounded_channel,
+        ConnectRank, INACTIVITY_TIMEOUT, Introduction, LivePeerState, Locality, NO_REQUEST_TIMEOUT,
+        Peer, PeerHandle, PeerSourceFlag, SeedFlag, TimedOut, TransportRank, Trust,
+        allowed_fast_set, stats, unbounded_channel,
     };
     use crate::{
         core::{
             hash_id::Id20,
             lengths::{ChunkInfo, Lengths},
         },
+        peer_handle::BookKey,
         stream_connect::ConnectionKind,
     };
 
@@ -3593,8 +3732,8 @@ mod tests {
     }
 
     // i2psnark PeerState.MIN_PIPELINE is 5. Over a 3.5 s path to a peer that
-    // sends at once, the queue covers the path's round trip as well as 3 s
-    // of delivery, and so reaches i2psnark's 12 requests (`reqq`) and stays.
+    // sends at once, 13 s of delivery is more than the path holds, and so the
+    // queue reaches i2psnark's 12 requests (`reqq`) and stays.
     #[tokio::test(start_paused = true)]
     async fn over_i2p_the_queue_covers_a_paths_round_trip() {
         let mut live = live_over(ConnectionKind::I2p);
@@ -3608,10 +3747,8 @@ mod tests {
     }
 
     // A peer whose upload limits it, 20 blocks a second, behind a 3.5 s or
-    // a 2 s path, with room for 500 requests: our requests waiting at the
-    // peer lengthen its round trip, and the queue grows with it only until
-    // the base reaches 10 s, 13 s of blocks, 260 at its pace. It holds there
-    // and never reaches 500, while the send-to-arrival times run past 10 s.
+    // a 2 s path, with room for 500 requests: the queue grows to 13 s of
+    // blocks, 260 at its pace. It holds there and never reaches 500.
     #[tokio::test(start_paused = true)]
     async fn over_i2p_a_peer_whose_upload_limits_it_holds_at_most_13_seconds_of_blocks() {
         for latency in [Duration::from_millis(3500), Duration::from_secs(2)] {
@@ -3625,7 +3762,6 @@ mod tests {
                 *settled.iter().max().unwrap(),
             );
             assert!(low >= 250 && high <= 260, "{latency:?}: {low}..{high}");
-            assert!(live.base_round_trip.at().unwrap() > Duration::from_secs(10));
             assert_eq!(
                 live.desired_queue_size(500),
                 live.block_time
@@ -3635,6 +3771,85 @@ mod tests {
                 "{latency:?}"
             );
         }
+    }
+
+    // A peer that delivers a block every half second, out of slow start, is
+    // kept 13 s of blocks over I2P and 3 s over TCP. Over I2P the most
+    // allowed still caps it, a snub still holds it to one, and a peer slow
+    // enough still has five.
+    #[tokio::test(start_paused = true)]
+    async fn a_steady_peer_is_kept_13_seconds_of_blocks_over_i2p_and_3_over_tcp() {
+        let half = Duration::from_millis(500);
+        for (kind, queue) in [(ConnectionKind::I2p, 26), (ConnectionKind::Tcp, 6)] {
+            let mut live = live_over(kind);
+            for i in 0..60 {
+                deliver(&mut live, block(i), half).await;
+                assert_eq!(live.desired_queue_size(500), queue, "{kind:?} {i}");
+            }
+        }
+
+        let mut live = live_over(ConnectionKind::I2p);
+        deliver(&mut live, block(0), half).await;
+        assert_eq!(live.desired_queue_size(20), 20);
+        assert_eq!(live.desired_queue_size(3), 3);
+        live.snub();
+        assert_eq!(live.desired_queue_size(500), 1);
+
+        let mut slow = live_over(ConnectionKind::I2p);
+        deliver(&mut slow, block(0), Duration::from_secs(10)).await;
+        assert_eq!(slow.desired_queue_size(500), 5);
+    }
+
+    // `blocks` blocks of `live`'s arrive together, `after` they were asked
+    // for; the queue grows by one with each, from `queue`.
+    async fn burst(
+        live: &mut LivePeerState,
+        blocks: std::ops::Range<u32>,
+        after: Duration,
+        queue: &mut usize,
+    ) {
+        for i in blocks.clone() {
+            live.add_inflight_request(block(i));
+        }
+        tokio::time::advance(after).await;
+        for i in blocks {
+            live.remove_inflight_request(&block(i));
+            *queue += 1;
+            assert_eq!(live.desired_queue_size(500), *queue, "block {i}");
+        }
+    }
+
+    // Over a round trip of 1.5 s a peer's blocks arrive together, more in
+    // each burst: the seconds between bursts, empty, do not end slow start.
+    // Slow start counts in spans of 5 s there, and ends with the first that
+    // brings no more than the one before.
+    #[tokio::test(start_paused = true)]
+    async fn over_i2p_slow_start_outlasts_the_gaps_between_bursts() {
+        let (tx, _rx) = unbounded_channel();
+        let counters = stats::atomic::PeerStats::default().counters;
+        let mut live =
+            LivePeerState::new(Id20::default(), tx, ConnectionKind::I2p, &counters, true);
+        let round_trip = Duration::from_millis(1500);
+        let mut queue = 4;
+        // At 1.5, 3 and 4.5 s: twelve blocks in the first span.
+        burst(&mut live, 0..3, round_trip, &mut queue).await;
+        burst(&mut live, 3..7, round_trip, &mut queue).await;
+        burst(&mut live, 7..12, round_trip, &mut queue).await;
+        assert_eq!(queue, 4 + 12);
+        // At 6, 7.5 and 9 s: twelve in the second, no more than the first.
+        burst(&mut live, 12..16, round_trip, &mut queue).await;
+        burst(&mut live, 16..20, round_trip, &mut queue).await;
+        burst(&mut live, 20..24, round_trip, &mut queue).await;
+        tokio::time::advance(Duration::from_millis(999)).await;
+        assert_eq!(live.desired_queue_size(500), 4 + 24);
+
+        // The second span ends at 10 s, and slow start with it: the queue is
+        // 13 s of blocks.
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let paced = live.block_time.blocks_in(Duration::from_secs(13)).unwrap();
+        assert_ne!(paced, 4 + 24);
+        assert_eq!(live.desired_queue_size(500), paced);
+        assert!(live.slow_start.unwrap().at(Instant::now()).is_none());
     }
 
     // A peer over I2P at a steady 3.5 s round trip, held to i2psnark's 12
@@ -3746,5 +3961,148 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    fn ranked(addr: PeerHandle, facts: impl FnOnce(&mut Peer)) -> Peer {
+        let mut peer = Peer::not_connected(addr, addr.dial_addr(), PeerSourceFlag::Tracker.into());
+        facts(&mut peer);
+        peer
+    }
+
+    fn on_i2p(index: u32) -> PeerHandle {
+        PeerHandle::I2p(BookKey::new(index, 0))
+    }
+
+    // Each key of the rank decides between two peers the keys before it
+    // leave equal, whatever the keys after it say.
+    #[test]
+    fn each_key_of_the_connect_rank_counts_before_those_after_it() {
+        let start = Instant::now();
+        let order = ConnectOrder::new(start, Arc::new(OurEndpoints::default)).now();
+        let base = ranked(
+            "203.0.113.9:6881".parse::<SocketAddr>().unwrap().into(),
+            |_| (),
+        );
+        let base = base.connect_rank(&order, true);
+        assert!(matches!(
+            base,
+            ConnectRank {
+                introduction: Introduction::None,
+                locality: Locality::Remote,
+                seed: SeedFlag::Unflagged,
+                transport: TransportRank::Priority(_),
+                ..
+            }
+        ));
+        // From the last key to the first, each step worse than the rank
+        // before it, with every later key at its best.
+        let best = ConnectRank {
+            introduction: Introduction::Holepunch,
+            failures: 0,
+            locality: Locality::Local,
+            last_close: 0,
+            seed: SeedFlag::Unflagged,
+            source: u8::MAX,
+            transport: TransportRank::Priority(u32::MAX),
+        };
+        let steps = [
+            best,
+            ConnectRank {
+                transport: TransportRank::Priority(1),
+                ..best
+            },
+            ConnectRank { source: 32, ..best },
+            ConnectRank {
+                seed: SeedFlag::Flagged,
+                ..best
+            },
+            ConnectRank {
+                last_close: 1,
+                ..best
+            },
+            ConnectRank {
+                locality: Locality::Remote,
+                ..best
+            },
+            ConnectRank {
+                failures: 1,
+                ..best
+            },
+            ConnectRank {
+                introduction: Introduction::None,
+                ..best
+            },
+        ];
+        assert!(steps.is_sorted_by(|a, b| a < b));
+    }
+
+    // A key that does not apply neither prefers a peer nor holds it back.
+    #[test]
+    fn a_key_that_does_not_apply_stands_with_the_peers_it_says_nothing_for() {
+        let plain = ConnectRank {
+            introduction: Introduction::None,
+            failures: 1,
+            locality: Locality::Remote,
+            last_close: 7,
+            seed: SeedFlag::Unflagged,
+            source: 32,
+            transport: TransportRank::Priority(0),
+        };
+        let hostless = ConnectRank {
+            introduction: Introduction::DoesNotApply,
+            locality: Locality::DoesNotApply,
+            seed: SeedFlag::DoesNotApply,
+            transport: TransportRank::DoesNotApply,
+            ..plain
+        };
+        assert_eq!(hostless, plain);
+        for ahead in [
+            ConnectRank {
+                introduction: Introduction::Holepunch,
+                ..plain
+            },
+            ConnectRank {
+                locality: Locality::Local,
+                ..plain
+            },
+            ConnectRank {
+                transport: TransportRank::Priority(1),
+                ..plain
+            },
+        ] {
+            assert!(ahead < hostless);
+        }
+        let flagged = ConnectRank {
+            seed: SeedFlag::Flagged,
+            ..plain
+        };
+        assert!(hostless < flagged);
+    }
+
+    // A peer on I2P is ranked by its failures, its last close and who named
+    // it, and by none of the keys an IP address or a PEX flag gives.
+    #[test]
+    fn a_peer_on_i2p_is_ranked_by_failures_last_close_and_source() {
+        let start = Instant::now();
+        let order = ConnectOrder::new(start, Arc::new(OurEndpoints::default)).now();
+        let rank = |peer: &Peer| peer.connect_rank(&order, true);
+        let fresh = ranked(on_i2p(0), |_| ());
+        assert!(matches!(
+            rank(&fresh),
+            ConnectRank {
+                introduction: Introduction::DoesNotApply,
+                failures: 0,
+                locality: Locality::DoesNotApply,
+                last_close: 0,
+                seed: SeedFlag::DoesNotApply,
+                source: 32,
+                transport: TransportRank::DoesNotApply,
+            }
+        ));
+        let gossiped = ranked(on_i2p(1), |p| p.sources = PeerSourceFlag::Pex.into());
+        let closed = ranked(on_i2p(2), |p| p.last_connected = Some(start));
+        let failed = ranked(on_i2p(3), |p| p.failcount = 1);
+        let order = [&fresh, &gossiped, &closed, &failed].map(rank);
+        assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
     }
 }

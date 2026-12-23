@@ -14,6 +14,7 @@ use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, TorrentSetting,
 };
 
+use super::cross_seed::{SubmitCrossSeedInputGql, SubmitCrossSeedResultGql};
 use super::types::{
     SubmitTorrentInputGql, SubmitTorrentResultGql, SubmitTorrentStatusGql,
     TorrentFilePriorityInputGql, TorrentGql, TorrentSourceInput, TorrentTrackerInput,
@@ -43,12 +44,13 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
         // only a cancel Weaver decides on is. One that got here is refused
         // as the queue refuses it.
         ActionError::UnmetGoal(_) => "CONFLICT",
-        ActionError::Invalid(_) => "INVALID_INPUT",
+        ActionError::Invalid(_) | ActionError::Moving => "INVALID_INPUT",
         ActionError::State(message) => {
             tracing::error!(error = %message, "torrent action failed on its state");
             let error = StateError::Database(message.clone());
             return (crate::observability::state_code(&error), error.to_string());
         }
+        ActionError::Stopping => "INTERNAL",
         ActionError::Forbidden(_) => "FORBIDDEN",
         ActionError::Conflict(_) => "CONFLICT",
         ActionError::Rename(refusal) => rename_code(refusal.code),
@@ -75,6 +77,7 @@ fn rename_code(code: RenameCode) -> &'static str {
         RenameCode::PaddingFile => "PADDING_FILE",
         RenameCode::LinkedPath => "LINKED_PATH",
         RenameCode::NoRootFolder => "NO_ROOT_FOLDER",
+        RenameCode::SharedFile => "SHARED_FILE",
         RenameCode::RenameFailed => "RENAME_FAILED",
     }
 }
@@ -171,6 +174,21 @@ impl TorrentsMutation {
         })
     }
 
+    /// Add a torrent as a cross-seed: seeded from links to the files of a
+    /// torrent already here, once they are proven to be its own, in that
+    /// torrent's category. One that is here already, and is not private,
+    /// gains the trackers it does not list yet instead. One that cannot be
+    /// is answered as a refusal with its code and reason, and nothing of it
+    /// is kept. An uploaded metainfo file is bounded as `submit` bounds one.
+    #[graphql(guard = "ControlGuard")]
+    async fn submit_cross_seed(
+        &self,
+        ctx: &Context<'_>,
+        input: SubmitCrossSeedInputGql,
+    ) -> Result<SubmitCrossSeedResultGql> {
+        super::cross_seed::submit(ctx, input).await
+    }
+
     /// Remove the torrent, and its files when `deleteFiles`; return its id.
     /// Never refused for a seeding goal still to meet.
     #[graphql(guard = "ControlGuard")]
@@ -203,6 +221,8 @@ impl TorrentsMutation {
     }
 
     /// Move the torrent's directory under `path`; it goes on from there.
+    /// One still downloading in its incomplete folder goes on there, and
+    /// moves under `path` once complete.
     /// A key that only controls may name only a path under the default
     /// save folder or a category's folder.
     #[graphql(guard = "ControlGuard")]
@@ -235,7 +255,8 @@ impl TorrentsMutation {
     /// Rename the file at `index` to `path` under the torrent's folder,
     /// its parts joined by `/`, on disk when it is there. Refused with
     /// `INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-    /// `LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+    /// `LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+    /// disk too, or `RENAME_FAILED`, and nothing changes.
     #[graphql(guard = "ControlGuard")]
     async fn rename_torrent_file(
         &self,
@@ -692,7 +713,7 @@ async fn same_request(
 }
 
 // A refused add's GraphQL error, under the one mapping of refusals to codes.
-fn add_error(error: AddError) -> async_graphql::Error {
+pub(super) fn add_error(error: AddError) -> async_graphql::Error {
     crate::jobs::mutation::add_refusal_error(
         weaver_server_core::jobs::Protocol::Torrent,
         AddRefusal::from(error),

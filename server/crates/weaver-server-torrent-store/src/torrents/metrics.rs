@@ -31,6 +31,8 @@ pub use weaver_torrent::session_stats::webrtc::{
     SETUP_SECONDS, SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
 };
 
+pub use weaver_tunnel::send_buffer::{PeerSendTotals, SendTime};
+
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
 /// The file calls of every torrent and the handle pool since the process
@@ -530,6 +532,9 @@ pub struct SessionSeries {
     /// encrypted and settled on RC4, on header only, failed, or dropped
     /// before it ended.
     pub outgoing_encryption: [u64; 5],
+    /// What its TCP peer sockets got of the send buffer they asked for, and
+    /// what their writes waited on.
+    pub peer_sends: PeerSendTotals,
 }
 
 /// A session's connected peers.
@@ -631,6 +636,8 @@ impl SessionSeries {
             webrtc_pools: session.webrtc_pools(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
             i2p_dht: session.i2p_dht_counted(),
+            // The session's leg counts them: its owner adds them.
+            peer_sends: PeerSendTotals::default(),
         }
     }
 }

@@ -95,6 +95,14 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("rss_feed_attributes", Export, RequireEmpty),
     table!("rss_rule_attributes", Export, RequireEmpty),
     table!("rss_seen_items", Export, RequireEmpty),
+    table!("cross_seed_snatches", Export, RequireEmpty),
+    // An indexer is configuration, and how long it asked not to be asked
+    // holds wherever it is asked from. What was searched on it goes with the
+    // torrents it was searched for.
+    table!("cross_seed_indexers", Export, RequireEmpty),
+    table!("cross_seed_indexer_categories", Export, RequireEmpty),
+    table!("cross_seed_indexer_state", Export, RequireEmpty),
+    table!("cross_seed_searches", ResetOnRestore, RequireEmpty),
     table!("job_history", Export, RequireEmpty),
     table!("job_history_attributes", Export, RequireEmpty),
     table!("job_events", Export, RequireEmpty),
@@ -177,6 +185,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_lengths", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_roots", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_paths", ResetOnRestore, RequireEmpty),
+    table!("torrent_cross_seeds", ResetOnRestore, RequireEmpty),
+    table!("cross_seed_snatch_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     table!("torrent_operator_web_seeds", ResetOnRestore, RequireEmpty),
     table!("torrent_bans", ResetOnRestore, RequireEmpty),

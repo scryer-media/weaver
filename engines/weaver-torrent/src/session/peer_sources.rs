@@ -15,8 +15,9 @@ use std::{
 use crate::core::{hash_id::InfoHashes, torrent_metainfo::TorrentMetaV1Owned};
 use crate::ssl::{SslHttpClients, SslTorrent};
 use crate::tracker::{
-    AnnounceContribution, AnnounceContributions, Reachable, Tracker, TrackerAnnounce, TrackerComms,
-    TrackerNet, TrackerProtocols, TrackerSetup, TrackerStatus, TrackerTask, Unreachable,
+    AnnounceContribution, AnnounceContributions, AnnounceTiers, Reachable, TierRule, Tracker,
+    TrackerAnnounce, TrackerComms, TrackerNet, TrackerProtocols, TrackerSetup, TrackerStatus,
+    TrackerTask, Unreachable,
 };
 use crate::{
     peer_handle::Network,
@@ -77,6 +78,8 @@ pub(crate) struct Networks {
     held: NetworkSet,
     /// Which of its trackers it announces to.
     trackers: Hosts,
+    /// Which trackers of a tier it announces to.
+    tier_rule: TierRule,
     /// Which of its web seeds it asks for data.
     web_seeds: Hosts,
     /// It announces to the trackers the operator named for every torrent,
@@ -171,6 +174,7 @@ impl Networks {
     pub(crate) const PUBLIC: Self = Self {
         held: NetworkSet::of(Network::Ip),
         trackers: Hosts::Ip,
+        tier_rule: TierRule::EveryI2p,
         web_seeds: Hosts::Ip,
         session_trackers: true,
         dht: true,
@@ -185,6 +189,7 @@ impl Networks {
     /// `priv()` (`torrent::should_announce_dht`, `torrent::lsd_announce`),
     /// and `create_ut_pex_plugin` adds no plugin to it.
     pub(crate) const PRIVATE: Self = Self {
+        tier_rule: TierRule::OnePerTier,
         session_trackers: false,
         dht: false,
         lsd: false,
@@ -199,8 +204,8 @@ impl Networks {
     /// sends it to no local network (2810), and adds no peer exchange to it
     /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
     /// either (v2.1.2 src/i2p_pex.cpp:427-434), and never looks on the I2P
-    /// DHT; [`Self::of`] gives the public one its I2P peer exchange and the
-    /// I2P DHT.
+    /// DHT; [`Self::of`] gives the public one its I2P peer exchange, the
+    /// I2P DHT and the rule that announces to every tracker on I2P.
     pub(crate) const I2P: Self = Self {
         held: NetworkSet::of(Network::I2p),
         trackers: Hosts::I2p,
@@ -215,6 +220,7 @@ impl Networks {
             (false, false) => Self::PUBLIC,
             (true, false) => Self::PRIVATE,
             (false, true) => Self {
+                tier_rule: TierRule::EveryI2p,
                 session_trackers: true,
                 i2p_pex: true,
                 i2p_dht: true,
@@ -240,6 +246,11 @@ impl Networks {
     /// Which of its trackers it announces to.
     pub(crate) const fn trackers(&self) -> Hosts {
         self.trackers
+    }
+
+    /// Which trackers of a tier it announces to.
+    pub(crate) const fn tier_rule(&self) -> TierRule {
+        self.tier_rule
     }
 
     /// Which of its web seeds it asks for data.
@@ -340,7 +351,9 @@ impl AddTorrentOptions {
 /// the last two stay connected and may show later that they can serve it
 /// (`MetadataFetch::unable` in `peer_info_reader`). A WebSocket tracker is
 /// one tracker among the others: an announce it accepted is an answer that
-/// named no peer, and one listed but not used is skipped.
+/// named no peer, and one listed but not used is skipped. A tracker on I2P
+/// waiting for our destination has not been asked, so it has not failed:
+/// the fetch stays on its trackers until it has been.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchPhase {
     /// Its own trackers, until one answers or every one fails, and then
@@ -379,7 +392,7 @@ impl FetchPhase {
             // the fetch on its trackers.
             .any(|peer| peer.addr().is_none_or(|addr| !unable.contains(&addr)));
         let done = results().any(|r| matches!(r, Some(Ok(_))))
-            || results().all(|r| matches!(r, Some(Err(_))));
+            || results().all(|r| matches!(r, Some(Err(e)) if e.kind.is_failure()));
         match (done && !may_serve, discovery) {
             (false, _) => Self::Trackers,
             (true, true) => Self::Discovery,
@@ -556,14 +569,15 @@ impl Session {
 
     /// The tiers a torrent on `networks` announces to: its own, then the
     /// session's trackers when its row takes them, each kept only when its
-    /// row announces to that tracker's host.
+    /// row announces to that tracker's host, with its row's rule for the
+    /// trackers of a tier.
     pub(crate) fn announce_tiers(
         &self,
         tracker_tiers: Vec<Vec<Tracker>>,
         networks: Networks,
-    ) -> Vec<Vec<Tracker>> {
+    ) -> AnnounceTiers {
         if self.disable_trackers {
-            return Vec::new();
+            return AnnounceTiers::default();
         }
         let mut tiers = merge_tracker_tiers(
             tracker_tiers,
@@ -577,7 +591,10 @@ impl Session {
             tier.retain(|t| hosts.reaches(&t.url) || (hosts == Hosts::I2p && t.is_websocket()));
         }
         tiers.retain(|tier| !tier.is_empty());
-        tiers
+        AnnounceTiers {
+            tiers,
+            rule: networks.tier_rule(),
+        }
     }
 
     /// Whether the session may reach `ip`, whoever is there: a peer, a web
@@ -767,6 +784,16 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         }
     }
 
+    fn takes_offers(&self) -> bool {
+        match self.torrent().and_then(|torrent| torrent.live()) {
+            Some(live) => self
+                .session
+                .upgrade()
+                .is_some_and(|session| session.connection_slots.free() > 0 && live.accepts_rtc()),
+            None => self.peers_wanted() > 0,
+        }
+    }
+
     fn get(&self) -> crate::tracker::TrackerCommsStats {
         let mt = match self.torrent() {
             Some(mt) => mt,
@@ -788,6 +815,13 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         let ending = torrent
             .as_ref()
             .and_then(|t| t.shared().ending_run.lock().clone());
+        // What it lacked as it ended: a piece whose write lands while its
+        // tasks end is had after it, and its `stopped` does not say so.
+        let lacked = ending
+            .as_ref()
+            .and(torrent.as_ref())
+            .and_then(|t| *t.shared().last_run.lock())
+            .map(|run| run.left_bytes);
         async move {
             let (Some(torrent), Some(from)) = (torrent, from) else {
                 return Default::default();
@@ -804,7 +838,9 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
                     *ending = None;
                 }
             }
-            tracker_stats(&session, &torrent, &from)
+            let mut stats = tracker_stats(&session, &torrent, &from);
+            stats.left_bytes = lacked.or(stats.left_bytes);
+            stats
         }
         .boxed()
     }
@@ -902,6 +938,7 @@ fn tracker_stats(
 mod networks_tests {
     use super::{Hosts, Networks};
     use crate::peer_handle::Network;
+    use crate::tracker::TierRule;
 
     // Each row of the networks table, read whole: what it holds, where it
     // looks, and which trackers and web seeds it reaches.
@@ -916,6 +953,7 @@ mod networks_tests {
             (
                 [Network::Ip, Network::I2p, Network::Rtc].map(|k| n.holds(k)),
                 n.trackers(),
+                n.tier_rule(),
                 n.web_seeds(),
                 n.session_trackers(),
                 n.discovery(false, false),
@@ -932,6 +970,7 @@ mod networks_tests {
                     (
                         [true, false, false],
                         Hosts::Ip,
+                        TierRule::EveryI2p,
                         Hosts::Ip,
                         true,
                         d(true, true, true),
@@ -943,6 +982,7 @@ mod networks_tests {
                     (
                         [true, false, false],
                         Hosts::Ip,
+                        TierRule::OnePerTier,
                         Hosts::Ip,
                         false,
                         d(false, false, false),
@@ -954,6 +994,7 @@ mod networks_tests {
                     (
                         [false, true, false],
                         Hosts::I2p,
+                        TierRule::OnePerTier,
                         Hosts::I2p,
                         false,
                         d(false, false, false),
@@ -977,6 +1018,7 @@ mod networks_tests {
         assert_eq!(read(public_i2p).0, [false, true, false]);
         assert!(public_i2p.session_trackers());
         assert_eq!(public_i2p.trackers(), Hosts::I2p);
+        assert_eq!(public_i2p.tier_rule(), TierRule::EveryI2p);
         assert_eq!(public_i2p.web_seeds(), Hosts::I2p);
         assert_eq!(public_i2p.discovery(false, false), d(false, false, true));
         assert_eq!(public_i2p.discovery(true, false), d(false, false, false));

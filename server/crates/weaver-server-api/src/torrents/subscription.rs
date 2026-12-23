@@ -53,10 +53,11 @@ impl TorrentsSubscription {
     /// Each torrent's row is read as the service last published it: no
     /// files, and a change in the fields that move with the clock alone is
     /// told with the next other change. A torrent's files, trackers, peer
-    /// connections and unpacked files are read on `torrent(id)`, its magnet
-    /// link and web seeds on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
-    /// torrents are all read at start: asked before, it is an error with
-    /// code `TORRENTS_LOADING`.
+    /// connections, cross-seeds and unpacked files are read on
+    /// `torrent(id)`, its magnet link, web seeds and `crossSeedOf` on
+    /// `torrent(id)` or a list, and asking for them here is refused. The
+    /// torrents are followed only once the stored torrents are all read at
+    /// start: asked before, it is an error with code `TORRENTS_LOADING`.
     #[graphql(guard = "ReadGuard")]
     async fn torrent_row_updates(
         &self,
@@ -69,6 +70,7 @@ impl TorrentsSubscription {
             &[
                 ("magnetLink", torrents.field("magnetLink").exists()),
                 ("webSeeds", torrents.field("webSeeds").exists()),
+                ("crossSeedOf", torrents.field("crossSeedOf").exists()),
             ],
             "torrentRowUpdates",
         )?;

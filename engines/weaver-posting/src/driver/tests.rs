@@ -1029,7 +1029,7 @@ fn gated_reader<'s, 'b>(
             let last = part + 1 == parts.count();
             match feed.claim(0, part, true) {
                 Some(Claim::Ship(post)) => {
-                    match feed.ship_part(post, parts, raw, last.then(|| crc32(data)), true) {
+                    match feed.ship_part(post, &parts, raw, last.then(|| crc32(data)), true) {
                         Ok(_) => {}
                         Err(Some(error)) => return Err(error),
                         Err(None) => return Ok(()),

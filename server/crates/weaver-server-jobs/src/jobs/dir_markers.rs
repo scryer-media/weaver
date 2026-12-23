@@ -6,6 +6,10 @@
 
 pub const WORKING_DIR_MARKER: &str = ".weaver-job-dir";
 pub const OUTPUT_DIR_MARKER: &str = ".weaver-output-dir";
+// Beside a job's output marker while the files the folder is for are being
+// placed, and until their torrent is known to be stored. That it is there is
+// all it says: the marker names the job.
+pub const UNFINISHED_DIR_MARK: &str = ".weaver-unfinished";
 
 // The folders at the top of a job's working folder that hold its scratch
 // and its run's caches. No output is written under them.

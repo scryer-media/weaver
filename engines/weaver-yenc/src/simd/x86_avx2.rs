@@ -63,9 +63,9 @@ unsafe fn decode_kernel_avx2_raw<const SEARCH_END: bool>(
     #[cfg(target_arch = "x86_64")]
     if avx2_raw_asm() {
         return if avx2_and_add_select() {
-            avx2_raw_kernel_oracle::<SEARCH_END, true>(input, output, state, mode, input.len())
+            avx2_raw_modes::<SEARCH_END, true>(input, output, state, mode, input.len())
         } else {
-            avx2_raw_kernel_oracle::<SEARCH_END, false>(input, output, state, mode, input.len())
+            avx2_raw_modes::<SEARCH_END, false>(input, output, state, mode, input.len())
         };
     }
 
@@ -862,6 +862,18 @@ pub(super) unsafe fn decode_kernel_avx2(
             if (input.as_ptr() as usize + head_src).is_multiple_of(WIDTH) {
                 break;
             }
+            // `avx2_raw_modes` takes the bytes up to the boundary itself, as
+            // part of a window.
+            #[cfg(target_arch = "x86_64")]
+            if avx2_raw_asm()
+                && input.len() - head_src > WIDTH * 2
+                && matches!(
+                    state.state,
+                    DecoderState::None | DecoderState::Eq | DecoderState::Cr | DecoderState::CrLf
+                )
+            {
+                break;
+            }
             // Plain bytes up to the boundary in one run, as rapidyenc's
             // scalar head does; a special byte goes through the machine.
             let to = (head_src + (input.as_ptr() as usize + head_src).wrapping_neg() % WIDTH)
@@ -1220,7 +1232,7 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
         }),
         Ok(false) => x86_fold_head(
             if avx2_and_add_select() {
-                avx2_raw_kernel_oracle::<true, true>(
+                avx2_raw_modes::<true, true>(
                     &input[src..],
                     &mut output[dst..],
                     state,
@@ -1228,7 +1240,7 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
                     limit - src,
                 )
             } else {
-                avx2_raw_kernel_oracle::<true, false>(
+                avx2_raw_modes::<true, false>(
                     &input[src..],
                     &mut output[dst..],
                     state,
@@ -1240,6 +1252,589 @@ pub(super) unsafe fn decode_raw_bounded_avx2(
             dst,
         ),
     })
+}
+
+// The raw kernel by stretches, in one of two modes. `avx2_raw_kernel_oracle`
+// branches on "no special byte in this window" and on "any CR or LF". On
+// article data neither outcome follows a pattern (about one window in five of
+// the captured articles has no special byte), so both mispredict on data the
+// predictor has not seen. Dense mode runs `avx2_dense_run`, which decodes and
+// compacts every ordinary window with no such test and stops at a window it
+// leaves alone; that window goes through the oracle kernel, one window at a
+// time. Sparse mode is the oracle kernel as it is, for input where few bytes
+// are removed and the clean test is predictable. The mode is decided after
+// the first 64 windows and every 256 after: dense while at least 1 input byte
+// in 37 is removed.
+//
+// Same contract and outcome as `avx2_raw_kernel_oracle` with the same
+// arguments.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn avx2_raw_modes<const SEARCH_END: bool, const AND_ADD: bool>(
+    input: &[u8],
+    output: &mut [u8],
+    state: &mut KernelState,
+    mode: DecodeStepMode,
+    limit: usize,
+) -> Result<KernelOutcome, YencError> {
+    const WIDTH: usize = 64;
+    const FIRST_DECISION: usize = 64 * WIDTH;
+    const DECISION: usize = 256 * WIDTH;
+    const SPARSE_BELOW: usize = 37;
+
+    // A window at `w` runs while `w + WIDTH <= simd_end`, as the oracle
+    // kernel's span.
+    let reserve = if SEARCH_END { 4 } else { 2 };
+    let simd_end = input.len().saturating_sub(reserve).min(limit);
+    let head = (input.as_ptr() as usize).wrapping_neg() % WIDTH;
+    if head + 4 * WIDTH > simd_end {
+        return avx2_raw_kernel_oracle::<SEARCH_END, AND_ADD>(input, output, state, mode, limit);
+    }
+    let table = compact_table_16().as_ptr() as *const u8;
+    let mut src = 0usize;
+    let mut dst = 0usize;
+    let mut dense = true;
+    let mut mark = (0usize, 0usize);
+    let mut decide_at = head + FIRST_DECISION;
+    macro_rules! outcome {
+        () => {
+            Ok(KernelOutcome {
+                consumed: src,
+                written: dst,
+                end: state.end.into(),
+            })
+        };
+    }
+    // The line-start shapes whose CR LF is behind the input, as the oracle
+    // kernel resolves them on entry.
+    if SEARCH_END && x86_search_end_head(input, output, state, mode, &mut src, &mut dst)? {
+        return outcome!();
+    }
+    loop {
+        // The oracle kernel and the dense run enter in None/Eq/Cr/CrLf only:
+        // the scalar machine finishes a dot or line-start escape sequence.
+        while !matches!(
+            state.state,
+            DecoderState::None | DecoderState::Eq | DecoderState::Cr | DecoderState::CrLf
+        ) {
+            if src >= limit
+                || (SEARCH_END
+                    && x86_search_end_head(input, output, state, mode, &mut src, &mut dst)?)
+                || !avx2_tail_step(input, &mut src, output, &mut dst, state, mode)?
+            {
+                return outcome!();
+            }
+        }
+        // A stretch may pass `limit` to finish an escape.
+        if src >= limit {
+            return outcome!();
+        }
+        if src + WIDTH > simd_end {
+            break;
+        }
+        if src >= decide_at {
+            let seen = src - mark.0;
+            let written = dst - mark.1;
+            dense = (seen - written) * SPARSE_BELOW >= seen;
+            mark = (src, dst);
+            decide_at = src + DECISION;
+        }
+        // Bytes to the next window boundary of the input's address.
+        let unaligned = (input.as_ptr() as usize + src).wrapping_neg() % WIDTH;
+        if dense {
+            // The dense run reads its escape carry off the byte before the
+            // window; at the start of the input the state holds it. A line
+            // the bytes before left open that starts with `.` is the oracle
+            // kernel's.
+            let carry = if src == 0 {
+                Some(state.state == DecoderState::Eq)
+            } else {
+                None
+            };
+            let after_eq = carry.unwrap_or_else(|| input[src - 1] == b'=');
+            let enter = match state.state {
+                DecoderState::None => !after_eq,
+                DecoderState::Eq => after_eq,
+                DecoderState::Cr => true,
+                DecoderState::CrLf => input[src] != b'.',
+                _ => false,
+            };
+            // The state after a run is read off the three bytes before it,
+            // so a run from the start of the input takes at least three.
+            if enter && !(src == 0 && (1..3).contains(&unaligned)) {
+                let start = src;
+                let inp = input.as_ptr();
+                let outp = output.as_mut_ptr();
+                // The bytes up to the window boundary as part of one window,
+                // and so the first window of the input, whose carry the run
+                // cannot read.
+                let first = if src == 0 && unaligned == 0 {
+                    WIDTH
+                } else {
+                    unaligned
+                };
+                let mut aligned = first == 0;
+                // `first` is 64 only for the first window of the input.
+                let past = if first == WIDTH { 0 } else { u64::MAX << first };
+                let head_carry = if src == 0 { carry } else { None };
+                if !aligned
+                    && let Some(d2) =
+                        avx2_dense_masked(inp, src, past, head_carry, outp, dst, table)
+                {
+                    src += first;
+                    dst = d2;
+                    aligned = true;
+                }
+                if aligned {
+                    let stop = decide_at.min(simd_end);
+                    (src, dst) = avx2_dense_run(inp, src, stop, outp, dst, table);
+                    // The bytes after the last whole window, as the end of the
+                    // window that ends at `end`. An ordinary window needs one
+                    // byte after it and no more, so in a call that runs to
+                    // the end of the input it takes the oracle kernel's
+                    // reserve too, up to the last byte.
+                    let end = if limit == input.len() {
+                        input.len() - 1
+                    } else {
+                        simd_end
+                    };
+                    while stop == simd_end
+                        && src + WIDTH > simd_end
+                        && src < end
+                        && dst + WIDTH <= output.len()
+                    {
+                        let at = src.min(end - WIDTH);
+                        let before = (1u64 << (src - at)) - 1;
+                        match avx2_dense_masked(inp, at, before, None, outp, dst, table) {
+                            Some(d2) => {
+                                src = at + WIDTH;
+                                dst = d2;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                if src != start {
+                    state.state = avx2_exit_state(input, src, input[src - 1] == b'=');
+                    continue;
+                }
+            }
+        }
+        // Dense mode: the one window the dense run left, with the bytes up
+        // to its boundary. Sparse mode: up to the next decision.
+        let to = if dense {
+            src + unaligned + WIDTH
+        } else {
+            decide_at
+        };
+        if to > simd_end {
+            break;
+        }
+        let stretch = x86_fold_head(
+            avx2_raw_kernel_oracle::<SEARCH_END, AND_ADD>(
+                &input[src..],
+                &mut output[dst..],
+                state,
+                mode,
+                to - src,
+            ),
+            src,
+            dst,
+        )?;
+        if stretch.end != RapidyencDecodeEnd::None || stretch.consumed == src {
+            return Ok(stretch);
+        }
+        src = stretch.consumed;
+        dst = stretch.written;
+    }
+    // Dense mode: what is left holds no window the oracle kernel would take
+    // (it runs whole windows from a boundary), so it is the tail's, as the
+    // oracle kernel hands it over.
+    if dense {
+        if SEARCH_END && x86_search_end_head(input, output, state, mode, &mut src, &mut dst)? {
+            return outcome!();
+        }
+        return avx2_tail(input, output, state, mode, src, dst, limit);
+    }
+    // Sparse mode: the windows up to `limit`, and the tail.
+    x86_fold_head(
+        avx2_raw_kernel_oracle::<SEARCH_END, AND_ADD>(
+            &input[src..],
+            &mut output[dst..],
+            state,
+            mode,
+            limit - src,
+        ),
+        src,
+        dst,
+    )
+}
+
+// One 32-byte half of a dense window, for `avx2_dense_run`: loads it into
+// `$x`, leaves what marks it as not ordinary in `$r`, the mask of the bytes to
+// drop in `$m`, and the decoded bytes in `$x`. `$at`, `$back` and `$fwd` are
+// the half's offset from `rsi`, one less and one more.
+//
+// ymm7 = the `=`, CR and LF (CR and LF by the nibble table in ymm10); `$r` =
+// the bytes whose next byte is `.` or `y` (nibble table in ymm12), or that
+// follow a `=` (ymm8, from the load one byte back), among those.
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+macro_rules! avx2_dense_half {
+    ($x:literal, $r:literal, $m:literal, $at:literal, $back:literal, $fwd:literal) => {
+        concat!(
+            "vmovdqu ", $x, ", ymmword ptr [rsi + ", $at, "]\n",
+            "vmovdqu ymm6, ymmword ptr [rsi + ", $fwd, "]\n",
+            "vpshufb ymm7, ymm10, ", $x, "\n",
+            "vpcmpeqb ymm7, ymm7, ", $x, "\n",
+            "vpcmpeqb ymm8, ", $x, ", ymm11\n",
+            "vpor ymm7, ymm7, ymm8\n",
+            "vpshufb ", $r, ", ymm12, ymm6\n",
+            "vpcmpeqb ", $r, ", ", $r, ", ymm6\n",
+            "vpcmpeqb ymm8, ymm11, ymmword ptr [rsi + ", $back, "]\n",
+            "vpor ", $r, ", ", $r, ", ymm8\n",
+            "vpand ", $r, ", ", $r, ", ymm7\n",
+            "vpmovmskb ", $m, ", ymm7\n",
+            "vpand ymm8, ymm8, ymm15\n",
+            "vpaddb ", $x, ", ", $x, ", ymm14\n",
+            "vpaddb ", $x, ", ", $x, ", ymm8\n",
+        )
+    };
+}
+
+// Compacts and stores a dense window: its decoded halves (`$ya`/`$xa` and
+// `$yb`/`$xb`, each register by its 256-bit and 128-bit name), and the mask of
+// the bytes to drop in `$m` (`$md`, `$mw` its low 32 and 16 bits). Each
+// 16-byte group is shuffled by its table row and stored at the number of
+// bytes the groups before it kept. The counts come from the mask alone, so
+// the cursor in `rdi` moves once.
+//
+// A table row is 16 bytes and its index is the group's low 15 bits: the mask
+// doubled, with bit 0 of each group cleared (r12), holds twice each index in
+// its 16-bit groups, and the address scales that by 8. r13 is 48.
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+macro_rules! avx2_dense_store {
+    ($ya:literal, $xa:literal, $yb:literal, $xb:literal, $m:literal, $md:literal, $mw:literal) => {
+        concat!(
+            "lea rcx, [", $m, " + ", $m, "]\n",
+            "and rcx, r12\n",
+            "vextracti128 xmm6, ", $ya, ", 1\n",
+            "vextracti128 xmm7, ", $yb, ", 1\n",
+            "movzx r10d, cx\n",
+            "rorx r11, rcx, 16\n",
+            "movzx r11d, r11w\n",
+            "vpshufb ", $xa, ", ", $xa, ", xmmword ptr [r9 + r10*8]\n",
+            "vpshufb xmm6, xmm6, xmmword ptr [r9 + r11*8]\n",
+            "rorx r10, rcx, 32\n",
+            "movzx r10d, r10w\n",
+            "shr rcx, 48\n",
+            "vpshufb ", $xb, ", ", $xb, ", xmmword ptr [r9 + r10*8]\n",
+            "vpshufb xmm7, xmm7, xmmword ptr [r9 + rcx*8]\n",
+            "not ", $m, "\n",
+            "movzx r10d, ", $mw, "\n",
+            "popcnt r10d, r10d\n",
+            "popcnt r11d, ", $md, "\n",
+            "bzhi rcx, ", $m, ", r13\n",
+            "popcnt rcx, rcx\n",
+            "popcnt ", $m, ", ", $m, "\n",
+            "vmovdqu xmmword ptr [rdi], ", $xa, "\n",
+            "vmovdqu xmmword ptr [rdi + r10], xmm6\n",
+            "vmovdqu xmmword ptr [rdi + r11], ", $xb, "\n",
+            "vmovdqu xmmword ptr [rdi + rcx], xmm7\n",
+            "add rdi, ", $m, "\n",
+        )
+    };
+}
+
+// The first half of a dense window that has no byte before it to read: as
+// `avx2_dense_half` at offset 0 into ymm0, ymm2 and eax, with the bytes that
+// follow a `=` taken from the half's own `=` one byte up, and byte 0 from
+// ymm13.
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+macro_rules! avx2_dense_half_first {
+    () => {
+        concat!(
+            "vmovdqu ymm0, ymmword ptr [rsi]\n",
+            "vmovdqu ymm6, ymmword ptr [rsi + 1]\n",
+            "vpshufb ymm7, ymm10, ymm0\n",
+            "vpcmpeqb ymm7, ymm7, ymm0\n",
+            "vpcmpeqb ymm8, ymm0, ymm11\n",
+            "vpor ymm7, ymm7, ymm8\n",
+            "vpshufb ymm2, ymm12, ymm6\n",
+            "vpcmpeqb ymm2, ymm2, ymm6\n",
+            "vperm2i128 ymm9, ymm8, ymm8, 8\n",
+            "vpalignr ymm8, ymm8, ymm9, 15\n",
+            "vpor ymm8, ymm8, ymm13\n",
+            "vpor ymm2, ymm2, ymm8\n",
+            "vpand ymm2, ymm2, ymm7\n",
+            "vpmovmskb eax, ymm7\n",
+            "vpand ymm8, ymm8, ymm15\n",
+            "vpaddb ymm0, ymm0, ymm14\n",
+            "vpaddb ymm0, ymm0, ymm8\n",
+        )
+    };
+}
+
+// The second half of one dense window after its first (ymm0, ymm2, eax), the
+// test, and the store with the bytes of `r8` dropped as well. Leaves 0 in
+// `r8`, or 1, with nothing stored, when the window is not ordinary.
+#[cfg(target_arch = "x86_64")]
+#[rustfmt::skip]
+macro_rules! avx2_dense_one_rest {
+    () => {
+        concat!(
+            avx2_dense_half!("ymm1", "ymm9", "ecx", "32", "31", "33"),
+            "vpor ymm2, ymm2, ymm9\n",
+            "shl rcx, 32\n",
+            "or rax, rcx\n",
+            "vptest ymm2, ymm2\n",
+            "jnz 8f\n",
+            "or rax, r8\n",
+            avx2_dense_store!("ymm0", "xmm0", "ymm1", "xmm1", "rax", "eax", "ax"),
+            "xor r8d, r8d\n",
+            "jmp 9f\n",
+            "8:\n",
+            "mov r8d, 1\n",
+            "9:\n",
+        )
+    };
+}
+
+// The nibble tables and needles of the dense loop. By low nibble, a byte to
+// compare with the byte itself: LF (0xa) and CR (0xd) in the first table, `y`
+// (0x9) and `.` (0xe) in the second. No other byte equals its entry (0x80
+// selects zero from the shuffle).
+#[cfg(target_arch = "x86_64")]
+macro_rules! avx2_dense_consts {
+    ($breaks:ident, $next:ident, $eq:ident, $sub42:ident, $sub64:ident) => {
+        const NO: i8 = -128;
+        let $breaks = _mm256_setr_epi8(
+            NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0x0a, NO, NO, 0x0d, NO, NO, NO, NO, NO, NO, NO,
+            NO, NO, NO, NO, NO, 0x0a, NO, NO, 0x0d, NO, NO,
+        );
+        let $next = _mm256_setr_epi8(
+            NO, NO, NO, NO, NO, NO, NO, NO, NO, 0x79, NO, NO, NO, NO, 0x2e, NO, NO, NO, NO, NO, NO,
+            NO, NO, NO, NO, 0x79, NO, NO, NO, NO, 0x2e, NO,
+        );
+        let $eq = _mm256_set1_epi8(b'=' as i8);
+        let $sub42 = _mm256_set1_epi8(42i8.wrapping_neg());
+        let $sub64 = _mm256_set1_epi8(64i8.wrapping_neg());
+    };
+}
+
+// The 64-byte window at `at`, decoded and compacted as `avx2_dense_run` does
+// one, without the bytes whose bit is set in `drop`: those are read and not
+// consumed. For the bytes of a call before its first window boundary and
+// after its last. Returns the new `dst`, or `None`, with nothing written
+// that counts, when the window is not ordinary. `first` is whether the
+// window's first byte is escaped, for a window with no byte before it to read
+// (`at` is 0); `None` reads that byte.
+//
+// SAFETY (caller): as `avx2_dense_run` for the window at `at`, with
+// `at + 65 <= input length`, `1 <= at` unless `first` is given, and the
+// output 64 bytes long past `dst`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn avx2_dense_masked(
+    inp: *const u8,
+    at: usize,
+    drop: u64,
+    first: Option<bool>,
+    outp: *mut u8,
+    dst: usize,
+    table: *const u8,
+) -> Option<usize> {
+    use crate::x86_arch::*;
+    avx2_dense_consts!(breaks_lut, next_lut, eq_needle, sub42, sub64);
+    let mut out = outp.add(dst);
+    let mut left = drop;
+    match first {
+        None => core::arch::asm!(
+            avx2_dense_half!("ymm0", "ymm2", "eax", "0", "-1", "1"),
+            avx2_dense_one_rest!(),
+            in("rsi") inp.add(at),
+            inout("rdi") out,
+            inout("r8") left,
+            in("r9") table,
+            in("r12") 0xfffe_fffe_fffe_fffe_u64,
+            in("r13") 48u64,
+            out("rax") _,
+            out("rcx") _,
+            out("r10") _,
+            out("r11") _,
+            in("ymm10") breaks_lut,
+            in("ymm11") eq_needle,
+            in("ymm12") next_lut,
+            in("ymm14") sub42,
+            in("ymm15") sub64,
+            out("ymm0") _,
+            out("ymm1") _,
+            out("ymm2") _,
+            out("ymm6") _,
+            out("ymm7") _,
+            out("ymm8") _,
+            out("ymm9") _,
+            options(nostack),
+        ),
+        Some(escaped) => core::arch::asm!(
+            avx2_dense_half_first!(),
+            avx2_dense_one_rest!(),
+            in("rsi") inp.add(at),
+            inout("rdi") out,
+            inout("r8") left,
+            in("r9") table,
+            in("r12") 0xfffe_fffe_fffe_fffe_u64,
+            in("r13") 48u64,
+            out("rax") _,
+            out("rcx") _,
+            out("r10") _,
+            out("r11") _,
+            in("ymm10") breaks_lut,
+            in("ymm11") eq_needle,
+            in("ymm12") next_lut,
+            in("ymm13") _mm256_castsi128_si256(_mm_cvtsi32_si128(if escaped { 0xff } else { 0 })),
+            in("ymm14") sub42,
+            in("ymm15") sub64,
+            out("ymm0") _,
+            out("ymm1") _,
+            out("ymm2") _,
+            out("ymm6") _,
+            out("ymm7") _,
+            out("ymm8") _,
+            out("ymm9") _,
+            options(nostack),
+        ),
+    }
+    (left == 0).then(|| out.offset_from(outp) as usize)
+}
+
+// Windows from `src` while `src + 64 <= stop`, each decoded and compacted
+// with no branch on what it holds, up to the first window that is not
+// ordinary; that one is left unconsumed. A window is ordinary unless it holds
+// a `=`, CR or LF that is followed by `.` or `y` (a line that starts with a
+// dot, a `=y` control line) or that follows a `=` (an escaped one). In an
+// ordinary window every `=`, CR and LF is dropped, every other byte is kept,
+// and the byte after a `=` takes 64 more off.
+//
+// The loop is assembly so that it is the one written here; compiled from
+// intrinsics it rebuilt a constant per window, shifted every byte mask before
+// moving it out, tested the rare mask through a general register and moved
+// the output cursor once per 16-byte group. It runs one window ahead: it
+// examines the next window, then stores the current one, so the loads of a
+// window never wait on the addresses of the stores before them. Two copies of
+// the body swap the registers of the two windows in flight (ymm0-2 and rax,
+// ymm3-5 and rdx). Each test-and-jump group (20 bytes) is padded when it
+// would touch a 32-byte boundary: a jump that crosses or ends on one is not
+// cached by the decoded-instruction cache of Skylake-class CPUs.
+//
+// Returns the new `src` and `dst`.
+//
+// SAFETY (caller): AVX2, BMI2, POPCNT; `1 <= src`, and the byte before `src`
+// is a `=` exactly when the byte at `src` is escaped; `stop + 2 <= input
+// length`; the output holds 64 bytes past `dst` for every window (`dst <=
+// src`, output as long as input).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,bmi1,bmi2,popcnt,lzcnt")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn avx2_dense_run(
+    inp: *const u8,
+    src: usize,
+    stop: usize,
+    outp: *mut u8,
+    dst: usize,
+    table: *const u8,
+) -> (usize, usize) {
+    use crate::x86_arch::*;
+    const WIDTH: usize = 64;
+
+    avx2_dense_consts!(breaks_lut, next_lut, eq_needle, sub42, sub64);
+    if src + WIDTH > stop {
+        return (src, dst);
+    }
+    let mut p = inp.add(src);
+    let mut out = outp.add(dst);
+    // The start of the last window that has a whole window after it.
+    let last_ahead = inp.wrapping_add(stop).wrapping_sub(2 * WIDTH);
+    core::arch::asm!(
+        avx2_dense_half!("ymm0", "ymm2", "eax", "0", "-1", "1"),
+        avx2_dense_half!("ymm1", "ymm9", "ecx", "32", "31", "33"),
+        "vpor ymm2, ymm2, ymm9",
+        "shl rcx, 32",
+        "or rax, rcx",
+        ".p2align 5",
+        "2:",
+        "vptest ymm2, ymm2",
+        "jnz 9f",
+        "cmp rsi, r8",
+        "ja 7f",
+        ".p2align 5",
+        "3:",
+        avx2_dense_half!("ymm3", "ymm5", "edx", "64", "63", "65"),
+        avx2_dense_half!("ymm4", "ymm9", "ecx", "96", "95", "97"),
+        "vpor ymm5, ymm5, ymm9",
+        "shl rcx, 32",
+        "or rdx, rcx",
+        avx2_dense_store!("ymm0", "xmm0", "ymm1", "xmm1", "rax", "eax", "ax"),
+        "add rsi, 64",
+        ".p2align 5, , 20",
+        "vptest ymm5, ymm5",
+        "jnz 9f",
+        "cmp rsi, r8",
+        "ja 8f",
+        avx2_dense_half!("ymm0", "ymm2", "eax", "64", "63", "65"),
+        avx2_dense_half!("ymm1", "ymm9", "ecx", "96", "95", "97"),
+        "vpor ymm2, ymm2, ymm9",
+        "shl rcx, 32",
+        "or rax, rcx",
+        avx2_dense_store!("ymm3", "xmm3", "ymm4", "xmm4", "rdx", "edx", "dx"),
+        "add rsi, 64",
+        ".p2align 5, , 20",
+        "vptest ymm2, ymm2",
+        "jnz 9f",
+        "cmp rsi, r8",
+        "jbe 3b",
+        "7:",
+        avx2_dense_store!("ymm0", "xmm0", "ymm1", "xmm1", "rax", "eax", "ax"),
+        "add rsi, 64",
+        "jmp 9f",
+        "8:",
+        avx2_dense_store!("ymm3", "xmm3", "ymm4", "xmm4", "rdx", "edx", "dx"),
+        "add rsi, 64",
+        "9:",
+        inout("rsi") p,
+        inout("rdi") out,
+        in("r8") last_ahead,
+        in("r9") table,
+        in("r12") 0xfffe_fffe_fffe_fffe_u64,
+        in("r13") 48u64,
+        out("rax") _,
+        out("rcx") _,
+        out("rdx") _,
+        out("r10") _,
+        out("r11") _,
+        in("ymm10") breaks_lut,
+        in("ymm11") eq_needle,
+        in("ymm12") next_lut,
+        in("ymm14") sub42,
+        in("ymm15") sub64,
+        out("ymm0") _,
+        out("ymm1") _,
+        out("ymm2") _,
+        out("ymm3") _,
+        out("ymm4") _,
+        out("ymm5") _,
+        out("ymm6") _,
+        out("ymm7") _,
+        out("ymm8") _,
+        out("ymm9") _,
+        options(nostack),
+    );
+    (p.offset_from(inp) as usize, out.offset_from(outp) as usize)
 }
 
 // 2×2-lane LUT compaction + store for one 64-byte window, in the oracle's

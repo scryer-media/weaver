@@ -6,8 +6,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::hosted::Hosted;
 use super::{Answer, HttpFault, Progress, Reply, Scheme, Target};
-use crate::i2p::{B32Host, I2pLeg};
 use crate::i2p::session::{Caller, Fault, NameFault, Refusal, Unreached};
+use crate::i2p::{B32Host, I2pLeg};
 
 // A URL of these tests: this crate has no URL parser, and is handed the
 // parts of one its caller parsed.

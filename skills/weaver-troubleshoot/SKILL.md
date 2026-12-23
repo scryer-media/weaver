@@ -31,6 +31,8 @@ extracts and capped searches.
 | `ServerHealth` | `serverHealth` | READ |
 | `TorrentsPage` | `torrents` | READ |
 | `TorrentDetail` | `torrent` | READ |
+| `TorrentCrossSeeds` | `torrent` | READ |
+| `CrossSeedSnatches` | `crossSeedSnatches` | READ |
 | `TorrentNetwork` | `torrentPresence`, `torrentRoutes` | READ |
 | `DiskState` | `diskUsage`, `systemInfo` | READ |
 | `SystemFacts` | `systemInfo`, `updateStatus`, `applicationUpgradeStatus` | READ |

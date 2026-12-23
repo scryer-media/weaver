@@ -33,6 +33,7 @@ use weaver_tunnel::pipe::{
     DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose, Resolution,
     Revocable, Target,
 };
+use weaver_tunnel::send_buffer::{self, PeerSends, SendBuffer};
 
 use crate::proxies::PathBridge;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub struct LegSockets {
     stage: Option<Arc<Revocable>>,
     source: Option<IpAddr>,
     tunnels: Arc<PeerTunnels>,
+    sends: Arc<PeerSends>,
     forwarded: Arc<Forwarded>,
     // The I2P leg the dialer's exit is, when it is one.
     i2p: Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>>,
@@ -113,6 +115,7 @@ impl LegSockets {
             stage,
             source: kind.listen_ip(),
             tunnels: Arc::default(),
+            sends: Arc::default(),
             forwarded: Arc::default(),
             i2p,
         }
@@ -121,6 +124,12 @@ impl LegSockets {
     /// Which path each of the leg's live TCP peer connections rides.
     pub fn tunnels(&self) -> Arc<PeerTunnels> {
         Arc::clone(&self.tunnels)
+    }
+
+    /// What the leg's TCP peer sockets got of the send buffer they asked
+    /// for, and what their writes waited on.
+    pub fn sends(&self) -> Arc<PeerSends> {
+        Arc::clone(&self.sends)
     }
 
     // A listener on `addr`'s port: on the pinned source address, else inside
@@ -135,7 +144,12 @@ impl LegSockets {
             return Box::pin(async move {
                 let listener =
                     tokio::net::TcpListener::bind(SocketAddr::new(ip, addr.port())).await?;
-                Ok(Box::new(Listener(listener)) as Box<dyn StreamListener>)
+                let asked = send_buffer::send_bytes(&Purpose::Torrent);
+                Ok(Box::new(Listener {
+                    sized: send_buffer::size_listener(&listener, asked),
+                    listener,
+                    sends: self.sends(),
+                }) as Box<dyn StreamListener>)
             });
         }
         let Some(inbound) = Arc::clone(&self.dialer).inbound() else {
@@ -147,6 +161,7 @@ impl LegSockets {
             });
         };
         let tunnels = self.tunnels();
+        let sends = self.sends();
         let slot = forwarded.then(|| Arc::clone(&self.forwarded));
         shared(async move {
             let listener = inbound
@@ -174,6 +189,7 @@ impl LegSockets {
             Ok(Box::new(Arriving {
                 listener,
                 tunnels,
+                sends,
                 _publishing: publishing,
             }) as Box<dyn StreamListener>)
         })
@@ -336,15 +352,17 @@ impl AsyncReadVectored for Marking {
 }
 
 // A kernel socket takes its read mark itself; a tunnel stream takes one
-// through `mark`, when it was dialled with one.
+// through `mark`, when it was dialled with one. A kernel socket's writes are
+// watched for `sends`.
 fn halves(
     stream: DialedStream,
     mark: Option<weaver_tunnel::ReadMark>,
+    sends: &Arc<PeerSends>,
 ) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
     match stream {
         DialedStream::Socket(socket) => {
             let (read, write) = socket.into_split();
-            (Box::new(read), Box::new(write))
+            (Box::new(read), sends.watch(write))
         }
         DialedStream::Tunnel(stream) => {
             let (read, write) = tokio::io::split(stream);
@@ -360,11 +378,11 @@ fn halves(
 
 impl LegSockets {
     // The leg's datagram socket for `addr`; one the leg binds at its source
-    // address is set for uTP with `utp`'s receive buffer when it holds one.
+    // address holds the receive buffer `made` names.
     fn bind_datagrams<'a>(
         &'a self,
         addr: SocketAddr,
-        utp: Option<usize>,
+        made: Datagrams,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         if let Some(ip) = self.source {
             // The leg's route binds it at the leg's source address, as it
@@ -378,11 +396,18 @@ impl LegSockets {
                         "the leg binds no socket of its own",
                     ))
                 })?;
-                match utp {
-                    Some(receive_buffer) => {
+                match made {
+                    Datagrams::Utp(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
                     }
-                    None => weaver_torrent::network::leg_datagrams(socket),
+                    Datagrams::Buffered(receive_buffer) => {
+                        weaver_torrent::network::buffered_leg_datagrams(
+                            socket,
+                            requested,
+                            receive_buffer,
+                        )
+                    }
+                    Datagrams::Plain => weaver_torrent::network::leg_datagrams(socket),
                 }
             });
         }
@@ -400,7 +425,10 @@ impl LegSockets {
         // tunnel's provider forwards sits on that port, as the forwarded
         // listener does: the fixed one from the start, else each one the
         // gateway forwards.
-        let inbound = utp.and_then(|_| Arc::clone(&self.dialer).inbound());
+        let inbound = match made {
+            Datagrams::Utp(_) => Arc::clone(&self.dialer).inbound(),
+            Datagrams::Plain | Datagrams::Buffered(_) => None,
+        };
         let forwarding = inbound
             .as_ref()
             .map(|inbound| inbound.forwarding())
@@ -439,7 +467,7 @@ impl LegSockets {
                     })
                 }
             };
-            let mut carried = Carried::new(socket, addr, utp.is_some());
+            let mut carried = Carried::new(socket, addr, matches!(made, Datagrams::Utp(_)));
             carried.stage = self.stage.clone();
             let carried = carried.rebinding(rebind);
             Ok(Arc::new(match (hold, inbound) {
@@ -451,6 +479,15 @@ impl LegSockets {
             }) as Arc<dyn DatagramSocket>)
         })
     }
+}
+
+/// What a leg's datagram socket is bound for. A receive buffer is in bytes,
+/// and only a kernel socket is given one.
+#[derive(Clone, Copy)]
+enum Datagrams {
+    Plain,
+    Buffered(usize),
+    Utp(usize),
 }
 
 impl SocketFactory for LegSockets {
@@ -491,7 +528,8 @@ impl SocketFactory for LegSockets {
                 .map_err(io::Error::other)?
                 .map_err(|error| io::Error::other(error.to_string()))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
-            let (read, write) = halves(dialed.stream, dialed.read_mark);
+            self.sends.opened(dialed.outcome.send_buffer());
+            let (read, write) = halves(dialed.stream, dialed.read_mark, &self.sends);
             let read = Counted {
                 read,
                 outcome: dialed.outcome,
@@ -519,7 +557,15 @@ impl SocketFactory for LegSockets {
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        self.bind_datagrams(addr, None)
+        self.bind_datagrams(addr, Datagrams::Plain)
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.bind_datagrams(addr, Datagrams::Buffered(receive_buffer))
     }
 
     fn bind_utp<'a>(
@@ -527,7 +573,7 @@ impl SocketFactory for LegSockets {
         addr: SocketAddr,
         receive_buffer: usize,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        self.bind_datagrams(addr, Some(receive_buffer))
+        self.bind_datagrams(addr, Datagrams::Utp(receive_buffer))
     }
 
     // Where the leg's route sends traffic toward `to` from, as its requests
@@ -1516,11 +1562,17 @@ impl<T> Drop for Abort<T> {
     }
 }
 
-pub(crate) struct Listener(pub(crate) tokio::net::TcpListener);
+pub(crate) struct Listener {
+    listener: tokio::net::TcpListener,
+    // What it got of the send buffer it asked for, which each connection it
+    // accepts has.
+    sized: Option<SendBuffer>,
+    sends: Arc<PeerSends>,
+}
 
 impl StreamListener for Listener {
     fn local_addr(&self) -> SocketAddr {
-        self.0
+        self.listener
             .local_addr()
             .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)))
     }
@@ -1529,12 +1581,13 @@ impl StreamListener for Listener {
         &'a self,
     ) -> BoxFuture<'a, io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>> {
         Box::pin(async move {
-            let (stream, peer) = self.0.accept().await?;
+            let (stream, peer) = self.listener.accept().await?;
+            self.sends.opened(self.sized);
             let (read, write) = stream.into_split();
             Ok((
                 peer,
                 Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
+                self.sends.watch(write),
             ))
         })
     }
@@ -1546,6 +1599,7 @@ impl StreamListener for Listener {
 struct Arriving {
     listener: Box<dyn Listening>,
     tunnels: Arc<PeerTunnels>,
+    sends: Arc<PeerSends>,
     _publishing: Option<Abort<()>>,
 }
 
@@ -1593,7 +1647,7 @@ impl StreamListener for Arriving {
                 .peer
                 .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
             let rides = self.tunnels.hold(peer, &accepted.path);
-            let (read, write) = halves(accepted.stream, accepted.read_mark);
+            let (read, write) = halves(accepted.stream, accepted.read_mark, &self.sends);
             let read = Counted {
                 read,
                 outcome: accepted.outcome,
@@ -2469,6 +2523,30 @@ mod tests {
         let mut got = [0u8; 3];
         let (len, from) = other.recv_from(&mut got).await.unwrap();
         assert_eq!((&got[..len], from), (&b"dht"[..], udp.bind_addr()));
+    }
+
+    // A leg's peers, dialed and accepted, ask for the send buffer in force
+    // and are counted by what they got; at 0 none asks.
+    #[tokio::test]
+    async fn a_legs_peers_are_counted_by_the_send_buffer_they_got() {
+        const ASKED: u32 = 64 * 1024;
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        for asked in [None, std::num::NonZeroU32::new(ASKED)] {
+            send_buffer::set_torrent_send_bytes(asked.map_or(0, std::num::NonZeroU32::get));
+            let sockets = LegSockets::new(loopback_egress(), &LegKind::SourceAddress(loopback));
+            let listener = sockets
+                .listen_tcp(SocketAddr::from(([0, 0, 0, 0], 0)))
+                .await
+                .unwrap();
+            let _dialed = sockets.connect_tcp(listener.local_addr()).await.unwrap();
+            let _accepted = listener.accept().await.unwrap();
+            let totals = sockets.sends().totals();
+            let got = asked.map(|_| ASKED);
+            assert_eq!(totals.granted, if asked.is_some() { 2 } else { 0 });
+            assert_eq!((totals.capped, totals.failed), (0, 0));
+            assert_eq!(totals.asked, asked);
+            assert_eq!((totals.smallest, totals.largest), (got, got));
+        }
     }
 
     // The engine's port mapper asks the leg's sockets for its route and its

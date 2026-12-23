@@ -958,15 +958,7 @@ async fn a_reopen_with_a_copy_that_cannot_be_stored_changes_nothing() {
         .unwrap();
     // a.bin is whole: piece 0, and piece 1, which is a's last 512 bytes and
     // b's first 512, kept in the side store.
-    for piece in [0u32, 1] {
-        let at = piece as usize * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&bytes[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    paused_has(&rig.service, job_id, &bytes, &[0, 1]).await;
     let mut settles = rig.service.inner.settled.subscribe();
     rig.service.inner.signal.look(job_id);
     settles
@@ -1091,6 +1083,15 @@ async fn two_with_one_aside(rig: &Rig) -> (JobId, Vec<u8>) {
     (job_id, bytes)
 }
 
+// `pieces` had by a torrent that joined its session paused, in its store and
+// its session. Its check runs to its end, as one paused while it checks does
+// not, and is waited for first.
+async fn paused_has(service: &TorrentService, job_id: JobId, whole: &[u8], pieces: &[u32]) {
+    let handle = handle_of(service, job_id).await;
+    let _ = handle.wait_until_initialized().await;
+    fetch_pieces(service, job_id, whole, Some(pieces), |_| {}).await;
+}
+
 // The first file's pieces of `two_with_one_aside`'s torrent had, and its
 // settle told: waits until its row is as `done` asks.
 async fn first_file_had(
@@ -1099,19 +1100,7 @@ async fn first_file_had(
     bytes: &[u8],
     done: impl Fn(&crate::torrents::model::TorrentRecord) -> bool,
 ) {
-    let store = rig.service.inner.live.lock().await[&job_id]
-        .store
-        .clone()
-        .unwrap();
-    for piece in [0u32, 1] {
-        let at = piece as usize * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&bytes[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    paused_has(&rig.service, job_id, bytes, &[0, 1]).await;
     let mut settles = rig.service.inner.settled.subscribe();
     rig.service.inner.signal.look(job_id);
     settles
@@ -1140,19 +1129,9 @@ async fn place_of(
 // The second file's pieces arrive in the restored torrent's store, and it
 // completes again.
 async fn completes_again(service: &TorrentService, db: &Database, job_id: JobId, b: &[u8]) {
-    let store = service.inner.live.lock().await[&job_id]
-        .store
-        .clone()
-        .unwrap();
-    for piece in [2u32, 3] {
-        let at = (piece as usize - 2) * 1024;
-        Pieces::verified(
-            &*store,
-            piece,
-            &bytes::Bytes::copy_from_slice(&b[at..at + 1024]),
-        )
-        .unwrap();
-    }
+    // The first file's half is not written again.
+    let whole = [&[0; 2048][..], b].concat();
+    paused_has(service, job_id, &whole, &[2, 3]).await;
     let mut settles = service.inner.settled.subscribe();
     service.inner.signal.look(job_id);
     // The settle that wrote the completion is over, with what it raises
