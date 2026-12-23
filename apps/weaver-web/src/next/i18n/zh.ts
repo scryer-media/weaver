@@ -20,6 +20,7 @@ export const nextZh: LocaleDictionary = {
   "next.shell.signOutFailed": "退出登录失败",
   "next.shell.reconnectingPolling": "正在重新连接 — 轮询中",
   "next.shell.reconnecting": "正在重新连接",
+  "next.shell.tooManyTabs": "打开的标签页过多",
   "next.shell.connected": "已连接",
   "next.shell.updateAvailable": "有可用更新",
   "next.shell.updateVersion": "v{{version}} 已发布",

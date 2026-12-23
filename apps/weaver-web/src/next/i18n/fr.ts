@@ -20,6 +20,7 @@ export const nextFr: LocaleDictionary = {
   "next.shell.signOutFailed": "Échec de la déconnexion",
   "next.shell.reconnectingPolling": "Reconnexion — interrogation périodique",
   "next.shell.reconnecting": "Reconnexion",
+  "next.shell.tooManyTabs": "Trop d'onglets ouverts",
   "next.shell.connected": "Connecté",
   "next.shell.updateAvailable": "Mise à jour disponible",
   "next.shell.updateVersion": "v{{version}} est disponible",

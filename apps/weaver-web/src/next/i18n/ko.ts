@@ -20,6 +20,7 @@ export const nextKo: LocaleDictionary = {
   "next.shell.signOutFailed": "로그아웃하지 못했습니다",
   "next.shell.reconnectingPolling": "재연결 중 — 폴링 중",
   "next.shell.reconnecting": "재연결 중",
+  "next.shell.tooManyTabs": "열린 탭이 너무 많음",
   "next.shell.connected": "연결됨",
   "next.shell.updateAvailable": "업데이트 가능",
   "next.shell.updateVersion": "v{{version}} 출시됨",

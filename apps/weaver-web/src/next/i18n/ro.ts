@@ -19,6 +19,7 @@ export const nextRo: LocaleDictionary = {
   "next.shell.signOutFailed": "Deconectarea a eșuat",
   "next.shell.reconnectingPolling": "Reconectare — interogare periodică",
   "next.shell.reconnecting": "Reconectare",
+  "next.shell.tooManyTabs": "Prea multe file deschise",
   "next.shell.connected": "Conectat",
   "next.shell.updateAvailable": "Actualizare disponibilă",
   "next.shell.updateVersion": "v{{version}} a apărut",

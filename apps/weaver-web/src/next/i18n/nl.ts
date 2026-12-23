@@ -20,6 +20,7 @@ export const nextNl: LocaleDictionary = {
   "next.shell.signOutFailed": "Afmelden mislukt",
   "next.shell.reconnectingPolling": "Opnieuw verbinden — peilen",
   "next.shell.reconnecting": "Opnieuw verbinden",
+  "next.shell.tooManyTabs": "Te veel tabbladen open",
   "next.shell.connected": "Verbonden",
   "next.shell.updateAvailable": "Update beschikbaar",
   "next.shell.updateVersion": "v{{version}} is uit",

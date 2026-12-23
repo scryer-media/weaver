@@ -8,7 +8,7 @@ import {
   METRICS_PAGE_QUERY,
   METRICS_PAGE_SUBSCRIPTION,
 } from "@/graphql/queries";
-import { useGraphqlConnectionState } from "@/graphql/client";
+import { isSocketDown, useGraphqlConnectionState } from "@/graphql/client";
 import { useReconnectPolling } from "@/lib/hooks/use-reconnect-polling";
 import {
   isRollupMetricsRange,
@@ -153,7 +153,7 @@ export function useMetricsSnapshot(): MetricsSnapshot | null {
   // is one: clearing nothing still costs the screen a render on every sample.
   const holdingPolled = useRef(false);
   useReconnectPolling<MetricsPageResponse>({
-    enabled: connection.status === "disconnected",
+    enabled: isSocketDown(connection.status),
     query: METRICS_PAGE_QUERY,
     onData: (data) => {
       holdingPolled.current = true;

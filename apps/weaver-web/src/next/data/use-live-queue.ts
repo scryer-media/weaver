@@ -15,7 +15,7 @@ import {
   QUEUE_TOTALS_QUERY,
   QUEUE_TOTALS_SUBSCRIPTION,
 } from "@/graphql/queries";
-import { useGraphqlConnectionState } from "@/graphql/client";
+import { isSocketDown, useGraphqlConnectionState } from "@/graphql/client";
 import { useReconnectPolling } from "@/lib/hooks/use-reconnect-polling";
 import {
   normalizeJobData,
@@ -90,7 +90,7 @@ function useLiveRead<Data, Variables extends AnyVariables>(
 ) {
   const client = useClient();
   const connection = useGraphqlConnectionState();
-  const disconnected = connection.status === "disconnected";
+  const disconnected = isSocketDown(connection.status);
   const key = useMemo(() => stringifyVariables(variables), [variables]);
   const tag = useCallback(
     (_previous: unknown, data: Data) => ({ data, key }),

@@ -21,6 +21,7 @@ export const nextDe: LocaleDictionary = {
   "next.shell.reconnectingPolling":
     "Verbindung wird wiederhergestellt — Abfrage läuft",
   "next.shell.reconnecting": "Verbindung wird wiederhergestellt",
+  "next.shell.tooManyTabs": "Zu viele Tabs geöffnet",
   "next.shell.connected": "Verbunden",
   "next.shell.updateAvailable": "Update verfügbar",
   "next.shell.updateVersion": "v{{version}} ist erschienen",

@@ -20,6 +20,7 @@ export const nextRu: LocaleDictionary = {
   "next.shell.signOutFailed": "Не удалось выйти",
   "next.shell.reconnectingPolling": "Переподключение — опрос",
   "next.shell.reconnecting": "Переподключение",
+  "next.shell.tooManyTabs": "Открыто слишком много вкладок",
   "next.shell.connected": "Подключено",
   "next.shell.updateAvailable": "Доступно обновление",
   "next.shell.updateVersion": "Вышла v{{version}}",

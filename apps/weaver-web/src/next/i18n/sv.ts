@@ -19,6 +19,7 @@ export const nextSv: LocaleDictionary = {
   "next.shell.signOutFailed": "Utloggningen misslyckades",
   "next.shell.reconnectingPolling": "Återansluter – avfrågar",
   "next.shell.reconnecting": "Återansluter",
+  "next.shell.tooManyTabs": "För många flikar öppna",
   "next.shell.connected": "Ansluten",
   "next.shell.updateAvailable": "Uppdatering tillgänglig",
   "next.shell.updateVersion": "v{{version}} har släppts",

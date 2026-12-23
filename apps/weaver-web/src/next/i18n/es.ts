@@ -20,6 +20,7 @@ export const nextEs: LocaleDictionary = {
   "next.shell.signOutFailed": "No se pudo cerrar sesión",
   "next.shell.reconnectingPolling": "Reconectando — sondeando",
   "next.shell.reconnecting": "Reconectando",
+  "next.shell.tooManyTabs": "Demasiadas pestañas abiertas",
   "next.shell.connected": "Conectado",
   "next.shell.updateAvailable": "Actualización disponible",
   "next.shell.updateVersion": "v{{version}} ya está disponible",

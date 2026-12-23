@@ -27,6 +27,7 @@ export const nextEn: LocaleDictionary = {
   "next.shell.signOutFailed": "Sign out failed",
   "next.shell.reconnectingPolling": "Reconnecting — polling",
   "next.shell.reconnecting": "Reconnecting",
+  "next.shell.tooManyTabs": "Too many tabs open",
   "next.shell.connected": "Connected",
   "next.shell.updateAvailable": "Update available",
   "next.shell.updateVersion": "v{{version}} is out",

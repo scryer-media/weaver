@@ -20,6 +20,7 @@ export const nextJa: LocaleDictionary = {
   "next.shell.signOutFailed": "ログアウトに失敗しました",
   "next.shell.reconnectingPolling": "再接続中 — ポーリング中",
   "next.shell.reconnecting": "再接続中",
+  "next.shell.tooManyTabs": "開いているタブが多すぎます",
   "next.shell.connected": "接続済み",
   "next.shell.updateAvailable": "アップデートがあります",
   "next.shell.updateVersion": "v{{version}} が公開されました",

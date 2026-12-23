@@ -19,6 +19,7 @@ export const nextSr: LocaleDictionary = {
   "next.shell.signOutFailed": "Одјава није успела",
   "next.shell.reconnectingPolling": "Поновно повезивање — периодична провера",
   "next.shell.reconnecting": "Поновно повезивање",
+  "next.shell.tooManyTabs": "Отворено је превише картица",
   "next.shell.connected": "Повезано",
   "next.shell.updateAvailable": "Доступно ажурирање",
   "next.shell.updateVersion": "Изашла је v{{version}}",

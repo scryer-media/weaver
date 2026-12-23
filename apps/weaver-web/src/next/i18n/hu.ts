@@ -19,6 +19,7 @@ export const nextHu: LocaleDictionary = {
   "next.shell.signOutFailed": "A kijelentkezés sikertelen",
   "next.shell.reconnectingPolling": "Újracsatlakozás – lekérdezéssel",
   "next.shell.reconnecting": "Újracsatlakozás",
+  "next.shell.tooManyTabs": "Túl sok lap van nyitva",
   "next.shell.connected": "Csatlakozva",
   "next.shell.updateAvailable": "Frissítés érhető el",
   "next.shell.updateVersion": "Megjelent a v{{version}}",
