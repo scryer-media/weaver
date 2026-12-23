@@ -283,6 +283,8 @@ impl TestHarness {
 
         let scheduled_resume =
             weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
+        let starter_lists =
+            weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
         let update_check =
             weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
         // The upgrade surface is part of the schema, so the harness carries one
@@ -361,6 +363,7 @@ impl TestHarness {
             rss,
             watch_folder,
             update_check: update_check.clone(),
+            starter_lists,
             application_upgrade,
             schedules: shared_schedules,
             log_buffer: log_buffer.clone(),

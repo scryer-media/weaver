@@ -358,11 +358,14 @@ impl TorrentService {
             self.files_downloaded(job_id, made_whole).await;
             let wanted = |file: usize| levels.get(file).copied().unwrap_or_default().wanted();
             let whole = store.has_files(wanted);
+            // Its download is over once its session counts what its store
+            // has: until then its row would show it short.
+            let over = whole && self.session_counted(job_id).await;
             // A store lets go of its tee once its unpacking is over
             // (`let_go_of_tee`), so one that downloads again takes no tee
             // branch and its unpacking does not run again (`Live::unpacking`).
             let Some(tee) = store.tee().filter(|_| unpacking) else {
-                if whole {
+                if over {
                     self.completed(job_id).await;
                 }
                 continue;
@@ -391,7 +394,7 @@ impl TorrentService {
                 // one with nothing to unpack: done downloading with every
                 // file it wants, downloading on otherwise.
                 if let Some(step) = self
-                    .unpack_ended(job_id, UnpackEnd::refused(error), whole, &steps.landings())
+                    .unpack_ended(job_id, UnpackEnd::refused(error), over, &steps.landings())
                     .await
                 {
                     steps.hold(step);
@@ -401,7 +404,7 @@ impl TorrentService {
             if tee.with(|job| job.awaits_commit() || job.moves_waiting()) {
                 self.checkpoint_tee(job_id, Arc::clone(&tee), false).await;
             }
-            if whole && tee.done() {
+            if over && tee.done() {
                 let delivered = tee.delivery(wanted);
                 if let Placing::Recording(step) = self
                     .unpacked(job_id, &store, &tee, delivered, true, &steps.landings())
@@ -412,6 +415,14 @@ impl TorrentService {
             }
         }
         self.settle_over(&dirty).await;
+    }
+
+    // `Live::session_counted` of `job_id` as it stands now: false for one
+    // gone, which completes no more.
+    async fn session_counted(&self, job_id: JobId) -> bool {
+        let live = self.inner.live.lock().await;
+        live.get(&job_id)
+            .is_some_and(super::live::Live::session_counted)
     }
 
     // The end of a settle of `dirty`, and of a step of a torrent's
@@ -928,6 +939,15 @@ impl TorrentService {
                 // A stop from here on is asked of a torrent in no session.
                 moving: moving.then(|| torrent.identity.leaving()),
             });
+            self.look_once_left(torrent);
+        }
+    }
+
+    // `torrent` left its session: what the session had not counted yet it
+    // never says, so one whose store has all it wants is looked at now.
+    pub(super) fn look_once_left(&self, torrent: &Live) {
+        if torrent.completes() {
+            self.inner.signal.look(torrent.record.job_id);
         }
     }
 

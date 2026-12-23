@@ -37,7 +37,7 @@ impl FileWork {
         });
         begun
             .then(|| Working(Arc::clone(&self.0)))
-            .ok_or_else(|| ActionError::Stopping)
+            .ok_or(ActionError::Stopping)
     }
 
     // Begin no more: what is out goes on.

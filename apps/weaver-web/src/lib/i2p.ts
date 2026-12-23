@@ -221,6 +221,35 @@ export const i2pRouteKey: Record<string, string> = {
   I2P_ROUTE_FIREWALLED: "next.i2p.route.firewalled",
 };
 
+/** The signed starter list, as the daemon holds or fetches it. */
+export interface I2pFetchedList {
+  release: number;
+  json: string;
+}
+
+/** Why the signed starter list was not fetched, by the refusal's code. */
+export const i2pFetchKey: Record<string, string> = {
+  I2P_LIST_FETCH: "next.i2p.fetch.unreachable",
+  I2P_LIST_NOT_PUBLISHED: "next.i2p.fetch.notPublished",
+  I2P_LIST_STATUS: "next.i2p.fetch.status",
+  I2P_LIST_SIGNATURE: "next.i2p.fetch.signature",
+  I2P_LIST_OLDER: "next.i2p.fetch.older",
+};
+
+/**
+ * What to show for a signed list that was not fetched, by the refusal's
+ * code, never by the daemon's wording.
+ */
+export function i2pFetchFailure(
+  t: Translate,
+  error: FailedRequest | undefined,
+  fallback: string,
+): string {
+  const code = error?.graphQLErrors[0]?.extensions?.code;
+  const key = typeof code === "string" ? i2pFetchKey[code] : undefined;
+  return key ? t(key) : fallback;
+}
+
 /**
  * What to show for a router change the daemon refused or failed. A busy
  * router or a path that does not fit is named by its code and reason, and

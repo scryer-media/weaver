@@ -536,12 +536,38 @@ async fn a_disabled_check_never_polls_and_says_so() {
     );
     assert!(!service.status().checking);
 
+    let ticks = service.ticks();
     let task = service.start_background_loop();
     tokio::time::advance(CHECK_INTERVAL * 4).await;
     assert!(service.run_check().await.unwrap().is_none());
 
     assert_eq!(fetcher.calls(), 0, "a disabled check opens no request");
+    assert!(
+        !ticks.has_changed().unwrap(),
+        "a disabled check never ticks"
+    );
     assert!(!service.status().update_available);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_background_pass_ticks_whatever_it_found() {
+    let (service, fetcher) = enabled_service_with(vec![
+        Err("dns failure".to_string()),
+        Ok(FetchOutcome::RateLimited { retry_after: None }),
+        Ok(FetchOutcome::NotModified),
+    ]);
+    let mut ticks = service.ticks();
+    // An operator's check is not a pass of the loop.
+    service.check_now().await;
+    assert!(!ticks.has_changed().unwrap());
+
+    let task = service.start_background_loop();
+    for pass in 1..=2 {
+        ticks.changed().await.unwrap();
+        assert_eq!(*ticks.borrow_and_update(), pass);
+        assert_eq!(fetcher.calls() as u64, pass + 1);
+    }
     task.abort();
 }
 

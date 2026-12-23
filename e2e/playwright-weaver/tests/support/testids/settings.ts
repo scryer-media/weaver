@@ -76,8 +76,8 @@ export const testIds = {
   shellThroughputRates: "shell-throughput-rates",
   /** The rail's provider list, which scrolls past four providers. */
   shellProviders: "shell-providers",
-  /** The footer's connection dot, by the state it shows (connected, reconnecting, polling). */
-  shellConnectionState: (state: "connected" | "reconnecting" | "polling") => `shell-connection-${state}`,
+  /** The footer's connection dot, by the state it shows (connected, reconnecting, polling, limited). */
+  shellConnectionState: (state: "connected" | "reconnecting" | "polling" | "limited") => `shell-connection-${state}`,
   /** Phone width: the bottom bar, its four links, Back, and the overflow sheet. */
   bottomNavBar: "bottom-nav",
   railNavBar: "rail-nav",

@@ -20,6 +20,7 @@ export const nextPt: LocaleDictionary = {
   "next.shell.signOutFailed": "Não foi possível sair",
   "next.shell.reconnectingPolling": "Reconectando — consultando periodicamente",
   "next.shell.reconnecting": "Reconectando",
+  "next.shell.tooManyTabs": "Muitas abas abertas",
   "next.shell.connected": "Conectado",
   "next.shell.updateAvailable": "Atualização disponível",
   "next.shell.updateVersion": "v{{version}} foi lançada",
@@ -1308,6 +1309,7 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.issue.limit": "O arquivo excede o limite de tamanho ou de registos",
   "next.i2p.issue.empty": "Nenhum registo de router utilizável",
   "next.i2p.issue.duplicate": "Nenhum registo de router novo",
+  "next.i2p.fetchList": "Obter lista assinada do GitHub",
   "next.i2p.proposedList": "Usar a lista inicial integrada",
   "next.i2p.editSources": "Editar fontes HTTPS ou usar um arquivo SU3 local",
   "next.i2p.httpsLines": "Fontes HTTPS, uma URL por linha",
@@ -2354,6 +2356,15 @@ export const nextPt: LocaleDictionary = {
     "Só uma rota de torrents pode usar um proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Uma rota que usa I2P só pode usar proxies I2P, sem caminho direto.",
+  "next.i2p.fetch.unreachable":
+    "A rota de saída não alcançou a lista inicial I2P.",
+  "next.i2p.fetch.notPublished": "A lista inicial I2P não está publicada.",
+  "next.i2p.fetch.status":
+    "O anfitrião da lista inicial I2P respondeu com um estado HTTP inesperado.",
+  "next.i2p.fetch.signature":
+    "A lista inicial I2P falhou a verificação da assinatura.",
+  "next.i2p.fetch.older":
+    "A lista inicial I2P oferecida é mais antiga do que uma que este Weaver já viu.",
   "next.i2p.conflict.changeInProgress":
     "Outra alteração do router I2P ainda está a ser aplicada. Tente novamente quando terminar.",
   "next.i2p.conflict.stopping":

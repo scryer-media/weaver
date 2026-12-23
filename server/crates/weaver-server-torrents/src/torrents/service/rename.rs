@@ -301,9 +301,7 @@ impl TorrentService {
         let renaming = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
-                    return Err(ActionError::Invalid(
-                        "the torrent is already moving".to_owned(),
-                    ));
+                    return Err(ActionError::Moving);
                 }
                 if torrent.removing {
                     return Err(ActionError::Invalid(

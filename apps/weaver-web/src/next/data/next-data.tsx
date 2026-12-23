@@ -17,6 +17,7 @@ import {
 import { useQuery, useSubscription } from "urql";
 import type { DocumentNode } from "graphql";
 import {
+  isSocketDown,
   useGraphqlConnectionState,
   type GraphqlConnectionStatus,
 } from "@/graphql/client";
@@ -469,6 +470,7 @@ export function useDnsProfileReads(): Pick<
 
 export function NextDataProvider({ children }: { children: ReactNode }) {
   const connectionState = useGraphqlConnectionState();
+  const socketDown = isSocketDown(connectionState.status);
   const queue = useLiveQueue();
 
   const [{ data: versionData }] = useQuery<{
@@ -490,7 +492,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     updateStatusUpdates: UpdateStatus;
   }>({
     query: UPDATE_STATUS_SUBSCRIPTION,
-    pause: connectionState.status === "disconnected",
+    pause: socketDown,
   });
   const [{ data: historyCountData }, reexecuteHistoryCount] = useQuery<{
     all: number;
@@ -526,7 +528,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     LiveMetricsSnapshot | undefined
   >();
   const reconnectPolling = useReconnectPolling<LiveMetricsSnapshot>({
-    enabled: connectionState.status === "disconnected",
+    enabled: socketDown,
     query: LIVE_METRICS_QUERY,
     onData: setPolledMetrics,
   });
@@ -666,10 +668,10 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const connection = useMemo(
     () => ({
       status: connectionState.status,
-      isDisconnected: connectionState.status === "disconnected",
+      isDisconnected: socketDown,
       isPolling,
     }),
-    [connectionState.status, isPolling],
+    [connectionState.status, isPolling, socketDown],
   );
 
   const value = useMemo<NextData>(

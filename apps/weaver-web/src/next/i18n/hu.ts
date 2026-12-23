@@ -19,6 +19,7 @@ export const nextHu: LocaleDictionary = {
   "next.shell.signOutFailed": "A kijelentkezés sikertelen",
   "next.shell.reconnectingPolling": "Újracsatlakozás – lekérdezéssel",
   "next.shell.reconnecting": "Újracsatlakozás",
+  "next.shell.tooManyTabs": "Túl sok lap van nyitva",
   "next.shell.connected": "Csatlakozva",
   "next.shell.updateAvailable": "Frissítés érhető el",
   "next.shell.updateVersion": "Megjelent a v{{version}}",
@@ -1300,6 +1301,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
   "next.i2p.issue.empty": "Nincs használható routerrekord",
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
+  "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
   "next.i2p.proposedList": "Beépített kezdőlista használata",
   "next.i2p.editSources":
     "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
@@ -2345,6 +2347,15 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
+  "next.i2p.fetch.unreachable":
+    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
+  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
+  "next.i2p.fetch.status":
+    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
+  "next.i2p.fetch.signature":
+    "Az I2P kezdőlista aláírás-ellenőrzése sikertelen.",
+  "next.i2p.fetch.older":
+    "A felkínált I2P kezdőlista régebbi annál, amelyet ez a Weaver már látott.",
   "next.i2p.conflict.changeInProgress":
     "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
   "next.i2p.conflict.stopping":

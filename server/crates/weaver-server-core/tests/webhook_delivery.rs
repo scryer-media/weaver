@@ -576,15 +576,13 @@ async fn held_at_its_first_wait(
     log
 }
 
-// The port of a connection a test holds open: nothing listens on it, and
-// nothing else can take it.
-async fn refusing_port() -> (u16, (std::net::TcpListener, tokio::net::TcpStream)) {
-    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
-        .await
-        .unwrap();
+// The port of a socket a test holds bound and never listens on: a connection
+// to it is refused, and nothing else can take it.
+async fn refusing_port() -> (u16, tokio::net::TcpSocket) {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = held.local_addr().unwrap().port();
-    (port, (peer, held))
+    (port, held)
 }
 
 #[tokio::test]
