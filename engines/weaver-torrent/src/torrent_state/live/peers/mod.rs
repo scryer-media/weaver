@@ -2864,14 +2864,26 @@ impl PeerStates {
         });
     }
 
-    /// Tells every live peer that lacks `piece` that we have it now. A peer
-    /// that sent no bitfield has nothing, so it lacks every piece. The HAVE
-    /// goes on the peer's own unbounded writer queue, so a slow connection
-    /// receives it late but never loses it. A peer that goes live after this
-    /// walk reads our have-bitfield afterwards, which holds the piece.
+    /// Tells every live peer that we have `piece` now, one that has it too: a
+    /// super-seeding peer hands us its next piece once we report the last
+    /// (libtorrent `peer_connection::announce_piece`,
+    /// peer_connection.cpp:1007-1037, with `send_redundant_have` on, as
+    /// settings_pack.cpp:138 sets it; the super-seed's side is
+    /// `incoming_have`, :2032-2034). Choking and interest, either way, do not
+    /// count.
+    ///
+    /// Not told: a connection still in its handshake, which is not live, and
+    /// one whose first bitfield is not written yet, which holds the piece
+    /// (`bt_peer_connection::write_have`, bt_peer_connection.cpp:2626-2628);
+    /// nor a web seed (web_connection_base.hpp:62). libtorrent closes a
+    /// connection of no use to either side here (`disconnect_if_redundant`);
+    /// ours is closed by its requester, behind the HAVE.
+    ///
+    /// The HAVE goes on the peer's own unbounded writer queue, so a slow
+    /// connection receives it late but never loses it.
     pub(crate) fn announce_have(&self, piece: ValidPieceIndex) {
         self.for_each_live(|_, _, live| {
-            if !live.bitfield.get(piece.get_usize()).is_some_and(|has| *has) {
+            if live.hears_haves() {
                 let _ = live
                     .tx
                     .send(WriterRequest::Message(Message::Have(piece.get())));

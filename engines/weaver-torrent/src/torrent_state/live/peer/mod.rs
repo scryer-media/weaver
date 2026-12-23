@@ -1656,6 +1656,11 @@ pub(crate) struct LivePeerState {
     // choked it (libtorrent `peer_connection::m_num_invalid_requests`).
     invalid_requests: u16,
 
+    // The writer is past what the connection opens with: the bitfield is
+    // being written, or there is none to write (libtorrent
+    // `bt_peer_connection::m_sent_bitfield`).
+    opened: bool,
+
     // While we super-seed, the two pieces we last told the peer we have,
     // the newer first (libtorrent `peer_connection::m_superseed_piece`).
     super_seeded: [Option<ValidPieceIndex>; 2],
@@ -1829,6 +1834,7 @@ impl LivePeerState {
             upload_queue: Default::default(),
             upload: Arc::default(),
             invalid_requests: 0,
+            opened: false,
             super_seeded: [None; 2],
             pieces_known: false,
             first_pieces_pending: false,
@@ -1986,6 +1992,18 @@ impl LivePeerState {
     pub(crate) fn first_pieces_known(&mut self) {
         self.pieces_known = true;
         self.first_pieces_pending = false;
+    }
+
+    /// The writer is about to read what we have for the bitfield the
+    /// connection opens with: from now on the peer is told of each piece.
+    pub(crate) fn open(&mut self) {
+        self.opened = true;
+    }
+
+    /// Whether a HAVE tells the peer what the bitfield its connection opens
+    /// with does not. Never for a web seed, which is sent neither.
+    pub(crate) fn hears_haves(&self) -> bool {
+        self.opened
     }
 
     /// The connection opened with the super-seed view: until its first
