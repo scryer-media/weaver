@@ -36,6 +36,8 @@ use weaver_server_core::torrents::sessions::{
     IpRanges, OpenLeg, RouteKey, RoutePlan, Routes, SessionEnv, Sessions,
 };
 
+mod cross_seeds;
+
 // A route that is always down: nothing in these tests reaches a network.
 struct Offline;
 
@@ -107,6 +109,20 @@ async fn rig() -> Rig {
 async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>) -> Rig {
     let harness = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
+    let torrent = TorrentConfig {
+        enabled: true,
+        ..TorrentConfig::default()
+    };
+    rig_over(harness, dir, torrent, routes).await
+}
+
+// A rig over the database and the folder given, on the settings `torrent`.
+async fn rig_over(
+    harness: TestHarness,
+    dir: tempfile::TempDir,
+    torrent: TorrentConfig,
+    routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>,
+) -> Rig {
     let db = harness.db.clone();
     let sessions = Sessions::new(
         routes(&db),
@@ -124,11 +140,7 @@ async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Ro
             complete_dir: complete.clone(),
             categories: Default::default(),
             seeding: None,
-            // Torrents on, as the open sessions say: a torrent is added only then.
-            torrent: TorrentConfig {
-                enabled: true,
-                ..TorrentConfig::default()
-            },
+            torrent,
         },
         JobEnv::unbounded(),
         Arc::new(SystemClock),

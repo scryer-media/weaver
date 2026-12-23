@@ -86,6 +86,8 @@ embed-resource = "3.0.12"
 [dev-dependencies]
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false, features = ["test-support"] }
 tower = { workspace = true, default-features = false }
+# The piece hashes of the torrents the tests make.
+sha1 = { workspace = true }
 # `test-util` for the paused clocks in this crate's own tests, which must not
 # compile only when another workspace member's dev-dependencies are built too.
 tokio = { workspace = true, features = ["test-util"] }

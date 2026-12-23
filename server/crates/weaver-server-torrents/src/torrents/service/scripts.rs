@@ -185,6 +185,7 @@ impl TorrentService {
     // TORRENT_DOWNLOADED and its JOB_ twin for the `occurrence`th end of
     // `torrent`'s download, counted from 0.
     pub(super) fn raise_download_end(&self, torrent: &Live, occurrence: u64) {
+        self.inner.raise_ready(torrent.record.job_id);
         if self.inner.finished.receiver_count() > 0 {
             let _ = self.inner.finished.send(super::FinishedTorrent {
                 job_id: torrent.record.job_id,
@@ -203,6 +204,15 @@ impl TorrentService {
     pub(super) fn queue_script_event(&self, context: Option<EventContext>) {
         if let Some(context) = context {
             drop(self.inner.db.admit_queue_script_event(context, false));
+        }
+    }
+}
+
+impl super::Inner {
+    // Told only while somebody waits for it.
+    pub(super) fn raise_ready(&self, job_id: crate::jobs::JobId) {
+        if self.ready.receiver_count() > 0 {
+            let _ = self.ready.send(job_id);
         }
     }
 }

@@ -836,6 +836,57 @@ async fn a_torrent_completes_out_of_the_incomplete_folder() {
     rig.service.stop().await;
 }
 
+// A torrent whose files, one of them or all, are already where they go is
+// checked there, with no folder made under the incomplete one; with none of
+// them there it downloads in a folder of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_already_in_place_keep_a_torrent_out_of_the_incomplete_folder() {
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let files: [(&str, &[u8]); 2] = [("a.bin", &[1; 300]), ("b.bin", &[2; 300])];
+    for there in 0..=files.len() {
+        let name = format!("show{there}");
+        let asked = rig.dir.path().join("asked");
+        std::fs::create_dir_all(asked.join(&name)).unwrap();
+        for (file, bytes) in &files[..there] {
+            std::fs::write(asked.join(&name).join(file), bytes).unwrap();
+        }
+        let job_id = rig
+            .service
+            .add_opened(AddRequest {
+                paused: true,
+                placement: Placement {
+                    save_path: Some(asked.to_string_lossy().into_owned()),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Metainfo(metainfo(&name, &files, 16_384, true)))
+            })
+            .await
+            .unwrap();
+        let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+        let folder = incomplete.join(job_id.0.to_string());
+        let (dir, moves) = match there {
+            0 => (
+                folder.join(&name),
+                Some(asked.to_string_lossy().into_owned()),
+            ),
+            _ => (asked.join(&name), None),
+        };
+        assert_eq!(folder.exists(), there == 0, "{there} there");
+        assert_eq!(
+            stored.storage_dir.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(stored.move_to, moves);
+    }
+    rig.service.stop().await;
+}
+
 // A torrent whose removal with its files is finished at a start takes the
 // folder made for it under the incomplete folder, and nothing beside it: an
 // unmarked folder there stays, and so does the incomplete folder.

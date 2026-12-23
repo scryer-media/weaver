@@ -197,7 +197,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         api_key_cache.clone(),
         session_token.clone(),
         security.clone(),
-        rss,
+        rss.clone(),
         watch_folder,
         scheduled_resume,
         disk_space.reader(weaver_server_core::operations::StorageRoot::Complete),
@@ -261,6 +261,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 .post(super::jobs::job_output_file_download_handler),
         )
         .merge(build_backup_routes(backup_request_limit))
+        .route("/api/announce", post(super::announce::announce_handler))
         .route("/api/system/restart", post(super::system::restart_handler))
         .route(
             "/api/system/diagnostics",
@@ -293,6 +294,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         ))
         .layer(Extension(schema))
         .layer(Extension(backup))
+        .layer(Extension(rss))
         .layer(Extension(db))
         .layer(Extension(auth_cache))
         .layer(Extension(login_limiter))

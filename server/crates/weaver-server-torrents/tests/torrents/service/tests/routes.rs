@@ -601,7 +601,7 @@ async fn url_route(category: Option<&str>, matched: bool) {
     let (fetched, ()) =
         tokio::try_join!(service.fetch_url(&proxies, category, &url, None), async {
             served.await;
-            Ok::<_, String>(())
+            Ok::<_, crate::ingest::TorrentFetchError>(())
         })
         .unwrap();
     assert_eq!(fetched, body);
@@ -670,7 +670,11 @@ async fn url_route(category: Option<&str>, matched: bool) {
         down.reason,
         crate::torrents::sessions::TorrentRouteReason::LegDown
     );
-    assert_eq!(refused, Err(format!("route down: {}", down.message())));
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!("route down: {}", down.message())
+    );
     let site = site.into_std().unwrap();
     site.set_nonblocking(true).unwrap();
     let asked = site.accept();

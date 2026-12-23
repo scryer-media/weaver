@@ -1054,6 +1054,9 @@ pub enum NetworkConsumerKind {
     Rss,
     // Default outbound. There is one, so its id is ignored.
     Outbound,
+    // Everything asked of the indexers searched for cross-seeds; closed until
+    // a route is saved. There is one, so its id is ignored.
+    CrossSeedSearch,
     // The torrent route every category without its own takes. There is one,
     // so its id is ignored.
     TorrentDefault,
@@ -1071,6 +1074,7 @@ impl NetworkConsumerKind {
             Self::ServerPosting => core::Consumer::Post(id),
             Self::Rss => core::Consumer::Rss(id),
             Self::Outbound => core::Consumer::Outbound,
+            Self::CrossSeedSearch => core::Consumer::CrossSeedSearch,
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
@@ -1538,6 +1542,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 core::Consumer::Post(id) => (NetworkConsumerKind::ServerPosting, id),
                 core::Consumer::Rss(id) => (NetworkConsumerKind::Rss, id),
                 core::Consumer::Outbound => (NetworkConsumerKind::Outbound, 0),
+                core::Consumer::CrossSeedSearch => (NetworkConsumerKind::CrossSeedSearch, 0),
                 core::Consumer::Torrent(core::TorrentScope::Default) => {
                     (NetworkConsumerKind::TorrentDefault, 0)
                 }
@@ -1941,9 +1946,9 @@ impl NetworkingMutation {
                     db.list_servers()?.iter().any(|server| server.id == id)
                 }
                 core::Consumer::Rss(id) => db.get_rss_feed(id)?.is_some(),
-                core::Consumer::Outbound | core::Consumer::Torrent(core::TorrentScope::Default) => {
-                    true
-                }
+                core::Consumer::Outbound
+                | core::Consumer::CrossSeedSearch
+                | core::Consumer::Torrent(core::TorrentScope::Default) => true,
                 core::Consumer::Torrent(core::TorrentScope::Category(id)) => db
                     .list_categories()?
                     .iter()
@@ -1972,6 +1977,11 @@ impl NetworkingMutation {
             crate::system::runtime::rebuild_nntp_from_config(config, handle)
                 .await
                 .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        }
+        let rss = ctx.data::<crate::rss::RssService>()?;
+        rss.routes_changed();
+        if consumer == core::Consumer::CrossSeedSearch {
+            rss.search_changed();
         }
         Ok(NetworkRoute {
             consumer: consumer.key(),

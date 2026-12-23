@@ -23,6 +23,8 @@ query HistoryPage($input: HistoryPageInput!) {
       health
       failedForMemory
       category
+      storedCategory
+      automaticCrossSeed
       completedAt
       attention {
         code

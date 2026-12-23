@@ -325,7 +325,7 @@ impl NetworkRuntime {
             config
                 .policies
                 .entry(consumer.key())
-                .or_default()
+                .or_insert_with(|| RoutingPolicy::unsaved(consumer))
                 .dns_profile_id = Some(profile);
             profile
         };

@@ -44,7 +44,14 @@ pub struct HistoryItem {
     pub failed_bytes: u64,
     pub health: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    #[serde(default)]
+    pub automatic_cross_seed: bool,
     /// The job's public attributes. GraphQL answers them through the
     /// `attributes` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -84,6 +91,20 @@ impl HistoryItem {
     /// for an admin only.
     async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
         crate::jobs::types::attributes_for_caller(ctx, &self.attributes, &self.rss_link)
+    }
+
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none. One
+    /// stored in a category that is or ends so already is reported in that.
+    async fn category(&self) -> Option<String> {
+        crate::jobs::types::reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
     }
 
     /// The job's tags, in tag order.
@@ -800,6 +821,7 @@ fn history_item_from_display(
             metadata,
         ),
         category: row.category.clone(),
+        automatic_cross_seed: weaver_server_core::history::attributes::set_apart(metadata),
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(metadata),
         client_request_id,

@@ -742,6 +742,7 @@ impl TorrentService {
                 });
                 torrent.record.seed_mode = false;
                 torrent.seed_verified = 0;
+                self.inner.raise_ready(job_id);
                 // Seeding no more, it may be queued again.
                 self.inner.signal.want_pass();
                 gathered.seed.left.push(job_id);
@@ -756,6 +757,10 @@ impl TorrentService {
                 });
                 // Kept now, and undone should the row not be.
                 torrent.seed_verified = count;
+                let pieces_of = torrent.layout.as_ref().map(|layout| layout.piece_count());
+                if pieces_of.is_some_and(|all| count >= all as usize) {
+                    self.inner.raise_ready(job_id);
+                }
                 gathered.seed.verified.push((job_id, pieces));
             }
             Intent::EndSuperSeeding => {
@@ -792,7 +797,7 @@ impl TorrentService {
                 torrent.settle(cx.now);
                 // Not the operator's stop: it resumes when torrents are
                 // turned on again.
-                torrent.record.kept = KeptIntent::WoundDown;
+                torrent.keep_intent(KeptIntent::WoundDown);
                 gathered.wound_down.push(job_id);
                 if let Some(resume) = torrent.take_resume(cx.now, true) {
                     gathered.taken.push(Taken::Resume(job_id, resume));
@@ -818,7 +823,7 @@ impl TorrentService {
                 match action {
                     SeedingAction::Stop => {
                         torrent.settle(cx.now);
-                        torrent.record.kept = KeptIntent::Intent(TorrentIntent::Stopped);
+                        torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Stopped));
                         gathered.met.push(job_id);
                         if let Some(resume) = torrent.take_resume(cx.now, true) {
                             gathered.taken.push(Taken::Resume(job_id, resume));

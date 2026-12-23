@@ -2099,3 +2099,48 @@ async fn a_server_without_torrents_says_so_whatever_is_saved() {
         .await;
     assert_eq!(error_code(&listed).as_deref(), Some("TORRENTS_DISABLED"));
 }
+
+#[tokio::test]
+async fn the_cross_seed_match_defaults_flexible_then_persists() {
+    use weaver_server_core::settings::model::CrossSeedMatch;
+    let h = TestHarness::new().await;
+    let defaults = h
+        .execute("{ settings { torrent { crossSeedMatch } } }")
+        .await;
+    assert_no_errors(&defaults);
+    assert_eq!(
+        response_data(&defaults)["settings"]["torrent"]["crossSeedMatch"],
+        "FLEXIBLE"
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedMatch: STRICT } }) \
+             { torrent { crossSeedMatch } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedMatch"],
+        "STRICT"
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.cross_seed_match,
+        CrossSeedMatch::Strict
+    );
+    assert_eq!(
+        h.config.read().await.torrent.cross_seed_match,
+        CrossSeedMatch::Strict
+    );
+    // Left out, it stays as it is.
+    let other = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { filterTrackers: true } }) \
+             { torrent { crossSeedMatch } } }",
+        )
+        .await;
+    assert_no_errors(&other);
+    assert_eq!(
+        response_data(&other)["updateSettings"]["torrent"]["crossSeedMatch"],
+        "STRICT"
+    );
+}

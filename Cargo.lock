@@ -6630,6 +6630,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sevenz-turbo",
+ "sha1 0.11.0",
  "sha2",
  "tar",
  "tempfile",
@@ -6993,6 +6994,7 @@ dependencies = [
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-composition",
+ "weaver-server-cross-seed",
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-history",
@@ -7072,6 +7074,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-cross-seed"
+version = "0.18.2"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "weaver-torrent",
+]
+
+[[package]]
 name = "weaver-server-db"
 version = "0.18.2"
 dependencies = [
@@ -7108,6 +7119,7 @@ dependencies = [
  "cap-std",
  "getrandom 0.4.4",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "sevenz-turbo",
@@ -7550,6 +7562,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bitvec",
+ "blake3",
  "bytes",
  "libc",
  "memmap2",
@@ -7563,6 +7576,7 @@ dependencies = [
  "weaver-model",
  "weaver-nzb",
  "weaver-server-base",
+ "weaver-server-cross-seed",
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-history",
@@ -7607,6 +7621,7 @@ dependencies = [
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-composition",
+ "weaver-server-cross-seed",
  "weaver-server-disk",
  "weaver-server-orchestration",
  "weaver-server-pipeline",

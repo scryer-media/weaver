@@ -40,5 +40,6 @@ pub fn torrent(job_id: u64, v1: Option<[u8; 20]>, v2: Option<[u8; 32]>) -> Torre
         queue_position: job_id as i64,
         pool_member: None,
         private: false,
+        cross_seed: None,
     }
 }

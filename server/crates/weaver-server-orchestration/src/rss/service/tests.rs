@@ -5,15 +5,18 @@ use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
 use std::time::Duration;
+mod announcing;
+mod matching;
 mod proxy_body;
 mod proxy_routing;
+mod searching;
 
 use super::test_fixture::{
     build_service, build_service_with_security, route_feeds, sample_nzb_bytes,
 };
 
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use axum::Router;

@@ -684,8 +684,8 @@ impl TorrentService {
                 return outcome;
             }
         }
-        // What each made, read for all of them in a few statements, not two
-        // reads a torrent. One without files still lists what its unpacking
+        // What each unpacked, read for all of them in a few statements, not
+        // one read a torrent. One without files still lists what its unpacking
         // placed.
         let db = self.inner.db.clone();
         let ids: Vec<JobId> = begun.iter().map(|(job_id, _)| *job_id).collect();
@@ -700,7 +700,7 @@ impl TorrentService {
         // one write for each chunk, once the chunk's last is out.
         let any = !begun.is_empty();
         for chunk in begun.chunks(HISTORY_CHUNK) {
-            let mut retired = Vec::with_capacity(chunk.len());
+            let mut out = Vec::with_capacity(chunk.len());
             for &(job_id, delete_files) in chunk {
                 let taken = self
                     .take_out(
@@ -713,7 +713,7 @@ impl TorrentService {
                     .await;
                 match taken {
                     Ok(one) => {
-                        retired.push(one);
+                        out.push(one);
                         outcome.insert(job_id, Ok(()));
                     }
                     Err(error) => {
@@ -721,6 +721,8 @@ impl TorrentService {
                     }
                 }
             }
+            // Their files go together, by one read of what others list.
+            let retired = self.delete_taken(out).await;
             self.to_history(retired).await;
         }
         if any {

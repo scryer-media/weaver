@@ -7,11 +7,11 @@ use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::{Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy};
-use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::persistence::{BeginsWith, FilesMove, TorrentSettingRows};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -99,51 +99,6 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
         Some(TorrentCounters::default())
     );
     assert_eq!(db.get_torrent(JobId(8)).unwrap(), None);
-}
-
-// What was on disk before a torrent's files is kept with its row, from the
-// add and from a magnet's metadata, and reads back as nothing for a torrent
-// that found nothing.
-#[test]
-fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
-    use crate::torrents::model::Adopted;
-    let db = Database::open_in_memory().unwrap();
-    let found = Adopted {
-        all_files: false,
-        files: vec!["kept/a.bin".to_owned()],
-        dirs: vec![String::new(), "kept".to_owned()],
-    };
-    db.insert_placed_torrent(
-        &torrent(5, Some([5; 20]), None),
-        &[],
-        &found,
-        None,
-        None,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
-
-    db.insert_torrent(&torrent(6, Some([6; 20]), None), &[])
-        .unwrap();
-    assert_eq!(
-        db.torrent_adopted(JobId(6)).unwrap(),
-        Some(Adopted::default())
-    );
-    let all = Adopted {
-        all_files: true,
-        ..Adopted::default()
-    };
-    db.set_torrent_adopted(JobId(6), &all).unwrap();
-    assert_eq!(db.torrent_adopted(JobId(6)).unwrap(), Some(all));
-    db.set_torrent_adopted(JobId(6), &Adopted::default())
-        .unwrap();
-    assert_eq!(
-        db.torrent_adopted(JobId(6)).unwrap(),
-        Some(Adopted::default())
-    );
-    db.forget_torrent_adopted(JobId(6)).unwrap();
-    assert_eq!(db.torrent_adopted(JobId(6)).unwrap(), None, "never written");
 }
 
 #[test]
@@ -330,7 +285,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
         tracker(3, "udp://0x7f.1:6969"),
         tracker(4, "not a url"),
     ];
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -342,11 +297,11 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             None,
             &more,
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert!(db.delete_torrent(JobId(5)).unwrap());
 
@@ -376,7 +331,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
     };
     assert!(!db.get_torrent(JobId(5)).unwrap().unwrap().private);
     assert_eq!(db.count_torrent_list(&private).unwrap(), 0);
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -388,11 +343,11 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             None,
             &[],
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert!(db.get_torrent(JobId(5)).unwrap().unwrap().private);
     assert_eq!(db.count_torrent_list(&private).unwrap(), 1);
@@ -407,7 +362,7 @@ fn deleting_a_torrent_removes_its_rows() {
     record.metadata = vec![("tier".to_owned(), "1".to_owned())].into();
     db.insert_torrent(&record, &trackers()).unwrap();
     assert!(
-        db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], None, false)
+        db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], false)
             .unwrap()
     );
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 1);
@@ -467,19 +422,26 @@ fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
     assert!(db.torrent_outputs_page(JobId(1), 4, 10).unwrap().is_empty());
 
     assert!(
-        db.set_torrent_made(JobId(1), &names(&["x", "y", "x"]), None, false)
+        db.set_torrent_made(JobId(1), &names(&["x", "y", "x"]), false)
             .unwrap()
     );
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["x", "y"]);
-    db.record_torrent_files_move(JobId(1), "/data/moved", &names(&["z"]), None, &[], false)
-        .unwrap();
+    db.record_torrent_files_move(
+        JobId(1),
+        FilesMove {
+            to: "/data/moved",
+            outputs: &names(&["z"]),
+            ..FilesMove::default()
+        },
+    )
+    .unwrap();
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["z"]);
-    assert!(db.set_torrent_made(JobId(1), &[], None, false).unwrap());
+    assert!(db.set_torrent_made(JobId(1), &[], false).unwrap());
     assert!(db.torrent_outputs(JobId(1)).unwrap().is_empty());
 
     // No row: nothing is written, and nothing reads.
     assert!(
-        !db.set_torrent_made(JobId(2), &names(&["a"]), None, false)
+        !db.set_torrent_made(JobId(2), &names(&["a"]), false)
             .unwrap()
     );
     db.finish_torrent_unpack(JobId(2), &names(&["a"]), &[], &[], &end)
@@ -502,7 +464,7 @@ fn a_torrents_placed_files_past_one_statements_binds_keep_their_order() {
     let many = max_rows_for_engine(SqlEngine::Sqlite, 1) + 7;
     assert!(many > max_rows_for_engine(SqlEngine::Sqlite, 3));
     let names: Vec<String> = (0..many).map(|n| format!("f{n:06}")).collect();
-    assert!(db.set_torrent_made(JobId(1), &names, None, false).unwrap());
+    assert!(db.set_torrent_made(JobId(1), &names, false).unwrap());
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), names);
     assert_eq!(
         db.torrent_outputs_page(JobId(1), many - 3, 10).unwrap(),
@@ -543,7 +505,7 @@ fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
 #[test]
 fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     use crate::torrents::model::{
-        Adopted, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+        MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
     };
     let db = Database::open_in_memory().unwrap();
     let seed = |url: &str, named_by| PendingWebSeed {
@@ -557,11 +519,14 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     db.insert_placed_torrent(
         &torrent(5, Some([5; 20]), None),
         &[],
-        &Adopted::default(),
         None,
-        None,
-        &seeds,
+        BeginsWith {
+            pending: &seeds,
+            ..BeginsWith::default()
+        },
     )
+    .unwrap()
+    .confirmed()
     .unwrap();
     assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), seeds);
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 2);
@@ -610,7 +575,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     assert!(!db.set_torrent_pending_web_seeds(JobId(9), &edited).unwrap());
 
     // The metainfo's transaction deletes them, and none is written after.
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -622,11 +587,11 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             None,
             &[],
             &[],
-            &Adopted::default(),
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
     assert!(!db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
@@ -636,11 +601,14 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     db.insert_placed_torrent(
         &torrent(6, Some([6; 20]), None),
         &[],
-        &Adopted::default(),
         None,
-        None,
-        &seeds,
+        BeginsWith {
+            pending: &seeds,
+            ..BeginsWith::default()
+        },
     )
+    .unwrap()
+    .confirmed()
     .unwrap();
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 2);
     assert!(db.delete_torrent(JobId(6)).unwrap());
@@ -2013,7 +1981,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
         url: second_url.clone(),
         named_by: NamedBy::Torrent,
     }];
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(2),
             Some([2; 20]),
@@ -2025,11 +1993,11 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             None,
             &second_trackers,
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     let edited = [TrackerEntry {
         tier: 1,
@@ -2975,7 +2943,14 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
     db.mark_torrent_retiring(JobId(7), false).unwrap();
 
     let work = tempfile::tempdir().unwrap();
-    let rows = crate::torrents::service::finish_retiring(&db, work.path()).unwrap();
+    let rows = crate::torrents::service::finish_retiring(
+        &db,
+        crate::torrents::protected::Roots {
+            complete: work.path(),
+            work: work.path(),
+        },
+    )
+    .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(matches!(rows[0].2, CopiedHistoryStatus::Kept(_)));
     let archived = db.archive_retiring_torrents(rows);

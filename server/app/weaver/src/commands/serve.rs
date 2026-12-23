@@ -745,7 +745,20 @@ pub(crate) async fn run(
     let mut server_task = tokio::spawn(http::run_server(server_runtime, listener));
     // Start-up housekeeping nothing serving a request waits on runs once the
     // server answers.
-    let _after_boot_task = after_boot.spawn();
+    let _after_boot_task = {
+        let housekeeping = after_boot.spawn();
+        let (torrents, rss) = (torrents.clone(), rss.clone());
+        tokio::spawn(async move {
+            // A cross-seed that found nothing alike waits for the files of
+            // every torrent here to be indexed.
+            if housekeeping.await.is_ok() {
+                if let Some(torrents) = &torrents {
+                    torrents.files_indexed();
+                }
+                rss.files_indexed();
+            }
+        })
+    };
 
     // The disk measurement affects extraction admission only, so take it
     // after HTTP startup and apply the result to the live tuner without

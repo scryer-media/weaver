@@ -10,7 +10,6 @@ use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::tags::TagsQueries;
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -255,6 +254,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
     (1..=count)
         .map(|job_id| {
             let record = TorrentRecord {
+                cross_seed: None,
                 job_id: JobId(job_id),
                 infohash_v1: Some(Sha1::digest(job_id.to_le_bytes()).into()),
                 infohash_v2: None,
@@ -1588,6 +1588,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             )
         };
         let record = TorrentRecord {
+            cross_seed: None,
             job_id: JobId(job_id),
             infohash_v1,
             infohash_v2: None,
@@ -1973,10 +1974,10 @@ async fn a_dropped_move_of_many_torrents_still_shows_them_moved() {
     rig.service.stop().await;
 }
 
-// A removal of many torrents with their files reads what each made, and
-// what was there before it, for all of them in a few statements, not two
-// reads a torrent. What it deletes, keeps and stores is what the same
-// removals made one torrent at a time delete, keep and store.
+// A removal of many torrents with their files reads what each made for all
+// of them in a few statements, not one read a torrent. What it deletes,
+// keeps and stores is what the same removals made one torrent at a time
+// delete, keep and store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     const ADDED: u64 = 120;
@@ -1986,24 +1987,6 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
         let mut added = Vec::new();
         for n in 1..=ADDED {
             let (job_id, dir) = with_every_piece_of(rig, &format!("t{n}"), (n % 251) as u8).await;
-            // A third had every file there before them, a third never
-            // said, and a third had none there.
-            match n % 3 {
-                0 => {
-                    let every = crate::torrents::model::Adopted {
-                        all_files: true,
-                        ..Default::default()
-                    };
-                    rig.db.set_torrent_adopted(job_id, &every).unwrap();
-                }
-                1 => {
-                    rig.db.forget_torrent_adopted(job_id).unwrap();
-                }
-                _ => {
-                    let none = crate::torrents::model::Adopted::default();
-                    rig.db.set_torrent_adopted(job_id, &none).unwrap();
-                }
-            }
             added.push((job_id, dir));
         }
         added
@@ -2026,7 +2009,7 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     let took = many.db.datastore_takes() - takes;
     assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
     // The mark of every removal, the reads of what they made, and the
-    // history row each writes, where one at a time read twice a torrent
+    // history row each writes, where one at a time read once a torrent
     // beside them.
     assert!(
         took <= 16 + ADDED as usize,
@@ -2052,11 +2035,8 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     };
     let kept = on_disk(&many);
     assert_eq!(kept, on_disk(&alone));
-    // Those whose files were all there before them keep them, and so do
-    // those that never said; the others lose them.
-    for (n, (_, dir)) in (1..).zip(&added) {
-        let left = files_under(dir).is_empty();
-        assert_eq!(left, n % 3 == 2, "t{n}");
+    for (job_id, dir) in &added {
+        assert!(files_under(dir).is_empty(), "torrent {}", job_id.0);
     }
     let raw: Vec<u64> = ids.iter().map(|job_id| job_id.0).collect();
     assert_eq!(
