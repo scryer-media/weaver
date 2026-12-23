@@ -509,6 +509,26 @@ fn a_volume_counts_what_is_being_decoded_with_what_waits_for_its_writer() {
     assert_eq!(through.volume.unwritten_bytes(), 0);
 }
 
+// A job's names are those the strictest of its volumes takes.
+#[test]
+fn a_job_takes_the_names_its_strictest_volume_does() {
+    use weaver_server_disk::operations::disk::NameRules;
+
+    let through = writers();
+    let other = Arc::new(Volume::new(Some(2), "other".to_owned()));
+    through.volume.takes_names(NameRules::HOST);
+    other.takes_names(NameRules::Windows);
+    let disk = JobDisk::new(
+        through.writers.test_submitter(&through.volume, 1),
+        Some((
+            Location::local("/output"),
+            through.writers.test_submitter(&other, 1),
+        )),
+    );
+    assert_eq!(through.disk().name_rules(), weaver_graph::NameRules::HOST);
+    assert_eq!(disk.name_rules(), weaver_graph::NameRules::Windows);
+}
+
 // A job whose delivered files lie on another volume than its working
 // directory waits for both writers: one volume putting its part down
 // leaves the job's barrier standing until the other has, and a failure on

@@ -278,17 +278,6 @@ pub(super) fn mount_stat(path: &Path) -> Option<libc::statfs> {
     }
 }
 
-// The name the mount `path` lies on gives its filesystem, such as `apfs`,
-// read at the nearest of its ancestors that exists. The mount's own record
-// answers it, so no helper process is asked.
-#[cfg(target_vendor = "apple")]
-pub(crate) fn filesystem_name(path: &Path) -> Option<String> {
-    let stat = mount_stat(path.ancestors().find(|at| at.exists())?)?;
-    // SAFETY: `f_fstypename` is a NUL-terminated array `statfs` filled.
-    let name = unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) };
-    Some(name.to_string_lossy().into_owned())
-}
-
 #[cfg(target_vendor = "apple")]
 fn look(path: &Path) -> Look<impl FnOnce() -> Option<bool>> {
     let stat = mount_stat(path);

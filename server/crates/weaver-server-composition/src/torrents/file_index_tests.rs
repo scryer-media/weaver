@@ -276,6 +276,7 @@ async fn a_magnets_files_are_indexed_as_its_metainfo_arrives() {
                 &[],
                 None,
                 &[],
+                &Default::default(),
             )
             .unwrap()
                 == crate::torrents::file_paths::PathsWritten::Written

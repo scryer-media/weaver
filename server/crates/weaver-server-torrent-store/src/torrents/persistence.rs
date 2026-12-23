@@ -1386,6 +1386,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         held: &[String],
         peers: Option<&ResumePeers>,
         operator_web_seeds: &[String],
+        renamed: &super::model::Renamed,
     ) -> Result<PathsWritten, StateError>;
     fn take_up_torrent_dir(&self, job_id: JobId, dir: &str) -> Result<PathsWritten, StateError>;
     fn record_torrent_dir_move(
@@ -1750,7 +1751,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     // nor a metainfo whose fetch's peers are lost. The web seeds it held
     // before (`torrent_pending_web_seeds`) are deleted in it: the metainfo's
     // `url-list` holds them from here. Nothing is written while one of its
-    // files is one a torrent on its way out is about to delete.
+    // files is one a torrent on its way out is about to delete. The names
+    // `renamed` gives its files on disk are written in it too.
     fn set_torrent_metainfo(
         &self,
         job_id: JobId,
@@ -1765,6 +1767,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         held: &[String],
         peers: Option<&ResumePeers>,
         operator_web_seeds: &[String],
+        renamed: &super::model::Renamed,
     ) -> Result<PathsWritten, StateError> {
         let id = stored(job_id.0)?;
         // The peers and bans written whole, as `PeersSaved::written` holds
@@ -1793,11 +1796,19 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
-        // Its files go by its metainfo's names until one is renamed.
+        // Its files go by its metainfo's names but those `renamed` gives.
+        let mut names = self.torrent_file_names(job_id)?;
+        names.extend(renamed.iter().map(|(file, name)| (*file, name.clone())));
+        let named: Arc<Vec<(i64, String)>> = Arc::new(
+            renamed
+                .iter()
+                .map(|(file, name)| (i64::from(*file), name.clone()))
+                .collect(),
+        );
         let paths = Arc::new(PathRows::of_stored(
             job_id,
             metainfo,
-            &self.torrent_file_names(job_id)?,
+            &names,
             &Location::from_text(files_dir.unwrap_or(storage_dir)),
         ));
         let i2p = on_i2p(trackers);
@@ -1815,6 +1826,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                 let key = key.clone();
                 let resume = resume.clone();
                 let operator = operator.clone();
+                let named = Arc::clone(&named);
                 Box::pin(async move {
                     hold_paths_tx(tx).await?;
                     if let Some(other) = leaving_tx(tx, id, &paths).await? {
@@ -1839,6 +1851,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     )
                     .await?;
                     super::file_index::replace_tx(tx, id, &files).await?;
+                    save_file_names(tx, id, &named, &[]).await?;
                     replace_tx(tx, id, &paths).await?;
                     tx.execute(
                         "DELETE FROM torrent_trackers WHERE job_id = {}",

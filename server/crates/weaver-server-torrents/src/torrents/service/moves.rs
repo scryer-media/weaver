@@ -27,9 +27,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::{NameRules, name_rules};
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model;
+use weaver_server_torrent_store::torrents::metainfo::names_moved;
 use weaver_server_torrent_store::torrents::service::{Deletion, Links, deletion};
 
 impl TorrentService {
@@ -237,6 +239,10 @@ impl TorrentService {
         // Its files are its job's: a job still waiting for the tick is
         // restored first, as a removal restores it.
         self.restore_job(job_id).await;
+        match made_for {
+            MoveFor::Location | MoveFor::Landing => self.name_for(job_id, &parent).await,
+            MoveFor::Name(_) => {}
+        }
         let (at, download_dir) = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
@@ -294,6 +300,55 @@ impl TorrentService {
             self.drop_download_dir(dir, job_id).await;
         }
         Ok(())
+    }
+
+    // The files of a torrent about to move to `parent` take the names it
+    // keeps, where they are and in the record of its renamed files, when it
+    // refuses names the folder they are in takes: one added before, or for
+    // another place. A rename that is refused, as of a file another torrent
+    // has too, leaves every name, and the move goes on with them.
+    async fn name_for(&self, job_id: JobId, parent: &Location) {
+        let found = self
+            .with_torrent(job_id, |torrent| {
+                Ok((
+                    torrent.store.clone().filter(|_| !torrent.files_missing),
+                    torrent.layout.clone(),
+                    torrent.record.metainfo.clone(),
+                ))
+            })
+            .await;
+        let Ok((Some(store), Some(layout), Some(metainfo))) = found else {
+            return;
+        };
+        let to = parent.clone();
+        let changes = tokio::task::spawn_blocking(move || {
+            let files = store.files();
+            match (name_rules(&files.dir()), name_rules(&to)) {
+                (NameRules::Portable, NameRules::Windows) => {
+                    names_moved(&metainfo, &layout, &files.names(), NameRules::Windows)
+                }
+                (NameRules::Portable, NameRules::Portable) | (NameRules::Windows, _) => {
+                    Ok(Vec::new())
+                }
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|changes| changes);
+        let changes = match changes {
+            Ok(changes) if changes.is_empty() => return,
+            Ok(changes) => changes,
+            Err(error) => {
+                tracing::warn!(job_id = job_id.0, %error, "a torrent's names for where it moves could not be read");
+                return;
+            }
+        };
+        if let Err(error) = self
+            .rename_files_now(job_id, None, move |_| Ok(changes))
+            .await
+        {
+            tracing::warn!(job_id = job_id.0, %error, "a torrent moves with names its new place may refuse");
+        }
     }
 
     // `move_storage_now`, from where the torrent's files are. Its directory

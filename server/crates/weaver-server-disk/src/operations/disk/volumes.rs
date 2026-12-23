@@ -347,6 +347,7 @@ impl Volumes {
             (Some(DiskId::Mac(_)), Some(mount)) => mount.point.display().to_string(),
             _ => label(path),
         };
+        let names = super::name_rules(path);
         let mut known = self.lock();
         let volume = match place {
             Some(place) => Arc::clone(
@@ -363,6 +364,7 @@ impl Volumes {
             ),
         };
         volume.found_on(share);
+        volume.takes_names(names);
         known.remember(path, &volume);
         volume
     }
@@ -372,12 +374,17 @@ impl Volumes {
     // answers its own volume once it is read.
     fn unread_volume(&self, path: &Location) -> Arc<Volume> {
         let label = super::volume_label::unread_label(path);
-        Arc::clone(
+        let volume = Arc::clone(
             self.lock()
                 .unnumbered
                 .entry(label.clone())
                 .or_insert_with(|| Arc::new(Volume::new(None, label))),
-        )
+        );
+        // A share's rules are known without a look.
+        if path.share_key().is_some() {
+            volume.takes_names(super::NameRules::Windows);
+        }
+        volume
     }
 
     // Have `path` read off this thread. The reader thread is started when

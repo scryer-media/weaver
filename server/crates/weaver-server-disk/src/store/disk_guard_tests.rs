@@ -73,7 +73,7 @@ const HOST: &[(&str, usize)] = &[
     ),
     (
         "server/crates/weaver-server-disk/src/operations/disk/storage_kind.rs",
-        5,
+        4,
     ),
     (
         "server/crates/weaver-server-disk/src/operations/disk/volume_label.rs",
@@ -85,7 +85,7 @@ const HOST: &[(&str, usize)] = &[
     ),
     (
         "server/crates/weaver-server-disk/src/runtime/system_probe.rs",
-        19,
+        14,
     ),
 ];
 

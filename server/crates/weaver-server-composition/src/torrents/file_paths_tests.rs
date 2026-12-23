@@ -63,6 +63,7 @@ fn arrives(db: &Database, job_id: u64, dir: &str, metainfo: &Bytes) {
         &[],
         None,
         &[],
+        &Default::default(),
     );
     assert_eq!(took.unwrap(), PathsWritten::Written);
 }
@@ -291,6 +292,7 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
                 &[],
                 None,
                 &[],
+                &Default::default(),
             )
             .unwrap()
         };
@@ -353,6 +355,45 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
         db.mark_torrent_retiring(JobId(4), false).unwrap();
         magnet(db, 5);
         arrives(db, 5, "/data/else", &one);
+    })
+    .await;
+}
+
+// Two torrents that list one name a folder does not take have one file there
+// under the name it does, and the names are stored with the metainfo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrents_of_one_refused_name_share_the_file_it_became() {
+    use super::model::Renamed;
+
+    on_each_engine("file_paths_cleaned", |db| {
+        let metainfo = v1(&[("a:b?.mkv", 700, false)]);
+        let renamed = Renamed::from([(0, "a_b_.mkv".to_owned())]);
+        for job_id in 1..=2 {
+            magnet(db, job_id);
+            let took = db.set_torrent_metainfo(
+                JobId(job_id),
+                Some([job_id as u8; 20]),
+                None,
+                "arrived",
+                &metainfo,
+                false,
+                "/data/set",
+                None,
+                &[],
+                &[],
+                None,
+                &[],
+                &renamed,
+            );
+            assert_eq!(took.unwrap(), PathsWritten::Written);
+            assert_eq!(db.torrent_file_names(JobId(job_id)).unwrap(), renamed);
+        }
+        let ask = |name: &str| {
+            let paths = [Location::local("/data/set").join(name)];
+            shared_paths(db, JobId(1), &Location::local("/data/set"), &paths).unwrap()
+        };
+        assert!(ask("a_b_.mkv").confirmed(0));
+        assert!(!ask("a:b?.mkv").holds(0));
     })
     .await;
 }

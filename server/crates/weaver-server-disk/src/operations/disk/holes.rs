@@ -17,39 +17,42 @@ use crate::store::{DiskFile, Stat};
 // the oldest answers are dropped and asked again.
 const HELD_MAX: usize = 64;
 
-// The answer held for each device asked about.
+// An answer about a filesystem held for each device asked about.
 #[derive(Debug, Default)]
-pub(crate) struct HoleAnswers {
-    held: Mutex<Vec<(u64, bool)>>,
+pub(crate) struct DeviceAnswers<T> {
+    held: Mutex<Vec<(u64, T)>>,
 }
 
-impl HoleAnswers {
+// Whether each device's filesystem makes holes.
+pub(crate) type HoleAnswers = DeviceAnswers<bool>;
+
+impl<T: Copy + Default> DeviceAnswers<T> {
     pub(crate) const fn new() -> Self {
         Self {
             held: Mutex::new(Vec::new()),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, bool)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, T)>> {
         self.held
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     // The answer for `device`: the one held, or `ask`'s, which is then held.
-    // `ask` answers `None` when it could not tell; that reads as "does not"
-    // for this file only. A file with no device to hold by is asked about
-    // each time.
-    pub(crate) fn answer(&self, device: Option<u64>, ask: impl FnOnce() -> Option<bool>) -> bool {
+    // `ask` answers `None` when it could not tell; that reads as the default
+    // ("does not" make holes) for this ask only. What has no device to hold
+    // by is asked about each time.
+    pub(crate) fn answer(&self, device: Option<u64>, ask: impl FnOnce() -> Option<T>) -> T {
         let Some(device) = device else {
-            return ask().unwrap_or(false);
+            return ask().unwrap_or_default();
         };
         if let Some((_, held)) = self.lock().iter().find(|(held, _)| *held == device) {
             return *held;
         }
         // Asked with the lock let go: a slow mount holds no other file.
         let Some(answer) = ask() else {
-            return false;
+            return T::default();
         };
         let mut held = self.lock();
         if !held.iter().any(|(held, _)| *held == device) {

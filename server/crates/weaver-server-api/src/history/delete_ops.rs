@@ -711,8 +711,7 @@ mod tests {
                 &[],
                 &[],
                 None,
-                &[],
-            )
+                &[], &Default::default(),)
             .unwrap();
         let sql = db.datastore();
         SqlRuntime::execute(sql.write_exec(), "DELETE FROM torrent_file_paths", &[])

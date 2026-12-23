@@ -300,6 +300,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -346,6 +347,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -590,6 +592,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -1996,6 +1999,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written

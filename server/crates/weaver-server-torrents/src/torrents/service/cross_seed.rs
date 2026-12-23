@@ -15,6 +15,7 @@ use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{self, Decision, MOST_LEFT_TO_START, Mode, Pairing};
 use weaver_server_cross_seed::prover::{self, SearcheeState};
 use weaver_server_cross_seed::torrent::Torrent;
+use weaver_server_disk::operations::disk::name_rules;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::completion_parent;
 use weaver_server_torrent_store::torrents::cross_place::{
@@ -25,10 +26,11 @@ use weaver_server_torrent_store::torrents::cross_seed::{
 };
 use weaver_server_torrent_store::torrents::file_index::TorrentFileIndexQueries;
 use weaver_server_torrent_store::torrents::files::Files;
+use weaver_server_torrent_store::torrents::metainfo::names_under;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::intake::{AddError, AddRequest, AddSource, Begins, Parsed, parse_off};
+use super::intake::{AddError, AddRequest, AddSource, Begins, Parsed, current_names, parse_off};
 use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
@@ -947,12 +949,19 @@ impl TorrentService {
             tracing::warn!(%error, "a cross-seed has no folder to go in");
             CrossSeedRefusal::Failed(CrossSeedFailure::Folder)
         })?;
+        let (bytes, layout, at) = (metainfo.clone(), Arc::clone(&parsed.layout), parent.clone());
+        let renamed =
+            tokio::task::spawn_blocking(move || names_under(&bytes, &layout, name_rules(&at)))
+                .await
+                .map_err(CrossSeedFailure::stopped)?
+                .map_err(|error| CrossSeedRefusal::Add(AddError::Invalid(error)))?;
         let to_place = Arc::new(ToPlace {
             job_id,
             parent,
             tracker_dir: tracker_dir(&parsed.trackers),
             name: parsed.manifest.name.clone(),
             layout: Arc::clone(&parsed.layout),
+            renamed: renamed.clone(),
             pairs: proven.pairing.pairs().to_vec(),
             missing: proven.pairing.missing().to_vec(),
             source: Arc::clone(&proven.files),
@@ -992,18 +1001,9 @@ impl TorrentService {
             storage_dir: Some(placement.dir.to_string()),
             ..self.cross_seed_record(&adding, link)
         };
-        let held = held_at(
-            &record,
-            held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-        )
-        .await;
+        let held = held_at(&record, held_tops(current_names(&parsed.layout, &renamed))).await;
         let inserted = self
-            .insert(
-                record,
-                &parsed.trackers,
-                Some(held),
-                adding.begins(Renamed::new()),
-            )
+            .insert(record, &parsed.trackers, Some(held), adding.begins(renamed))
             .await;
         let torrent = match inserted {
             Ok(torrent) => torrent,

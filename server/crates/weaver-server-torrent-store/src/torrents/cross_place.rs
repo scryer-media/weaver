@@ -308,6 +308,8 @@ pub struct ToPlace {
     // The candidate's name, as its metainfo has it.
     pub name: String,
     pub layout: Arc<PieceLayout>,
+    // The names its files have where the folder takes other ones.
+    pub renamed: Renamed,
     // Each candidate file with the source's it is.
     pub pairs: Vec<Pair>,
     // The candidate files the source has none of: made empty.
@@ -519,7 +521,7 @@ impl ToPlace {
     // The files and folders in `dir`, when all of them are as this placement
     // would make them.
     fn left_behind(&self, dir: &Location) -> Result<(Vec<Location>, Vec<Location>), Refusal> {
-        let there = Files::new(&self.layout, &Default::default(), dir.clone())
+        let there = Files::new(&self.layout, &self.renamed, dir.clone())
             .map_err(|error| Refusal::Folder(error.kind()))?;
         let there = there.placed();
         // Each file with the length it has once linked.
@@ -578,7 +580,7 @@ impl ToPlace {
     fn link_all(&self, links: &dyn Links, made: &mut Made) -> Result<LinkKind, Refusal> {
         // The paths the torrent's own store reads: a name that would leave
         // the folder is refused here as it is there.
-        let there = Files::new(&self.layout, &Default::default(), made.dir.clone())
+        let there = Files::new(&self.layout, &self.renamed, made.dir.clone())
             .map_err(|error| Refusal::Folder(error.kind()))?;
         let there = there.placed();
         let place_of = |file: u32, dir: &Location| {
@@ -956,6 +958,7 @@ mod tests {
                     ]
                     .concat(),
                 ),
+                renamed: Renamed::new(),
                 pairs: vec![pair(0, 1), pair(2, 0), pair(3, 9)],
                 missing: missing.to_vec(),
                 source: Arc::clone(&self.source),
@@ -1445,6 +1448,25 @@ mod tests {
             Refusal::PathTaken { file: 5 }
         );
         rig.assert_untouched();
+    }
+
+    // Its files go under the names the folder takes, where the metainfo has
+    // others.
+    #[test]
+    fn files_are_placed_under_the_names_they_are_given() {
+        let rig = Rig::new();
+        let place = ToPlace {
+            renamed: Renamed::from([(0, "x/y/b_.bin".to_owned())]),
+            ..rig.to_place(9, &[], &[])
+        };
+        let placement = place.run(&LINKS_ONLY, &rig).unwrap();
+        let there = |name: &str| {
+            Disk::local()
+                .stat_entry_blocking(&placement.dir.join(name))
+                .is_ok()
+        };
+        assert!(there("x/y/b_.bin") && there("x/a.bin"));
+        assert!(!there("x/y/b.bin"));
     }
 
     // Some disks take names for one that differ in more than case. Where

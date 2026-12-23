@@ -312,6 +312,9 @@ impl GraphJob {
     ) -> Self {
         let mut tree = Tree::new();
         tree.nest_at_most(nesting);
+        if let Some(disk) = writer.disk() {
+            tree.name_rules(disk.name_rules());
+        }
         // A member with an unwanted extension is never opened.
         tree.never_open(writer.never_opens());
         let root = ArticleRoot::new(files);

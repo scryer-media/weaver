@@ -8,6 +8,7 @@
 // for the job's barrier first.
 
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::NameRules;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use crate::JobId;
@@ -689,6 +690,19 @@ impl JobDisk {
 
     pub(crate) fn each(&self) -> impl Iterator<Item = &Arc<Submitter>> {
         std::iter::once(&self.working).chain(self.output.iter().map(|(_, submitter)| submitter))
+    }
+
+    // The names the job's folders take: those of the strictest of its
+    // volumes, from memory.
+    pub(crate) fn name_rules(&self) -> weaver_graph::NameRules {
+        let rules = self
+            .each()
+            .map(|submitter| submitter.volume().name_rules())
+            .fold(NameRules::HOST, NameRules::stricter);
+        match rules {
+            NameRules::Portable => weaver_graph::NameRules::Portable,
+            NameRules::Windows => weaver_graph::NameRules::Windows,
+        }
     }
 
     // Everything the job submitted so far, on every volume it writes to.

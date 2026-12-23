@@ -18,6 +18,7 @@ use crate::store::{Disk, Location, Stat};
 
 pub mod beneath;
 mod disk_id;
+mod filesystem;
 pub(crate) mod holes;
 mod host_share;
 pub mod reader;
@@ -33,12 +34,12 @@ mod volumes;
 pub mod writer;
 
 pub use disk_id::{DiskId, MacDisk, Place};
+pub(crate) use filesystem::filesystem;
+pub use filesystem::{NameRules, name_rules};
 pub use host_share::HostShare;
 pub use request_read::{REQUEST_READ_TIMEOUT, Unanswered};
 #[cfg(target_os = "linux")]
 pub(crate) use storage_kind::file_on_network;
-#[cfg(target_vendor = "apple")]
-pub(crate) use storage_kind::filesystem_name;
 pub use storage_kind::{StorageKind, storage_kind};
 pub use volume_buffers::VolumeBuffers;
 #[allow(unused_imports)]

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use super::StorageKind;
+use super::filesystem::NameRules;
 use super::host_share::HostShare;
 use super::reader::VolumeReads;
 use crate::store::{DiskFile, Location};
@@ -122,6 +123,9 @@ pub struct Volume {
     // another disk's (`super::host_share`): set once, by whoever first
     // names the volume; unset on any other volume.
     host_share: OnceLock<HostShare>,
+    // The names its filesystem takes: set with the share, by whoever first
+    // names the volume.
+    name_rules: OnceLock<NameRules>,
 }
 
 // A volume writer's own counts. Each is one relaxed add per event.
@@ -447,6 +451,7 @@ impl Volume {
             write_out: OnceLock::new(),
             write_out_off: AtomicBool::new(false),
             host_share: OnceLock::new(),
+            name_rules: OnceLock::new(),
         }
     }
 
@@ -462,6 +467,17 @@ impl Volume {
         if let Some(share) = share {
             let _ = self.host_share.set(share);
         }
+    }
+
+    // The names the volume's filesystem takes, from memory; no disk is
+    // looked at. The host's own before the volume was read.
+    pub fn name_rules(&self) -> NameRules {
+        self.name_rules.get().copied().unwrap_or(NameRules::HOST)
+    }
+
+    // Keep the names the volume's filesystem takes. The first answer stays.
+    pub fn takes_names(&self, rules: NameRules) {
+        let _ = self.name_rules.set(rules);
     }
 
     // How the volume's writer starts the write-out of a file it wrote to:

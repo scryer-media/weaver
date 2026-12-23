@@ -13,7 +13,10 @@ use weaver_server_disk::store::test_shares::TestShare;
 use weaver_server_disk::store::{Disk, Location};
 
 use super::*;
+use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::rename::RenameCode;
+use weaver_server_auth::auth::CallerScope;
 
 mod cross_seeded;
 
@@ -589,6 +592,132 @@ async fn files_on_a_share_are_renamed_and_deleted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_on_this_machine_are_renamed_and_deleted() {
     names_are_given_and_the_files_deleted(Place::here()).await;
+}
+
+// A completed torrent of two files a share does not take the names of.
+async fn completed_of_refused_names(rig: &Rig) -> (JobId, Vec<u8>) {
+    let (a, b) = two_files();
+    let files: &[(&str, &[u8])] = &[("a:b?.mkv", &a), ("sub./b.dat", &b)];
+    let whole = [a.clone(), b.clone()].concat();
+    let job_id = rig
+        .service
+        .add_opened(in_tv(AddSource::Metainfo(metainfo(
+            "show", files, PIECE, true,
+        ))))
+        .await
+        .unwrap();
+    let ended = rig.service.subscribe_finished();
+    fetch_every_piece(&rig.service, job_id, &whole).await;
+    settled(rig, ended, job_id).await;
+    (job_id, whole)
+}
+
+// The names its files are shown by, and those its metainfo has.
+async fn names_shown(service: &TorrentService, job_id: JobId) -> Vec<(String, Option<String>)> {
+    let view = service.torrent(job_id).await.unwrap();
+    let files = view.files.into_iter();
+    files.map(|file| (file.path, file.original)).collect()
+}
+
+// Names a share does not keep are cleaned from the add on, stay so over a
+// restart, and are not given back by a rename. A torrent stored without them,
+// as before they were cleaned, keeps its metainfo's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn names_a_share_does_not_keep_are_cleaned_as_a_torrent_is_added() {
+    let place = Place::share();
+    let rig = rig_in(&place).await;
+    let (job_id, whole) = completed_of_refused_names(&rig).await;
+    let (a, b) = two_files();
+    let there = owned(&[
+        ("complete/tv/show/a_b_.mkv", &a),
+        ("complete/tv/show/sub/b.dat", &b),
+    ]);
+    assert_eq!(place.files(), there);
+    let names = vec![
+        ("a_b_.mkv".to_owned(), Some("a:b?.mkv".to_owned())),
+        ("sub/b.dat".to_owned(), Some("sub./b.dat".to_owned())),
+    ];
+    assert_eq!(names_shown(&rig.service, job_id).await, names);
+    let code = |renamed: Result<(), ActionError>| match renamed {
+        Err(ActionError::Rename(refusal)) => Some(refusal.code),
+        _ => None,
+    };
+    assert_eq!(
+        code(rig.service.rename_file(job_id, 0, "a:b?.mkv").await),
+        Some(RenameCode::InvalidName)
+    );
+    assert_eq!(
+        code(rig.service.rename_folder(job_id, "sub", "sub.").await),
+        Some(RenameCode::InvalidName)
+    );
+    assert_eq!(
+        code(
+            rig.service
+                .rename_root_folder_as(CallerScope::Admin, job_id, "show?")
+                .await
+        ),
+        Some(RenameCode::InvalidName)
+    );
+    assert_eq!(place.files(), there);
+    rig.service.stop().await;
+
+    let again = service_in(&place, &rig.db, rig.dir.path(), &rig.routes, job_env()).await;
+    again.tick().await;
+    again.restored().await;
+    assert_eq!(names_shown(&again, job_id).await, names);
+    assert_eq!(upload_read(&again, job_id).await.unwrap(), whole[..PIECE]);
+    again.stop().await;
+
+    let _ = rig
+        .db
+        .record_torrent_rename(job_id, &[(0, None), (1, None)], &[])
+        .unwrap();
+    let older = service_in(&place, &rig.db, rig.dir.path(), &rig.routes, job_env()).await;
+    assert_eq!(
+        names_shown(&older, job_id).await,
+        [
+            ("a:b?.mkv".to_owned(), None),
+            ("sub./b.dat".to_owned(), None)
+        ]
+    );
+    older.stop().await;
+}
+
+// The same torrent on this machine keeps its names, until it moves to a
+// share: its files take there the names the share keeps.
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_moved_to_a_share_takes_the_names_it_keeps() {
+    let (here, share) = (Place::here(), Place::share());
+    let rig = rig_in(&here).await;
+    let (job_id, whole) = completed_of_refused_names(&rig).await;
+    let (a, b) = two_files();
+    assert_eq!(
+        here.files(),
+        owned(&[
+            ("complete/tv/show/a:b?.mkv", &a),
+            ("complete/tv/show/sub./b.dat", &b),
+        ])
+    );
+    let end = share.at("moved").to_string();
+    rig.service.set_location(job_id, end).await.unwrap();
+    assert_eq!(
+        share.files(),
+        owned(&[("moved/show/a_b_.mkv", &a), ("moved/show/sub/b.dat", &b)])
+    );
+    assert!(here.files().is_empty());
+    assert_eq!(
+        names_shown(&rig.service, job_id).await,
+        [
+            ("a_b_.mkv".to_owned(), Some("a:b?.mkv".to_owned())),
+            ("sub/b.dat".to_owned(), Some("sub./b.dat".to_owned())),
+        ]
+    );
+    assert_eq!(
+        upload_read(&rig.service, job_id).await.unwrap(),
+        whole[..PIECE]
+    );
+    rig.service.stop().await;
 }
 
 // A link on a share where one of the torrent's files was goes as a link, and

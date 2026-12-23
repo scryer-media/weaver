@@ -49,16 +49,17 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::name_rules;
 use weaver_server_disk::store::{Disk, DiskError, Location, LocationRefused, Stat};
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
-use weaver_server_torrent_store::torrents::metainfo::same_web_seed_url;
 use weaver_server_torrent_store::torrents::metainfo::{self, tracker};
 pub use weaver_server_torrent_store::torrents::metainfo::{About, Parsed, with_web_seeds};
+use weaver_server_torrent_store::torrents::metainfo::{names_in, names_under, same_web_seed_url};
 use weaver_server_torrent_store::torrents::model::{
-    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed, current_name,
 };
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
@@ -461,7 +462,6 @@ struct Taking {
     // Its peers to write with the metainfo, none when they are its own.
     peers: Option<ResumePeers>,
     saved: Arc<std::sync::Mutex<crate::torrents::saved_peers::PeersSaved>>,
-    renamed: Arc<Renamed>,
 }
 
 // What a magnet's metadata step got to, for `took` to set on the torrent:
@@ -470,6 +470,8 @@ struct Taking {
 // metainfo made of it.
 struct Took {
     record: TorrentRecord,
+    // The names its files have on disk, where the metainfo has others.
+    renamed: Arc<Renamed>,
     metainfo: bool,
     written: Option<Written>,
     made: Option<super::restore::MetainfoMade>,
@@ -740,7 +742,7 @@ impl TorrentService {
                         &settings,
                         category.as_ref(),
                         &request.placement,
-                        Some(&parsed.manifest),
+                        Some((&bytes, &parsed)),
                         job_id,
                     )
                     .await?;
@@ -779,16 +781,27 @@ impl TorrentService {
                 };
                 record.storage_dir = Some(dir.clone());
                 record.files_dir = files_dir;
-                record.seed_mode =
-                    request.placement.seed_mode && whole_there(&record, &parsed.layout).await;
+                let renamed = match names_of(&record, &parsed.layout).await {
+                    Ok(renamed) => renamed,
+                    Err(error) => {
+                        give_back(&dir, job_id).await;
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(error);
+                    }
+                };
+                record.seed_mode = request.placement.seed_mode
+                    && whole_there(&record, &parsed.layout, &renamed).await;
                 record.private = parsed.private;
-                let held = held_at(
-                    &record,
-                    held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-                )
-                .await;
+                let held =
+                    held_at(&record, held_tops(current_names(&parsed.layout, &renamed))).await;
+                let begins = Begins {
+                    renamed,
+                    ..Begins::default()
+                };
                 let torrent = match self
-                    .insert(record, &parsed.trackers, Some(held), Begins::default())
+                    .insert(record, &parsed.trackers, Some(held), begins)
                     .await
                 {
                     Ok(torrent) => torrent,
@@ -1228,7 +1241,7 @@ impl TorrentService {
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
         placement: &Placement,
-        manifest: Option<&Manifest>,
+        metainfo: Option<(&Bytes, &Parsed)>,
         job_id: JobId,
     ) -> Result<Option<Placement>, AddError> {
         if placement.download_path.is_some() || placement.no_download_path || placement.seed_mode {
@@ -1255,7 +1268,8 @@ impl TorrentService {
         };
         // Files already where they go are checked there, not fetched again
         // elsewhere. A folder weaver claims is new, and holds none.
-        if let Some(manifest) = manifest {
+        if let Some((bytes, parsed)) = metainfo {
+            let manifest = &parsed.manifest;
             let foldered = layout
                 .unwrap_or(ContentLayout::Original)
                 .foldered(manifest.single_file);
@@ -1265,10 +1279,16 @@ impl TorrentService {
                 (_, false) => Some(save_path.clone()),
             };
             if let Some(there) = there {
-                let names = manifest.paths.clone();
-                let any = tokio::task::spawn_blocking(move || files::any_there(&there, &names))
-                    .await
-                    .map_err(|error| AddError::State(error.to_string()))?;
+                let mut names = manifest.paths.clone();
+                let (bytes, layout) = (bytes.clone(), Arc::clone(&parsed.layout));
+                let any = tokio::task::spawn_blocking(move || {
+                    let under = names_under(&bytes, &layout, name_rules(&there))?;
+                    names.extend(under.into_values());
+                    Ok(files::any_there(&there, &names))
+                })
+                .await
+                .map_err(|error| AddError::State(error.to_string()))?
+                .map_err(AddError::Invalid)?;
                 if any {
                     return Ok(None);
                 }
@@ -2112,15 +2132,20 @@ impl TorrentService {
                 job_id,
             )
             .await?;
-        let held = {
+        let (held, renamed) = {
             let mut placed = record.clone();
             placed.storage_dir = Some(dir.clone());
             placed.files_dir = files_dir.clone();
-            held_at(
-                &placed,
-                held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-            )
-            .await
+            placed.metainfo = Some(bytes.clone());
+            let renamed = match names_of(&placed, &parsed.layout).await {
+                Ok(renamed) => renamed,
+                Err(error) => {
+                    give_back(&dir, job_id).await;
+                    return Err(error);
+                }
+            };
+            let tops = held_tops(current_names(&parsed.layout, &renamed));
+            (held_at(&placed, tops).await, Arc::new(renamed))
         };
         #[cfg(any(test, feature = "test-support"))]
         self.inner.holds.prepare.wait().await;
@@ -2153,7 +2178,6 @@ impl TorrentService {
                 trackers: torrent.trackers.to_vec(),
                 peers,
                 saved: torrent.peers_saved(),
-                renamed: Arc::clone(&torrent.renamed),
             };
             (taking, torrent.unlocked.begin())
         };
@@ -2167,6 +2191,7 @@ impl TorrentService {
         record.files_dir = files_dir.clone();
         let mut took = Took {
             record,
+            renamed: Arc::clone(&renamed),
             metainfo: false,
             written: None,
             made: None,
@@ -2219,6 +2244,7 @@ impl TorrentService {
             let (dir, files_dir) = (dir.clone(), files_dir.clone());
             let peers = peers.clone();
             let operator = operator.clone();
+            let named = Arc::clone(&renamed);
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
             self.queue_save(job_id, "torrent_metainfo", move |db| {
@@ -2237,6 +2263,7 @@ impl TorrentService {
                         &held,
                         peers.as_ref(),
                         &operator,
+                        &named,
                     )?;
                     Ok(paths == PathsWritten::Written)
                 })
@@ -2295,7 +2322,7 @@ impl TorrentService {
             }
         }
         took.made = Some(
-            self.metainfo_made(&took.record, rule_id, &taking.renamed, &parsed, &left_out)
+            self.metainfo_made(&took.record, rule_id, &renamed, &parsed, &left_out)
                 .await,
         );
         self.took(job_id, step, took, Ok(web_seeds))
@@ -2328,6 +2355,7 @@ impl TorrentService {
                 if took.metainfo {
                     torrent.record.metainfo = record.metainfo;
                     torrent.record.private = record.private;
+                    torrent.renamed = took.renamed;
                 }
                 if let Some(written) = took.written {
                     torrent.record.i2p |= record.i2p;
@@ -2495,22 +2523,53 @@ fn mark_storage(db: &Database, dir: &Location, job_id: JobId, existed: bool) {
     }
 }
 
+// The names the files of `record`'s metainfo, read as `layout`, are given
+// where it places them, and where they go once complete.
+async fn names_of(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> Result<Renamed, AddError> {
+    let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
+    let (Some(base), Some(metainfo)) = (base, record.metainfo.clone()) else {
+        return Ok(Renamed::new());
+    };
+    let base = Location::from_text(base);
+    let then = record.move_to.as_deref().map(Location::from_text);
+    let layout = Arc::clone(layout);
+    tokio::task::spawn_blocking(move || names_in(&metainfo, &layout, &base, then.as_ref()))
+        .await
+        .map_err(|error| AddError::State(error.to_string()))?
+        .map_err(AddError::Invalid)
+}
+
+// The name each file of `layout` but padding has on disk.
+pub(super) fn current_names<'a>(
+    layout: &'a PieceLayout,
+    renamed: &'a Renamed,
+) -> impl Iterator<Item = &'a str> {
+    layout
+        .files()
+        .enumerate()
+        .filter(|(_, file)| !file.padding)
+        .map(|(index, file)| current_name(renamed, index, &file.name))
+}
+
 // Whether every file of `layout` is there at its length or longer, where
 // `record` places them: one short or missing ends the seed mode it was added
 // in, and its files are checked instead (libtorrent
 // `aux::verify_resume_data`).
-async fn whole_there(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> bool {
+async fn whole_there(record: &TorrentRecord, layout: &Arc<PieceLayout>, renamed: &Renamed) -> bool {
     let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
     let Some(base) = base.map(|base| Location::from_text(base)) else {
         return false;
     };
-    let layout = Arc::clone(layout);
+    let (layout, renamed) = (Arc::clone(layout), renamed.clone());
     tokio::task::spawn_blocking(move || {
         // Each file's length by the folder it is in: a folder's listing on a
         // share says them all in one trip.
         let mut folders: HashMap<Location, HashMap<OsString, u64>> = HashMap::new();
-        for file in layout.files().filter(|file| !file.padding) {
-            let at = base.join(&file.name);
+        for (index, file) in layout.files().enumerate() {
+            if file.padding {
+                continue;
+            }
+            let at = base.join(current_name(&renamed, index, &file.name));
             let (Some(folder), Some(name)) = (at.parent(), at.file_name()) else {
                 return false;
             };

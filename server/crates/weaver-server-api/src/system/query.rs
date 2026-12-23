@@ -124,7 +124,7 @@ impl SystemQuery {
             },
             primary_storage: SystemStorageProfile {
                 storage_class: storage_class_name(&profile.disk.storage_class).to_string(),
-                filesystem: filesystem_name(&profile.disk.filesystem),
+                filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },
             configured_storage,
@@ -741,22 +741,6 @@ fn storage_class_name(
         StorageClass::Hdd => "HDD",
         StorageClass::Network => "Network",
         StorageClass::Unknown => "Unknown",
-    }
-}
-
-fn filesystem_name(value: &weaver_server_core::runtime::system_profile::FilesystemType) -> String {
-    use weaver_server_core::runtime::system_profile::FilesystemType;
-    match value {
-        FilesystemType::Ext4 => "ext4".to_string(),
-        FilesystemType::Xfs => "XFS".to_string(),
-        FilesystemType::Zfs => "ZFS".to_string(),
-        FilesystemType::Btrfs => "Btrfs".to_string(),
-        FilesystemType::Apfs => "APFS".to_string(),
-        FilesystemType::Ntfs => "NTFS".to_string(),
-        FilesystemType::Nfs => "NFS".to_string(),
-        FilesystemType::Smb => "SMB".to_string(),
-        FilesystemType::Unknown(name) if !name.is_empty() => name.clone(),
-        FilesystemType::Unknown(_) => "Unknown".to_string(),
     }
 }
 
