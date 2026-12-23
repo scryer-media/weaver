@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, and sets up the indexers searched for cross-seeds - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, or have indexers searched for cross-seeds, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, and adds, edits, tests or removes webhooks - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, have indexers searched for cross-seeds, or have Weaver send an HTTP request when something happens, on their own Weaver server.
 ---
 
-# Configure news servers and categories, add cross-seeds
+# Configure news servers, categories and webhooks, add cross-seeds
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -41,6 +41,16 @@ is shown to the operator first and waits for a yes.
 | `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
 | `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
+| `Webhooks` | `webhooks` | ADMIN |
+| `WebhookSettings` | `webhook` | ADMIN |
+| `WebhookOptions` | `webhookEventFacts`, `webhookRoutes` | ADMIN |
+| `WebhookDeliveries` | `webhookDeliveries` | ADMIN |
+| `PreviewWebhookTemplate` | `previewWebhookTemplate` | ADMIN |
+| `AddWebhook` | `addWebhook` | ADMIN |
+| `UpdateWebhook` | `updateWebhook` | ADMIN |
+| `SetWebhookEnabled` | `setWebhookEnabled` | ADMIN |
+| `RemoveWebhook` | `removeWebhook` | ADMIN |
+| `TestWebhook` | `testWebhook` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -66,8 +76,8 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing"). An indexer is removed only when the operator asks
-  for that one.
+  (references, "Removing"). An indexer or a webhook is removed only when the
+  operator asks for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -78,6 +88,7 @@ Each file's leading comment gives its purpose and a variables example.
    - news servers, quota, connection tests, the posting switch, posting
      allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
+   - webhooks: `references/webhooks.md`, in place of steps 2 to 8
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or

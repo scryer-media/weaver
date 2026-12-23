@@ -10,7 +10,10 @@ pub use weaver_server_postproc::post_processing::directives;
 pub mod effects;
 pub mod events;
 pub mod executor;
+pub use weaver_server_postproc::post_processing::facts;
 pub mod feed;
+#[cfg(any(test, feature = "test-support"))]
+pub use weaver_server_postproc::post_processing::handler_fixture;
 pub use weaver_server_postproc::post_processing::handlers;
 pub mod hooks;
 pub mod instances;

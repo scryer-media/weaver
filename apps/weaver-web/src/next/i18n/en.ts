@@ -2389,6 +2389,7 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.PROXY_NOT_FOUND": "This proxy no longer exists.",
   "next.refusal.PROXY_IN_POOL":
     "This proxy is in a pool. Remove it from the pool first.",
+  "next.refusal.FEED_ROUTE_IN_USE": "A webhook uses this feed's route.",
   "next.refusal.PROXY_IN_USE": "A route still uses this proxy.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Only SSH proxies have a host key.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":

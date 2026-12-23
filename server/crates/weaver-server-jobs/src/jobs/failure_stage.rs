@@ -13,3 +13,15 @@ pub enum PipelineFailureStage {
     Extract,
     Move,
 }
+
+impl PipelineFailureStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Download => "download",
+            Self::Verify => "verify",
+            Self::Repair => "repair",
+            Self::Extract => "extract",
+            Self::Move => "move",
+        }
+    }
+}

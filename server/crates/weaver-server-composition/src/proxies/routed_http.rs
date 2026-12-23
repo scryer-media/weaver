@@ -27,6 +27,13 @@ pub fn direct_runtime() -> Arc<ProxyRuntime> {
 #[cfg(any(test, feature = "test-support"))]
 pub fn outbound_only_through(kind: super::ProxyKind, port: u16) -> Arc<ProxyRuntime> {
     let db = crate::Database::open_in_memory().unwrap();
+    save_outbound_only_through(&db, kind, port);
+    ProxyRuntime::new(db, tokio::runtime::Handle::current()).unwrap()
+}
+
+// Saves in `db` the route of `outbound_only_through`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn save_outbound_only_through(db: &crate::Database, kind: super::ProxyKind, port: u16) {
     db.save_proxy_profile(&super::ProxyProfile {
         dns_profile_id: 0,
         id: 1,
@@ -75,7 +82,6 @@ pub fn outbound_only_through(kind: super::ProxyKind, port: u16) -> Arc<ProxyRunt
         },
     )
     .unwrap();
-    ProxyRuntime::new(db, tokio::runtime::Handle::current()).unwrap()
 }
 
 #[cfg(test)]

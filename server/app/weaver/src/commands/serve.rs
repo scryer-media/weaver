@@ -190,6 +190,14 @@ pub(crate) async fn run(
     })
     .await??;
     proxies.set_allow_private_network(security.rss_allow_private_network);
+    // Before anything raises an event, so that none goes by unsent.
+    let webhooks = {
+        let (db, proxies) = (db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::webhooks::WebhookService::start(db, proxies)
+        })
+        .await??
+    };
     let route_events = proxies.network.route_health().map(|health| {
         weaver_server_core::post_processing::route_events::spawn_route_events(
             &health,
@@ -661,6 +669,7 @@ pub(crate) async fn run(
             vpn_accounts: Some(vpn_accounts.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
+            webhooks: Some(Arc::new(webhooks)),
         },
         backup.clone(),
     );

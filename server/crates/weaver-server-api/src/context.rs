@@ -94,6 +94,9 @@ pub struct SchemaContext {
     pub posting: Option<weaver_server_core::posting::PostingService>,
     // The torrent creation service; `None` where there is none (tests).
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The webhooks, sent for as long as this is held. `None` where none are
+    // (tests).
+    pub webhooks: Option<Arc<crate::webhooks::WebhookService>>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -217,6 +220,9 @@ pub fn build_schema_with_backup(
     }
     if let Some(torrent_create) = context.torrent_create {
         schema = schema.data(torrent_create);
+    }
+    if let Some(webhooks) = context.webhooks {
+        schema = schema.data(webhooks);
     }
     schema.finish()
 }

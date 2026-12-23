@@ -7067,6 +7067,7 @@ dependencies = [
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
+ "weaver-server-webhooks",
  "weaver-torrent",
  "weaver-tunnel",
  "windows-sys 0.101.0",
@@ -7457,6 +7458,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "libc",
+ "rmp-serde",
  "serde",
  "serde_json",
  "tempfile",
@@ -7646,6 +7648,29 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "weaver-server-webhooks"
+version = "0.18.2"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "getrandom 0.4.4",
+ "http",
+ "httpdate",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "weaver-server-db",
+ "weaver-server-history",
+ "weaver-server-jobs",
+ "weaver-server-net",
+ "weaver-server-net-runtime",
+ "weaver-server-postproc",
+ "weaver-server-settings",
+ "weaver-server-webhook-message",
 ]
 
 [[package]]

@@ -4,13 +4,15 @@
 -- own entries the call is for; scripts have none, as one call runs every
 -- script the event selects. The other columns are for a handler that tries
 -- again: the tries made, the time in milliseconds the next is due, and what
--- the last one came to.
+-- the last one came to. `facts` is what the event says, packed, for a
+-- handler that is not a script; a script's context stays in `payload`.
 ALTER TABLE script_event_queue ADD COLUMN handler TEXT NOT NULL DEFAULT 'script';
 ALTER TABLE script_event_queue ADD COLUMN handler_id BIGINT;
 ALTER TABLE script_event_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE script_event_queue ADD COLUMN due_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE script_event_queue ADD COLUMN cause TEXT;
 ALTER TABLE script_event_queue ADD COLUMN status_code INTEGER;
+ALTER TABLE script_event_queue ADD COLUMN facts BYTEA;
 DROP INDEX script_event_queue_pending;
 CREATE INDEX script_event_queue_pending ON script_event_queue(handler, state, priority, seq);
 CREATE INDEX script_event_queue_target ON script_event_queue(handler, state, handler_id, seq);

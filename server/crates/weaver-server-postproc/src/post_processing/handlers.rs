@@ -22,8 +22,14 @@ use super::events::{
     EventContext, PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries, ScriptRuntime,
     has_subscriber, job_is_queued, run_event,
 };
-use super::model::{QueueEvent, ScriptEventLabel};
+use super::facts::{
+    DeletionReason, DeliveredFiles, EventFacts, JobDeletedFacts, JobFacts, JobFinishedFacts,
+    JobMarkedFacts, SeedingFinishedFacts, SeedingStoppedFacts, StoppedSeeding, TorrentFacts,
+};
+use super::model::{PipelineFailureStage, QueueEvent, ScriptEventLabel, vars};
 use super::settings::PostProcessingSettingsQueries;
+use weaver_server_history::history::nzbget_state::NzbgetMarkStatus;
+use weaver_server_settings::settings::model::SeedingAction;
 
 pub type HandlerFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -85,21 +91,125 @@ impl HandlerTarget {
 // An event as its site raises it: once, for whatever acts on it.
 #[derive(Debug, Clone)]
 pub struct RaisedEvent {
+    // What a script is handed.
     pub context: EventContext,
+    // What it says, for every other handler.
+    pub facts: EventFacts,
 }
 
 impl RaisedEvent {
+    pub fn new(context: EventContext, facts: EventFacts) -> Self {
+        Self { context, facts }
+    }
+
+    // An event of the job `context` is about, `torrent` for one that is a
+    // torrent's.
+    pub fn of_job(context: EventContext, job: JobFacts, torrent: Option<TorrentFacts>) -> Self {
+        Self::new(context, EventFacts::of_job(job, torrent))
+    }
+
+    // Each of these says one thing more to a script, in its variables, and to
+    // every other handler, in its facts.
+    pub fn deleted(self, reason: DeletionReason) -> Self {
+        self.says(
+            [("NZBNA_DELETESTATUS", reason.script_word().to_owned())],
+            |facts| facts.deleted(JobDeletedFacts { reason }),
+        )
+    }
+
+    pub fn marked(self, mark: NzbgetMarkStatus) -> Self {
+        self.says([("NZBNA_MARKSTATUS", mark.as_str().to_owned())], |facts| {
+            facts.marked(JobMarkedFacts { mark })
+        })
+    }
+
+    pub fn seeding_finished(self, action: SeedingAction) -> Self {
+        self.says(
+            [(vars::SEEDING_ACTION, action.as_str().to_owned())],
+            |facts| facts.seeding_finished(SeedingFinishedFacts { action }),
+        )
+    }
+
+    pub fn seeding_stopped(self, reason: StoppedSeeding) -> Self {
+        self.says(
+            [(vars::SEEDING_STOPPED_REASON, reason.as_str().to_owned())],
+            |facts| facts.seeding_stopped(SeedingStoppedFacts { reason }),
+        )
+    }
+
+    // `files` is none where the job has no delivery to list.
+    pub fn finished(self, finish: JobFinishedFacts, files: Option<DeliveredFiles>) -> Self {
+        let finish = finish.bounded();
+        let size = self.facts.job.as_ref().map_or(0, |job| job.size);
+        self.says(
+            [
+                (vars::JOB_STATUS, finish.status.as_str().to_owned()),
+                (
+                    vars::JOB_STAGE,
+                    finish
+                        .stage
+                        .map_or("", PipelineFailureStage::as_str)
+                        .to_owned(),
+                ),
+                (
+                    vars::JOB_MESSAGE,
+                    finish.message.clone().unwrap_or_default(),
+                ),
+                (vars::JOB_SIZE, size.to_string()),
+                (vars::JOB_DURATION, finish.duration.to_string()),
+            ],
+            |facts| facts.finished(finish, files),
+        )
+    }
+
+    fn says<const N: usize>(
+        mut self,
+        variables: [(&str, String); N],
+        facts: impl FnOnce(EventFacts) -> EventFacts,
+    ) -> Self {
+        self.context.env.extend(
+            variables
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value)),
+        );
+        self.facts = facts(self.facts);
+        self
+    }
+
     // The same event under the name `event`.
     pub(super) fn renamed(&self, event: QueueEvent) -> Self {
         Self {
             context: self.context.renamed(event),
+            facts: self.facts.clone(),
         }
     }
 }
 
+// An event a test raises for its scripts, with the facts its context has.
+// Shipped code brings the facts from the site that raises the event.
+#[cfg(any(test, feature = "test-support"))]
 impl From<EventContext> for RaisedEvent {
     fn from(context: EventContext) -> Self {
-        Self { context }
+        let facts = match context.job_id {
+            Some(job_id) => EventFacts::of_job(
+                JobFacts {
+                    job_id,
+                    name: context
+                        .env
+                        .get("NZBNA_NZBNAME")
+                        .cloned()
+                        .unwrap_or_default(),
+                    category: context.category.clone(),
+                    protocol: weaver_server_jobs::jobs::model::Protocol::Nzb,
+                    size: context.facts.total_bytes,
+                    downloaded: context.facts.downloaded_bytes,
+                    tags: Vec::new(),
+                },
+                None,
+            ),
+            None => EventFacts::jobless(),
+        };
+        Self { context, facts }
     }
 }
 
@@ -118,7 +228,8 @@ pub enum ClaimedWork {
     },
     Delivery {
         webhook: WebhookId,
-        payload: String,
+        // The event's facts, as `EventFacts::stored` wrote them.
+        facts: Vec<u8>,
         // The tries the handler counted before this one.
         attempts: u32,
         raised_at_ms: i64,
@@ -133,6 +244,15 @@ impl ClaimedCall {
             ClaimedWork::Delivery { attempts, .. } => *attempts,
         }
     }
+}
+
+// What a call that waits is stored with.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum CallPayload {
+    // A script's context.
+    Context(String),
+    // The event's facts, as `EventFacts::stored` writes them.
+    Facts(Vec<u8>),
 }
 
 // How a handler left a call.
@@ -166,7 +286,7 @@ pub trait EventHandler: Send + Sync {
     fn targets(&self, raised: &RaisedEvent) -> Result<Vec<HandlerTarget>, StateError>;
 
     // What is stored with each of those calls.
-    fn payload(&self, raised: &RaisedEvent) -> Result<String, StateError>;
+    fn payload(&self, raised: &RaisedEvent) -> Result<CallPayload, StateError>;
 
     // How many calls one target may have waiting. None for no bound.
     fn owed_limit(&self) -> Option<u32>;
@@ -276,6 +396,19 @@ impl RuntimeClock {
     }
 }
 
+// The time queued calls go by, for a handler that plans a later try.
+pub fn queue_now_ms<D: PostprocDatabase>(db: &D) -> i64 {
+    db.script_runtime().clock.get().now_ms()
+}
+
+// Leave the queue to a test that drains it itself: a raise starts no worker.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_queue_for_test<D: PostprocDatabase>(db: &D) {
+    db.script_runtime()
+        .worker_active
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_queue_clock_for_test<D: PostprocDatabase>(db: &D, clock: Arc<dyn QueueClock>) {
     *db.script_runtime()
@@ -317,8 +450,9 @@ impl<D: PostprocDatabase> EventHandler for ScriptHandler<D> {
         Ok(vec![HandlerTarget::Scripts])
     }
 
-    fn payload(&self, raised: &RaisedEvent) -> Result<String, StateError> {
+    fn payload(&self, raised: &RaisedEvent) -> Result<CallPayload, StateError> {
         serde_json::to_string(&raised.context)
+            .map(CallPayload::Context)
             .map_err(|error| StateError::Database(error.to_string()))
     }
 
@@ -364,8 +498,8 @@ impl<D: PostprocDatabase> EventHandler for ScriptHandler<D> {
 // Run the event's scripts. A job no longer in the queue runs only the events
 // raised as or after it leaves: NZB_DELETED, TORRENT_DELETED, JOB_DELETED,
 // NZB_MARKED, TORRENT_MARKED, SEEDING_STOPPED for a torrent that failed or
-// was removed while seeding, and SEEDING_FINISHED for a torrent its seeding
-// goal removed.
+// was removed while seeding, SEEDING_FINISHED for a torrent its seeding goal
+// removed, and JOB_FINISHED.
 async fn run_job_scripts<D: PostprocDatabase>(
     db: &D,
     context: &mut EventContext,
@@ -391,8 +525,18 @@ async fn run_job_scripts<D: PostprocDatabase>(
                 | QueueEvent::TorrentMarked
                 | QueueEvent::SeedingStopped
                 | QueueEvent::SeedingFinished
+                | QueueEvent::JobFinished
         )
     );
+    // A job that failed early may have left no folder to run in.
+    if context.event == ScriptEventLabel::Queue(QueueEvent::JobFinished)
+        && !tokio::fs::metadata(&context.cwd)
+            .await
+            .is_ok_and(|folder| folder.is_dir())
+        && let Some(data) = &context.facts.data_dir
+    {
+        context.cwd = data.clone();
+    }
     if !deleted || allow_deleted {
         run_event(
             db,

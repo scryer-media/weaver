@@ -17,6 +17,8 @@ use crate::servers::transfer_policy::{EgressQuotaStates, ServerTransferPolicyReg
 use weaver_server_net::bandwidth::limits::QuotaState;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::EventContext;
+use weaver_server_postproc::post_processing::facts::{EventFacts, QuotaDirection, QuotaFacts};
+use weaver_server_postproc::post_processing::handlers::RaisedEvent;
 use weaver_server_postproc::post_processing::model::{QueueEvent, ScriptEventLabel, vars};
 use weaver_server_postproc::post_processing::runner::CompatibilityFacts;
 
@@ -60,8 +62,8 @@ pub fn spawn_quota_events<D: PostprocDatabase>(
                     continue;
                 };
                 for (direction, before, after) in [
-                    ("download", before.download, after.download),
-                    ("upload", before.upload, after.upload),
+                    (QuotaDirection::Download, before.download, after.download),
+                    (QuotaDirection::Upload, before.upload, after.upload),
                 ] {
                     if before != after && db.queue_events_possible() {
                         drop(db.admit_queue_script_event(
@@ -88,12 +90,12 @@ fn states(policy: &ServerTransferPolicyRegistry) -> HashMap<u32, EgressQuotaStat
 // belongs to no job.
 pub fn quota_event(
     egress_id: u32,
-    direction: &str,
+    direction: QuotaDirection,
     state: QuotaState,
     dirs: &QuotaEventDirs,
-) -> EventContext {
+) -> RaisedEvent {
     let event = QueueEvent::quota(state);
-    EventContext {
+    let context = EventContext {
         job_id: None,
         event: ScriptEventLabel::Queue(event),
         category: None,
@@ -101,7 +103,7 @@ pub fn quota_event(
         env: [
             ("NZBNA_EVENT", event.as_str().to_string()),
             (vars::EGRESS_ID, egress_id.to_string()),
-            (vars::QUOTA_DIRECTION, direction.to_string()),
+            (vars::QUOTA_DIRECTION, direction.as_str().to_string()),
             (vars::QUOTA_STATE, state.as_str().to_string()),
         ]
         .into_iter()
@@ -115,5 +117,11 @@ pub fn quota_event(
         },
         instances: None,
         scratch: None,
-    }
+    };
+    let facts = EventFacts::jobless().quota(QuotaFacts {
+        egress_id,
+        direction,
+        state,
+    });
+    RaisedEvent::new(context, facts)
 }

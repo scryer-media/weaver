@@ -8,14 +8,16 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
+use weaver_server_settings::tags::TagsQueries;
 
 use super::database::PostprocDatabase;
 use super::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use super::handlers::{
-    ClaimedCall, ClaimedWork, EventHandler, HandlerKind, HandlerTarget, RaisedEvent, RunEnd,
-    WebhookId, handlers,
+    CallPayload, ClaimedCall, ClaimedWork, EventHandler, HandlerKind, HandlerTarget, RaisedEvent,
+    RunEnd, WebhookId, handlers,
 };
 use super::model::{QueueEvent, ScriptEventLabel};
 use super::settings::PostProcessingSettingsQueries;
@@ -24,9 +26,9 @@ use super::settings::PostProcessingSettingsQueries;
 #[derive(Clone, Copy)]
 pub(super) enum AdmissionRule {
     // As a site raises it: scripts run only for a job Weaver still has, and
-    // a download's end is told once for each occurrence.
+    // an end its owner numbers is told once for each occurrence.
     Raised {
-        occurrence: i64,
+        occurrence: Option<i64>,
     },
     // Queued as it is.
     #[cfg(any(test, feature = "test-support"))]
@@ -46,7 +48,8 @@ pub(super) struct Admission {
 struct PlannedCalls {
     kind: HandlerKind,
     targets: Vec<HandlerTarget>,
-    payload: Arc<str>,
+    // None when no target wants the call.
+    payload: Option<Arc<CallPayload>>,
     owed_limit: Option<u32>,
 }
 
@@ -59,7 +62,7 @@ struct StoredCalls {
 
 enum Plan {
     Calls(PlannedCalls),
-    // The job's scripts already have a run for this end of its download.
+    // The job's scripts already have a run for this end.
     ToldScripts(String),
 }
 
@@ -68,7 +71,7 @@ enum Plan {
 // costs only its own calls.
 pub(super) fn admit_event<D: PostprocDatabase>(
     db: &D,
-    raised: &RaisedEvent,
+    mut raised: RaisedEvent,
     now_ms: i64,
     rule: AdmissionRule,
 ) -> Admission {
@@ -81,6 +84,19 @@ pub(super) fn admit_event<D: PostprocDatabase>(
         return admission;
     };
     let handlers = handlers(db);
+    if handlers
+        .iter()
+        .any(|handler| handler.kind() != HandlerKind::Script && handler.possible())
+        && let Some(job) = &mut raised.facts.job
+    {
+        match db.job_tags(JobId(job.job_id)) {
+            Ok(tags) => job.tags = tags,
+            Err(error) => {
+                tracing::warn!(job_id = job.job_id, %error, "could not read the tags a queue event tells of");
+            }
+        }
+    }
+    let raised = &raised;
     let mut planned = Vec::new();
     for handler in &handlers {
         match plan(db, handler.as_ref(), raised, event, rule) {
@@ -120,24 +136,25 @@ fn plan<D: PostprocDatabase>(
     rule: AdmissionRule,
 ) -> Result<Plan, StateError> {
     if handler.kind() == HandlerKind::Script
-        && let AdmissionRule::Raised { occurrence } = rule
-        && event.downloaded()
+        && let AdmissionRule::Raised {
+            occurrence: Some(occurrence),
+        } = rule
         && let Some(job_id) = raised.context.job_id
         && let Some((run_id, latest)) = db.latest_download_end(job_id, event)?
-        && occurrence <= i64::try_from(latest).unwrap_or(i64::MAX)
+        && u64::try_from(occurrence).is_ok_and(|occurrence| occurrence <= latest)
     {
         return Ok(Plan::ToldScripts(run_id));
     }
     let targets = handler.targets(raised)?;
     let payload = if targets.is_empty() {
-        String::new()
+        None
     } else {
-        handler.payload(raised)?
+        Some(Arc::new(handler.payload(raised)?))
     };
     Ok(Plan::Calls(PlannedCalls {
         kind: handler.kind(),
         targets,
-        payload: payload.into(),
+        payload,
         owed_limit: handler.owed_limit(),
     }))
 }
@@ -204,6 +221,9 @@ fn store<D: PostprocDatabase>(
                 let mut stored = StoredCalls::default();
                 let mut calls = Vec::new();
                 for plan in planned {
+                    let Some(payload) = plan.payload.clone() else {
+                        continue;
+                    };
                     if plan.kind == HandlerKind::Script
                         && matches!(rule, AdmissionRule::Raised { .. })
                         && let Some(job_id) = job_id
@@ -221,7 +241,7 @@ fn store<D: PostprocDatabase>(
                             stored.overflowed.push(target);
                             continue;
                         }
-                        calls.push((target, plan.payload.clone()));
+                        calls.push((target, payload.clone()));
                     }
                 }
                 if calls.is_empty() {
@@ -250,14 +270,14 @@ fn store<D: PostprocDatabase>(
                     .await?;
                 }
                 let occurrence = match rule {
-                    AdmissionRule::Raised { occurrence } => occurrence,
+                    AdmissionRule::Raised { occurrence } => occurrence.unwrap_or(UNNUMBERED),
                     #[cfg(any(test, feature = "test-support"))]
                     AdmissionRule::Unchecked => 0,
                 };
                 let mut seq = last - calls.len() as i64;
-                const COLUMNS: usize = 10;
+                const COLUMNS: usize = 11;
                 for chunk in calls.chunks(max_rows_for_tx(tx, COLUMNS)) {
-                    let rows = vec!["({}, {}, {}, {}, {}, 'queued', {}, {}, {}, {}, {})"; chunk.len()]
+                    let rows = vec!["({}, {}, {}, {}, {}, 'queued', {}, {}, {}, {}, {}, {})"; chunk.len()]
                         .join(", ");
                     let mut args = Vec::with_capacity(chunk.len() * COLUMNS);
                     for (target, payload) in chunk {
@@ -266,13 +286,18 @@ fn store<D: PostprocDatabase>(
                         if target.kind() == HandlerKind::Script {
                             stored.script_run = Some(run_id.clone());
                         }
+                        let (context, facts) = match payload.as_ref() {
+                            CallPayload::Context(context) => (context.clone(), None),
+                            CallPayload::Facts(facts) => (String::new(), Some(facts.clone())),
+                        };
                         args.extend([
                             SqlArg::Text(run_id),
                             SqlArg::OptI64(job_id),
                             SqlArg::Text(event.as_str().into()),
                             SqlArg::I32(event as i32),
                             SqlArg::I64(seq),
-                            SqlArg::Text(payload.to_string()),
+                            SqlArg::Text(context),
+                            SqlArg::OptBytes(facts),
                             SqlArg::I64(now_ms),
                             SqlArg::I64(occurrence),
                             SqlArg::Text(target.kind().as_str().into()),
@@ -281,7 +306,7 @@ fn store<D: PostprocDatabase>(
                     }
                     tx.execute(
                         &format!(
-                            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, created_at, occurrence, handler, handler_id) VALUES {rows}"
+                            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, facts, created_at, occurrence, handler, handler_id) VALUES {rows}"
                         ),
                         &args,
                     )
@@ -293,6 +318,9 @@ fn store<D: PostprocDatabase>(
         .await
     })
 }
+
+// The stored occurrence of an event its owner does not number.
+const UNNUMBERED: i64 = -1;
 
 fn sequence_missing() -> StateError {
     StateError::Database("script sequence is missing".into())
@@ -314,8 +342,8 @@ async fn job_is_known(tx: &mut SqlTx<'_>, job_id: i64) -> Result<bool, StateErro
 }
 
 // The targets of `kind`, by stored id, that need no call for this event: one
-// is queued or was told within the interval, for a file, or that end of the
-// download was told already.
+// is queued or was told within the interval, for a file, or that numbered end
+// was told already.
 async fn told(
     tx: &mut SqlTx<'_>,
     kind: HandlerKind,
@@ -333,11 +361,13 @@ async fn told(
         "(state = 'queued' OR created_at > {})"
     } else {
         match rule {
-            AdmissionRule::Raised { occurrence } if event.downloaded() => {
+            AdmissionRule::Raised {
+                occurrence: Some(occurrence),
+            } => {
                 args.push(SqlArg::I64(occurrence));
                 "occurrence >= {}"
             }
-            AdmissionRule::Raised { .. } => return Ok(HashSet::new()),
+            AdmissionRule::Raised { occurrence: None } => return Ok(HashSet::new()),
             #[cfg(any(test, feature = "test-support"))]
             AdmissionRule::Unchecked => return Ok(HashSet::new()),
         }
@@ -414,7 +444,7 @@ const NEXT_DELIVERY: &str = "WITH RECURSIVE owing(id) AS (
             WHERE later.handler = {} AND later.state = 'queued' AND later.handler_id > owing.id)
     FROM owing WHERE owing.id IS NOT NULL
 )
-SELECT queued.run_id, queued.job_id, queued.event, queued.handler_id, queued.payload,
+SELECT queued.run_id, queued.job_id, queued.event, queued.handler_id, queued.facts,
     queued.attempts, queued.created_at, queued.due_at
 FROM owing JOIN script_event_queue queued ON queued.seq = (
     SELECT MIN(first.seq) FROM script_event_queue first
@@ -484,7 +514,7 @@ pub(super) fn claim_delivery<D: PostprocDatabase>(
                 event,
                 work: ClaimedWork::Delivery {
                     webhook: WebhookId(row.i64("handler_id")?),
-                    payload: row.text("payload")?,
+                    facts: row.opt_bytes("facts")?.unwrap_or_default(),
                     attempts: u32::try_from(row.i32("attempts")?).unwrap_or_default(),
                     raised_at_ms: row.i64("created_at")?,
                 },
@@ -500,7 +530,7 @@ pub(super) type Unsettled = BTreeMap<String, RunEnd>;
 
 // Record how a delivery ended. One kept for later goes back in the queue. A
 // finished one's row is deleted, except that the last one told of a file or
-// of a download's end stays, without its payload, while its job does: it is
+// of a numbered end stays, without its payload, while its job does: it is
 // what says that has been told.
 pub(super) fn settle_delivery<D: PostprocDatabase>(
     db: &D,
@@ -556,7 +586,7 @@ async fn finish_delivery(tx: &mut SqlTx<'_>, run_id: String) -> Result<(), State
     .await?;
     let Some(row) = tx
         .fetch_optional(
-            "SELECT job_id, event, handler, handler_id, seq FROM script_event_queue WHERE run_id = {}",
+            "SELECT job_id, event, handler, handler_id, seq, occurrence FROM script_event_queue WHERE run_id = {}",
             &[SqlArg::Text(run_id.clone())],
         )
         .await?
@@ -564,13 +594,15 @@ async fn finish_delivery(tx: &mut SqlTx<'_>, run_id: String) -> Result<(), State
         return Ok(());
     };
     let event = row.text("event")?;
+    let numbered = row.i64("occurrence")? != UNNUMBERED;
+    let remember = match QueueEvent::from_name(&event) {
+        Some(QueueEvent::FileDownloaded) => true,
+        Some(QueueEvent::JobFinished) => numbered,
+        Some(event) => event.downloaded(),
+        None => false,
+    };
     let remembered = match row.opt_i64("job_id")? {
-        Some(job_id)
-            if QueueEvent::from_name(&event)
-                .is_some_and(|event| event.downloaded() || event == QueueEvent::FileDownloaded) =>
-        {
-            job_is_known(tx, job_id).await?.then_some(job_id)
-        }
+        Some(job_id) if remember => job_is_known(tx, job_id).await?.then_some(job_id),
         _ => None,
     };
     let Some(job_id) = remembered else {
@@ -582,7 +614,7 @@ async fn finish_delivery(tx: &mut SqlTx<'_>, run_id: String) -> Result<(), State
         return Ok(());
     };
     tx.execute(
-        "UPDATE script_event_queue SET state = 'done', payload = '' WHERE run_id = {}",
+        "UPDATE script_event_queue SET state = 'done', payload = '', facts = NULL WHERE run_id = {}",
         &[SqlArg::Text(run_id)],
     )
     .await?;

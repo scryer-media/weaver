@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What the API does with webhooks. Every change to one is made here, so that
+// whom each event goes to never falls behind the rows.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use weaver_server_db::persistence::StateError;
+use weaver_server_net_runtime::proxies::ProxyRuntime;
+use weaver_server_postproc::post_processing::database::PostprocDatabase;
+use weaver_server_postproc::post_processing::deliveries::{
+    DeliveryCause, DeliveryResultQueries, LoggedDelivery,
+};
+use weaver_server_postproc::post_processing::facts::EventMessage;
+use weaver_server_postproc::post_processing::handlers::{
+    HandlerInstallation, WebhookId, install_handler, queue_now_ms,
+};
+use weaver_server_postproc::post_processing::model::QueueEvent;
+use weaver_server_webhook_message::{RenderError, TemplateError};
+
+use crate::bounds::{MAX_BODY_BYTES, MAX_SENT_ADDRESS_BYTES};
+use crate::check::{CheckedEdit, body_escape, offered, template};
+use crate::handler::{WebhookHandler, blocking, random_id};
+use crate::model::{ContentType, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary};
+use crate::refusal::{TemplateField, TemplateProblem, WebhookRefusal};
+use crate::sender::{Told, Tried, send};
+use crate::{sample, store};
+
+// A route a webhook may take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteChoice {
+    pub route: WebhookRoute,
+    // The feed's name, for a feed's route.
+    pub feed_name: Option<String>,
+}
+
+// What a template to be tried out is for.
+#[derive(Debug, Clone)]
+pub struct Preview {
+    pub field: TemplateField,
+    pub template: String,
+    pub content_type: ContentType,
+    // A fact none of them has is unknown.
+    pub events: Vec<QueueEvent>,
+    // The event whose sample fills it.
+    pub sample: QueueEvent,
+}
+
+// How a test went: delivered when there is no cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestResult {
+    pub cause: Option<DeliveryCause>,
+    pub status_code: Option<u16>,
+    pub duration_ms: u64,
+}
+
+// Webhooks, sent for as long as this is held.
+pub struct WebhookService<D: PostprocDatabase> {
+    handler: Arc<WebhookHandler<D>>,
+    // Held from a change's write to the read that follows it.
+    changing: Mutex<()>,
+    _installed: HandlerInstallation,
+}
+
+impl<D: PostprocDatabase> WebhookService<D> {
+    // Start sending the saved webhooks. Blocks on the database.
+    pub fn start(db: D, proxies: Arc<ProxyRuntime>) -> Result<Self, StateError> {
+        let handler = Arc::new(WebhookHandler::new(db.clone(), proxies)?);
+        let installed = install_handler(&db, handler.clone());
+        Ok(Self {
+            handler,
+            changing: Mutex::new(()),
+            _installed: installed,
+        })
+    }
+
+    fn db(&self) -> &D {
+        &self.handler.db
+    }
+
+    // The events a webhook may be sent for.
+    pub fn events() -> impl Iterator<Item = QueueEvent> {
+        QueueEvent::ALL.into_iter().filter(|event| offered(*event))
+    }
+
+    // The webhooks past `after`, in the order they were added.
+    pub fn list(&self, after: Option<i64>, limit: u32) -> Result<Vec<WebhookSummary>, StateError> {
+        store::summaries(self.db(), after, limit)
+    }
+
+    pub fn names(&self) -> Result<Vec<WebhookName>, StateError> {
+        store::names(self.db())
+    }
+
+    pub fn webhook(&self, id: WebhookId) -> Result<Option<Webhook>, StateError> {
+        store::webhook(self.db(), id)
+    }
+
+    pub fn summary(&self, id: WebhookId) -> Result<WebhookSummary, StateError> {
+        store::summaries(self.db(), Some(id.0.saturating_sub(1)), 1)?
+            .pop()
+            .filter(|webhook| webhook.id == id)
+            .ok_or_else(|| WebhookRefusal::NotFound.into())
+    }
+
+    // What a webhook is owed and was sent, latest first, below `before`.
+    pub fn deliveries(
+        &self,
+        id: WebhookId,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<LoggedDelivery>, StateError> {
+        self.db().delivery_log(id, before, limit)
+    }
+
+    pub fn last_deliveries(
+        &self,
+        ids: &[WebhookId],
+    ) -> Result<HashMap<WebhookId, LoggedDelivery>, StateError> {
+        self.db().last_deliveries(ids)
+    }
+
+    pub fn routes(&self) -> Result<Vec<RouteChoice>, StateError> {
+        let own =
+            [WebhookRoute::Outbound, WebhookRoute::CrossSeedSearch].map(|route| RouteChoice {
+                route,
+                feed_name: None,
+            });
+        Ok(own
+            .into_iter()
+            .chain(
+                store::feeds(self.db())?
+                    .into_iter()
+                    .map(|(id, name)| RouteChoice {
+                        route: WebhookRoute::RssFeed(id),
+                        feed_name: Some(name),
+                    }),
+            )
+            .collect())
+    }
+
+    fn checked(
+        &self,
+        edit: WebhookEdit,
+        stored: Option<&Webhook>,
+    ) -> Result<CheckedEdit, StateError> {
+        let feed_known = store::feed_known(self.db(), edit.route)?;
+        Ok(edit.checked(feed_known, &|name| {
+            stored.is_some_and(|stored| {
+                stored
+                    .headers
+                    .iter()
+                    .any(|header| header.name.eq_ignore_ascii_case(name))
+            })
+        })?)
+    }
+
+    fn changing<T>(&self, change: impl FnOnce() -> Result<T, StateError>) -> Result<T, StateError> {
+        let _changing = self
+            .changing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let changed = change()?;
+        self.handler.refresh()?;
+        Ok(changed)
+    }
+
+    pub fn add(&self, edit: WebhookEdit) -> Result<WebhookId, StateError> {
+        let checked = self.checked(edit, None)?;
+        let now_ms = queue_now_ms(self.db());
+        self.changing(|| store::add(self.db(), checked, now_ms))
+    }
+
+    pub fn update(&self, id: WebhookId, edit: WebhookEdit) -> Result<(), StateError> {
+        let stored = self.webhook(id)?.ok_or(WebhookRefusal::NotFound)?;
+        let checked = self.checked(edit, Some(&stored))?;
+        let now_ms = queue_now_ms(self.db());
+        self.changing(|| store::update(self.db(), id, checked, now_ms))
+    }
+
+    pub fn set_enabled(&self, id: WebhookId, enabled: bool) -> Result<(), StateError> {
+        let now_ms = queue_now_ms(self.db());
+        self.changing(|| store::set_enabled(self.db(), id, enabled, now_ms))
+    }
+
+    pub fn remove(&self, id: WebhookId) -> Result<(), StateError> {
+        self.changing(|| store::remove(self.db(), id))
+    }
+
+    // `preview` filled from its sample event, or what is wrong with it.
+    pub fn preview(
+        &self,
+        preview: &Preview,
+    ) -> Result<Result<String, TemplateProblem>, StateError> {
+        let template = match template(
+            preview.field,
+            &preview.template,
+            preview.content_type,
+            &preview.events,
+        ) {
+            Ok(template) => template,
+            Err(problem) => return Ok(Err(problem)),
+        };
+        if !offered(preview.sample) {
+            return Err(WebhookRefusal::EventNotOffered(preview.sample).into());
+        }
+        let facts = sample::facts(preview.sample)?;
+        let message = EventMessage {
+            event: preview.sample,
+            raised_at_ms: queue_now_ms(self.db()),
+            delivery_id: "webhook-event-1",
+            facts: &facts,
+        };
+        let (escape, limit) = match preview.field {
+            TemplateField::Address => (
+                weaver_server_webhook_message::Escape::Url,
+                MAX_SENT_ADDRESS_BYTES,
+            ),
+            TemplateField::Body => (body_escape(preview.content_type), MAX_BODY_BYTES),
+        };
+        Ok(template
+            .render(&Told(&message), escape, limit)
+            .map_err(|error| {
+                let error = match error {
+                    RenderError::TooLong { limit } => TemplateError::TooLong { limit },
+                    RenderError::Template(error) => error,
+                };
+                TemplateProblem::of(&preview.template, error)
+            }))
+    }
+
+    // Send a webhook its sample of `event` now, on its own route, whether or
+    // not it is on. One try, which its log does not keep.
+    pub async fn test(&self, id: WebhookId, event: QueueEvent) -> Result<TestResult, StateError> {
+        if !offered(event) {
+            return Err(WebhookRefusal::EventNotOffered(event).into());
+        }
+        let db = self.db().clone();
+        let webhook = blocking(move || store::webhook(&db, id))
+            .await?
+            .ok_or(WebhookRefusal::NotFound)?;
+        let facts = sample::facts(event)?;
+        let now_ms = queue_now_ms(self.db());
+        let message = EventMessage {
+            event,
+            raised_at_ms: now_ms,
+            delivery_id: &format!("webhook-test-{}", random_id()?),
+            facts: &facts,
+        };
+        let (tried, took) = send(&self.handler.proxies, &webhook, &message, now_ms).await;
+        let (cause, status) = match tried {
+            Tried::Delivered(status) => (None, Some(status)),
+            Tried::RouteDown(cause) => (Some(cause), None),
+            Tried::Again { cause, status, .. } | Tried::Failed { cause, status } => {
+                (Some(cause), status)
+            }
+        };
+        Ok(TestResult {
+            cause,
+            status_code: status.map(|status| status.as_u16()),
+            duration_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+}

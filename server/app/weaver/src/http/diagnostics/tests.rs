@@ -1951,6 +1951,7 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
         dns_lists: db.list_dns_server_lists().expect("lists"),
         dns_profiles: db.list_dns_profiles().expect("profiles"),
         feeds: db.list_rss_feeds().expect("feeds"),
+        webhooks: weaver_server_core::webhooks::webhook_identities(db).expect("webhooks"),
         script_dirs: script_dir.into_iter().collect(),
         scripts,
     }

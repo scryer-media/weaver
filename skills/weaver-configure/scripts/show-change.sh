@@ -3,8 +3,9 @@
 #
 # Usage: show-change.sh <before.json> <after.json>
 #   <before.json>  the current object: one server from ServerSettings
-#                  (.data.server), one category from ListCategories or
-#                  one indexer from CrossSeedIndexers.
+#                  (.data.server), one category from ListCategories,
+#                  one indexer from CrossSeedIndexers or one webhook from
+#                  WebhookSettings (.data.webhook).
 #                  For an add, a file holding {}.
 #   <after.json>   the variables file for the write ({"input": {...}}), or
 #                  the bare input object.
@@ -15,7 +16,8 @@
 # maxDownloadSpeed, downloadQuota, username, the route, postingAllowed, the
 # posting route; postingAllowed left out of an add is false). The username,
 # password and API key are never printed: a value being sent shows as <new secret>. The
-# adopted certificate shows as its length only.
+# adopted certificate shows as its length only. Of a webhook's address only the
+# scheme, host and port are printed, and of its headers only the names.
 set -eu
 
 before=${1:?usage: show-change.sh <before.json> <after.json>}
@@ -24,18 +26,22 @@ after=${2:?usage: show-change.sh <before.json> <after.json>}
 jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   ($a[0] | (.input // .)) as $A
   | ($b[0] // {}) as $B
-  | (if $A | has("host") then "server" elif $A | has("url") then "indexer" else "category" end) as $kind
+  | (if $A | has("address") then "webhook" elif $A | has("host") then "server" elif $A | has("url") then "indexer" else "category" end) as $kind
   | ($B | length == 0) as $adding
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
         "retentionDays", "maxDownloadSpeed", "downloadQuota", "tlsCaCert",
         "tlsNameMismatchCertificateDerBase64", "postingAllowed", "postingRoute"]
      elif $kind == "indexer" then ["name", "url", "enabled", "categories"]
+     elif $kind == "webhook" then
+       ["name", "enabled", "events", "method", "address", "route", "contentType",
+        "bodyTemplate", "headers"]
      else ["name", "destDir", "aliases"] end) as $fields
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
      elif $kind == "indexer" then {categories: []}
+     elif $kind == "webhook" then {bodyTemplate: null, headers: []}
      else {destDir: null, aliases: ""} end) as $defaults
   | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute"] as $kept
   | def quota: if type == "object"
@@ -45,12 +51,17 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
     def show($k; $v):
       if $k == "tlsNameMismatchCertificateDerBase64" and ($v | type) == "string"
       then "<certificate, \($v | length) chars>"
+      elif $k == "address" and ($v | type) == "string"
+      then ($v | capture("^(?<scheme>[A-Za-z]+://)([^/?#]*@)?(?<host>[^/?#@]+)")
+            | "\(.scheme)\(.host)") // "<not an address>"
+      elif $k == "headers" and ($v | type) == "array"
+      then ([$v[] | .name + (if (.value // null) != null then " <new value>" else "" end)] | tojson)
       else ($v | tojson) end;
     def leaves($k; $v):
       if $k == "downloadQuota" and ($v | type) == "object"
       then ($v | quota | to_entries[] | ["\($k).\(.key)", .value])
       else [$k, $v] end;
-  def secrets: ["username", "password", "apiKey"][] as $f
+  def secrets: ["username", "password", "apiKey", "signingSecret"][] as $f
       | select($A | has($f))
       | "\($f): \(if $A[$f] == null then "<cleared>" else "<new secret>" end)";
   [ $fields[] as $k

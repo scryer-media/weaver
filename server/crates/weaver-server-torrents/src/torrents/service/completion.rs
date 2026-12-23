@@ -15,6 +15,7 @@ use crate::jobs::JobId;
 use crate::jobs::model::JobStatus;
 use crate::persistence::Database;
 use crate::pipeline::graph::status::{Delivery, Failure, shortfall_message};
+use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::TorrentEvent;
 use crate::torrents::model::{UnpackCause, UnpackEnd};
@@ -583,13 +584,13 @@ impl TorrentService {
         if torrent.complete() {
             return;
         }
-        let Some(context) = self.script_event(torrent, QueueEvent::FileDownloaded, &[]) else {
+        let Some(raised) = self.script_event(torrent, QueueEvent::FileDownloaded) else {
             return;
         };
         for _ in 1..files {
-            self.queue_script_event(Some(context.clone()));
+            self.queue_script_event(Some(raised.clone()));
         }
-        self.queue_script_event(Some(context));
+        self.queue_script_event(Some(raised));
     }
 
     // The job is done: its completion and what follows it on disk, to their
@@ -745,14 +746,32 @@ impl TorrentService {
         let Some(occurrence) = finished else {
             return;
         };
+        let outputs = self.placed_outputs(job_id).await;
         let stored = {
             let live = self.inner.live.lock().await;
             live.get(&job_id)
-                .and_then(|torrent| self.raise_download_end(torrent, occurrence))
+                .and_then(|torrent| self.raise_download_end(torrent, occurrence, outputs))
         };
         if let Some(stored) = stored {
             stored.await;
         }
+    }
+
+    // What the torrent's unpacking placed beside its files, for the events of
+    // its end: read only when something may act on them.
+    async fn placed_outputs(&self, job_id: JobId) -> Vec<String> {
+        let unpacked = self
+            .with_torrent(job_id, |torrent| Ok(torrent.record.unpack_end.is_some()))
+            .await;
+        if !matches!(unpacked, Ok(true)) || !self.inner.db.queue_events_possible() {
+            return Vec::new();
+        }
+        self.db(move |db| db.torrent_outputs(job_id))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");
+                Vec::new()
+            })
     }
 
     // The moves complete torrents owe since a run that ended before them, or

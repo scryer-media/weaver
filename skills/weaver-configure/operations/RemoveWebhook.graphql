@@ -1,0 +1,7 @@
+# Write. Removes a webhook, what it is owed and the record of its deliveries.
+# It cannot be undone. Needs the operator's yes naming the webhook.
+# Scope: ADMIN.
+# Variables: {"id": 1}
+mutation RemoveWebhook($id: Int!) {
+  removeWebhook(id: $id)
+}

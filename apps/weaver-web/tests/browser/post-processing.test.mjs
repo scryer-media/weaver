@@ -862,6 +862,7 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DOWNLOADED",
       "JOB_DELETED",
       "ROUTE_UP",
+      "JOB_FINISHED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_NAMED", exact: true })
@@ -957,6 +958,7 @@ test("a queue instance names its event, and each input the header declares draws
       "JOB_DOWNLOADED",
       "JOB_DELETED",
       "ROUTE_UP",
+      "JOB_FINISHED",
     ]);
     await page
       .getByRole("menuitemradio", { name: "NZB_DOWNLOADED", exact: true })

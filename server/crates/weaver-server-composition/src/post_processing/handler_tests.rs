@@ -10,8 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use super::deliveries::{
     DELIVERIES_KEPT, DeliveryCause, DeliveryOutcome, DeliveryResult, DeliveryResultQueries,
+    DeliveryState,
 };
 use super::events::*;
+use super::handler_fixture::ToldEvents;
 use super::handlers::*;
 use super::instances::{InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft};
 use super::model::{PostProcessingSettings, QueueEvent, ScriptEventLabel, ScriptName};
@@ -19,6 +21,7 @@ use super::output::{PostProcessingOutputQueries, ScriptRunFilter};
 use super::settings::PostProcessingSettingsQueries;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use crate::persistence::{Database, StateError};
+use crate::tags::TagsQueries;
 
 // A clock that stands still until something waits on it, then is at the
 // time waited for.
@@ -42,7 +45,7 @@ impl QueueClock for StepClock {
 struct Told {
     webhook: i64,
     event: QueueEvent,
-    payload: String,
+    facts: Vec<u8>,
     attempts: u32,
     at: i64,
     run_id: String,
@@ -83,8 +86,9 @@ impl EventHandler for RecordingHandler {
             .map(|(index, _)| HandlerTarget::Webhook(WebhookId(index as i64 + 1)))
             .collect())
     }
-    fn payload(&self, raised: &RaisedEvent) -> Result<String, StateError> {
-        Ok(format!("told of {}", raised.context.event))
+    fn payload(&self, raised: &RaisedEvent) -> Result<CallPayload, StateError> {
+        let told = format!("told of {}", raised.context.event);
+        Ok(CallPayload::Facts(told.into_bytes()))
     }
     fn owed_limit(&self) -> Option<u32> {
         self.owed_limit
@@ -107,7 +111,7 @@ impl EventHandler for RecordingHandler {
         Box::pin(async move {
             let ClaimedWork::Delivery {
                 webhook,
-                payload,
+                facts,
                 attempts,
                 ..
             } = call.work
@@ -118,7 +122,7 @@ impl EventHandler for RecordingHandler {
             recorded.told.push(Told {
                 webhook: webhook.0,
                 event: call.event,
-                payload,
+                facts,
                 attempts,
                 at,
                 run_id: call.run_id,
@@ -230,6 +234,13 @@ impl Rig {
                 Ok(())
             })
             .unwrap();
+    }
+
+    fn add_webhook(&self, id: i64) {
+        self.sql(
+            "INSERT INTO webhooks (id, name, enabled, method, address, destination, route_kind, content_type, created_at, updated_at) VALUES ({}, 'ntfy', {}, 'post', 'sealed', 'https://host:443', 'outbound', 'json', 1, 1)",
+            vec![SqlArg::I64(id), SqlArg::Bool(true)],
+        );
     }
 
     fn enable_scripts(&self) -> tempfile::TempDir {
@@ -402,7 +413,7 @@ async fn a_waiting_webhook_keeps_its_order_and_delays_no_other() {
         of(2),
         [(QueueEvent::RouteDown, 0, 0), (QueueEvent::RouteUp, 0, 0)]
     );
-    assert_eq!(recorded.told[0].payload, "told of queue:ROUTE_DOWN");
+    assert_eq!(recorded.told[0].facts, b"told of queue:ROUTE_DOWN");
     // One id for every try of one delivery.
     let ids = recorded
         .told
@@ -613,6 +624,8 @@ fn delivery(id: usize, webhook: i64, cause: Option<DeliveryCause>) -> DeliveryRe
 #[test]
 fn a_webhooks_results_are_bounded_and_apart_from_the_scripts() {
     let rig = Rig::new(vec![], None);
+    rig.add_webhook(1);
+    rig.add_webhook(2);
     let other = delivery(0, 2, Some(DeliveryCause::HttpStatus));
     rig.db.record_delivery(&other).unwrap();
     for id in 0..DELIVERIES_KEPT as usize + 3 {
@@ -651,6 +664,7 @@ fn a_webhooks_results_are_bounded_and_apart_from_the_scripts() {
 #[test]
 fn a_delivery_recorded_twice_is_one_result() {
     let rig = Rig::new(vec![], None);
+    rig.add_webhook(1);
     rig.db
         .record_delivery(&delivery(1, 1, Some(DeliveryCause::Connection)))
         .unwrap();
@@ -658,4 +672,170 @@ fn a_delivery_recorded_twice_is_one_result() {
     let kept = rig.db.deliveries(WebhookId(1), None, 10).unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].result, delivery(1, 1, None));
+}
+
+// Nothing is kept of a delivery whose webhook is gone.
+#[test]
+fn a_removed_webhooks_delivery_is_not_recorded() {
+    let rig = Rig::new(vec![], None);
+    rig.db.record_delivery(&delivery(1, 1, None)).unwrap();
+    assert!(
+        rig.db
+            .deliveries(WebhookId(1), None, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// The log is what is owed and what ended, in one order and in pages; the
+// last delivery is the owed one that was tried, else the last that ended.
+#[tokio::test]
+async fn a_webhooks_log_holds_what_is_owed_and_what_ended() {
+    let rig = Rig::new(
+        vec![vec![QueueEvent::RouteDown], vec![QueueEvent::RouteDown]],
+        None,
+    );
+    for id in [1, 2, 3] {
+        rig.add_webhook(id);
+    }
+    rig.db.record_delivery(&delivery(1, 1, None)).unwrap();
+    rig.db
+        .record_delivery(&delivery(1, 2, Some(DeliveryCause::Tls)))
+        .unwrap();
+    raise_queue_event(&rig.db, event(None, QueueEvent::RouteDown)).unwrap();
+    raise_queue_event(&rig.db, event(None, QueueEvent::RouteDown)).unwrap();
+    let states = |webhook, before| {
+        rig.db
+            .delivery_log(WebhookId(webhook), before, 2)
+            .unwrap()
+            .into_iter()
+            .map(|line| (line.seq, line.state))
+            .collect::<Vec<_>>()
+    };
+    let delivered = DeliveryState::Ended(DeliveryOutcome::Delivered);
+    let first = states(1, None);
+    assert_eq!(
+        first.iter().map(|(_, state)| *state).collect::<Vec<_>>(),
+        [DeliveryState::Waiting; 2]
+    );
+    let next = states(1, Some(first[1].0));
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].1, delivered);
+
+    let last = || {
+        let last = rig.db.last_deliveries(&[1, 2, 3].map(WebhookId)).unwrap();
+        [1, 2, 3].map(|id| last.get(&WebhookId(id)).map(|line| line.state))
+    };
+    let failed = DeliveryState::Ended(DeliveryOutcome::Failed);
+    assert_eq!(last(), [Some(delivered), Some(failed), None]);
+    rig.sql(
+        "UPDATE script_event_queue SET attempts = 1, cause = 'tls' WHERE handler_id = 1 AND seq = (SELECT MIN(seq) FROM script_event_queue WHERE handler_id = 1)",
+        vec![],
+    );
+    assert_eq!(last(), [Some(DeliveryState::Retrying), Some(failed), None]);
+}
+
+// A finished job is told each time it finishes, and after its job is gone.
+#[tokio::test]
+async fn a_job_that_finishes_again_is_told_again() {
+    let rig = Rig::new(vec![vec![QueueEvent::JobFinished]], None);
+    for _ in 0..2 {
+        rig.db
+            .admit_queue_script_event(event(Some(7), QueueEvent::JobFinished), false)
+            .await
+            .unwrap()
+            .unwrap();
+        drain_queue(rig.db.clone()).await.unwrap();
+    }
+    assert_eq!(
+        rig.told(),
+        [(1, QueueEvent::JobFinished), (1, QueueEvent::JobFinished)]
+    );
+}
+
+// A finish its owner numbers is told once for each number, also after it was
+// delivered.
+#[tokio::test]
+async fn a_numbered_finish_is_told_once() {
+    let rig = Rig::new(vec![vec![QueueEvent::JobFinished]], None);
+    rig.add_job(7);
+    for occurrence in [0, 0, 1, 1] {
+        rig.db
+            .admit_numbered_finish(event(Some(7), QueueEvent::JobFinished), occurrence)
+            .await
+            .unwrap()
+            .unwrap();
+        drain_queue(rig.db.clone()).await.unwrap();
+    }
+    assert_eq!(rig.told().len(), 2);
+}
+
+// The tags a job has as its event is admitted are among its facts.
+#[tokio::test]
+async fn an_event_says_the_tags_its_job_has() {
+    let db = Database::open_in_memory().unwrap();
+    let mut told = ToldEvents::of(&db);
+    db.tag_new_job(crate::jobs::JobId(41), ["weekly", "iso"])
+        .unwrap();
+    raise_queue_event(&db, event(Some(41), QueueEvent::JobFinished)).unwrap();
+    raise_queue_event(&db, event(Some(42), QueueEvent::JobFinished)).unwrap();
+    let mut tags = [told.next().await, told.next().await]
+        .map(|told| (told.job_id, told.facts["tags"].clone()));
+    tags.sort_by_key(|(job_id, _)| *job_id);
+    assert_eq!(
+        tags,
+        [
+            (Some(41), serde_json::json!(["iso", "weekly"])),
+            (Some(42), serde_json::json!([])),
+        ]
+    );
+}
+
+// The script of a finished job runs though the job is gone, in the data
+// folder when the job left none of its own.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_jobs_script_runs_once_the_job_is_gone() {
+    let rig = Rig::new(Vec::new(), None);
+    let data = rig.enable_scripts();
+    let out = data.path().join("told");
+    let supervisor = rig.db.tag_reporting_queue_script_for_test(&out);
+    let mut finished = event(Some(63), QueueEvent::JobFinished);
+    finished.cwd = data.path().join("never-made");
+    finished.env.insert("NZBNA_NZBID".into(), "63".into());
+    finished.facts.data_dir = Some(data.path().to_path_buf());
+    rig.db.enqueue_script_event(&finished, 1).unwrap().unwrap();
+    rig.db
+        .run_next_queue_event_for_test(&supervisor)
+        .await
+        .expect("an event is queued");
+    assert!(out.join("63").exists());
+}
+
+// The address of an added URL is told by its origin: what it was asked with,
+// a key among it, reaches the operator's own scripts alone.
+#[tokio::test]
+async fn an_added_url_is_told_without_what_it_was_asked_with() {
+    use super::hooks::{UrlStatus, url_completed};
+    let db = Database::open_in_memory().unwrap();
+    let mut told = ToldEvents::of(&db);
+    url_completed(
+        &db,
+        "https://someone:word@indexer.example:8443/get?apikey=hidden",
+        Some("linux"),
+        UrlStatus::Failure,
+    )
+    .await
+    .unwrap();
+    let told = told.next().await;
+    assert_eq!(told.event, QueueEvent::UrlCompleted);
+    assert_eq!(told.job_id, None);
+    assert_eq!(
+        told.facts,
+        serde_json::json!({
+            "url": "https://indexer.example:8443",
+            "status": "failure",
+            "category": "linux",
+        })
+    );
 }

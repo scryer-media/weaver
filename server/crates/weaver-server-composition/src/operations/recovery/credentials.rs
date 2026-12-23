@@ -71,6 +71,10 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
                 "SELECT api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                "SELECT address AS password FROM webhooks",
+                "SELECT password FROM webhooks WHERE password IS NOT NULL",
+                "SELECT signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                "SELECT value AS password FROM webhook_headers",
                 VPN_ACCOUNT_SESSIONS_SQL,
                 VPN_ACCOUNT_TUNNELS_SQL,
                 ACTIVE_JOB_PASSWORDS_SQL,
@@ -146,6 +150,22 @@ impl StoredCredentialQueries for Database {
                 (
                     "cross-seed indexer",
                     "SELECT id, api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                ),
+                (
+                    "webhook address",
+                    "SELECT id, address AS password FROM webhooks",
+                ),
+                (
+                    "webhook password",
+                    "SELECT id, password FROM webhooks WHERE password IS NOT NULL",
+                ),
+                (
+                    "webhook signing secret",
+                    "SELECT id, signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                ),
+                (
+                    "webhook header",
+                    "SELECT webhook_id AS id, value AS password FROM webhook_headers",
                 ),
                 ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
                 ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),

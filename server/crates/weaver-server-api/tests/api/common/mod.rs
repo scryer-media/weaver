@@ -304,7 +304,7 @@ impl TestHarness {
                 tempdir.path(),
                 weaver_server_core::application_upgrade::collect_installation_assessment(),
                 None,
-                proxies,
+                proxies.clone(),
             );
         let log_buffer =
             weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity();
@@ -342,6 +342,10 @@ impl TestHarness {
             ),
             None => None,
         };
+        let webhooks = Arc::new(
+            weaver_server_core::webhooks::WebhookService::start(db.clone(), proxies.clone())
+                .unwrap(),
+        );
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -400,6 +404,7 @@ impl TestHarness {
             vpn_accounts,
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
+            webhooks: Some(webhooks),
         });
 
         Self {

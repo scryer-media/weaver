@@ -527,9 +527,9 @@ impl Pipeline {
                 crate::post_processing::model::QueueEvent::NzbDeleted,
                 Some(
                     if origin == crate::jobs::handle::CancellationOrigin::UserDuplicate {
-                        "DUPE"
+                        crate::post_processing::facts::DeletionReason::Duplicate
                     } else {
-                        "MANUAL"
+                        crate::post_processing::facts::DeletionReason::Manual
                     },
                 ),
             );

@@ -12,8 +12,12 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::{EventContext, raise_queue_event};
+use weaver_server_postproc::post_processing::facts::{EventFacts, JobFacts, UrlFacts, origin};
+use weaver_server_postproc::post_processing::handlers::RaisedEvent;
 use weaver_server_postproc::post_processing::model::{PipelineOutcome, QueueEvent};
 use weaver_server_postproc::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+
+pub use weaver_server_postproc::post_processing::facts::UrlStatus;
 
 fn context<D: PostprocDatabase>(
     db: &D,
@@ -45,27 +49,6 @@ fn context<D: PostprocDatabase>(
     ))
 }
 
-// How a URL submission ended, as reported to URL_COMPLETED scripts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UrlStatus {
-    // The NZB was fetched and accepted into the queue.
-    Success,
-    // The NZB could not be fetched.
-    Failure,
-    // The NZB was fetched but rejected on submission.
-    ScanFailure,
-}
-
-impl UrlStatus {
-    fn as_env(self) -> &'static str {
-        match self {
-            Self::Success => "SUCCESS",
-            Self::Failure => "FAILURE",
-            Self::ScanFailure => "SCAN_FAILURE",
-        }
-    }
-}
-
 pub async fn url_completed<D: PostprocDatabase>(
     db: &D,
     url: &str,
@@ -78,14 +61,19 @@ pub async fn url_completed<D: PostprocDatabase>(
     let worker_db = db.clone();
     let category = category.map(str::to_string);
     let url = url.to_string();
+    let facts = EventFacts::jobless().url(UrlFacts {
+        url: origin(&url),
+        status,
+        category: category.clone(),
+    });
     tokio::task::spawn_blocking(move || {
         let mut context = context(&worker_db, category, QueueEvent::UrlCompleted)?;
         context.job_id = None;
         context.env.insert("NZBNA_URL".into(), url);
         context
             .env
-            .insert("NZBNA_URLSTATUS".into(), status.as_env().into());
-        raise_queue_event(&worker_db, context)
+            .insert("NZBNA_URLSTATUS".into(), status.script_word().into());
+        raise_queue_event(&worker_db, RaisedEvent::new(context, facts))
     })
     .await
     .map_err(|error| StateError::Database(error.to_string()))?
@@ -127,6 +115,15 @@ pub fn mark_history<D: PostprocDatabase>(
         weaver_server_jobs::jobs::model::Protocol::Nzb => QueueEvent::NzbMarked,
         weaver_server_jobs::jobs::model::Protocol::Torrent => QueueEvent::TorrentMarked,
     };
+    let facts = JobFacts {
+        job_id: job_id.0,
+        name: history.name.clone(),
+        category: history.category.clone(),
+        protocol: history.protocol,
+        size: history.total_bytes,
+        downloaded: history.downloaded_bytes,
+        tags: Vec::new(),
+    };
     let mut context = context(db, history.category, event)?;
     context.job_id = Some(job_id.0);
     context
@@ -136,9 +133,6 @@ pub fn mark_history<D: PostprocDatabase>(
         .env
         .insert("NZBNA_LASTID".into(), job_id.0.to_string());
     context.env.insert("NZBNA_NZBNAME".into(), history.name);
-    context
-        .env
-        .insert("NZBNA_MARKSTATUS".into(), mark.as_str().into());
     if let Some(path) = history.output_dir {
         context.env.insert("NZBNA_DIRECTORY".into(), path.clone());
         if std::path::Path::new(&path).is_dir() {
@@ -146,6 +140,6 @@ pub fn mark_history<D: PostprocDatabase>(
         }
     }
     context.facts.parameters = history.metadata.to_vec();
-    raise_queue_event(db, context)?;
+    raise_queue_event(db, RaisedEvent::of_job(context, facts, None).marked(mark))?;
     Ok(changed)
 }

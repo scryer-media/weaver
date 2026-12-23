@@ -216,6 +216,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         vpn_accounts: None,
         posting: None,
         torrent_create: None,
+        webhooks: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))

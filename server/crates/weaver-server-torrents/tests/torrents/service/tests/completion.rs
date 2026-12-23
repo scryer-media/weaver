@@ -3050,12 +3050,14 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
         completed,
         "outputs=[\"small.txt\"] over=true end=Some((Whole, None, None)) ends=1 \
          completed=true history=false state=Seeding work=false placed=Some(290) held=3 \
-         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"URL_COMPLETED\"]"
+         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \
+         \"URL_COMPLETED\"]"
     );
     assert_eq!(
         removed,
         "status=\"complete\" torrent=false small=false events=[\"TORRENT_DOWNLOADED\", \
-         \"JOB_DOWNLOADED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \"URL_COMPLETED\"]"
+         \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \
+         \"URL_COMPLETED\"]"
     );
     rig.service.stop().await;
 }

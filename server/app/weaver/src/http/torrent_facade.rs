@@ -5949,7 +5949,12 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
         else {
             return Ok(Err(format!("Item doesn't exist: {path}.")));
         };
-        db.delete_rss_feed(feed.id).map(|_| Ok(()))
+        match db.delete_rss_feed(feed.id) {
+            Ok(_) => Ok(Ok(())),
+            // A webhook is sent on its route.
+            Err(weaver_server_core::StateError::Refused(refusal)) => Ok(Err(refusal.message)),
+            Err(error) => Err(error),
+        }
     })
     .await;
     match removed {

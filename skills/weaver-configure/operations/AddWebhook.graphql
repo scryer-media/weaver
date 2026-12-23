@@ -1,0 +1,17 @@
+# Write. Adds a webhook. On, it is sent each chosen event from now on.
+# address, password, signingSecret and header values only through
+# scripts/add-secret.sh. bodyTemplate null sends the default message. Needs
+# the operator's yes naming the host and the events. Scope: ADMIN.
+# Variables: {"input": {"name": "Chat", "enabled": true, "method": "POST",
+#   "events": ["JOB_FINISHED"], "address": "https://chat.example.com/hook",
+#   "route": {"kind": "OUTBOUND"}, "contentType": "JSON",
+#   "bodyTemplate": null, "headers": []}}
+mutation AddWebhook($input: WebhookInput!) {
+  addWebhook(input: $input) {
+    id
+    name
+    enabled
+    destination
+    events
+  }
+}

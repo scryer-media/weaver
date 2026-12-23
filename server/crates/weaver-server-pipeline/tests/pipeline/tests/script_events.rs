@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_composition::history::queries::HistoryQueries;
 use weaver_server_composition::post_processing::{
     effects::{JobScriptEffects, PostProcessingEffectsQueries},
     events::{
         PostProcessingEventsCancelEventScriptsQueries,
         PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries, refresh_admission_hint,
     },
-    handlers::{
-        ClaimedCall, EventHandler, HandlerFuture, HandlerKind, HandlerTarget, RaisedEvent, RunEnd,
-        WebhookId, install_handler,
-    },
+    handler_fixture::ToldEvents,
     instances::{InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft},
     model::{PostProcessingSettings, QueueEvent, ScriptEventLabel, ScriptName, ScriptStatus},
     output::PostProcessingOutputQueries,
@@ -18,12 +16,14 @@ use weaver_server_composition::post_processing::{
 };
 use weaver_server_composition::{JobId, JobStatus, StateError};
 use weaver_server_pipeline::pipeline::tests::{
-    history_fixture::{check_completion, database, finished_jobs},
-    insert_active_job, new_direct_pipeline,
+    control_fixture::start_move_to_complete,
+    history_fixture::{check_completion, database, finished_jobs, record_history},
+    insert_active_job, insert_delivered_job, new_direct_pipeline,
     nzb_admission_fixture::holds_arrival,
     queue_fixture::{fail_job, fail_on_health, installed_status, working_dir},
     script_fixture::*,
     set_job_status_for_test, settle_failed_releases, standalone_job_spec,
+    terminal_fixture::settle_moves,
 };
 
 #[tokio::test]
@@ -482,65 +482,23 @@ async fn an_nzb_job_raises_its_nzb_events_and_their_job_twins() {
     assert_eq!(generic.env["NZBNA_NZBNAME"], "deleted");
 }
 
-// Wants every event, and tells each to `told` as it is called.
-struct EveryEvent {
-    told: tokio::sync::mpsc::UnboundedSender<QueueEvent>,
-}
-
-impl EventHandler for EveryEvent {
-    fn kind(&self) -> HandlerKind {
-        HandlerKind::Webhook
-    }
-    fn possible(&self) -> bool {
-        true
-    }
-    fn targets(&self, _raised: &RaisedEvent) -> Result<Vec<HandlerTarget>, StateError> {
-        Ok(vec![HandlerTarget::Webhook(WebhookId(1))])
-    }
-    fn payload(&self, _raised: &RaisedEvent) -> Result<String, StateError> {
-        Ok(String::new())
-    }
-    fn owed_limit(&self) -> Option<u32> {
-        None
-    }
-    fn overflowed(
-        &self,
-        _target: HandlerTarget,
-        _raised: &RaisedEvent,
-        _now_ms: i64,
-    ) -> Result<(), StateError> {
-        Ok(())
-    }
-    fn concurrency(&self) -> Result<usize, StateError> {
-        Ok(1)
-    }
-    fn run(&self, call: ClaimedCall) -> HandlerFuture<Result<RunEnd, StateError>> {
-        let _ = self.told.send(call.event);
-        Box::pin(std::future::ready(Ok(RunEnd::Finished)))
-    }
-}
-
 // With no script set up, a webhook is told of a job's arrival and of its
 // download's end by the same raises, and neither holds the job for it.
 #[tokio::test]
 async fn a_webhook_is_told_of_a_jobs_events_and_holds_nothing() {
     let temp = tempfile::tempdir().unwrap();
     let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
-    let (sender, mut told) = tokio::sync::mpsc::unbounded_channel();
     refresh_admission_hint(database(&pipeline)).unwrap();
     assert!(!database(&pipeline).queue_events_possible());
-    let _installed = install_handler(
-        database(&pipeline),
-        std::sync::Arc::new(EveryEvent { told: sender }),
-    );
+    let mut told = ToldEvents::of(database(&pipeline));
     let job_id = JobId(173);
     insert_active_job(&mut pipeline, job_id, standalone_job_spec("told", &[])).await;
     database(&pipeline).flush_write_queue().await.unwrap();
 
     raise_arrival(&mut pipeline, job_id);
     assert!(!holds_arrival(&pipeline, job_id));
-    assert_eq!(told.recv().await, Some(QueueEvent::NzbAdded));
-    assert_eq!(told.recv().await, Some(QueueEvent::JobAdded));
+    assert_eq!(told.next().await.event, QueueEvent::NzbAdded);
+    assert_eq!(told.next().await.event, QueueEvent::JobAdded);
 
     check_completion(&mut pipeline, job_id).await;
     // The first thing the pass hears is that it may go on: no run was
@@ -556,6 +514,73 @@ async fn a_webhook_is_told_of_a_jobs_events_and_holds_nothing() {
     );
     queue_scripts_done(&mut pipeline, id, result).await;
     assert!(queue_script_completed(&pipeline, job_id));
-    assert_eq!(told.recv().await, Some(QueueEvent::NzbDownloaded));
-    assert_eq!(told.recv().await, Some(QueueEvent::JobDownloaded));
+    assert_eq!(told.next().await.event, QueueEvent::NzbDownloaded);
+    assert_eq!(told.next().await.event, QueueEvent::JobDownloaded);
+}
+
+// JOB_FINISHED of a usenet job, raised once its history row is written: the
+// same status, and a failure in the row's own words.
+#[tokio::test]
+async fn a_job_written_to_history_is_told_finished_as_its_row_says() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let mut told = ToldEvents::of(database(&pipeline));
+    let whole = JobId(181);
+    insert_active_job(&mut pipeline, whole, standalone_job_spec("whole", &[])).await;
+    set_job_status_for_test(&mut pipeline, whole, JobStatus::Complete);
+    record_history(&mut pipeline, whole);
+    let finished = told.next().await;
+    assert_eq!(finished.event, QueueEvent::JobFinished);
+    assert_eq!(finished.job_id, Some(whole.0));
+    assert_eq!(finished.facts["name"], "whole");
+    assert_eq!(finished.facts["protocol"], "nzb");
+    assert_eq!(finished.facts["status"], "complete");
+    assert_eq!(finished.facts["message"], serde_json::Value::Null);
+
+    let short = JobId(182);
+    insert_active_job(&mut pipeline, short, standalone_job_spec("short", &[])).await;
+    fail_job(&mut pipeline, short, "the archive is damaged".into());
+    settle_failed_releases(&mut pipeline).await;
+    let finished = told.next_of(QueueEvent::JobFinished).await;
+    assert_eq!(finished.job_id, Some(short.0));
+    assert_eq!(finished.facts["status"], "failed");
+    assert_eq!(finished.facts["message"], "the archive is damaged");
+    assert_eq!(finished.facts["files"], serde_json::json!([]));
+    let row = database(&pipeline)
+        .get_job_history(short.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, "failed");
+}
+
+// A delivered job is told finished with the files it left whole.
+#[tokio::test]
+async fn a_delivered_job_is_told_finished_with_its_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let mut told = ToldEvents::of(database(&pipeline));
+    let job_id = JobId(183);
+    insert_delivered_job(
+        &mut pipeline,
+        job_id,
+        "delivered",
+        "payload.bin",
+        b"payload",
+    )
+    .await;
+    start_move_to_complete(&mut pipeline, job_id).await.unwrap();
+    settle_moves(&mut pipeline).await;
+    let finished = told.next_of(QueueEvent::JobFinished).await;
+    assert_eq!(finished.job_id, Some(job_id.0));
+    assert_eq!(finished.facts["status"], "complete");
+    assert_eq!(finished.facts["file_count"], 1);
+    assert_eq!(finished.facts["files"], serde_json::json!(["payload.bin"]));
+    let row = database(&pipeline)
+        .get_job_history(job_id.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        finished.facts["output_folder"].as_str(),
+        row.output_dir.as_deref()
+    );
 }

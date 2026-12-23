@@ -20,7 +20,12 @@ pub mod effects;
 mod event_queue;
 pub mod events;
 pub mod executor;
+pub mod facts;
+#[cfg(test)]
+mod facts_tests;
 pub mod feed;
+#[cfg(any(test, feature = "test-support"))]
+pub mod handler_fixture;
 pub mod handlers;
 pub mod instance_model;
 pub mod instances;
