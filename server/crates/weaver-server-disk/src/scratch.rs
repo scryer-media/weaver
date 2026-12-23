@@ -113,14 +113,16 @@ pub fn sweep_spare(data_dir: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let named = |fits: fn(&str) -> bool| entry.name.to_str().is_some_and(fits);
+        let name = entry.name();
+        let named = |fits: fn(&str) -> bool| name.to_str().is_some_and(fits);
         let is_window = named(|name| name.starts_with(PREFIX) && name.ends_with(SUFFIX));
         let is_cache = named(|name| name.starts_with(ARTICLE_CACHE_PREFIX));
         match entry.kind_blocking() {
-            Ok(EntryKind::File) if is_window => remove(disk, &entry.at),
+            Ok(EntryKind::File) if is_window => remove(disk, &entry.at()),
             Ok(EntryKind::Folder) if is_cache => {
-                if let Err(error) = disk.remove_dir_all_blocking(&entry.at) {
-                    tracing::warn!(path = %entry.at, %error, "could not remove a past article cache");
+                let at = entry.at();
+                if let Err(error) = disk.remove_dir_all_blocking(&at) {
+                    tracing::warn!(path = %at, %error, "could not remove a past article cache");
                 }
             }
             _ => {}

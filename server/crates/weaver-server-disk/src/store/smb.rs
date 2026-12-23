@@ -294,11 +294,11 @@ impl Backend for SmbBackend {
         let folder = at.clone();
         Ok(Box::new(wire.entries(path)?.map(move |entry| {
             let entry = entry?;
-            Ok(Listed {
+            Ok(Listed(ListedEntry::Share {
                 at: folder.join(entry.name.as_str()),
                 name: OsString::from(entry.name.as_str()),
-                entry: ListedEntry::Share(stat_of(&entry)),
-            })
+                stat: stat_of(&entry),
+            }))
         })))
     }
 

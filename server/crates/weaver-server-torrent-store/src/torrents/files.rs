@@ -614,7 +614,7 @@ impl Files {
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.keys());
-        let dir = at.dir.clone();
+        let dir = std::mem::replace(&mut at.dir, Location::local(""));
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
 
@@ -677,7 +677,7 @@ impl Files {
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
-        let dir = at.dir.clone();
+        let dir = std::mem::replace(&mut at.dir, Location::local(""));
         *at = At::new(dir, names.as_ref().map_or(kept, Arc::clone), at.shut);
         names.map(|_| ())
     }

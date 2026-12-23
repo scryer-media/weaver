@@ -231,13 +231,13 @@ fn directory_listing_for_path(
             _ => BrowseDirectoryError::Internal(format!("failed to read directory: {error}")),
         })?;
     for entry in children.filter_map(|entry| entry.ok()) {
-        let entry_path = path.join(&entry.name);
+        let entry_path = path.join(entry.name());
         // Judged through the link, so a link to a directory is a directory and
         // a link to a file is a file. A share's links lead nowhere, and its
         // listing said the rest.
         let kind = match entry.told() {
             Some(told) => told.kind,
-            None => match disk.stat_blocking(&entry.at) {
+            None => match disk.stat_blocking(&entry.at()) {
                 Ok(found) => found.kind,
                 Err(_) => continue,
             },
@@ -248,7 +248,7 @@ fn directory_listing_for_path(
             EntryKind::File | EntryKind::Link | EntryKind::Other => continue,
         };
         listed.push(DirectoryBrowseEntry {
-            name: entry.name.to_string_lossy().into_owned(),
+            name: entry.name().to_string_lossy().into_owned(),
             path: entry_path.to_string(),
         });
     }

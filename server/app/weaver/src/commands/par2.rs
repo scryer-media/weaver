@@ -181,9 +181,9 @@ fn collect_par2_paths_from_dir(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn std::
         if entry.kind_blocking()? != EntryKind::File {
             continue;
         }
-        let name = entry.name.to_string_lossy().to_string();
+        let name = entry.name().to_string_lossy().to_string();
         if name.to_ascii_lowercase().ends_with(".par2") {
-            par2_paths.push(entry.at.into_local()?);
+            par2_paths.push(entry.at().into_owned().into_local()?);
         }
     }
     par2_paths.sort();

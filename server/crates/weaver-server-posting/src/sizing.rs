@@ -193,9 +193,9 @@ pub(crate) fn held_on_disk(dir: &Path) -> u64 {
     entries
         .flatten()
         .filter_map(|entry| {
-            let found = disk.stat_entry_blocking(&entry.at).ok()?;
+            let found = entry.stat_blocking().ok()?;
             if found.is_folder() {
-                Some(held_on_disk(&dir.join(&entry.name)))
+                Some(held_on_disk(&dir.join(entry.name())))
             } else {
                 found.is_plain_file().then(|| on_disk(&found))
             }

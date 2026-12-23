@@ -169,8 +169,8 @@ pub fn remove_recovery_residue(staging: &Path) {
         let is_file = entry
             .kind_blocking()
             .is_ok_and(|kind| kind == EntryKind::File);
-        if is_file && entry.name.to_str().is_some_and(is_par2_stage_name) {
-            delete_file(&staging.join(&entry.name));
+        if is_file && entry.name().to_str().is_some_and(is_par2_stage_name) {
+            delete_file(&staging.join(entry.name()));
         }
     }
 }

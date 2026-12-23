@@ -164,12 +164,8 @@ pub fn emptied_by(deletion: &Deletion) -> impl Iterator<Item = Location> {
 // `folders` and every folder above each.
 fn with_those_above(folders: impl IntoIterator<Item = Location>) -> BTreeSet<Location> {
     let mut all = BTreeSet::new();
-    for folder in folders {
-        for at in folder.ancestors() {
-            if at.stable_bytes().is_empty() || !all.insert(at) {
-                break;
-            }
-        }
+    for mut at in folders {
+        while !at.stable_bytes().is_empty() && all.insert(at.clone()) && at.pop() {}
     }
     all
 }

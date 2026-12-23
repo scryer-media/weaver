@@ -7,7 +7,8 @@
 //
 // Every call blocks until the storage has answered.
 
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, Permissions};
 use std::io::IoSliceMut;
 use std::path::{Path, PathBuf};
@@ -133,42 +134,59 @@ pub enum HintAnswer {
 }
 
 // One entry of a folder being listed.
-pub struct Listed {
-    pub at: Location,
-    pub name: OsString,
-    pub(crate) entry: ListedEntry,
-}
+pub struct Listed(pub(crate) ListedEntry);
 
-// What the listing itself holds of an entry, its kind read only when asked.
+// What the listing itself holds of an entry, the rest read only when asked.
 pub(crate) enum ListedEntry {
     Local(std::fs::DirEntry),
     // The listing said all there is to say of it.
-    Share(Stat),
+    Share {
+        at: Location,
+        name: OsString,
+        stat: Stat,
+    },
 }
 
 impl Listed {
+    // Where it is, made for each call on this machine: a caller with more
+    // than one use keeps it.
+    pub fn at(&self) -> Cow<'_, Location> {
+        match &self.0 {
+            ListedEntry::Local(entry) => Cow::Owned(Location::local(entry.path())),
+            ListedEntry::Share { at, .. } => Cow::Borrowed(at),
+        }
+    }
+
+    // Its name in the folder, made as `at` is.
+    pub fn name(&self) -> Cow<'_, OsStr> {
+        match &self.0 {
+            ListedEntry::Local(entry) => Cow::Owned(entry.file_name()),
+            ListedEntry::Share { name, .. } => Cow::Borrowed(name),
+        }
+    }
+
     // What the entry is, a link not followed.
     pub fn kind_blocking(&self) -> Result<EntryKind> {
-        match &self.entry {
+        match &self.0 {
             ListedEntry::Local(entry) => Ok(super::local::kind_of(entry.file_type()?)),
-            ListedEntry::Share(stat) => Ok(stat.kind),
+            ListedEntry::Share { stat, .. } => Ok(stat.kind),
         }
     }
 
     // What a look at the entry itself finds, where the listing said it: the
     // caller is spared a trip for each. None where it would take a look.
     pub fn told(&self) -> Option<Stat> {
-        match &self.entry {
+        match &self.0 {
             ListedEntry::Local(_) => None,
-            ListedEntry::Share(stat) => Some(stat.clone()),
+            ListedEntry::Share { stat, .. } => Some(stat.clone()),
         }
     }
 
     // A look at the entry itself: on a share, what the listing said of it.
     pub fn stat_blocking(&self) -> Result<Stat> {
-        match &self.entry {
+        match &self.0 {
             ListedEntry::Local(entry) => super::local::entry_stat(entry),
-            ListedEntry::Share(stat) => Ok(stat.clone()),
+            ListedEntry::Share { stat, .. } => Ok(stat.clone()),
         }
     }
 }

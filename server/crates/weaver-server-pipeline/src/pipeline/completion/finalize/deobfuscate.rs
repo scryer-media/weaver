@@ -586,7 +586,7 @@ pub fn scan_delivery(root: &Location) -> Vec<(String, u64)> {
             continue;
         };
         for entry in entries.flatten() {
-            let name = entry.name.to_string_lossy().into_owned();
+            let name = entry.name().to_string_lossy().into_owned();
             // Weaver's own bookkeeping is not part of the delivery, and neither
             // is anything else hidden: renaming after a dotfile would be absurd
             // and counting one toward the dominance test would be wrong.
@@ -595,7 +595,7 @@ pub fn scan_delivery(root: &Location) -> Vec<(String, u64)> {
             }
             // The look does not traverse the entry itself, so a symlink reports
             // as neither file nor directory and drops out here.
-            let Ok(look) = Disk::local().stat_entry_blocking(&entry.at) else {
+            let Ok(look) = entry.stat_blocking() else {
                 continue;
             };
             let relative_path = if prefix.is_empty() {
@@ -604,7 +604,7 @@ pub fn scan_delivery(root: &Location) -> Vec<(String, u64)> {
                 format!("{prefix}/{name}")
             };
             if look.is_folder() {
-                stack.push((entry.at, relative_path, depth + 1));
+                stack.push((entry.at().into_owned(), relative_path, depth + 1));
             } else if look.is_plain_file() {
                 if files.len() >= MAX_SCAN_FILES {
                     break;

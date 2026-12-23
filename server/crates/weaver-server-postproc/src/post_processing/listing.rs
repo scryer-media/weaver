@@ -72,13 +72,13 @@ pub fn list_scripts(root: &Path) -> Result<ScriptListing, ListingError> {
     let mut entries = disk
         .list_blocking(&folder)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)?;
-    entries.sort_by(|one, other| one.name.cmp(&other.name));
+    entries.sort_by(|one, other| one.name().cmp(&other.name()));
 
     let mut listing = ScriptListing::default();
     for entry in entries {
-        let path = root.join(&entry.name);
-        let raw_name = entry.name.to_string_lossy().into_owned();
-        let stat = disk.stat_entry_blocking(&entry.at)?;
+        let path = root.join(entry.name());
+        let raw_name = entry.name().to_string_lossy().into_owned();
+        let stat = entry.stat_blocking()?;
         if stat.is_link() {
             continue;
         }

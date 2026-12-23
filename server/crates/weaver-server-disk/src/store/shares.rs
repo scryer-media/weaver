@@ -4,6 +4,7 @@
 // Shares on the network: which one, where on it, and who hands out its
 // connection. Nothing here dials, resolves a name or signs in.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -59,6 +60,25 @@ impl ShareKey {
 
     pub fn share(&self) -> &str {
         &self.share
+    }
+
+    // What `Display` writes.
+    fn bytes(&self) -> impl Iterator<Item = u8> {
+        let (open, close) = match self.host.contains(':') {
+            true => ("[", "]"),
+            false => ("", ""),
+        };
+        let port = self.port.into_iter().flat_map(|port| {
+            let digits = [10_000, 1_000, 100, 10, 1]
+                .into_iter()
+                .skip_while(move |unit| port < *unit)
+                .map(move |unit| b"0123456789"[usize::from(port / unit % 10)]);
+            std::iter::once(b':').chain(digits)
+        });
+        let host = [open, &*self.host, close].into_iter().flat_map(str::bytes);
+        host.chain(port)
+            .chain(std::iter::once(b'/'))
+            .chain(self.share.bytes())
     }
 
     // `<host>[:port]/<share>`, an IPv6 address in brackets.
@@ -166,6 +186,21 @@ pub(super) fn write(f: &mut fmt::Formatter<'_>, key: &ShareKey, place: &SharePla
     }
 }
 
+// The order of the texts `write` gives for two places, no text made. A name
+// under a refused one may be no text: it is compared as it is shown.
+pub(super) fn order(one: (&ShareKey, &SharePlace), other: (&ShareKey, &SharePlace)) -> Ordering {
+    let past = [one.1, other.1].map(|place| Some(place.past.as_ref()?.name.to_string_lossy()));
+    let below = [
+        one.1.bytes(past[0].as_deref()),
+        other.1.bytes(past[1].as_deref()),
+    ];
+    let [one_below, other_below] = below;
+    match one.0 == other.0 {
+        true => one_below.cmp(other_below),
+        false => (one.0.bytes().chain(one_below)).cmp(other.0.bytes().chain(other_below)),
+    }
+}
+
 // Where on its share a location is. A name is joined to one without being
 // asked whether the server can hold it: a place under a refused name is kept,
 // and refused at the first use made of it.
@@ -254,6 +289,40 @@ impl SharePlace {
                     }),
             }),
         }
+    }
+
+    // `parent`, in place; false for the root, which stays.
+    pub(super) fn pop(&mut self) -> bool {
+        if let Some(past) = &mut self.past {
+            if !past.name.pop() || past.name.as_os_str().is_empty() {
+                self.past = None;
+            }
+            return true;
+        }
+        match self.path.parent() {
+            Some(above) => {
+                self.path = above;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // The root is 1 deep.
+    pub(super) fn depth(&self) -> usize {
+        let past = self.past.as_ref().map(|past| {
+            let above = past.name.ancestors();
+            above.filter(|name| !name.as_os_str().is_empty()).count()
+        });
+        1 + self.path.components().len() + past.unwrap_or(0)
+    }
+
+    // What `write` writes after the share, `past` the refused part as shown.
+    fn bytes<'a>(&'a self, past: Option<&'a str>) -> impl Iterator<Item = u8> + 'a {
+        let names = self.path.components().iter().map(|name| name.as_str());
+        names
+            .chain(past)
+            .flat_map(|name| std::iter::once(b'/').chain(name.bytes()))
     }
 
     pub(super) fn file_name(&self) -> Option<&std::ffi::OsStr> {

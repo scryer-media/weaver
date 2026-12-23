@@ -177,27 +177,27 @@ fn scan_delivery_root(
     for entry in entries {
         let entry =
             entry.map_err(|error| format!("could not inspect delivery root {}: {error}", root))?;
-        if entry
-            .name
+        let entry_name = entry.name().into_owned();
+        if entry_name
             .to_str()
             .is_some_and(|name| ignored_entries.contains(&name))
         {
             continue;
         }
-        let entry_path = entry.at;
+        let entry_path = entry.at().into_owned();
         if ignored_paths.contains(&entry_path) {
             continue;
         }
-        let entry_name = entry.name;
         let mut entry_bytes = 0u64;
         // Under the delete action, the folders of this entry in the order the
         // walk met them, and those a removal emptied of something.
         let mut folders = Vec::new();
         let mut emptied = HashSet::new();
-        let mut stack = vec![(entry_path.clone(), PathBuf::from(&entry_name))];
-        while let Some((path, relative_path)) = stack.pop() {
-            let look = Disk::local()
-                .stat_entry_blocking(&path)
+        let mut stack = vec![(entry, PathBuf::from(entry_name))];
+        while let Some((found, relative_path)) = stack.pop() {
+            let path = found.at();
+            let look = found
+                .stat_blocking()
                 .map_err(|error| format!("could not inspect delivery entry {}: {error}", path))?;
             if look.redirects {
                 return Err(format!(
@@ -210,7 +210,7 @@ fn scan_delivery_root(
                 if settings.unwanted_extension_action
                     == crate::post_processing::model::UnwantedExtensionAction::DeleteFiles
                 {
-                    folders.push((path.clone(), relative_path.clone()));
+                    folders.push((path.clone().into_owned(), relative_path.clone()));
                 }
                 let children = Disk::local().list_blocking(&path).map_err(|error| {
                     format!("could not inspect delivery directory {}: {error}", path)
@@ -219,7 +219,8 @@ fn scan_delivery_root(
                     let child = child.map_err(|error| {
                         format!("could not inspect delivery directory {}: {error}", path)
                     })?;
-                    stack.push((child.at, relative_path.join(child.name)));
+                    let relative_path = relative_path.join(child.name());
+                    stack.push((child, relative_path));
                 }
                 continue;
             }
@@ -324,7 +325,16 @@ pub fn move_path_by_copy(
     on_copied: &mut dyn FnMut(u64) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let look = Disk::local().stat_entry_blocking(src)?;
+    move_looked_at_by_copy(src, &look, dst, on_copied)
+}
 
+// [`move_path_by_copy`] of an entry already looked at.
+fn move_looked_at_by_copy(
+    src: &Location,
+    look: &Stat,
+    dst: &Location,
+    on_copied: &mut dyn FnMut(u64) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if look.is_link() {
         runtime_fs::rename_no_overwrite(src, dst)?;
         return Ok(());
@@ -346,7 +356,8 @@ pub fn move_path_by_copy(
         })?;
         for entry in Disk::local().list_blocking(src)? {
             let entry = entry?;
-            move_path_by_copy(&entry.at, &dst.join(&entry.name), on_copied)?;
+            let look = entry.stat_blocking()?;
+            move_looked_at_by_copy(&entry.at(), &look, &dst.join(entry.name()), on_copied)?;
         }
         Disk::local().remove_dir_blocking(src)?;
         return Ok(());
@@ -787,11 +798,11 @@ where
     let counters = Arc::new(PhaseCounters::default());
     for entry in entries {
         let entry = entry?;
-        let name = &entry.name;
-        if name == WORKING_DIR_MARKER || name == ".weaver-chunks" {
+        let name = entry.name();
+        if *name == *WORKING_DIR_MARKER || *name == *".weaver-chunks" {
             continue;
         }
-        let (from, to) = (&entry.at, working_dir.join(name));
+        let (from, to) = (&*entry.at(), working_dir.join(&name));
         let moved = if Disk::local().stat_entry_blocking(&to).is_ok() {
             merge_delivered_dir(
                 None,
@@ -803,9 +814,7 @@ where
             )
             .map(|_| ())
         } else {
-            let bytes = Disk::local()
-                .stat_entry_blocking(from)
-                .map_or(0, |look| look.len);
+            let bytes = entry.stat_blocking().map_or(0, |look| look.len);
             move_entry(from, &to, bytes, Arc::clone(&counters))
         };
         moved.map_err(|(_, fallback)| fallback)?;
@@ -861,7 +870,7 @@ fn merge_delivered_dir(
     };
     for entry in Disk::local().list_blocking(src).map_err(unread)? {
         let entry = entry.map_err(unread)?;
-        let (from, to) = (entry.at, dst.join(&entry.name));
+        let (from, to) = (entry.at(), dst.join(entry.name()));
         let retried = again.contains(&to);
         if !retried && Disk::local().stat_entry_blocking(&to).is_ok() {
             merge_delivered_dir(
@@ -874,8 +883,8 @@ fn merge_delivered_dir(
             )?;
             continue;
         }
-        let bytes = Disk::local()
-            .stat_entry_blocking(&from)
+        let bytes = entry
+            .stat_blocking()
             .ok()
             .filter(Stat::is_plain_file)
             .map_or(0, |look| look.len);
@@ -915,8 +924,8 @@ pub async fn left_to_copy(src: &Location, copy_err: &std::io::Error) -> u64 {
     if !crate::operations::is_out_of_space(copy_err) {
         return 0;
     }
-    fn under(path: &Location) -> u64 {
-        let Ok(look) = Disk::local().stat_entry_blocking(path) else {
+    fn under(look: Result<Stat, DiskError>, at: &dyn Fn() -> Location) -> u64 {
+        let Ok(look) = look else {
             return 0;
         };
         if look.is_plain_file() {
@@ -925,16 +934,18 @@ pub async fn left_to_copy(src: &Location, copy_err: &std::io::Error) -> u64 {
         if !look.is_folder() {
             return 0;
         }
-        Disk::local().list_blocking(path).map_or(0, |entries| {
-            entries
-                .flatten()
-                .fold(0u64, |sum, entry| sum.saturating_add(under(&entry.at)))
+        Disk::local().list_blocking(&at()).map_or(0, |entries| {
+            entries.flatten().fold(0u64, |sum, entry| {
+                sum.saturating_add(under(entry.stat_blocking(), &|| entry.at().into_owned()))
+            })
         })
     }
     let src = src.clone();
-    weaver_server_base::runtime::panic_trap::spawn_blocking(move || under(&src))
-        .await
-        .unwrap_or(0)
+    weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+        under(Disk::local().stat_entry_blocking(&src), &|| src.clone())
+    })
+    .await
+    .unwrap_or(0)
 }
 
 fn move_delivered_entry(
@@ -996,8 +1007,8 @@ fn move_delivered_entry(
             let entry = entry.map_err(not_cleared)?;
             move_delivered_entry(
                 renames,
-                &entry.at,
-                &dst.join(&entry.name),
+                &entry.at(),
+                &dst.join(entry.name()),
                 0,
                 Arc::clone(&phase_counters),
                 true,
@@ -1368,12 +1379,12 @@ async fn run_move_to_claimed_destination(
         && let Ok(mut entries) = Disk::local().list(staging.clone()).await
     {
         while let Ok(Some(entry)) = entries.next().await {
-            let file_name = entry.name;
+            let file_name = entry.name().into_owned();
             if file_name == WORKING_DIR_MARKER {
                 continue;
             }
             if file_name == ".weaver-chunks" {
-                let src = entry.at;
+                let src = entry.at().into_owned();
                 if let Err(error) = Disk::local().remove_dir_all(src.clone()).await
                     && error.cause() != Cause::NotFound
                 {
@@ -1386,7 +1397,7 @@ async fn run_move_to_claimed_destination(
                 }
                 continue;
             }
-            let src = entry.at;
+            let src = entry.at().into_owned();
             let dst = dest.join(&file_name);
             let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
             let src_fb = src.clone();
@@ -1437,7 +1448,7 @@ async fn run_move_to_claimed_destination(
 
     if let Ok(mut entries) = Disk::local().list(working_dir.clone()).await {
         while let Ok(Some(entry)) = entries.next().await {
-            let file_name = entry.name;
+            let file_name = entry.name().into_owned();
             if file_name == ".weaver-chunks"
                 || file_name == weaver_graph::names::CACHE_DIR
                 || file_name == ".weaver-staging"
@@ -1445,7 +1456,7 @@ async fn run_move_to_claimed_destination(
             {
                 continue;
             }
-            let src = entry.at;
+            let src = entry.at().into_owned();
             if left_behind.contains(&src) {
                 continue;
             }
@@ -1714,7 +1725,7 @@ async fn holds_more_than_marker(dir: Location) -> bool {
     };
     loop {
         match entries.next().await {
-            Ok(Some(entry)) if entry.name == WORKING_DIR_MARKER => {}
+            Ok(Some(entry)) if *entry.name() == *WORKING_DIR_MARKER => {}
             Ok(None) => return false,
             Ok(Some(_)) | Err(_) => return true,
         }

@@ -460,17 +460,17 @@ pub(crate) fn scan_disk_inventory(dir: &Location) -> Option<DiskInventory> {
         let Ok(entry) = entry else {
             continue;
         };
-        let Ok(look) = Disk::local().stat_entry_blocking(&entry.at) else {
+        let Ok(look) = entry.stat_blocking() else {
             continue;
         };
         if !look.is_plain_file() {
             continue;
         }
-        let Some(name) = entry.name.to_str().map(str::to_owned) else {
+        let Some(name) = entry.name().to_str().map(str::to_owned) else {
             continue;
         };
         files.push(DiskEntry {
-            path: entry.at,
+            path: entry.at().into_owned(),
             name,
             len: look.len,
         });

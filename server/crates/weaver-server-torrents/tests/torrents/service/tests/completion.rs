@@ -1683,7 +1683,8 @@ fn held_over(on_disk: &str, top: &str) -> (tempfile::TempDir, LiveHeld) {
     let written = held_of(base.path().to_str(), None, Some(&tops));
     let mut held = LiveHeld::default();
     for path in written.iter().map(|path| Location::from_text(path)) {
-        held.above.extend(path.ancestors().skip(1));
+        held.above
+            .extend(std::iter::successors(path.parent(), Location::parent));
         held.paths.insert(path);
     }
     (base, held)
@@ -1913,7 +1914,8 @@ fn a_whole_folder_a_live_torrent_holds_something_in_stays() {
         });
         let mut held = LiveHeld::default();
         let at = dir.join(if below { "made/in" } else { "made" });
-        held.above.extend(at.ancestors().skip(1));
+        held.above
+            .extend(std::iter::successors(at.parent(), Location::parent));
         held.paths.insert(at);
         remove_history_files(
             JobId(1),

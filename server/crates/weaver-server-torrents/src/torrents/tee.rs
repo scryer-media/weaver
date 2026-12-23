@@ -2144,7 +2144,7 @@ fn walk(root: &Location, under: &Path, found: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
-        let relative = under.join(&entry.name);
+        let relative = under.join(entry.name());
         match entry.kind_blocking() {
             Ok(EntryKind::Folder) => walk(root, &relative, found),
             Ok(EntryKind::File) => found.push(relative),

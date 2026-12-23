@@ -1221,20 +1221,21 @@ pub(crate) fn remove_desktop_profile(profile_dir: &Path) -> Vec<String> {
     };
     let mut problems = Vec::new();
     for entry in entries.flatten() {
-        let kept = entry.name.to_str().is_some_and(|name| {
+        let at = entry.at();
+        let kept = entry.name().to_str().is_some_and(|name| {
             KEPT_PROFILE_FOLDERS
                 .iter()
                 .any(|kept| name.eq_ignore_ascii_case(kept))
         });
         if kept {
             // Refused, as intended, while the folder holds anything.
-            let _ = disk.remove_dir_blocking(&entry.at);
+            let _ = disk.remove_dir_blocking(&at);
             continue;
         }
-        match remove_entry(disk, &entry.at) {
+        match remove_entry(disk, &at) {
             Ok(()) => {}
             Err(error) if error.cause() == Cause::NotFound => {}
-            Err(error) => problems.push(format!("cannot remove {}: {error}", entry.at)),
+            Err(error) => problems.push(format!("cannot remove {}: {error}", at)),
         }
     }
     let _ = disk.remove_dir_blocking(&profile);

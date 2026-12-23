@@ -200,7 +200,9 @@ fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveE
             return Err(refused(source, from));
         }
         let parts = name.components().count();
-        let (Some(to), Some(folder)) = (target.ancestors().nth(parts), target.parent()) else {
+        let mut to = target.clone();
+        let up = (0..parts).all(|_| to.pop());
+        let (true, Some(folder)) = (up, target.parent()) else {
             return Err(refused(target, target));
         };
         if !folder_inside(&to, &folder)? {
@@ -646,8 +648,9 @@ fn copy_tree(root: &Location, from: &Location, to: &Location) -> Result<(), Move
     let entries = disk.list_blocking(from).map_err(MoveError::at(from))?;
     for entry in entries {
         let entry = entry.map_err(MoveError::at(from))?;
-        let source = from.join(&entry.name);
-        let target = to.join(&entry.name);
+        let name = entry.name();
+        let source = from.join(&name);
+        let target = to.join(&name);
         let mut kind = entry.kind_blocking().map_err(MoveError::at(&source))?;
         if kind == EntryKind::Link {
             if !beneath::resolves_inside(root, &source).map_err(MoveError::at(&source))? {
@@ -662,7 +665,7 @@ fn copy_tree(root: &Location, from: &Location, to: &Location) -> Result<(), Move
                 });
             }
             kind = disk
-                .stat_blocking(&entry.at)
+                .stat_blocking(&entry.at())
                 .map_err(MoveError::at(&source))?
                 .kind;
         }

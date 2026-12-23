@@ -265,14 +265,14 @@ fn cleanup_stale_staging_root(
 
     for entry in entries {
         let entry = entry?;
-        let stat = match disk.stat_entry_blocking(&entry.at) {
+        let stat = match entry.stat_blocking() {
             Ok(stat) if stat.is_folder() => stat,
             Ok(_) => continue,
             Err(error) if error.cause() == Cause::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
         let Some(job_id) = entry
-            .name
+            .name()
             .to_str()
             .and_then(|name| name.parse::<u64>().ok())
         else {
@@ -288,7 +288,7 @@ fn cleanup_stale_staging_root(
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %entry.at,
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because directory mtime is uncertain"
                 );
@@ -299,11 +299,11 @@ fn cleanup_stale_staging_root(
             continue;
         }
 
-        let scan = match scan_staging_tree(&entry.at, &stat) {
+        let scan = match scan_staging_tree(&entry.at(), &stat) {
             Ok(scan) => scan,
             Err(error) => {
                 tracing::warn!(
-                    path = %entry.at,
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because staging tree scan failed"
                 );
@@ -314,7 +314,7 @@ fn cleanup_stale_staging_root(
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %entry.at,
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because staging tree mtime is in the future"
                 );
@@ -326,7 +326,7 @@ fn cleanup_stale_staging_root(
         }
 
         let removed_bytes = scan.bytes;
-        disk.remove_dir_all_blocking(&entry.at)?;
+        disk.remove_dir_all_blocking(&entry.at())?;
         report.removed_count += 1;
         report.removed_bytes = report.removed_bytes.saturating_add(removed_bytes);
     }
@@ -356,13 +356,13 @@ fn scan_staging_tree(root: &Location, root_stat: &Stat) -> io::Result<StagingTre
     while let Some(dir) = stack.pop() {
         for entry in disk.list_blocking(&dir)? {
             let entry = entry?;
-            let stat = disk.stat_entry_blocking(&entry.at)?;
+            let stat = entry.stat_blocking()?;
             let modified = modified(&stat)?;
             if modified > scan.newest_modified {
                 scan.newest_modified = modified;
             }
             match stat.kind {
-                EntryKind::Folder => stack.push(entry.at),
+                EntryKind::Folder => stack.push(entry.at().into_owned()),
                 EntryKind::File => scan.bytes = scan.bytes.saturating_add(stat.len),
                 EntryKind::Link | EntryKind::Other => {}
             }

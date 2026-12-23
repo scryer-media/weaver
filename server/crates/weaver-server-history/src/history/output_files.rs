@@ -169,17 +169,13 @@ fn walk(root: &Location, dir: &Location, selection: &mut Selection) -> io::Resul
             Err(_) => continue,
         };
         // Looked at one by one only where the listing did not say.
-        let meta = match entry.told() {
-            Some(told) => told,
-            None => match Disk::local().stat_entry_blocking(&entry.at) {
-                Ok(found) => found,
-                Err(_) => continue,
-            },
+        let Ok(meta) = entry.stat_blocking() else {
+            continue;
         };
         if meta.is_link() {
             continue;
         }
-        let path = dir.join(&entry.name);
+        let path = dir.join(entry.name());
         let name = path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());

@@ -15,9 +15,28 @@ use super::shares::{self, LocationRefused, ShareKey, SharePath, SharePlace};
 // One file or folder a [`super::Disk`] is asked about. What it wraps is
 // private, so only this module and the backend that serves it can tell one
 // kind of location from another.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     kind: Kind,
+}
+
+impl Clone for Location {
+    fn clone(&self) -> Self {
+        Self {
+            kind: self.kind.clone(),
+        }
+    }
+
+    // Into the room this one already has, where both are of one kind.
+    fn clone_from(&mut self, other: &Self) {
+        match (&mut self.kind, &other.kind) {
+            (Kind::Local(path), Kind::Local(other)) => path.clone_from(other),
+            (Kind::Share(on), Kind::Share(other)) => on.clone_from(other),
+            (Kind::Local(_), Kind::Share(_)) | (Kind::Share(_), Kind::Local(_)) => {
+                self.kind = other.kind.clone();
+            }
+        }
+    }
 }
 
 // Matched with no catch-all, so a kind added later is met at every use.
@@ -50,7 +69,9 @@ impl Ord for Location {
             (Kind::Local(path), Kind::Local(other)) => path.cmp(other),
             (Kind::Local(_), Kind::Share(_)) => Ordering::Less,
             (Kind::Share(_), Kind::Local(_)) => Ordering::Greater,
-            (Kind::Share(_), Kind::Share(_)) => self.to_string().cmp(&other.to_string()),
+            (Kind::Share(on), Kind::Share(other)) => {
+                shares::order((&on.key, &on.place), (&other.key, &other.place))
+            }
         }
     }
 }
@@ -160,9 +181,20 @@ impl Location {
         }
     }
 
-    // This and every folder above it, up to the root.
-    pub fn ancestors(&self) -> impl Iterator<Item = Self> {
-        std::iter::successors(Some(self.clone()), Self::parent)
+    // Changed to the folder this lies in; false for a root, which stays.
+    pub fn pop(&mut self) -> bool {
+        match &mut self.kind {
+            Kind::Local(path) => path.pop(),
+            Kind::Share(on) => on.place.pop(),
+        }
+    }
+
+    // How many times `pop` changes this, and one for the root itself.
+    pub fn depth(&self) -> usize {
+        match &self.kind {
+            Kind::Local(path) => path.ancestors().count(),
+            Kind::Share(on) => on.place.depth(),
+        }
     }
 
     // The name this has under `folder`, empty for the folder itself; none

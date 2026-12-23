@@ -247,6 +247,8 @@ fn spare_linked(deletion: &mut Deletion) {
 pub struct Links<'a> {
     dir: &'a Location,
     seen: HashMap<Location, bool>,
+    // The folder being asked about, its room used again for the next.
+    at: Location,
 }
 
 impl<'a> Links<'a> {
@@ -254,24 +256,28 @@ impl<'a> Links<'a> {
         Self {
             dir,
             seen: HashMap::new(),
+            at: Location::local(""),
         }
     }
 
     // Whether a folder above `path`, inside the folder, is a link.
     pub fn above(&mut self, path: &Location) -> bool {
-        let dir = self.dir;
-        let seen = &mut self.seen;
-        path.ancestors()
-            .skip(1)
-            .take_while(|folder| folder != dir && folder.lies_in(dir))
-            .any(|folder| {
-                if let Some(linked) = seen.get(&folder) {
-                    return *linked;
+        let Self { dir, seen, at } = self;
+        at.clone_from(path);
+        while at.pop() && *at != **dir && at.lies_in(dir) {
+            let linked = match seen.get(at) {
+                Some(linked) => *linked,
+                None => {
+                    let linked = entry(at).is_ok_and(|found| found.is_link());
+                    seen.insert(at.clone(), linked);
+                    linked
                 }
-                let linked = entry(&folder).is_ok_and(|found| found.is_link());
-                seen.insert(folder, linked);
-                linked
-            })
+            };
+            if linked {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -402,8 +408,14 @@ impl LiveHeld {
         keys.sort();
         keys.dedup();
         let mut held = Self::default();
+        let mut above = Location::local("");
         for path in db.live_held_paths(&keys, but)? {
-            held.above.extend(path.ancestors().skip(1));
+            above.clone_from(&path);
+            while above.pop() {
+                if !held.above.contains(&above) {
+                    held.above.insert(above.clone());
+                }
+            }
             held.paths.insert(path);
         }
         Ok(held)
@@ -424,9 +436,17 @@ impl LiveHeld {
             return false;
         }
         let key = held_key(path);
+        let mut at = Location::local("");
         [&key, path].into_iter().any(|path| {
-            path.ancestors().any(|at| self.paths.contains(&at))
-                || (whole && self.above.contains(path))
+            at.clone_from(path);
+            loop {
+                if self.paths.contains(&at) {
+                    return true;
+                }
+                if !at.pop() {
+                    return whole && self.above.contains(path);
+                }
+            }
         })
     }
 }
@@ -501,9 +521,16 @@ pub fn history_base(
     }
     let mut folders = folders.into_iter();
     let first = folders.next().unwrap_or_else(|| dir.clone());
-    folders.fold(first, |over, folder| {
-        let shared = over.ancestors().find(|over| folder.lies_in(over));
-        shared.unwrap_or(over)
+    let mut shared = Location::local("");
+    folders.fold(first, |mut over, folder| {
+        shared.clone_from(&over);
+        while !folder.lies_in(&shared) {
+            if !shared.pop() {
+                return over;
+            }
+        }
+        std::mem::swap(&mut over, &mut shared);
+        over
     })
 }
 
@@ -608,9 +635,10 @@ pub fn remove_history_files(
                 tracing::warn!(file = %path, error = %error, "could not remove a torrent's listed file");
             }
         }
-        for folder in path.ancestors().skip(1).take_while(|at| at != base) {
-            // The folders above one already taken were taken with it.
-            if !folders.insert((depth(&folder), folder)) {
+        // The folders above one already taken were taken with it.
+        let mut folder = path;
+        while folder.pop() && folder != *base {
+            if !folders.insert((folder.depth(), folder.clone())) {
                 break;
             }
         }
@@ -648,11 +676,6 @@ pub fn remove_history_files(
         }
     }
     removal
-}
-
-// How deep a folder lies, to take the deepest first.
-fn depth(folder: &Location) -> usize {
-    folder.ancestors().count()
 }
 
 // libtorrent `storage_utils::delete_files`: the torrent's files go, here
@@ -694,6 +717,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
             swept.insert(folder);
         }
     }
+    let mut folder = Location::local("");
     let listed = deletion.paths.iter().map(|path| (path, false));
     let made = deletion.made.iter().map(|path| (path, true));
     for (path, made) in listed.chain(made) {
@@ -720,7 +744,8 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
                 tracing::warn!(file = %path, error = %error, "could not delete a torrent's file");
             }
         }
-        for folder in path.ancestors().skip(1) {
+        folder.clone_from(path);
+        while folder.pop() {
             let Some(dir) = deletion.dir.as_ref().filter(|dir| folder.lies_in(dir)) else {
                 break;
             };
@@ -728,7 +753,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
                 break;
             }
             // The folders above one already taken were taken with it.
-            if !folders.insert((depth(&folder), folder)) {
+            if !folders.insert((folder.depth(), folder.clone())) {
                 break;
             }
         }
@@ -738,7 +763,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
             .claimed
             .iter()
             .chain(deletion.dir.iter().filter(|_| deletion.own))
-            .map(|folder| (depth(folder), folder.clone())),
+            .map(|folder| (folder.depth(), folder.clone())),
     );
     // Deepest first, so a folder emptied by the one below it goes too; one
     // that is not empty stays, as `remove_dir` leaves it.

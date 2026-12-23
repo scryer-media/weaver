@@ -307,11 +307,16 @@ impl VolumeProbes {
 // so this is that root or that staging root, on the volume the job writes
 // to, and as writable as the job's folder had to be to be made there.
 pub fn probed_dir(job_dir: &Location) -> Option<Location> {
-    std::iter::successors(job_dir.parent(), Location::parent).find(|dir| {
-        Disk::local()
-            .stat_blocking(dir)
+    let mut dir = job_dir.clone();
+    while dir.pop() {
+        if Disk::local()
+            .stat_blocking(&dir)
             .is_ok_and(|found| found.is_folder())
-    })
+        {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 // A test's say over how the pipelines it builds write: one thread per

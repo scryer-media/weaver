@@ -49,9 +49,15 @@ pub(super) fn kind_of(kind: fs::FileType) -> EntryKind {
     }
 }
 
-// A look at a listed entry itself.
+// A look at a listed entry itself. On Windows the listing holds one, whose
+// length and times may be behind those of a file that is open or has a second
+// name: the entry is looked at there.
 pub(super) fn entry_stat(entry: &fs::DirEntry) -> Result<Stat> {
-    Ok(stat_of(&fs::symlink_metadata(entry.path())?))
+    #[cfg(windows)]
+    let found = fs::symlink_metadata(entry.path());
+    #[cfg(not(windows))]
+    let found = entry.metadata();
+    Ok(stat_of(&found?))
 }
 
 fn stat_of(metadata: &Metadata) -> Stat {
@@ -157,14 +163,9 @@ impl Backend for LocalBackend {
 
     fn list(&self, at: &Location) -> Result<Listing> {
         let entries = fs::read_dir(path(at)?)?;
-        Ok(Box::new(entries.map(|entry| {
-            let entry = entry?;
-            Ok(Listed {
-                at: Location::local(entry.path()),
-                name: entry.file_name(),
-                entry: ListedEntry::Local(entry),
-            })
-        })))
+        Ok(Box::new(
+            entries.map(|entry| Ok(Listed(ListedEntry::Local(entry?)))),
+        ))
     }
 
     fn create_dir_all(&self, at: &Location) -> Result<()> {

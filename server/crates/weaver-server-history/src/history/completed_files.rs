@@ -258,7 +258,7 @@ fn read_sorted(dir: &Location, top: bool) -> Result<Vec<Entry>, DiskError> {
             Ok(EntryKind::Folder) => true,
             Ok(EntryKind::Link | EntryKind::Other) | Err(_) => continue,
         };
-        let Ok(name) = entry.name.into_string() else {
+        let Ok(name) = entry.name().into_owned().into_string() else {
             continue;
         };
         if !folder && is_ownership_marker(&name) {

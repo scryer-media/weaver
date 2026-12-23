@@ -299,10 +299,11 @@ fn cleanup_completed_restores(data_dir: &Path) -> Result<(), BackupServiceError>
         };
         for entry in entries {
             let entry = entry.map_err(io_err)?;
-            if entry.name.to_str().is_some_and(|name| {
+            let name = entry.name();
+            if name.to_str().is_some_and(|name| {
                 name.starts_with(".restore-completed-") || name.starts_with(".restore-pending-")
             }) {
-                let path = parent.join(&entry.name);
+                let path = parent.join(&name);
                 cleanup_restore_location_pointers(&path)?;
                 remove_tree(&path).map_err(io_err)?;
             }
@@ -981,16 +982,17 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupServiceError
     {
         let entry = entry.map_err(io_err)?;
         let kind = entry.kind_blocking().map_err(io_err)?;
-        let target = destination.join(&entry.name);
+        let name = entry.name();
+        let target = destination.join(&name);
         match kind {
             EntryKind::Folder => {
                 create_folder(&target).map_err(io_err)?;
                 set_directory_owner_only(&target)?;
-                copy_tree(&source.join(&entry.name), &target)?;
+                copy_tree(&source.join(&name), &target)?;
                 sync_directory(&target)?;
             }
             EntryKind::File => {
-                disk.copy_blocking(&entry.at, &Location::local(&target))
+                disk.copy_blocking(&entry.at(), &Location::local(&target))
                     .map_err(io_err)?;
                 set_file_owner_only(&target)?;
                 sync_file(&target)?;

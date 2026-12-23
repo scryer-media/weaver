@@ -760,12 +760,12 @@ fn adjacent_archive_parts(
         .map_err(|error| transient_io(error.into()))?;
     for entry in entries {
         let entry = entry.map_err(|error| transient_io(error.into()))?;
-        let part_path = dir.join(&entry.name);
+        let part_path = dir.join(entry.name());
         if part_path == path {
             continue;
         }
         if !disk
-            .stat_blocking(&entry.at)
+            .stat_blocking(&entry.at())
             .is_ok_and(|stat| stat.is_plain_file())
         {
             continue;

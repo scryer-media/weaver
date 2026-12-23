@@ -998,11 +998,12 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
     loop {
         match entries.next().await {
             Ok(Some(entry)) => {
-                if Path::new(&entry.name)
+                let name = entry.name();
+                if Path::new(&name)
                     .extension()
                     .is_some_and(|extension| extension == "toml")
                 {
-                    files.push((entry.name, entry.at));
+                    files.push((name.into_owned(), entry.at().into_owned()));
                 }
             }
             Ok(None) => break,

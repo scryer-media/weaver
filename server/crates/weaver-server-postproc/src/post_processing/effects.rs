@@ -434,7 +434,8 @@ fn validate_directory_owner<D: PostprocDatabase>(
         .find(|root| path.lies_in(root))
         .ok_or("script directory is outside the complete and category roots")?;
     let current = resolved(&told(&context.working_directory)).ok();
-    for ancestor in path.ancestors().take_while(|ancestor| ancestor != root) {
+    let mut ancestor = path.clone();
+    while ancestor != *root {
         weaver_server_jobs::jobs::working_dir::check_script_directory_owner(
             &ancestor,
             weaver_server_base::jobs::ids::JobId(context.job_id),
@@ -446,6 +447,9 @@ fn validate_directory_owner<D: PostprocDatabase>(
             && !(relocated && ancestor == path)
         {
             return Err("script directory has an existing output ownership marker".into());
+        }
+        if !ancestor.pop() {
+            break;
         }
     }
     // Include ancestors: a subdirectory of another job is not an unowned target.

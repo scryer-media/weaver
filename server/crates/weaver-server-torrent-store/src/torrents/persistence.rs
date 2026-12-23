@@ -424,14 +424,15 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
                 )
             })
             .collect();
-        let above: Vec<String> = keys
-            .iter()
-            .flat_map(|key| key.ancestors().skip(1))
-            .map(|key| key.to_string())
-            .filter(|key| !key.is_empty())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let mut above = std::collections::BTreeSet::new();
+        let mut folder = Location::local("");
+        for key in keys {
+            folder.clone_from(key);
+            // Those above one already met were met with it.
+            while folder.pop() && above.insert(folder.to_string()) {}
+        }
+        above.remove("");
+        let above: Vec<String> = above.into_iter().collect();
         // No torrent has the id -1.
         let but = but
             .map(|job_id| stored(job_id.0))

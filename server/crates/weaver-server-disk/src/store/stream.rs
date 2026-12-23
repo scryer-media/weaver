@@ -95,7 +95,11 @@ impl AsyncRead for DiskStream {
         if this.taken == this.part.len() {
             let reading = this.reading.get_or_insert_with(|| {
                 let (file, at) = (Arc::clone(&this.file), this.at);
-                weaver_server_base::runtime::panic_trap::spawn_blocking(move || read(&file, at))
+                let spent = std::mem::take(&mut this.part);
+                this.taken = 0;
+                weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                    read(&file, at, spent)
+                })
             });
             let done = ready!(Pin::new(reading).poll(cx));
             this.reading = None;
@@ -106,7 +110,6 @@ impl AsyncRead for DiskStream {
                     Err(cancelled) => return Poll::Ready(Err(io::Error::other(cancelled))),
                 },
             };
-            this.taken = 0;
             this.at += this.part.len() as u64;
         }
         let left = &this.part[this.taken..];
@@ -117,9 +120,9 @@ impl AsyncRead for DiskStream {
     }
 }
 
-// One read at `at`; nothing at the end.
-fn read(file: &DiskFile, at: u64) -> Result<Vec<u8>> {
-    let mut part = vec![0; DiskStream::PART];
+// One read at `at` into `part`, whatever it held; nothing at the end.
+fn read(file: &DiskFile, at: u64, mut part: Vec<u8>) -> Result<Vec<u8>> {
+    part.resize(DiskStream::PART, 0);
     loop {
         match file.read_at(at, &mut part) {
             Ok(count) => {
@@ -129,5 +132,38 @@ fn read(file: &DiskFile, at: u64) -> Result<Vec<u8>> {
             Err(error) if error.cause() == Cause::Other(io::ErrorKind::Interrupted) => {}
             Err(error) => return Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::store::{Disk, Location, OpenMode};
+
+    #[tokio::test]
+    async fn one_buffer_serves_a_stream_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = Location::local(dir.path().join("a.bin"));
+        let bytes: Vec<u8> = (0..DiskStream::PART * 3 + 7)
+            .map(|at| (at % 251) as u8)
+            .collect();
+        Disk::local().write_blocking(&at, &bytes).unwrap();
+        let file = Disk::local().open_blocking(&at, OpenMode::Read).unwrap();
+        let mut stream = file.stream();
+
+        let mut read = vec![stream.read_u8().await.unwrap()];
+        let buffer = stream.part.as_ptr();
+        while read.len() < bytes.len() {
+            let mut some = [0; 1000];
+            let count = stream.read(&mut some).await.unwrap();
+            assert_ne!(count, 0);
+            assert_eq!(stream.part.as_ptr(), buffer);
+            read.extend_from_slice(&some[..count]);
+        }
+        assert_eq!(read, bytes);
+        assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
+        assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
     }
 }

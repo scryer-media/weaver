@@ -528,7 +528,7 @@ fn script_directory(db: &Database) -> Result<(Option<String>, Vec<String>), Stri
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry.map_err(|error| error.to_string())?;
-                    let name = entry.name.to_string_lossy().into_owned();
+                    let name = entry.name().to_string_lossy().into_owned();
                     if !name.starts_with('.') {
                         scripts.push(name);
                     }

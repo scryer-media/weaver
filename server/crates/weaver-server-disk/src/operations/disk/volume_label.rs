@@ -53,10 +53,9 @@ pub(super) fn unread_label(at: &Location) -> String {
 
 // A share is its own root, whatever folder of it was asked after.
 fn share_label(at: &Location) -> String {
-    at.ancestors()
-        .last()
-        .unwrap_or_else(|| at.clone())
-        .to_string()
+    let mut root = at.clone();
+    while root.pop() {}
+    root.to_string()
 }
 
 fn unknown_label(path: &Path) -> String {

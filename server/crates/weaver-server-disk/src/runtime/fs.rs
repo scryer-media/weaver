@@ -441,11 +441,12 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
             let mut target_named = false;
             for entry in disk.list_blocking(&src_parent)? {
                 let entry = entry?;
-                let found = disk.stat_entry_blocking(&entry.at)?;
+                let found = entry.stat_blocking()?;
                 if found.id == source.id {
                     links += 1;
-                    source_named |= Some(entry.name.as_os_str()) == src.file_name();
-                    target_named |= Some(entry.name.as_os_str()) == dst.file_name();
+                    let name = entry.name();
+                    source_named |= Some(&*name) == src.file_name();
+                    target_named |= Some(&*name) == dst.file_name();
                 }
             }
             if links == 1 {
@@ -1098,7 +1099,7 @@ fn normalize_entry(disk: &Disk, at: &Location, owner: Owner, umask: u32) -> io::
                 Err(error) if error.cause() == Cause::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            normalize_entry(disk, &entry.at, owner, umask)?;
+            normalize_entry(disk, &entry.at(), owner, umask)?;
         }
     }
 

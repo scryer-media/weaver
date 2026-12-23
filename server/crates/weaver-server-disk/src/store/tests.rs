@@ -20,6 +20,103 @@ fn a_place_is_named_by_its_parts() {
     );
 }
 
+// Places on this machine come first, in path order, then those on shares in
+// the order of their text, whatever part of it two of them differ in.
+#[test]
+fn places_are_in_path_order_and_then_in_the_order_of_their_text() {
+    let shares = [
+        "/smb/nas/Media",
+        "/smb/nas/Media/a",
+        "/smb/nas/Media/a/b",
+        "/smb/nas/Media/a!/b",
+        "/smb/nas/Media/a0",
+        "/smb/nas/Media-2/a",
+        "/smb/nas/Media 2",
+        "/smb/nas:445/Media",
+        "/smb/nas:44/Media/a",
+        "/smb/nas:4450/Media",
+        "/smb/nas:10000/Media",
+        "/smb/nas:9/Media",
+        "/smb/nas-2/Media",
+        "/smb/nas.lan/Media",
+        "/smb/nas0/Media",
+        "/smb/NAS/Media",
+        "/smb/[fd00::1]/Media",
+        "/smb/[fd00::1]:445/Media/a",
+        "/smb/10.0.0.1/Media/\u{e9}",
+    ];
+    let mut places: Vec<Location> = shares
+        .iter()
+        .map(|text| Location::parse(text).unwrap())
+        .collect();
+    // Names a share refuses, and what was joined to them.
+    let folder = places[0].clone();
+    for name in ["..", "../a", "a:b", "a:b/c", "a:b/c/d", "a|", "a/x:y"] {
+        places.push(folder.join(name));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        places.push(folder.join(std::ffi::OsStr::from_bytes(b"a\xff\xfe")));
+        places.push(folder.join(std::ffi::OsStr::from_bytes(b"a\xffb")));
+    }
+    for path in ["", "/", "/a", "/a/b", "/a-b", "/smb", "a", "a/b", "/z"] {
+        places.push(Location::local(path));
+    }
+
+    for one in &places {
+        for other in &places {
+            let expected = match (one.local_path(), other.local_path()) {
+                (Some(one), Some(other)) => one.cmp(other),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => one.to_string().cmp(&other.to_string()),
+            };
+            assert_eq!(one.cmp(other), expected, "{one} and {other}");
+        }
+    }
+}
+
+// Up from under a name a share refuses: each part joined, then the folder.
+#[test]
+fn a_place_under_a_refused_name_steps_up_as_its_parents_do() {
+    let folder = Location::parse("/smb/nas/Media/films").unwrap();
+    let mut at = folder.join("a:b/c/d");
+    assert_eq!(at.depth(), folder.depth() + 3);
+    while let Some(parent) = at.parent() {
+        assert!(at.pop());
+        assert_eq!(at, parent);
+    }
+    assert!(!at.pop());
+    assert_eq!(at, Location::parse("/smb/nas/Media").unwrap());
+}
+
+// The whole file, or its first bytes, whatever was read of it before.
+#[test]
+fn a_file_is_read_up_to_a_bound_from_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = Location::local(dir.path().join("a.bin"));
+    let bytes: Vec<u8> = (0..20_000).map(|at| (at % 251) as u8).collect();
+    Disk::local().write_blocking(&at, &bytes).unwrap();
+    let file = Disk::local().open_blocking(&at, OpenMode::Read).unwrap();
+    for most in [0, 1, 8191, 8192, 8193, 19_999, 20_000, 20_001, u64::MAX] {
+        let first = usize::try_from(most).unwrap_or(usize::MAX).min(bytes.len());
+        assert!(file.read_up_to(most).unwrap() == bytes[..first], "{most}");
+    }
+}
+
+// A file that says it holds nothing is still read to its end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_the_system_makes_up_is_read_whole() {
+    let at = Location::local("/proc/self/limits");
+    let file = Disk::local().open_blocking(&at, OpenMode::Read).unwrap();
+    assert_eq!(file.len().unwrap(), 0);
+    let read = file.read_up_to(1 << 20).unwrap();
+    assert!(read.starts_with(b"Limit"));
+    assert_eq!(file.read_up_to(5).unwrap(), b"Limit");
+}
+
 // A write the disk has no room for says so by its cause, and the error that
 // callers of `io::Error` receive reads as out of space too.
 #[test]

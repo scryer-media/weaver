@@ -205,17 +205,21 @@ impl StorageCapacity {
     // and answers nothing while its own device is not read: it may be a
     // mount of its own, so the directory above it does not speak for it.
     fn held_device(&self, path: &Location) -> Option<Option<DiskId>> {
+        let mut at = path.clone();
         let folder = {
             let known = self.volumes.lock();
-            match known.folders.is_empty() {
-                true => None,
-                false => path
-                    .ancestors()
-                    .find_map(|at| known.folders.get(&at).cloned().map(|disk| (at, disk))),
+            loop {
+                if let Some((folder, disk)) = known.folders.get_key_value(&at) {
+                    break Some((folder.clone(), disk.clone()));
+                }
+                if known.folders.is_empty() || !at.pop() {
+                    break None;
+                }
             }
         };
+        at.clone_from(path);
         let cache = lock_paths(&self.paths);
-        for at in path.ancestors() {
+        loop {
             if let Some((_, disk)) = folder.as_ref().filter(|(folder, _)| *folder == at) {
                 return Some(disk.clone());
             }
@@ -231,8 +235,10 @@ impl StorageCapacity {
             if looked.is_some() {
                 return looked;
             }
+            if !at.pop() {
+                return None;
+            }
         }
-        None
     }
 }
 

@@ -146,20 +146,23 @@ pub(super) fn cleanup_stale_files(
     }
     for entry in disk.list_blocking(&folder).map_err(io_err)? {
         let entry = entry.map_err(io_err)?;
-        if !entry.name.to_string_lossy().starts_with(".weaver-backup-")
+        if !entry
+            .name()
+            .to_string_lossy()
+            .starts_with(".weaver-backup-")
             || entry.kind_blocking().map_err(io_err)? != EntryKind::File
         {
             continue;
         }
-        let modified = disk
-            .stat_entry_blocking(&entry.at)
+        let modified = entry
+            .stat_blocking()
             .map_err(io_err)?
             .modified
             .ok_or_else(|| io_err(std::io::Error::from(std::io::ErrorKind::Unsupported)))?;
         if now
             .duration_since(modified)
             .is_ok_and(|age| age > BACKUP_EXECUTION_TIMEOUT)
-            && let Err(error) = disk.remove_file_blocking(&entry.at)
+            && let Err(error) = disk.remove_file_blocking(&entry.at())
         {
             tracing::warn!(%error, "could not remove abandoned backup temporary file");
         }
@@ -186,8 +189,8 @@ pub(super) fn list_backups(
                 continue;
             }
         };
-        let Some(filename) = entry
-            .name
+        let name = entry.name();
+        let Some(filename) = name
             .to_str()
             .and_then(|name| name.strip_suffix(".metadata.json"))
         else {
@@ -200,10 +203,10 @@ pub(super) fn list_backups(
         {
             continue;
         }
-        let bytes = match disk.read_blocking(&entry.at) {
+        let bytes = match disk.read_blocking(&entry.at()) {
             Ok(bytes) => bytes,
             Err(error) => {
-                unreadable.push((dir.join(&entry.name), error.into()));
+                unreadable.push((dir.join(&name), error.into()));
                 continue;
             }
         };

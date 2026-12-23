@@ -256,18 +256,16 @@ pub fn shared_among<D: TorrentDatabase>(
     // The folders the paths are in, each once: a torrent whose files do not
     // read may list any file under its own.
     let mut folders: HashMap<Location, PathHash> = HashMap::new();
+    let mut folder = Location::local("");
     for (place, path) in spellings() {
         let places = asked.entry(path_hash(path)).or_default();
         if places.last() != Some(&place) {
             places.push(place);
         }
-        for folder in path.ancestors().skip(1) {
-            // Those above one already met were met with it.
-            if folders.contains_key(&folder) {
-                break;
-            }
-            let hash = path_hash(&folder);
-            folders.insert(folder, hash);
+        folder.clone_from(path);
+        // Those above one already met were met with it.
+        while folder.pop() && !folders.contains_key(&folder) {
+            folders.insert(folder.clone(), path_hash(&folder));
         }
     }
     // One torrent asked about is left out by the lookup. History's jobs
@@ -308,13 +306,17 @@ pub fn shared_among<D: TorrentDatabase>(
             .filter_map(|(folder, hash)| Some((folder, unread.get(hash)?)))
             .collect();
         for ((ask, at), path) in spellings() {
-            let another = |folder: Location| {
+            let another = |folder: &Location| {
                 unread
-                    .get(&folder)
+                    .get(folder)
                     .is_some_and(|by| by.iter().any(|by| *by != asks[ask].job_id))
             };
-            if path.ancestors().skip(1).any(another) {
-                shared[ask].files.entry(at).or_default();
+            folder.clone_from(path);
+            while folder.pop() {
+                if another(&folder) {
+                    shared[ask].files.entry(at).or_default();
+                    break;
+                }
             }
         }
     }

@@ -84,15 +84,15 @@ pub(super) async fn an_awaited_listing_gives_every_entry_once(disk: &Disk, folde
     let mut entries = disk.list(folder.clone()).await.unwrap();
     let mut listed = Vec::new();
     while let Some(entry) = entries.next().await.unwrap() {
-        assert_eq!(entry.at, folder.join(&entry.name));
+        assert_eq!(*entry.at(), folder.join(entry.name()));
         assert_eq!(entry.kind_blocking().unwrap(), EntryKind::File);
         // What a listing says without a look is what a look finds.
         if let Some(told) = entry.told() {
-            let found = disk.stat_entry(entry.at.clone()).await.unwrap();
+            let found = disk.stat_entry(entry.at().into_owned()).await.unwrap();
             assert_eq!((told.kind, told.len), (found.kind, found.len));
             assert_eq!(told.modified, found.modified);
         }
-        listed.push(entry.name.into_string().unwrap());
+        listed.push(entry.name().into_owned().into_string().unwrap());
     }
     assert_eq!(listed.len(), made.len());
     assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), made);
@@ -463,6 +463,22 @@ pub(super) fn a_name_below_a_folder_is_told_apart_from_it(folder: &Location) {
     assert_eq!(folder.strip_prefix(folder), Some("".into()));
     assert_eq!(folder.strip_prefix(&at), None);
     assert_eq!(at.strip_prefix(&folder.join("she")), None);
-    let above: Vec<_> = at.ancestors().take(3).collect();
-    assert_eq!(above, [at.clone(), folder.join("shelf"), folder.clone()]);
+    let mut above = folder.clone();
+    above.clone_from(&at);
+    assert_eq!((&above, above.depth()), (&at, folder.depth() + 2));
+    assert!(above.pop());
+    assert_eq!(above, folder.join("shelf"));
+    assert!(above.pop());
+    assert_eq!(above, *folder);
+    // Each step is the parent, down to a root that stays.
+    let mut depth = above.depth();
+    while let Some(parent) = above.parent() {
+        assert!(above.pop());
+        depth -= 1;
+        assert_eq!((&above, above.depth()), (&parent, depth));
+    }
+    assert_eq!(depth, 1);
+    let root = above.clone();
+    assert!(!above.pop());
+    assert_eq!(above, root);
 }

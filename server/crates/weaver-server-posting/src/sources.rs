@@ -144,7 +144,7 @@ impl SourceFiles for JobFolder {
             let entry = entry?;
             let found = entry.stat_blocking();
             Ok(ListedEntry {
-                name: entry.name,
+                name: entry.name().into_owned(),
                 entry: found.map(|found| entry_of(&found)).map_err(io::Error::from),
             })
         })))

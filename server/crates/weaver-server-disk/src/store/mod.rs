@@ -593,14 +593,35 @@ impl DiskFile {
     // The file from its start to its end, or its first `most` bytes, wherever
     // it was read before.
     pub fn read_up_to(&self, most: u64) -> Result<Vec<u8>> {
+        // What makes its bytes up as they are read says no length.
+        let len = self.len().map_or(0, |len| len.min(most));
+        let len = usize::try_from(len).unwrap_or(0);
         let mut read = Vec::new();
-        let mut part = [0u8; 8192];
+        read.try_reserve_exact(len)
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        read.resize(len, 0);
+        let mut filled = 0;
         loop {
-            let left = most.saturating_sub(read.len() as u64);
-            let want = usize::try_from(left).unwrap_or(part.len()).min(part.len());
-            match self.read_at(read.len() as u64, &mut part[..want]) {
-                Ok(0) => return Ok(read),
-                Ok(count) => read.extend_from_slice(&part[..count]),
+            // Past the length told, the bytes come through here, so a file
+            // that ends where it said takes no more room.
+            let mut more = [0u8; 8192];
+            let left = usize::try_from(most.saturating_sub(filled as u64)).unwrap_or(more.len());
+            let past = filled == read.len();
+            let into = match past {
+                true => &mut more[..left.min(8192)],
+                false => &mut read[filled..],
+            };
+            match self.read_at(filled as u64, into) {
+                Ok(0) => {
+                    read.truncate(filled);
+                    return Ok(read);
+                }
+                Ok(count) => {
+                    if past {
+                        read.extend_from_slice(&more[..count]);
+                    }
+                    filled += count;
+                }
                 Err(error) if error.cause() == Cause::Other(io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(error),
             }

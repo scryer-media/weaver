@@ -5389,7 +5389,7 @@ fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {
     };
     let mut listed: Vec<(String, Value)> = Vec::new();
     for entry in disk.list_blocking(dir).into_iter().flatten().flatten() {
-        let name = entry.name.to_string_lossy().into_owned();
+        let name = entry.name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
@@ -5397,7 +5397,7 @@ fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {
         // left out, and so is one on a share, whose listing said the rest.
         let stat = match entry.told() {
             Some(told) => told,
-            None => match disk.stat_blocking(&entry.at) {
+            None => match disk.stat_blocking(&entry.at()) {
                 Ok(found) => found,
                 Err(_) => continue,
             },
@@ -5419,7 +5419,7 @@ fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {
             }
             fields
         } else {
-            json!(entry.at.to_string())
+            json!(entry.at().to_string())
         };
         listed.push((name, value));
     }

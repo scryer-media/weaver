@@ -402,12 +402,12 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     let mut tables = Disk::local()
         .list_blocking(&Location::local(&tables_dir))?
         .collect::<Result<Vec<_>, _>>()?;
-    tables.sort_by(|one, other| one.name.cmp(&other.name));
+    tables.sort_by(|one, other| one.name().cmp(&other.name()));
     let actual_tables = tables
         .iter()
         .filter_map(|entry| {
             entry
-                .name
+                .name()
                 .to_str()
                 .and_then(|name| name.strip_suffix(".ndjson"))
                 .map(ToOwned::to_owned)
@@ -423,8 +423,8 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     }
     entries.extend(tables.into_iter().map(|table| {
         (
-            tables_dir.join(&table.name),
-            Path::new("tables").join(&table.name),
+            tables_dir.join(table.name()),
+            Path::new("tables").join(table.name()),
             false,
         )
     }));

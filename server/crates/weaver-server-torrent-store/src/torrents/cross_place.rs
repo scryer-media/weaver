@@ -391,16 +391,14 @@ impl Made {
 
     // The folders of `file`, a path under `dir`, those not there made.
     fn folders_of(&mut self, file: &Location) -> io::Result<()> {
-        let Some(parent) = file.parent() else {
-            return Ok(());
-        };
+        let mut folder = file.clone();
         let disk = Disk::local();
         let mut missing = Vec::new();
-        for folder in parent.ancestors().take_while(|folder| *folder != self.dir) {
+        while folder.pop() && folder != self.dir {
             match disk.stat_entry_blocking(&folder) {
                 Ok(found) if found.is_folder() => break,
                 Ok(_) => return Err(io::ErrorKind::NotADirectory.into()),
-                Err(error) if error.cause() == Cause::NotFound => missing.push(folder),
+                Err(error) if error.cause() == Cause::NotFound => missing.push(folder.clone()),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -527,6 +525,7 @@ impl ToPlace {
         // Each file with the length it has once linked.
         let mut own = HashMap::new();
         let mut ways = HashSet::new();
+        let mut above = Location::local("");
         let paired = self.pairs.iter().map(|pair| (pair.candidate, true));
         let missing = self.missing.iter().map(|&file| (file, false));
         for (file, linked) in paired.chain(missing) {
@@ -535,8 +534,12 @@ impl ToPlace {
             else {
                 continue;
             };
-            let above = path.ancestors().skip(1);
-            ways.extend(above.take_while(|folder| folder != dir && folder.lies_in(dir)));
+            above.clone_from(&path);
+            while above.pop() && above != *dir && above.lies_in(dir) {
+                if !ways.contains(&above) {
+                    ways.insert(above.clone());
+                }
+            }
             own.insert(path, if linked { listed.length } else { 0 });
         }
         let (mut files, mut folders) = (Vec::new(), Vec::new());
@@ -545,7 +548,8 @@ impl ToPlace {
         while let Some(folder) = next {
             for entry in Disk::local().list_blocking(&folder).map_err(refused)? {
                 let entry = entry.map_err(refused)?;
-                let path = folder.join(&entry.name);
+                let name = entry.name();
+                let path = folder.join(&name);
                 // Not through a link.
                 let found = entry.stat_blocking().map_err(refused)?;
                 if found.is_folder() && ways.contains(&path) {
@@ -560,7 +564,7 @@ impl ToPlace {
                     && folder == *dir
                     && [OUTPUT_DIR_MARKER, UNFINISHED_DIR_MARK]
                         .iter()
-                        .any(|mark| entry.name == *mark))
+                        .any(|mark| *name == **mark))
                 {
                     return Err(Refusal::DestinationExists);
                 }

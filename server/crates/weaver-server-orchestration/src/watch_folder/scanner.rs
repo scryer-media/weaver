@@ -498,7 +498,7 @@ fn discover_candidates(
             .map(|category| (category.name.to_ascii_lowercase(), category.name.clone()))
             .collect::<HashMap<_, _>>();
         for entry in Disk::local().list_blocking(&Location::local(root))? {
-            let path = root.join(entry?.name);
+            let path = root.join(entry?.name());
             if !is_folder(&path) {
                 continue;
             }
@@ -529,7 +529,7 @@ fn discover_files_in_dir(
     skipped: &mut Vec<ScanIssue>,
 ) -> Result<(), WatchFolderScannerError> {
     for entry in Disk::local().list_blocking(&Location::local(dir))? {
-        let path = dir.join(entry?.name);
+        let path = dir.join(entry?.name());
         if !is_file(&path) {
             continue;
         }
@@ -787,7 +787,7 @@ fn recover_stale_claims_in_dir(
                 continue;
             }
         };
-        let path = dir.join(&entry.name);
+        let path = dir.join(entry.name());
         let kind = match entry.kind_blocking() {
             Ok(kind) => kind,
             Err(error) => {
@@ -809,7 +809,7 @@ fn recover_stale_claims_in_dir(
         let Some(original_name) = original_name_from_claim(name) else {
             continue;
         };
-        let stat = match Disk::local().stat_entry_blocking(&entry.at) {
+        let stat = match entry.stat_blocking() {
             Ok(stat) => stat,
             Err(error) => {
                 report.push_transient(
@@ -943,7 +943,7 @@ fn reconcile_related_volume_residue_in_dir(
                 continue;
             }
         };
-        let path = dir.join(&entry.name);
+        let path = dir.join(entry.name());
         let kind = match entry.kind_blocking() {
             Ok(kind) => kind,
             Err(error) => {

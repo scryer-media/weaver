@@ -227,7 +227,7 @@ pub fn find_job_working_dir(root: &Location, job_id: JobId) -> std::io::Result<O
         Err(error) => return Err(error.into()),
     };
     for entry in entries {
-        let path = root.join(entry?.name);
+        let path = root.join(entry?.name());
         if is_job_working_dir(root, &path, job_id)? {
             return Ok(Some(path));
         }
@@ -319,7 +319,7 @@ pub fn scan_working_dirs(root: &Location) -> std::io::Result<RootScan> {
                 continue;
             }
         }
-        let path = root.join(&entry.name);
+        let path = root.join(entry.name());
         let dir = match open_working_directory(root, &path) {
             Ok(dir) => dir,
             Err(error) => {
@@ -365,7 +365,7 @@ fn marked_working_dirs(
             unreadable += 1;
             continue;
         };
-        let path = root.join(&entry.name);
+        let path = root.join(entry.name());
         match working_dir_owner(root, &path) {
             Ok(Some(owner)) if wanted(owner) => found.entry(owner).or_default().push(path),
             Ok(_) => {}
@@ -760,7 +760,7 @@ pub fn unclaimed_working_dirs(
             unreadable += 1;
             continue;
         };
-        let path = root.join(&entry.name);
+        let path = root.join(entry.name());
         let Some(owner) = working_dir_owner(root, &path).ok().flatten() else {
             continue;
         };
@@ -1269,9 +1269,10 @@ pub fn remove_emptied_output_dir_but(
     let (mut marker, mut unfinished) = (false, false);
     for entry in disk.list_blocking(dir)? {
         let entry = entry?;
-        if entry.name == OUTPUT_DIR_MARKER {
+        let name = entry.name();
+        if *name == *OUTPUT_DIR_MARKER {
             marker = true;
-        } else if entry.name == UNFINISHED_DIR_MARK && entry.kind_blocking()? == EntryKind::File {
+        } else if *name == *UNFINISHED_DIR_MARK && entry.kind_blocking()? == EntryKind::File {
             unfinished = true;
         } else {
             return Ok(false);
@@ -1402,10 +1403,11 @@ fn remove_emptied_shared_dirs(gone: &Location, stays: impl Fn(&Location) -> bool
 // Under `SHARED_DIRS`.
 fn remove_emptied_shared(dir: &Location, stays: impl Fn(&Location) -> bool) {
     let disk = Disk::local();
-    for dir in dir.ancestors() {
+    let mut dir = dir.clone();
+    loop {
         let alone = is_shared_output_dir(&dir)
             && disk.list_blocking(&dir).is_ok_and(|mut entries| {
-                entries.all(|entry| entry.is_ok_and(|entry| entry.name == OUTPUT_DIR_MARKER))
+                entries.all(|entry| entry.is_ok_and(|entry| *entry.name() == *OUTPUT_DIR_MARKER))
             });
         if !alone || stays(&dir) {
             return;
@@ -1415,6 +1417,9 @@ fn remove_emptied_shared(dir: &Location, stays: impl Fn(&Location) -> bool) {
             .and_then(|()| disk.remove_dir_blocking(&dir));
         if let Err(error) = gone {
             tracing::debug!(dir = %dir, error = %error, "an emptied shared folder stays");
+            return;
+        }
+        if !dir.pop() {
             return;
         }
     }
@@ -1428,16 +1433,18 @@ pub fn remove_owned_output_dir(dir: &Location) -> std::io::Result<()> {
     let disk = Disk::local();
     for entry in disk.list_blocking(dir)? {
         let entry = entry?;
-        if entry.name == OUTPUT_DIR_MARKER {
+        if *entry.name() == *OUTPUT_DIR_MARKER {
             continue;
         }
         match entry.kind_blocking()? {
-            EntryKind::Folder => disk.remove_dir_all_blocking(&entry.at)?,
+            EntryKind::Folder => disk.remove_dir_all_blocking(&entry.at())?,
             // A directory link on Windows goes as a directory.
-            EntryKind::Link => disk
-                .remove_file_blocking(&entry.at)
-                .or_else(|error| disk.remove_dir_blocking(&entry.at).map_err(|_| error))?,
-            EntryKind::File | EntryKind::Other => disk.remove_file_blocking(&entry.at)?,
+            EntryKind::Link => {
+                let at = entry.at();
+                disk.remove_file_blocking(&at)
+                    .or_else(|error| disk.remove_dir_blocking(&at).map_err(|_| error))?;
+            }
+            EntryKind::File | EntryKind::Other => disk.remove_file_blocking(&entry.at())?,
         }
         #[cfg(any(test, feature = "test-support"))]
         injected_removal_failure(dir)?;

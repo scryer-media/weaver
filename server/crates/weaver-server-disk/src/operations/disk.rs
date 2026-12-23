@@ -102,20 +102,24 @@ fn nearest_device(at: &Location) -> Option<Place> {
     if let Some(key) = at.share_key() {
         return Some(Place::on_share(key.clone()));
     }
-    let path = at.local_path()?;
     #[cfg(any(test, feature = "test-support"))]
-    count_disk_look();
-    #[cfg(any(test, feature = "test-support"))]
-    if crate::runtime::fs::test_devices::refused(path) {
-        return None;
+    {
+        let path = at.local_path()?;
+        count_disk_look();
+        if crate::runtime::fs::test_devices::refused(path) {
+            return None;
+        }
+        if let Some(place) = crate::runtime::fs::test_devices::of(path) {
+            return Some(place);
+        }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(place) = crate::runtime::fs::test_devices::of(path) {
-        return Some(place);
+    let mut at = at.clone();
+    while !look(&at).is_some_and(|found| found.is_folder()) {
+        if !at.pop() {
+            return None;
+        }
     }
-    let existing = path
-        .ancestors()
-        .find(|at| look(&Location::local(*at)).is_some_and(|found| found.is_folder()))?;
+    let existing = at.local_path()?;
     let device = directory_device(existing)?;
     Some(place_of(existing, device))
 }
@@ -1631,9 +1635,13 @@ enum Unsettled {
 // that does. A file on the way is passed over: Windows reads free space only
 // at a folder.
 fn nearest_existing_ancestor(path: &Location) -> Location {
-    path.ancestors()
-        .find(|at| !is_no_folder(at) && look(at).is_some_and(|found| found.is_folder()))
-        .unwrap_or_else(|| path.clone())
+    let mut at = path.clone();
+    while is_no_folder(&at) || !look(&at).is_some_and(|found| found.is_folder()) {
+        if !at.pop() {
+            return path.clone();
+        }
+    }
+    at
 }
 
 // The free space a look reads at `path`: the path's own filesystem, and the
@@ -2001,6 +2009,7 @@ impl HeldPaths {
                 (held.path.clone(), held.device.clone())
             })
             .collect();
+        let mut above = Location::local("");
         for (path, known) in paths {
             // A path removed while a job waits on it, as a destination
             // folder its user deleted to make room, is read at the nearest
@@ -2008,15 +2017,17 @@ impl HeldPaths {
             // again.
             let (space, device) = match probe(&path) {
                 Ok(space) => (Some(space), nearest_device(&path)),
-                Err(_) => path
-                    .ancestors()
-                    .skip(1)
-                    .find_map(|at| {
-                        probe(&at)
-                            .ok()
-                            .map(|space| (Some(space), nearest_device(&at)))
-                    })
-                    .unwrap_or((None, None)),
+                Err(_) => {
+                    above.clone_from(&path);
+                    loop {
+                        if !above.pop() {
+                            break (None, None);
+                        }
+                        if let Ok(space) = probe(&above) {
+                            break (Some(space), nearest_device(&above));
+                        }
+                    }
+                }
             };
             // What answered lies on another device than the path was last
             // read on, as the folder above a mount that went away does:

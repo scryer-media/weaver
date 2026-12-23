@@ -1184,7 +1184,7 @@ impl NamespaceWriter {
     // reports of it: the output directory's for a file under it, else the
     // working directory's. A path under both is under the nearer one.
     pub(crate) fn device_of(&self, path: &Place) -> Device {
-        let depth_over = |dir: &Place| path.lies_in(dir).then(|| dir.ancestors().count());
+        let depth_over = |dir: &Place| path.lies_in(dir).then(|| dir.depth());
         match (depth_over(&self.output_dir), depth_over(&self.working_at)) {
             (Some(output), Some(working)) if output < working => Device::Working,
             (Some(_), _) => Device::Output,

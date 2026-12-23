@@ -2539,7 +2539,7 @@ fn all_whole(folder: &Location, mut files: HashMap<OsString, u64>) -> bool {
             let Some(told) = entry.told().filter(|told| !told.is_link()) else {
                 continue;
             };
-            if let Some(length) = files.remove(&entry.name)
+            if let Some(length) = files.remove(&*entry.name())
                 && !whole(&told, length)
             {
                 return false;

@@ -459,7 +459,7 @@ fn sweep_within(dir: &Location, at: &Path, named: &HashSet<String>, within: &Has
         return;
     };
     for entry in entries.flatten() {
-        let name = at.join(&entry.name);
+        let name = at.join(entry.name());
         let path_key = key(&name.to_string_lossy().replace('\\', "/"));
         let directory = entry
             .kind_blocking()
@@ -475,14 +475,15 @@ fn sweep_within(dir: &Location, at: &Path, named: &HashSet<String>, within: &Has
         if named.contains(&path_key) {
             continue;
         }
+        let found = entry.at();
         let removed = if directory {
-            disk.remove_dir_all_blocking(&entry.at)
+            disk.remove_dir_all_blocking(&found)
         } else {
-            disk.remove_file_blocking(&entry.at)
+            disk.remove_file_blocking(&found)
         };
         if let Err(error) = removed {
             tracing::warn!(
-                path = %entry.at,
+                path = %found,
                 %error,
                 "a file the restored checkpoint does not name could not be removed"
             );
