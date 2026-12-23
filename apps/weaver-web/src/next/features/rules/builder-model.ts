@@ -40,7 +40,7 @@ export type BuilderField = {
   name: string;
   kind: ScalarKind;
   comparisons: readonly { comparison: Comparison; operand: OperandKind }[];
-  /** When not empty, a TEXT operand is picked from these. */
+  /** When not empty, the texts of an operand are picked from these. */
   choices: readonly string[];
 };
 export type BuilderHead = {
@@ -87,6 +87,9 @@ export type BuilderModel = {
   conditions: BuilderCondition[];
   outputs: BuilderOutput[];
 };
+
+/** A script job a rule can run. Two can have the same name. */
+export type ScriptJob = { id: string; name: string; enabled: boolean };
 
 export type RowProblem = { row: number; code: BuilderProblemCode };
 export type BuilderProblemCode =
@@ -440,6 +443,7 @@ function textsProblem(
   values: readonly string[],
   maxLength: number | null,
   maxItems: number | null,
+  choices: readonly string[],
 ): BuilderProblemCode | null {
   if (
     maxLength !== null &&
@@ -452,6 +456,9 @@ function textsProblem(
   }
   if (values.length === 0 || values.includes("")) {
     return "EMPTY";
+  }
+  if (choices.length > 0 && values.some((value) => !choices.includes(value))) {
+    return "NOT_A_CHOICE";
   }
   return values.some((value) => UNREPRESENTABLE.test(value))
     ? "UNREPRESENTABLE"
@@ -500,6 +507,7 @@ function conditionProblem(
         condition.values,
         schema.maxOperandLength,
         schema.maxSetItems,
+        field.choices,
       );
     default:
       return unreachable(operand);
@@ -526,7 +534,7 @@ function outputProblem(
     case "TEXT":
       return textProblem(output.value, head.maxLength, []);
     case "TEXT_LIST":
-      return textsProblem(output.values, head.maxLength, head.maxItems);
+      return textsProblem(output.values, head.maxLength, head.maxItems, []);
     default:
       return unreachable(head.kind);
   }
@@ -552,17 +560,85 @@ export function conditionProblems(
   );
 }
 
+/** The heads that bear on each other, by the names the schema gives them. */
+const ADD_TAGS = "add_tags";
+const REMOVE_TAGS = "remove_tags";
+const PAUSE = "pause";
+const RESUME = "resume";
+/** The head whose value is the id of a script job. */
+export const RUN_SCRIPT = "run_script";
+
+/** A tag is kept trimmed, and a comma parts one from the next. */
+function tagsProblem(values: readonly string[]): BuilderProblemCode | null {
+  if (values.some((value) => value.trim() === "")) {
+    return "EMPTY";
+  }
+  return values.some((value) => value.includes(",")) ? "UNREPRESENTABLE" : null;
+}
+
+/** What is wrong with a row that is sound on its own, given the other sound ones. */
+function togetherProblem(
+  row: number,
+  sound: ReadonlyMap<string, { row: number; values: readonly string[] }>,
+  head: string,
+): BuilderProblemCode | null {
+  const values = sound.get(head)?.values ?? [];
+  switch (head) {
+    case ADD_TAGS:
+      return tagsProblem(values);
+    case REMOVE_TAGS: {
+      const added = new Set(
+        (sound.get(ADD_TAGS)?.values ?? []).map((value) => value.trim()),
+      );
+      return (
+        tagsProblem(values) ??
+        (values.some((value) => added.has(value.trim())) ? "DUPLICATE" : null)
+      );
+    }
+    case PAUSE:
+    case RESUME: {
+      const other = sound.get(head === PAUSE ? RESUME : PAUSE);
+      return other !== undefined && other.row < row ? "DUPLICATE" : null;
+    }
+    default:
+      return null;
+  }
+}
+
 /** What is wrong with the outputs, at most one problem for a row. */
 export function outputProblems(
   model: BuilderModel,
   schema: BuilderSchema,
 ): RowProblem[] {
-  return rowProblems(model.outputs, (output, row) => {
+  const own = model.outputs.map((output, row) => {
     const repeated = model.outputs
       .slice(0, row)
       .some((earlier) => earlier.head === output.head);
     return outputProblem(output, schema) ?? (repeated ? "DUPLICATE" : null);
   });
+  const sound = new Map(
+    model.outputs.flatMap(({ head, values }, row) =>
+      own[row] === null ? [[head, { row, values }] as const] : [],
+    ),
+  );
+  return rowProblems(
+    model.outputs,
+    (output, row) => own[row] ?? togetherProblem(row, sound, output.head),
+  );
+}
+
+/** The rows that run a script job there is no more. */
+export function missingScripts(
+  model: BuilderModel,
+  scriptJobs: readonly ScriptJob[],
+): RowProblem[] {
+  return rowProblems(model.outputs, ({ head, value }) =>
+    head === RUN_SCRIPT &&
+    value !== "" &&
+    !scriptJobs.some((job) => job.id === value)
+      ? "NOT_A_CHOICE"
+      : null,
+  );
 }
 
 /** Whether the form describes a whole rule. */

@@ -6,7 +6,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { SecondaryButton } from "@/next/components/controls";
 import { Tabs } from "@/next/components/Tabs";
 import { testIds } from "@/next/testids";
-import type { BuilderModel, BuilderSchema } from "./builder-model";
+import type { BuilderModel, BuilderSchema, ScriptJob } from "./builder-model";
 import { LazyRegoEditor } from "./LazyRegoEditor";
 import type { RegoDiagnostic } from "./RegoEditor";
 import { RuleBuilderForm, type RuleBuilderFormProps } from "./RuleBuilderForm";
@@ -19,6 +19,7 @@ export type RuleEditorProps = {
   /** False for a rule that was written or edited as Rego: it has no form. */
   builderAvailable: boolean;
   schema: BuilderSchema;
+  scriptJobs: readonly ScriptJob[];
   model: BuilderModel;
   onModelChange: (model: BuilderModel) => void;
   serverProblems?: RuleBuilderFormProps["serverProblems"];
@@ -38,6 +39,7 @@ export function RuleEditor({
   onModeChange,
   builderAvailable,
   schema,
+  scriptJobs,
   model,
   onModelChange,
   serverProblems,
@@ -75,6 +77,7 @@ export function RuleEditor({
       {shown === "BUILDER" ? (
         <RuleBuilderForm
           schema={schema}
+          scriptJobs={scriptJobs}
           model={model}
           onChange={onModelChange}
           disabled={disabled || mode === "REGO"}

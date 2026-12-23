@@ -57,6 +57,18 @@ export function RulesList({
                 label={t("next.rules.list.matches")}
                 value={formatCount(rule.matchCount)}
               />
+              {rule.heldCount > 0 ? (
+                <TouchFact
+                  label={t("next.rules.list.held")}
+                  value={formatCount(rule.heldCount)}
+                />
+              ) : null}
+              {rule.failingCount > 0 ? (
+                <TouchFact
+                  label={t("next.rules.list.failing")}
+                  value={formatCount(rule.failingCount)}
+                />
+              ) : null}
               <TouchFact
                 label={t("next.rules.list.lastAction")}
                 value={

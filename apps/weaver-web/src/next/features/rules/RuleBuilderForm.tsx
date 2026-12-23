@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
+  MultiSelect,
   SecondaryButton,
   Segmented,
   Select,
@@ -28,10 +29,12 @@ import {
   everyHeadChosen,
   fieldOf,
   headOf,
+  missingScripts,
   operandOf,
   outputProblems,
   removeCondition,
   removeOutput,
+  RUN_SCRIPT,
   setConditionComparison,
   setConditionField,
   setConditionValue,
@@ -43,11 +46,14 @@ import {
   type BuilderModel,
   type BuilderSchema,
   type RowProblem,
+  type ScriptJob,
 } from "./builder-model";
-import { fieldLabel, headLabel } from "./rule-labels";
+import { choiceLabel, fieldLabel, headLabel } from "./rule-labels";
 
 export type RuleBuilderFormProps = {
   schema: BuilderSchema;
+  /** The script jobs a rule can run. */
+  scriptJobs: readonly ScriptJob[];
   model: BuilderModel;
   onChange: (model: BuilderModel) => void;
   disabled?: boolean;
@@ -171,7 +177,7 @@ function RuleRows({
   id,
   count,
   problems,
-  serverProblems,
+  standingProblems,
   disabled,
   addLabel,
   addDisabled,
@@ -185,7 +191,8 @@ function RuleRows({
   id: string;
   count: number;
   problems: readonly RowProblem[];
-  serverProblems: readonly RowProblem[];
+  /** Shown whether or not the row was visited. */
+  standingProblems: readonly RowProblem[];
   disabled: boolean;
   addLabel: string;
   addDisabled: boolean;
@@ -268,11 +275,11 @@ function RuleRows({
     <>
       <div ref={rows}>
         {rowKeys.keys.map((key, row) => {
-          const server = serverProblems.find((entry) => entry.row === row);
+          const standing = standingProblems.find((entry) => entry.row === row);
           const client = problems.find((entry) => entry.row === row);
           const problem =
-            touched.has(key) || server !== undefined
-              ? (client ?? server)
+            touched.has(key) || standing !== undefined
+              ? (client ?? standing)
               : undefined;
           return (
             <div
@@ -383,10 +390,14 @@ function ConditionControls({
           <Select
             label={valueLabel}
             value={condition.value}
-            placeholder={condition.value || valueLabel}
+            placeholder={
+              condition.value === ""
+                ? valueLabel
+                : choiceLabel(t, field.name, condition.value)
+            }
             options={field.choices.map((choice) => ({
               value: choice,
-              label: choice,
+              label: choiceLabel(t, field.name, choice),
             }))}
             onChange={setValue}
             disabled={disabled}
@@ -403,7 +414,26 @@ function ConditionControls({
           />
         );
       case "TEXT_SET":
-        return (
+        return field.choices.length > 0 ? (
+          <MultiSelect
+            label={valueLabel}
+            values={condition.values}
+            placeholder={valueLabel}
+            // A value that is no choice stays listed, so it can be taken out.
+            options={[...new Set([...field.choices, ...condition.values])].map(
+              (choice) => ({
+                value: choice,
+                label: choiceLabel(t, field.name, choice),
+              }),
+            )}
+            onChange={(values) =>
+              onChange(setConditionValues(model, row, values))
+            }
+            disabled={disabled}
+            className={CELL}
+            testId={testIds.field(`${id}-value`)}
+          />
+        ) : (
           <TextEntry
             key={fieldKey(condition)}
             id={`${id}-value`}
@@ -483,12 +513,14 @@ function ConditionControls({
 
 function OutputControls({
   schema,
+  scriptJobs,
   model,
   row,
   disabled,
   onChange,
 }: {
   schema: BuilderSchema;
+  scriptJobs: readonly ScriptJob[];
   model: BuilderModel;
   row: number;
   disabled: boolean;
@@ -524,7 +556,23 @@ function OutputControls({
           />
         );
       case "TEXT":
-        return (
+        return head.name === RUN_SCRIPT ? (
+          <Select
+            label={valueLabel}
+            value={output.value}
+            placeholder={output.value || valueLabel}
+            options={scriptJobs.map((job) => ({
+              value: job.id,
+              label: job.enabled
+                ? job.name
+                : `${job.name} · ${t("next.common.off")}`,
+            }))}
+            onChange={(value) => onChange(setOutputValue(model, row, value))}
+            disabled={disabled}
+            className={CELL}
+            testId={testIds.field(`${id}-value`)}
+          />
+        ) : (
           <TextField
             label={valueLabel}
             value={output.value}
@@ -582,6 +630,7 @@ function OutputControls({
 /** A rule as a form: when its conditions hold, then what it does. */
 export function RuleBuilderForm({
   schema,
+  scriptJobs,
   model,
   onChange,
   disabled = false,
@@ -620,7 +669,7 @@ export function RuleBuilderForm({
             label={when}
             count={model.conditions.length}
             problems={conditionProblems(model, schema)}
-            serverProblems={serverProblems?.conditions ?? []}
+            standingProblems={serverProblems?.conditions ?? []}
             disabled={disabled}
             addLabel={t("next.rules.builder.addCondition")}
             addDisabled={model.conditions.length >= schema.maxConditions}
@@ -647,7 +696,10 @@ export function RuleBuilderForm({
             label={then}
             count={model.outputs.length}
             problems={outputProblems(model, schema)}
-            serverProblems={serverProblems?.outputs ?? []}
+            standingProblems={[
+              ...missingScripts(model, scriptJobs),
+              ...(serverProblems?.outputs ?? []),
+            ]}
             disabled={disabled}
             addLabel={t("next.rules.builder.addAction")}
             addDisabled={everyHeadChosen(model, schema)}
@@ -658,6 +710,7 @@ export function RuleBuilderForm({
             {(row) => (
               <OutputControls
                 schema={schema}
+                scriptJobs={scriptJobs}
                 model={model}
                 row={row}
                 disabled={disabled}

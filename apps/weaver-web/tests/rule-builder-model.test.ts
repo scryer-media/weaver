@@ -13,6 +13,7 @@ import {
   fieldOf,
   headOf,
   isComplete,
+  missingScripts,
   operandOf,
   outputProblems,
   removeCondition,
@@ -44,6 +45,12 @@ const TEXTUAL: BuilderField["comparisons"] = [
   { comparison: "NOT_EQUALS", operand: "TEXT" },
   { comparison: "IS_ONE_OF", operand: "TEXT_SET" },
   { comparison: "IS_EMPTY", operand: "NONE" },
+];
+const LISTED: BuilderField["comparisons"] = [
+  { comparison: "CONTAINS", operand: "TEXT" },
+  { comparison: "NOT_CONTAINS", operand: "TEXT" },
+  { comparison: "CONTAINS_ANY", operand: "TEXT_SET" },
+  { comparison: "CONTAINS_NONE", operand: "TEXT_SET" },
 ];
 
 function field(
@@ -81,6 +88,7 @@ const schema: BuilderSchema = {
     field("FACTS", "size", "UINT", NUMERIC),
     field("FACTS", "offset", "INT", NUMERIC),
     field("FACTS", "ratio", "FLOAT", NUMERIC),
+    field("FACTS", "statuses", "TEXT_LIST", LISTED, ["up", "down", "off"]),
   ],
   heads: [
     head("pause", "FLAG"),
@@ -88,6 +96,9 @@ const schema: BuilderSchema = {
     head("priority", "UINT", { max: "100" }),
     head("category", "TEXT", { maxLength: 8 }),
     head("add_tags", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
+    head("remove_tags", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
+    head("resume", "FLAG"),
+    head("run_script", "TEXT", { maxLength: 8 }),
     head("remove", "FLAG", { destructive: true }),
   ],
   maxConditions: 3,
@@ -263,9 +274,20 @@ test("a head is offered to one row only, in the schema's order", () => {
     "priority",
     "category",
     "add_tags",
+    "remove_tags",
+    "resume",
+    "run_script",
     "remove",
   ]);
-  assert.deepEqual(names(2), ["priority", "category", "add_tags", "remove"]);
+  assert.deepEqual(names(2), [
+    "priority",
+    "category",
+    "add_tags",
+    "remove_tags",
+    "resume",
+    "run_script",
+    "remove",
+  ]);
 });
 
 test("a head of another kind clears the value", () => {
@@ -388,6 +410,97 @@ test("a set of texts is bounded in length and in number", () => {
   assert.equal(
     problemOf({ ...set, values: ["a", "b", "123456789"] }),
     "TOO_LONG",
+  );
+});
+
+test("a list's operands are held to the choices of its items", () => {
+  const statuses = condition({ section: "FACTS", name: "statuses" });
+  for (const comparison of ["CONTAINS", "NOT_CONTAINS"] as const) {
+    const one = { ...statuses, comparison };
+    assert.equal(problemOf({ ...one, value: "up" }), undefined);
+    assert.equal(problemOf({ ...one, value: "Up" }), "NOT_A_CHOICE");
+    assert.equal(problemOf({ ...one, value: "" }), "EMPTY");
+  }
+  for (const comparison of ["CONTAINS_ANY", "CONTAINS_NONE"] as const) {
+    const set = { ...statuses, comparison };
+    assert.equal(problemOf({ ...set, values: ["up", "off"] }), undefined);
+    assert.equal(problemOf({ ...set, values: ["up", "x"] }), "NOT_A_CHOICE");
+    assert.equal(problemOf({ ...set, values: [] }), "EMPTY");
+  }
+  // A text with choices is held to them in a set as well.
+  const protocol = condition({
+    section: "SUBJECT",
+    name: "protocol",
+    comparison: "IS_ONE_OF",
+    values: ["usenet", "ftp"],
+  });
+  assert.equal(problemOf(protocol), "NOT_A_CHOICE");
+});
+
+test("a tag is refused when it is blank, holds a comma, or is both added and removed", () => {
+  const add = (...values: string[]) => output({ head: "add_tags", values });
+  const remove = (...values: string[]) =>
+    output({ head: "remove_tags", values });
+  const cases: [BuilderOutput[], ReturnType<typeof outputProblems>][] = [
+    [[add(" ")], [{ row: 0, code: "EMPTY" }]],
+    [[remove("a,b", " ")], [{ row: 0, code: "EMPTY" }]],
+    [[remove("a,b")], [{ row: 0, code: "UNREPRESENTABLE" }]],
+    [[add("a"), remove("b")], []],
+    [[add("a", "b"), remove("c", " b")], [{ row: 1, code: "DUPLICATE" }]],
+    // It is the row that removes, wherever it stands.
+    [[remove("a"), add("a")], [{ row: 0, code: "DUPLICATE" }]],
+    // A sound tag beside a refused one still counts as added.
+    [
+      [add("a", "b,"), remove("a")],
+      [
+        { row: 0, code: "UNREPRESENTABLE" },
+        { row: 1, code: "DUPLICATE" },
+      ],
+    ],
+    // A row with a problem of its own is judged against no other.
+    [[add("a", "abcde"), remove("a")], [{ row: 0, code: "TOO_LONG" }]],
+  ];
+  for (const [outputs, expected] of cases) {
+    assert.deepEqual(
+      outputProblems(model({ outputs }), schema),
+      expected,
+      JSON.stringify(outputs),
+    );
+  }
+});
+
+test("a pause and a resume together are the later row's problem", () => {
+  const pause = output({ head: "pause" });
+  const resume = output({ head: "resume" });
+  const between = output({ head: "priority", value: "5" });
+  for (const outputs of [
+    [pause, between, resume],
+    [resume, between, pause],
+  ]) {
+    assert.deepEqual(outputProblems(model({ outputs }), schema), [
+      { row: 2, code: "DUPLICATE" },
+    ]);
+  }
+});
+
+test("a script job that is gone marks its row, and one turned off does not", () => {
+  const jobs = [
+    { id: "1", name: "Notify", enabled: true },
+    { id: "2", name: "Notify", enabled: false },
+  ];
+  const run = (value: string) => output({ head: "run_script", value });
+  const marked = (value: string) =>
+    missingScripts(model({ outputs: [run(value)] }), jobs);
+  assert.deepEqual(marked("1"), []);
+  assert.deepEqual(marked("2"), []);
+  assert.deepEqual(marked(""), []);
+  assert.deepEqual(marked("9"), [{ row: 0, code: "NOT_A_CHOICE" }]);
+  assert.deepEqual(
+    missingScripts(
+      model({ outputs: [output({ head: "category", value: "9" })] }),
+      jobs,
+    ),
+    [],
   );
 });
 

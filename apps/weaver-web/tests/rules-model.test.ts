@@ -21,11 +21,19 @@ test("a limit reads as a rate, and none as a phrase", () => {
   }
 });
 
-test("a tag and a script's name are shown as they are", () => {
-  for (const kind of ["ADD_TAG", "REMOVE_TAG", "RUN_SCRIPT"] as const) {
+test("a tag is shown as it is", () => {
+  for (const kind of ["ADD_TAG", "REMOVE_TAG"] as const) {
     assert.deepEqual(actionValueLabel({ kind, value: "0" }), { text: "0" });
     assert.equal(actionValueLabel({ kind, value: null }), null);
   }
+});
+
+test("a script run gives the id of its script job", () => {
+  const kind = "RUN_SCRIPT";
+  assert.deepEqual(actionValueLabel({ kind, value: "12" }), {
+    scriptJob: "12",
+  });
+  assert.equal(actionValueLabel({ kind, value: null }), null);
 });
 
 test("an action that takes no value shows none", () => {

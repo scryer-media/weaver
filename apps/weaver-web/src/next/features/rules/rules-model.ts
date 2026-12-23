@@ -6,7 +6,7 @@ import { formatRate } from "../../data/format.ts";
 /** The rules as the screens show them. Times are epoch milliseconds. */
 
 export type RuleMode = "DISABLED" | "DRY_RUN" | "ENABLED";
-export type DryRunReason = "EDITED" | "MASS_MATCH";
+export type DryRunReason = "EDITED" | "MASS_MATCH" | "RESTORED";
 export type CandidateState = "MATCHED" | "WAITING" | "ACTED";
 export type ActionKind =
   | "ADD_TAG"
@@ -32,6 +32,9 @@ export type RuleSummary = {
   dryRunReason: DryRunReason | null;
   matchCount: number;
   lastActionAt: number | null;
+  /** How often it waited for facts, and how often it failed: outcomes, not jobs. */
+  heldCount: number;
+  failingCount: number;
 };
 
 /** A job's id is text: it can be larger than a JavaScript number holds exactly. */
@@ -51,14 +54,16 @@ export type RuleAction = {
   jobId: string;
   jobName: string | null;
   kind: ActionKind;
+  /** For RUN_SCRIPT, the id of the script job. */
   value: string | null;
   result: ActionResult;
 };
 
 export type EnableCounts = {
   matches: number;
-  privateTorrents: number;
-  shortOfGoal: number;
+  /** Null when the server gave none. */
+  privateTorrents: number | null;
+  shortOfGoal: number | null;
 };
 
 export type TryOutcome =
@@ -70,8 +75,12 @@ export type TryOutcome =
       code: "TIME_LIMIT" | "RUNTIME" | "OUTPUT" | "INPUT_TOO_LARGE";
     };
 
-/** What an action was done with: a phrase to translate, or text as it is. */
-export type ActionValueLabel = { key: string } | { text: string };
+/**
+ * What an action was done with: a phrase to translate, text as it is, or the
+ * id of a script job.
+ */
+export type ActionValueLabel =
+  { key: string } | { text: string } | { scriptJob: string };
 
 function limitLabel(value: string): ActionValueLabel {
   const bytesPerSecond = Number(value);
@@ -91,8 +100,9 @@ export function actionValueLabel(
       return value === null ? null : limitLabel(value);
     case "ADD_TAG":
     case "REMOVE_TAG":
-    case "RUN_SCRIPT":
       return value === null ? null : { text: value };
+    case "RUN_SCRIPT":
+      return value === null ? null : { scriptJob: value };
     case "PAUSE":
     case "RESUME":
     case "STOP_SEEDING":

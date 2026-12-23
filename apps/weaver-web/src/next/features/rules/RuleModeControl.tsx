@@ -11,7 +11,7 @@ import type { EnableCounts, RuleMode } from "./rules-model";
 export type RuleModeControlProps = {
   mode: RuleMode;
   onChange: (mode: Exclude<RuleMode, "ENABLED">) => void;
-  /** What turning the rule on would act on; the dialog is open while it is set. */
+  /** What the rule matches now; the dialog is open while it is set. */
   enableCounts: EnableCounts | null;
   onRequestEnable: () => void;
   onConfirmEnable: () => void;
@@ -50,17 +50,18 @@ export function RuleModeControl({
       }
     }
   };
-  const count = (id: string, label: string, value: number) => (
-    <div className="flex items-baseline justify-between gap-4">
-      <dt>{label}</dt>
-      <dd
-        className="m-0 font-wv-mono text-wv-fg"
-        data-testid={testIds.fieldValue(`rule-enable-${id}`)}
-      >
-        {formatCount(value)}
-      </dd>
-    </div>
-  );
+  const count = (id: string, label: string, value: number | null) =>
+    value === null ? null : (
+      <div className="flex items-baseline justify-between gap-4">
+        <dt>{label}</dt>
+        <dd
+          className="m-0 font-wv-mono text-wv-fg"
+          data-testid={testIds.fieldValue(`rule-enable-${id}`)}
+        >
+          {formatCount(value)}
+        </dd>
+      </div>
+    );
   return (
     <>
       <Segmented

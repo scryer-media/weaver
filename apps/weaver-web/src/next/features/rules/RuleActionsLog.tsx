@@ -6,15 +6,20 @@ import { cn } from "@/lib/utils";
 import { Cell, GridHeader, GridRow } from "@/next/components/rows";
 import { formatDate } from "@/next/data/format";
 import { testIds } from "@/next/testids";
+import type { ScriptJob } from "./builder-model";
 import { ListPlaceholder, MoreButton } from "./list-parts";
+import { scriptJobName } from "./rule-labels";
 import {
   actionValueLabel,
   type ActionResult,
+  type ActionValueLabel,
   type RuleAction,
 } from "./rules-model";
 
 export type RuleActionsLogProps = {
   actions: readonly RuleAction[];
+  /** Names the script jobs the actions ran. */
+  scriptJobs: readonly ScriptJob[];
   showRule: boolean;
   hasMore: boolean;
   onMore: () => void;
@@ -83,6 +88,7 @@ function NameButton({
 /** What the rules did, newest first as the server gives it. */
 export function RuleActionsLog({
   actions,
+  scriptJobs,
   showRule,
   hasMore,
   onMore,
@@ -100,6 +106,14 @@ export function RuleActionsLog({
       />
     );
   }
+  const valueText = (value: ActionValueLabel): string => {
+    if ("key" in value) {
+      return t(value.key);
+    }
+    return "text" in value
+      ? value.text
+      : scriptJobName(scriptJobs, value.scriptJob);
+  };
   const columns = showRule ? COLUMNS_WITH_RULE : COLUMNS;
   return (
     <div className="flex min-w-0 flex-col" aria-busy={loading}>
@@ -117,8 +131,7 @@ export function RuleActionsLog({
       {actions.map((action) => {
         const value = actionValueLabel(action);
         const kind = t(`next.rules.action.${action.kind}`);
-        const shown =
-          value === null ? null : "key" in value ? t(value.key) : value.text;
+        const shown = value === null ? null : valueText(value);
         return (
           <GridRow
             key={action.id}
