@@ -7672,6 +7672,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-rules"
+version = "0.18.2"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-rules",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-rules-store",
+]
+
+[[package]]
 name = "weaver-server-rules-store"
 version = "0.18.2"
 dependencies = [
