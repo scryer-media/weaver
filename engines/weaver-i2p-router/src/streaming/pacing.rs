@@ -156,9 +156,6 @@ enum Mode {
 
 struct Meter {
     users: usize,
-    granted: bool,
-    /// The grant's bytes per second, or `MAX_RATE`.
-    ceiling: u64,
     next: Instant,
     dispatch: Instant,
     inserted: Duration,
@@ -215,8 +212,6 @@ impl Meter {
         let rtt = rtt.unwrap_or(ASSUMED_RTT);
         Self {
             users: 0,
-            granted: false,
-            ceiling: MAX_RATE,
             next: now,
             dispatch: now,
             inserted: Duration::ZERO,
@@ -273,9 +268,7 @@ impl Meter {
     }
 
     fn pacing_rate(&self) -> u64 {
-        (self.bandwidth() * self.gain() / UNIT)
-            .clamp(MIN_RATE, MAX_RATE)
-            .min(self.ceiling)
+        (self.bandwidth() * self.gain() / UNIT).clamp(MIN_RATE, MAX_RATE)
     }
 
     fn gap(&self, cost: u64) -> Duration {
@@ -404,10 +397,9 @@ impl Meter {
     }
 
     // An unused path wins first. For occupied paths, balance stream
-    // counts against measured capacity. A grant can reduce this estimate
-    // but cannot claim unobserved throughput.
+    // counts against measured capacity.
     fn load(&self) -> u64 {
-        self.users as u64 * MAX_RATE / self.bandwidth().min(self.ceiling).max(1)
+        self.users as u64 * MAX_RATE / self.bandwidth().clamp(1, MAX_RATE)
     }
 
     fn available(&self, now: Instant) -> Instant {
@@ -436,14 +428,14 @@ const KEPT_TUNNELS: usize = 2 * crate::address::MAX_QUANTITY as usize;
 const KEPT_LEASES: usize = 4;
 // Tunnel meters, kept or in use, and the attached set, with bucket slack.
 // A stream on a tunnel that leaves the attached set moves off it.
-pub(super) const GRANT_BYTES: usize =
+pub(super) const TUNNEL_METER_BYTES: usize =
     2 * KEPT_TUNNELS * (size_of::<(Hop, Meter)>() + size_of::<TunnelId>() * 2 + 2);
 /// The leases one destination publishes at most (`MAX_NUM_LEASES`,
 /// LeaseSet.h): the lease meters its streams can hold in use.
 pub(super) const LEASES: usize = 16;
 /// One lease meter in use, with bucket slack. A destination's first
 /// `LEASES` streams each hold one; tunnel meters are the address's own,
-/// within `GRANT_BYTES`.
+/// within `TUNNEL_METER_BYTES`.
 pub(super) const LEASE_METER_BYTES: usize = 2 * (size_of::<(Hop, Meter)>() + 1);
 /// A destination's entry, with bucket slack. Its kept leases charge
 /// their own meters while they are kept.
@@ -605,14 +597,6 @@ impl Pacing {
             .flat_map(|(_, ids)| ids.iter().copied())
     }
 
-    // All streams on this outbound tunnel share its grant. Neither
-    // another local tunnel nor the remote lease inherits that ceiling.
-    pub fn limit(&mut self, via: TunnelId, bytes_per_second: u64) {
-        let meter = self.meters.get_mut(&Hop::Local(via)).unwrap();
-        meter.granted = true;
-        meter.ceiling = bytes_per_second.clamp(1, MAX_RATE);
-    }
-
     fn unuse(&mut self, hop: Hop, peer: DestHash) {
         let meter = self.meters.get_mut(&hop).unwrap();
         meter.users -= 1;
@@ -727,7 +711,6 @@ impl Pacing {
                 local,
                 remote,
                 wall,
-                grants: &[],
                 opening: false,
             },
             Flight::Open,
@@ -1009,8 +992,6 @@ impl Pacing {
                 .map_or_else(Default::default, |m| super::limits::MeterSample {
                     rate: m.bandwidth(),
                     loss: m.loss_cap.is_some(),
-                    ceiling: m.ceiling,
-                    granted: m.granted,
                     phase: match m.mode {
                         Mode::Startup => super::limits::Phase::Startup,
                         Mode::Drain => super::limits::Phase::Drain,
@@ -1132,7 +1113,6 @@ mod tests {
                 local: &[via],
                 remote: &[lease],
                 wall: 0,
-                grants: &[],
                 opening: false,
             },
             Flight::Open,
@@ -1150,7 +1130,6 @@ mod tests {
                 local: &[via],
                 remote: &[lease],
                 wall: 0,
-                grants: &[],
                 opening: false,
             },
             Flight::Open,
@@ -1703,20 +1682,18 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_tunnel_keeps_its_grant_debt_while_attached_but_not_after() {
+    fn an_idle_tunnel_keeps_its_pacing_debt_while_attached_but_not_after() {
         let now = Instant::now();
         let mut pacing = Pacing::default();
         let via = TunnelId::fixture(1);
         pacing.retain(&[via]);
         let mut lane = Lane::default();
         pacing.select(&mut lane, &[via], &[lease(1)], 0, 1, now);
-        pacing.limit(via, 8 * CELL);
         assert!(pacing.admit(&mut lane, now, 1700, false));
         pacing.release(&mut lane);
         for id in 1..=3 {
             let mut next = Lane::default();
             pacing.select(&mut next, &[via], &[lease(id)], 0, id, now);
-            pacing.limit(via, 8 * CELL);
             assert!(!pacing.admit(&mut next, now, 1700, false));
             pacing.release(&mut next);
             pacing.idle();
@@ -1724,7 +1701,6 @@ mod tests {
         pacing.retain(&[]);
         assert!(pacing.meters.is_empty());
         pacing.select(&mut lane, &[via], &[lease(1)], 0, 1, now);
-        pacing.limit(via, 8 * CELL);
         assert!(pacing.admit(&mut lane, now, 1700, false));
     }
 
@@ -1747,7 +1723,6 @@ mod tests {
                 local: &via,
                 remote,
                 wall,
-                grants: &[],
                 opening: false,
             };
             pacing.route(lane, PEER, &routes, flight, 0, now);
@@ -1798,7 +1773,6 @@ mod tests {
         let routes = scheduler::Routes {
             local: &local,
             remote: &remote,
-            grants: &[],
             opening: false,
             wall: 0,
         };
@@ -2015,7 +1989,6 @@ mod tests {
                     local: &[via],
                     remote: &[lease(tunnel)],
                     wall: 0,
-                    grants: &[],
                     opening: false,
                 };
                 pacing.route(&mut lane, peer, &routes, Flight::Open, index, now);
