@@ -11,6 +11,7 @@
 // Each call blocks its thread on the database: callers on the async
 // runtime call it from a blocking task.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -28,7 +29,7 @@ use crate::model::{
     MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
     MadeTorrent, NewUploadJob, PasswordPlace, RemovedFiles, RunTotals, SavedState, Settle,
     StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
-    UploadKind, UploadStatus, UploadTorrentRow,
+    UploadKind, UploadOutline, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
@@ -109,6 +110,19 @@ fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
 pub(crate) const TORRENT_COLUMNS: &str = "job_id, source_path, format, piece_length, \
      requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding, \
      torrent_path, torrent_len, torrent_blake3, info_hash_v1, info_hash_v2, seed_job_id";
+
+// A page of what a rule reads of the jobs after one, oldest first, by the
+// primary keys of both tables.
+const OUTLINES_SQL: &str = "SELECT j.id AS id, j.kind AS kind, j.name AS name, \
+     j.status AS status, j.created_at AS created_at, j.settled_at AS settled_at, \
+     j.profile_name AS profile_name, j.base_dir AS base_dir, j.total_bytes AS total_bytes, \
+     j.total_articles AS total_articles, j.posted_articles AS posted_articles, \
+     j.accepted_articles AS accepted_articles, j.failed_tries AS failed_tries, \
+     j.reposts AS reposts, j.elapsed_ms AS elapsed_ms, j.error_code AS error_code, \
+     j.password_in_nzb AS password_in_nzb, t.private AS private, \
+     t.total_pieces AS total_pieces \
+     FROM upload_jobs j LEFT JOIN upload_torrents t ON t.job_id = j.id \
+     WHERE j.id > {} ORDER BY j.id LIMIT {}";
 
 const TORRENT_TEXT_COLUMNS: &str = "job_id, trackers, web_seeds, comment, source";
 
@@ -304,6 +318,37 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             .map(|code| {
                 PasswordPlace::from_code(code).ok_or_else(|| corrupt("password place", code))
             })
+            .transpose()?,
+    })
+}
+
+fn outline_from_row(row: &SqlRow) -> Result<UploadOutline, StateError> {
+    let kind = row.i64("kind")?;
+    let status = row.i64("status")?;
+    Ok(UploadOutline {
+        id: count(row, "id")?,
+        kind: UploadKind::from_code(kind).ok_or_else(|| corrupt("kind", kind))?,
+        name: row.text("name")?,
+        status: UploadStatus::from_code(status).ok_or_else(|| corrupt("status", status))?,
+        created_at: row.i64("created_at")?,
+        settled_at: row.opt_i64("settled_at")?,
+        profile_name: row.opt_text("profile_name")?,
+        base_dir: row.text("base_dir")?,
+        total_bytes: count(row, "total_bytes")?,
+        total_articles: count(row, "total_articles")?,
+        counters: UploadCounters {
+            posted_articles: count(row, "posted_articles")?,
+            accepted_articles: count(row, "accepted_articles")?,
+            failed_tries: count(row, "failed_tries")?,
+            reposts: count(row, "reposts")?,
+            elapsed_ms: count(row, "elapsed_ms")?,
+        },
+        error_code: row.opt_text("error_code")?,
+        has_password: row.opt_i64("password_in_nzb")?.is_some(),
+        private: row.opt_bool("private")?.unwrap_or(false),
+        total_pieces: row
+            .opt_i64("total_pieces")?
+            .map(|pieces| u64::try_from(pieces).map_err(|_| corrupt("total pieces", pieces)))
             .transpose()?,
     })
 }
@@ -770,6 +815,56 @@ where
             .as_ref()
             .map(job_from_row)
             .transpose()
+        })
+    }
+
+    // What a rule reads of at most `limit` jobs of either kind after job
+    // `after`, oldest first.
+    pub fn outlines(&self, after: u64, limit: usize) -> Result<Vec<UploadOutline>, StateError> {
+        let datastore = self.db.datastore();
+        self.read_sql(async move {
+            SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                OUTLINES_SQL,
+                &[
+                    SqlArg::I64(db_i64(after)),
+                    SqlArg::I64(db_i64(limit as u64)),
+                ],
+            )
+            .await?
+            .iter()
+            .map(outline_from_row)
+            .collect()
+        })
+    }
+
+    // The kind of each job of `ids` there is: one statement per chunk of the
+    // bind limit, by primary key.
+    pub fn kinds_of(&self, ids: &[u64]) -> Result<HashMap<u64, UploadKind>, StateError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let datastore = self.db.datastore();
+        let ids = ids.to_vec();
+        self.read_sql(async move {
+            let mut kinds = HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_list(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("SELECT id, kind FROM upload_jobs WHERE id IN ({placeholders})"),
+                    &args,
+                )
+                .await?
+                {
+                    let kind = row.i64("kind")?;
+                    kinds.insert(
+                        count(&row, "id")?,
+                        UploadKind::from_code(kind).ok_or_else(|| corrupt("kind", kind))?,
+                    );
+                }
+            }
+            Ok(kinds)
         })
     }
 

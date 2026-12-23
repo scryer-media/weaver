@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// What a rule reads of a torrent and of a queue job, one line for each entry
-// of the catalog and each kind of job: a value, absent where the entry is not
-// for that kind, or unknown where the value was not to be had.
+// What a rule reads of a torrent, of a queue job and of an upload job, one
+// line for each entry of the catalog and each kind of job: a value, absent
+// where the entry is not for that kind, or unknown where the value was not to
+// be had.
 
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use weaver_server_jobs::jobs::control::{HoldOrigin, HoldOwner};
 use weaver_server_jobs::jobs::model::{JobStatus, RunState};
 use weaver_server_jobs::jobs::phase_progress::{JobPhase, JobPhaseProgress};
 use weaver_server_pipeline::pipeline::queue::{Globals, JobRow};
+use weaver_server_posting::LiveProgress;
+use weaver_server_posting_store::{UploadCounters, UploadKind, UploadOutline, UploadStatus};
 use weaver_server_rules::{FactMask, JobFacts};
 use weaver_server_torrents::torrents::service::snapshot::TorrentRow;
 use weaver_server_torrents::torrents::{
@@ -165,6 +168,28 @@ pub(crate) fn queue_state(status: &JobStatus) -> &'static str {
         JobStatus::Complete => "complete",
         JobStatus::Partial => "partial",
         JobStatus::Failed { .. } => "failed",
+    }
+}
+
+pub(crate) fn upload_state(status: UploadStatus) -> &'static str {
+    match status {
+        UploadStatus::Queued => "queued",
+        UploadStatus::Preparing => "preparing",
+        UploadStatus::Posting => "posting",
+        UploadStatus::Checking => "checking",
+        UploadStatus::Paused => "paused",
+        UploadStatus::Held => "held",
+        UploadStatus::Posted => "posted",
+        UploadStatus::Failed => "failed",
+        UploadStatus::Cancelled => "cancelled",
+        UploadStatus::Created => "created",
+    }
+}
+
+fn upload_kind(kind: UploadKind) -> &'static str {
+    match kind {
+        UploadKind::Usenet => "usenet_upload",
+        UploadKind::Torrent => "torrent_upload",
     }
 }
 
@@ -340,6 +365,13 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
         ("completed_files", |_, _| ABSENT),
         ("remaining_par_files", |_, _| ABSENT),
         ("has_password", |_, _| ABSENT),
+        ("total_articles", |_, _| ABSENT),
+        ("posted_articles", |_, _| ABSENT),
+        ("accepted_articles", |_, _| ABSENT),
+        ("failed_tries", |_, _| ABSENT),
+        ("reposts", |_, _| ABSENT),
+        ("profile", |_, _| ABSENT),
+        ("error_code", |_, _| ABSENT),
     ],
 };
 
@@ -578,5 +610,205 @@ pub(crate) const QUEUE: Table<QueueJob> = Table {
             job.outlined(job.remaining_par_files.into())
         }),
         ("has_password", |job, _| flag(job.has_password)),
+        ("total_articles", |_, _| ABSENT),
+        ("posted_articles", |_, _| ABSENT),
+        ("accepted_articles", |_, _| ABSENT),
+        ("failed_tries", |_, _| ABSENT),
+        ("reposts", |_, _| ABSENT),
+        ("profile", |_, _| ABSENT),
+        ("error_code", |_, _| ABSENT),
+    ],
+};
+
+/// An upload job as a lap read it, with its tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadRow {
+    pub(crate) outline: UploadOutline,
+    pub(crate) tags: Vec<String>,
+}
+
+/// How far the run under way for an upload job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Run {
+    Posting(LiveProgress),
+    /// How many pieces are hashed.
+    Hashing(u64),
+}
+
+/// An upload job, and the run under way for it, when there is one.
+#[derive(Debug, Clone)]
+pub(crate) struct UploadJob {
+    pub(crate) row: Arc<UploadRow>,
+    pub(crate) run: Option<Run>,
+}
+
+impl UploadJob {
+    fn outline(&self) -> &UploadOutline {
+        &self.row.outline
+    }
+
+    fn status(&self) -> UploadStatus {
+        match &self.run {
+            Some(Run::Posting(live)) => live.phase,
+            Some(Run::Hashing(_)) => UploadStatus::Preparing,
+            None => self.outline().status,
+        }
+    }
+
+    fn counters(&self) -> UploadCounters {
+        match &self.run {
+            Some(Run::Posting(live)) => UploadCounters {
+                posted_articles: live.posted_articles,
+                accepted_articles: live.sent_articles,
+                failed_tries: live.failed_tries,
+                reposts: live.reposts,
+                elapsed_ms: live.elapsed_ms,
+            },
+            Some(Run::Hashing(_)) | None => self.outline().counters,
+        }
+    }
+
+    // Whole percent of its articles posted or its pieces hashed.
+    fn progress(&self) -> u64 {
+        let outline = self.outline();
+        match (outline.kind, &self.run) {
+            (_, None) if matches!(outline.status, UploadStatus::Posted | UploadStatus::Created) => {
+                100
+            }
+            (UploadKind::Usenet, _) => {
+                whole_percent(self.counters().posted_articles, outline.total_articles)
+            }
+            (UploadKind::Torrent, Some(Run::Hashing(pieces))) => {
+                whole_percent(*pieces, outline.total_pieces.unwrap_or(0))
+            }
+            (UploadKind::Torrent, Some(Run::Posting(_)) | None) => 0,
+        }
+    }
+
+    // When all it was to make was made.
+    fn delivered_at(&self) -> Option<i64> {
+        let outline = self.outline();
+        match outline.status {
+            UploadStatus::Posted | UploadStatus::Created => outline.settled_at,
+            UploadStatus::Queued
+            | UploadStatus::Preparing
+            | UploadStatus::Posting
+            | UploadStatus::Checking
+            | UploadStatus::Paused
+            | UploadStatus::Held
+            | UploadStatus::Failed
+            | UploadStatus::Cancelled => None,
+        }
+    }
+
+    // A figure of a post's articles, which a torrent job has none of.
+    fn articles(&self, value: u64) -> Value {
+        match self.outline().kind {
+            UploadKind::Usenet => uint(value),
+            UploadKind::Torrent => ABSENT,
+        }
+    }
+}
+
+// Whole percent of `total` that `done` is, 100 only when nothing is missing.
+fn whole_percent(done: u64, total: u64) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    (u128::from(done.min(total)) * 100 / u128::from(total)) as u64
+}
+
+pub(crate) const UPLOAD: Table<UploadJob> = Table {
+    fields: [
+        ("kind", |job, _| text(upload_kind(job.outline().kind))),
+        ("name", |job, _| text(&job.outline().name)),
+        ("category", |_, _| text("")),
+        ("tags", |job, _| {
+            texts(job.row.tags.iter().map(String::as_str))
+        }),
+        ("state", |job, _| text(upload_state(job.status()))),
+        ("private", |job, _| Scalar::Bool(job.outline().private)),
+        ("size_bytes", |job, _| {
+            Scalar::Uint(job.outline().total_bytes)
+        }),
+        ("progress_percent", |job, _| Scalar::Uint(job.progress())),
+        ("age_hours", |job, now_ms| {
+            Scalar::Uint(hours_since(job.outline().created_at, now_ms))
+        }),
+    ],
+    facts: [
+        ("ratio", |_, _| ABSENT),
+        ("uploaded_bytes", |_, _| ABSENT),
+        ("downloaded_bytes", |_, _| ABSENT),
+        ("run_uploaded_bytes", |_, _| ABSENT),
+        ("run_downloaded_bytes", |_, _| ABSENT),
+        ("wasted_bytes", |_, _| ABSENT),
+        ("have_bytes", |_, _| ABSENT),
+        ("wanted_bytes", |_, _| ABSENT),
+        ("remaining_bytes", |_, _| ABSENT),
+        ("upload_bps", |_, _| ABSENT),
+        ("download_bps", |_, _| ABSENT),
+        ("upload_avg_bps", |_, _| ABSENT),
+        ("download_avg_bps", |_, _| ABSENT),
+        ("eta_seconds", |_, _| ABSENT),
+        ("upload_limit", |_, _| ABSENT),
+        ("download_limit", |_, _| ABSENT),
+        ("peers", |_, _| ABSENT),
+        ("peers_seeding", |_, _| ABSENT),
+        ("peers_leeching", |_, _| ABSENT),
+        ("max_peers", |_, _| ABSENT),
+        ("swarm_seeds", |_, _| ABSENT),
+        ("swarm_leechers", |_, _| ABSENT),
+        ("active_hours", |job, _| {
+            uint(job.counters().elapsed_ms / HOUR_MS)
+        }),
+        ("seeding_hours", |_, _| ABSENT),
+        ("consecutive_seeding_hours", |_, _| ABSENT),
+        ("idle_hours", |_, _| ABSENT),
+        ("completed_hours", |job, now_ms| {
+            hours_since_or(job.delivered_at(), now_ms, ABSENT)
+        }),
+        ("last_seen_complete_hours", |_, _| ABSENT),
+        ("seeding_goal_met", |_, _| ABSENT),
+        ("forced", |_, _| ABSENT),
+        ("cross_seed", |_, _| ABSENT),
+        ("source", |_, _| ABSENT),
+        ("version", |_, _| ABSENT),
+        ("infohash", |_, _| ABSENT),
+        ("original_name", |_, _| ABSENT),
+        ("comment", |_, _| ABSENT),
+        ("created_by", |_, _| ABSENT),
+        ("tracker_hosts", |_, _| ABSENT),
+        ("tracker_statuses", |_, _| ABSENT),
+        ("tracker_rule", |_, _| ABSENT),
+        ("queue_position", |_, _| ABSENT),
+        ("paused_by", |_, _| ABSENT),
+        ("storage_dir", |job, _| known(text(&job.outline().base_dir))),
+        ("disk_free_bytes", |_, _| ABSENT),
+        ("health", |_, _| ABSENT),
+        ("failed_bytes", |_, _| ABSENT),
+        ("total_files", |_, _| ABSENT),
+        ("completed_files", |_, _| ABSENT),
+        ("remaining_par_files", |_, _| ABSENT),
+        ("has_password", |job, _| flag(job.outline().has_password)),
+        ("total_articles", |job, _| {
+            job.articles(job.outline().total_articles)
+        }),
+        ("posted_articles", |job, _| {
+            job.articles(job.counters().posted_articles)
+        }),
+        ("accepted_articles", |job, _| {
+            job.articles(job.counters().accepted_articles)
+        }),
+        ("failed_tries", |job, _| {
+            job.articles(job.counters().failed_tries)
+        }),
+        ("reposts", |job, _| job.articles(job.counters().reposts)),
+        ("profile", |job, _| {
+            text_or(job.outline().profile_name.as_deref(), ABSENT)
+        }),
+        ("error_code", |job, _| {
+            text_or(job.outline().error_code.as_deref(), ABSENT)
+        }),
     ],
 };

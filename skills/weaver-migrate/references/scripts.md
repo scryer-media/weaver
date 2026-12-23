@@ -150,7 +150,10 @@ Arguments (SABnzbd order): `1` final folder, `2` NZB file name, `3` job name,
 - `FEED`: `NZBFP_FEEDID`, `NZBFP_FILENAME`.
 - `RULE`: what `QUEUE` gets for the job, a torrent's four included, without
   `NZBNA_EVENT`; and `WEAVER_RULE_ID`, `WEAVER_RULE_NAME`. `WEAVER_TRIGGER` is
-  `rule`.
+  `rule`. On an upload: `WEAVER_JOB_ID` `WEAVER_JOB_NAME` `WEAVER_DIRECTORY`,
+  the rule's two, `WEAVER_TAGS` (comma separated), `WEAVER_UPLOAD_KIND`
+  (`usenet`, `torrent`), `WEAVER_UPLOAD_STATUS` and, once it has an NZB, `WEAVER_UPLOAD_NZB`; no
+  `WEAVER_CATEGORY` and no `NZBNA_*`.
 
 No `SAB_*` job variables and no `NZBPP_*` outside `POST_PROCESSING`.
 

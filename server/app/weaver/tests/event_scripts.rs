@@ -19,7 +19,7 @@ use weaver_server_core::jobs::record::ActiveJob;
 use weaver_server_core::post_processing::directives::{Directive, ScriptOutputEvent};
 use weaver_server_core::post_processing::effects::apply_job_directive;
 use weaver_server_core::post_processing::events::{
-    EventContext, drain_queue, run_event, wait_for_event,
+    About, EventContext, drain_queue, run_event, wait_for_event,
 };
 use weaver_server_core::post_processing::instances::{InstanceTrigger, ScriptInstanceDraft};
 use weaver_server_core::post_processing::listing::resolve_script;
@@ -115,6 +115,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
 
 fn jobless(directory: &Path, event: ScriptEventLabel, env: &[(&str, String)]) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event,
         category: None,

@@ -13,13 +13,16 @@ use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::error::SchedulerError;
 use weaver_server_pipeline::SchedulerHandle;
+use weaver_server_posting::PostingError;
+use weaver_server_posting_store::{UploadKind, check_tags};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
+use weaver_server_torrent_create::TorrentCreateError;
 use weaver_server_torrents::torrents::service::batch::Outcome;
 use weaver_server_torrents::torrents::service::{ActionError, TorrentService, TorrentSetting};
 
-use crate::queue_id;
+use crate::{Uploads, queue_id};
 
 /// Runs a script of the operator's for a job, for the rule that decided it.
 pub trait RuleScripts: Send + Sync + 'static {
@@ -35,9 +38,14 @@ pub struct Actions<S> {
     scheduler: SchedulerHandle,
     // None while torrents are off.
     torrents: Option<TorrentService>,
+    // None where the server keeps no upload jobs.
+    uploads: Option<Uploads>,
     db: Database,
     scripts: S,
 }
+
+// The upload jobs among those of one call.
+type UploadKinds = BTreeMap<JobId, UploadKind>;
 
 // An action's place in the order given, and its job.
 type At = (usize, JobId);
@@ -56,9 +64,9 @@ struct Kinds {
 }
 
 impl Kinds {
-    fn of(planned: Vec<Planned>) -> Self {
+    fn of(planned: impl IntoIterator<Item = (usize, Planned)>) -> Self {
         let mut kinds = Self::default();
-        for (place, Planned { rule, job, action }) in planned.into_iter().enumerate() {
+        for (place, Planned { rule, job, action }) in planned {
             let at = (place, queue_id(job));
             match action {
                 Action::AddTag(tag) => kinds.add_tags.entry(tag).or_default().push(at),
@@ -115,16 +123,73 @@ impl Answers {
     }
 }
 
+// The tags the upload jobs of one call carry as tags are added to them, held
+// to what an upload job may carry.
+#[derive(Default)]
+struct UploadTags {
+    carried: BTreeMap<JobId, Vec<String>>,
+    // What the jobs' answer is when their tags could not be read.
+    unread: Option<ActionResult>,
+}
+
+impl UploadTags {
+    fn read(db: &Database, uploads: &[JobId]) -> Self {
+        if uploads.is_empty() {
+            return Self::default();
+        }
+        let (mut tags, unread) = match db.tags_of_jobs(uploads) {
+            Ok(tags) => (tags, None),
+            Err(error) => (Default::default(), Some(of_state(&error))),
+        };
+        let carried = uploads
+            .iter()
+            .map(|id| (*id, tags.remove(&id.0).unwrap_or_default()))
+            .collect();
+        Self { carried, unread }
+    }
+
+    // The jobs of `jobs` that may carry `tag` too, and the answers of those
+    // that may not.
+    fn admit(&mut self, tag: &str, jobs: Vec<At>) -> (Vec<At>, Vec<(usize, ActionResult)>) {
+        let mut refused = Vec::new();
+        let admitted = jobs
+            .into_iter()
+            .filter(|(place, id)| {
+                let Some(carried) = self.carried.get_mut(id) else {
+                    return true;
+                };
+                if let Some(answer) = self.unread {
+                    refused.push((*place, answer));
+                    return false;
+                }
+                if carried.iter().any(|held| held == tag) {
+                    return true;
+                }
+                carried.push(tag.to_owned());
+                if check_tags(carried).is_ok() {
+                    return true;
+                }
+                carried.pop();
+                refused.push((*place, ActionResult::NotApplicable));
+                false
+            })
+            .collect();
+        (admitted, refused)
+    }
+}
+
 impl<S: RuleScripts> Actions<S> {
     pub fn new(
         scheduler: SchedulerHandle,
         torrents: Option<TorrentService>,
+        uploads: Option<Uploads>,
         db: Database,
         scripts: S,
     ) -> Self {
         Self {
             scheduler,
             torrents,
+            uploads,
             db,
             scripts,
         }
@@ -137,7 +202,88 @@ impl<S: RuleScripts> Actions<S> {
             .read_queue(|queue| ids.filter(|id| queue.row(*id).is_some()).collect())
     }
 
-    async fn pause(&self, jobs: Vec<At>, paused: bool, answers: &mut Answers) {
+    // The jobs of `ids` that are torrents.
+    fn torrents_in(&self, ids: &BTreeSet<JobId>) -> BTreeSet<JobId> {
+        let Some(torrents) = &self.torrents else {
+            return BTreeSet::new();
+        };
+        let rows = torrents.snapshot().rows_of(ids);
+        rows.iter().map(|row| row.view.job_id).collect()
+    }
+
+    // The upload jobs among those of `ids` that are in no queue, in one read;
+    // `Err` with all of those when it fails.
+    async fn uploads_in(&self, ids: BTreeSet<JobId>) -> Result<UploadKinds, BTreeSet<JobId>> {
+        let Some(uploads) = &self.uploads else {
+            return Ok(UploadKinds::new());
+        };
+        let mut rest = ids;
+        for id in self.queued(rest.iter().copied()) {
+            rest.remove(&id);
+        }
+        for id in self.torrents_in(&rest) {
+            rest.remove(&id);
+        }
+        if rest.is_empty() {
+            return Ok(UploadKinds::new());
+        }
+        let posting = uploads.posting.clone();
+        let asked: Vec<u64> = rest.iter().map(|id| id.0).collect();
+        let read = tokio::task::spawn_blocking(move || posting.store().kinds_of(&asked)).await;
+        let read = read.unwrap_or_else(|error| Err(StateError::Database(error.to_string())));
+        match read {
+            Ok(kinds) => Ok(kinds
+                .into_iter()
+                .map(|(id, kind)| (JobId(id), kind))
+                .collect()),
+            Err(error) => {
+                tracing::warn!(%error, "the upload jobs rules decided on could not be read");
+                Err(rest)
+            }
+        }
+    }
+
+    // Each kind of upload is paused by the service that runs it.
+    async fn pause_upload(&self, id: JobId, kind: UploadKind, paused: bool) -> ActionResult {
+        let Some(uploads) = &self.uploads else {
+            return ActionResult::JobGone;
+        };
+        match kind {
+            UploadKind::Usenet => {
+                let done = match paused {
+                    true => uploads.posting.pause(id.0).await,
+                    false => uploads.posting.resume(id.0).await,
+                };
+                done.map_or_else(|error| of_posting(&error), |()| ActionResult::Applied)
+            }
+            UploadKind::Torrent => {
+                let Some(creator) = &uploads.creator else {
+                    return ActionResult::NotApplicable;
+                };
+                let done = match paused {
+                    true => creator.pause(id.0).await,
+                    false => creator.resume(id.0).await,
+                };
+                done.map_or_else(|error| of_creation(&error), |()| ActionResult::Applied)
+            }
+        }
+    }
+
+    async fn pause(
+        &self,
+        jobs: Vec<At>,
+        paused: bool,
+        uploads: &UploadKinds,
+        answers: &mut Answers,
+    ) {
+        let mut queued = Vec::new();
+        for (place, id) in jobs {
+            match uploads.get(&id) {
+                Some(kind) => answers.put(place, self.pause_upload(id, *kind, paused).await),
+                None => queued.push((place, id)),
+            }
+        }
+        let jobs = queued;
         if jobs.is_empty() {
             return;
         }
@@ -159,6 +305,7 @@ impl<S: RuleScripts> Actions<S> {
         &self,
         change: TagChange,
         tags: BTreeMap<Arc<str>, Vec<At>>,
+        uploads: &UploadKinds,
         answers: &mut Answers,
     ) {
         if tags.is_empty() {
@@ -167,10 +314,12 @@ impl<S: RuleScripts> Actions<S> {
         // The tags' own call passes over an id of no job without a word.
         let named: BTreeSet<JobId> = tags.values().flatten().map(|(_, id)| *id).collect();
         let mut here = self.queued(named.iter().copied());
-        if let Some(torrents) = &self.torrents {
-            let rows = torrents.snapshot().rows_of(&named);
-            here.extend(rows.iter().map(|row| row.view.job_id));
-        }
+        here.extend(self.torrents_in(&named));
+        let uploads: Vec<JobId> = named
+            .into_iter()
+            .filter(|id| uploads.contains_key(id))
+            .collect();
+        here.extend(&uploads);
         let mut writes: Vec<(String, Vec<At>)> = Vec::new();
         for (tag, jobs) in tags {
             let (present, gone): (Vec<At>, Vec<At>) =
@@ -196,7 +345,16 @@ impl<S: RuleScripts> Actions<S> {
         let db = self.db.clone();
         let written = tokio::task::spawn_blocking(move || {
             let mut results = Vec::new();
+            let mut bounds = match change {
+                TagChange::Add => UploadTags::read(&db, &uploads),
+                TagChange::Remove => UploadTags::default(),
+            };
             for (tag, jobs) in writes {
+                let (jobs, refused) = bounds.admit(&tag, jobs);
+                results.extend(refused);
+                if jobs.is_empty() {
+                    continue;
+                }
                 let ids: Vec<JobId> = jobs.iter().map(|(_, id)| *id).collect();
                 let written = match change {
                     TagChange::Add => db.add_job_tags(&ids, [tag.as_str()]),
@@ -221,13 +379,14 @@ impl<S: RuleScripts> Actions<S> {
     fn torrents_of(
         &self,
         jobs: impl Iterator<Item = At>,
+        uploads: &UploadKinds,
         answers: &mut Answers,
     ) -> (Option<&TorrentService>, Vec<At>) {
         let jobs: Vec<At> = jobs.collect();
         let queued = self.queued(jobs.iter().map(|(_, id)| *id));
         let mut torrents = Vec::new();
         for (place, id) in jobs {
-            if queued.contains(&id) {
+            if queued.contains(&id) || uploads.contains_key(&id) {
                 answers.put(place, ActionResult::NotApplicable);
             } else if self.torrents.is_none() {
                 answers.put(place, ActionResult::JobGone);
@@ -242,9 +401,11 @@ impl<S: RuleScripts> Actions<S> {
         &self,
         direction: Direction,
         limits: Vec<(At, RateLimit)>,
+        uploads: &UploadKinds,
         answers: &mut Answers,
     ) {
-        let (Some(service), named) = self.torrents_of(limits.iter().map(|(at, _)| *at), answers)
+        let (Some(service), named) =
+            self.torrents_of(limits.iter().map(|(at, _)| *at), uploads, answers)
         else {
             return;
         };
@@ -275,8 +436,8 @@ impl<S: RuleScripts> Actions<S> {
         }
     }
 
-    async fn stop_seeding(&self, jobs: Vec<At>, answers: &mut Answers) {
-        let (Some(service), named) = self.torrents_of(jobs.into_iter(), answers) else {
+    async fn stop_seeding(&self, jobs: Vec<At>, uploads: &UploadKinds, answers: &mut Answers) {
+        let (Some(service), named) = self.torrents_of(jobs.into_iter(), uploads, answers) else {
             return;
         };
         if named.is_empty() {
@@ -296,17 +457,37 @@ impl<S: RuleScripts> JobActions for Actions<S> {
     async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
         // One nothing answers for has failed.
         let mut answers = Answers(vec![ActionResult::Failed; planned.len()]);
-        let kinds = Kinds::of(planned);
-        self.tag(TagChange::Add, kinds.add_tags, &mut answers).await;
-        self.tag(TagChange::Remove, kinds.remove_tags, &mut answers)
+        let named = planned.iter().map(|planned| queue_id(planned.job));
+        // What could not be told from an upload is left as failed.
+        let (uploads, unread) = match self.uploads_in(named.collect()).await {
+            Ok(uploads) => (uploads, BTreeSet::new()),
+            Err(unread) => (UploadKinds::new(), unread),
+        };
+        let planned = planned.into_iter().enumerate();
+        let kinds =
+            Kinds::of(planned.filter(|(_, planned)| !unread.contains(&queue_id(planned.job))));
+        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
             .await;
-        self.limit(Direction::Upload, kinds.upload_limits, &mut answers)
+        self.tag(TagChange::Remove, kinds.remove_tags, &uploads, &mut answers)
             .await;
-        self.limit(Direction::Download, kinds.download_limits, &mut answers)
+        self.limit(
+            Direction::Upload,
+            kinds.upload_limits,
+            &uploads,
+            &mut answers,
+        )
+        .await;
+        self.limit(
+            Direction::Download,
+            kinds.download_limits,
+            &uploads,
+            &mut answers,
+        )
+        .await;
+        self.pause(kinds.pauses, true, &uploads, &mut answers).await;
+        self.pause(kinds.resumes, false, &uploads, &mut answers)
             .await;
-        self.pause(kinds.pauses, true, &mut answers).await;
-        self.pause(kinds.resumes, false, &mut answers).await;
-        self.stop_seeding(kinds.stops, &mut answers).await;
+        self.stop_seeding(kinds.stops, &uploads, &mut answers).await;
         // Last, so a script finds the job as its rules left it.
         for (place, job, rule, instance) in kinds.scripts {
             answers.put(place, self.scripts.run(job, rule, instance).await);
@@ -350,6 +531,44 @@ fn of_torrent(result: &Result<(), ActionError>) -> ActionResult {
     match result {
         Ok(()) => ActionResult::Applied,
         Err(error) => of_action(error),
+    }
+}
+
+pub(crate) fn of_posting(error: &PostingError) -> ActionResult {
+    match error {
+        PostingError::JobNotFound(_) => ActionResult::JobGone,
+        PostingError::JobState { .. } | PostingError::Disabled | PostingError::Unavailable => {
+            ActionResult::NotApplicable
+        }
+        PostingError::SettingsInvalid(_)
+        | PostingError::PlanInvalid(_)
+        | PostingError::ProfileNotFound(_)
+        | PostingError::Servers(_)
+        | PostingError::Store(_)
+        | PostingError::State(_)
+        | PostingError::Task(_)
+        | PostingError::Seed(_)
+        | PostingError::Password(_)
+        | PostingError::PasswordRandomness(_) => ActionResult::Failed,
+    }
+}
+
+pub(crate) fn of_creation(error: &TorrentCreateError) -> ActionResult {
+    match error {
+        TorrentCreateError::JobNotFound(_) => ActionResult::JobGone,
+        TorrentCreateError::NotTorrent(_)
+        | TorrentCreateError::JobState { .. }
+        | TorrentCreateError::Disabled
+        | TorrentCreateError::Unavailable => ActionResult::NotApplicable,
+        TorrentCreateError::Refused(_)
+        | TorrentCreateError::Invalid(_)
+        | TorrentCreateError::CopyInvalid(_)
+        | TorrentCreateError::CopyNotAdded(_)
+        | TorrentCreateError::CopyDifferent(_)
+        | TorrentCreateError::FileUnreadable(..)
+        | TorrentCreateError::Store(_)
+        | TorrentCreateError::State(_)
+        | TorrentCreateError::Task(_) => ActionResult::Failed,
     }
 }
 

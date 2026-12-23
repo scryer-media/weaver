@@ -16,7 +16,7 @@ use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalid
 use crate::servers::transfer_policy::{EgressQuotaStates, ServerTransferPolicyRegistry};
 use weaver_server_net::bandwidth::limits::QuotaState;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
-use weaver_server_postproc::post_processing::events::EventContext;
+use weaver_server_postproc::post_processing::events::{About, EventContext};
 use weaver_server_postproc::post_processing::model::{QueueEvent, ScriptEventLabel, vars};
 use weaver_server_postproc::post_processing::runner::CompatibilityFacts;
 
@@ -94,6 +94,7 @@ pub fn quota_event(
 ) -> EventContext {
     let event = QueueEvent::quota(state);
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Queue(event),
         category: None,

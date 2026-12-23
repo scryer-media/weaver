@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The torrents and the queue's own jobs as the rules service reads them, and
-// what its rules decide, done the way an operator's click does it.
+// The torrents, the queue's own jobs and the upload jobs as the rules service
+// reads them, and what its rules decide, done the way an operator's click
+// does it.
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 #![recursion_limit = "256"]
@@ -16,6 +17,7 @@ mod queue;
 mod scripts;
 mod server;
 mod torrents;
+mod uploads;
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +28,7 @@ pub use queue::QueueSource;
 pub use scripts::Scripts;
 pub use server::{Rules, RulesServer};
 pub use torrents::TorrentSource;
+pub use uploads::{UploadSource, Uploads};
 
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_rules_store::JobId as RuleJobId;

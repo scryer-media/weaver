@@ -15,6 +15,7 @@ use weaver_server_composition::post_processing::instances::{
 use weaver_server_composition::post_processing::rule::{RuleRun, run_rule_instance};
 use weaver_server_composition::{Database, StateError};
 use weaver_server_pipeline::SharedPipelineState;
+use weaver_server_posting::PostingError;
 use weaver_server_rules_store::{
     ActionResult, JobId as RuleJobId, RuleId, RulesStore, RulesStoreError,
 };
@@ -22,7 +23,7 @@ use weaver_server_settings::settings::model::SharedConfig;
 use weaver_server_torrents::torrents::service::TorrentService;
 
 use crate::places::{Places, Taken};
-use crate::{RuleScripts, queue_id};
+use crate::{RuleScripts, Uploads, queue_id};
 
 /// Runs the operator's scripts for rules, a few at a time.
 ///
@@ -36,6 +37,8 @@ struct Inner {
     state: SharedPipelineState,
     // None while torrents are off.
     torrents: Option<TorrentService>,
+    // None where the server keeps no upload jobs.
+    uploads: Option<Uploads>,
     db: Database,
     rules: RulesStore<Database>,
     config: SharedConfig,
@@ -48,15 +51,17 @@ impl Scripts {
     pub fn new(
         state: SharedPipelineState,
         torrents: Option<TorrentService>,
+        uploads: Option<Uploads>,
         db: Database,
         config: SharedConfig,
     ) -> Self {
-        Self::with_supervisor(state, torrents, db, config, None)
+        Self::with_supervisor(state, torrents, uploads, db, config, None)
     }
 
     pub(crate) fn with_supervisor(
         state: SharedPipelineState,
         torrents: Option<TorrentService>,
+        uploads: Option<Uploads>,
         db: Database,
         config: SharedConfig,
         supervisor: Option<PathBuf>,
@@ -64,6 +69,7 @@ impl Scripts {
         Self(Arc::new(Inner {
             state,
             torrents,
+            uploads,
             rules: RulesStore::new(db.clone()),
             db,
             config,
@@ -80,12 +86,22 @@ impl Scripts {
 }
 
 impl Inner {
-    async fn context(&self, job: RuleJobId) -> Option<EventContext> {
+    // None when there is no such job.
+    async fn context(&self, job: RuleJobId) -> Result<Option<EventContext>, PostingError> {
         let id = queue_id(job);
         if let Some(job) = self.state.script_job(id) {
-            return Some(EventContext::for_rule(&job));
+            return Ok(Some(EventContext::for_rule(&job)));
         }
-        self.torrents.as_ref()?.rule_script_context(id).await
+        if let Some(torrents) = &self.torrents
+            && let Some(context) = torrents.rule_script_context(id).await
+        {
+            return Ok(Some(context));
+        }
+        let Some(uploads) = &self.uploads else {
+            return Ok(None);
+        };
+        let upload = uploads.posting.job(id.0).await?;
+        Ok(upload.as_ref().map(EventContext::for_upload_rule))
     }
 
     // Whether a rule may run the instance now.
@@ -164,8 +180,13 @@ async fn blocking<T: Send + 'static>(
 
 impl RuleScripts for Scripts {
     async fn run(&self, job: RuleJobId, rule: RuleId, instance_id: Arc<str>) -> ActionResult {
-        let Some(context) = self.0.context(job).await else {
-            return ActionResult::JobGone;
+        let context = match self.0.context(job).await {
+            Ok(Some(context)) => context,
+            Ok(None) => return ActionResult::JobGone,
+            Err(error) => {
+                tracing::warn!(rule = rule.0, job = job.0, %error, "the job of a rule's script could not be looked up");
+                return ActionResult::Failed;
+            }
         };
         match self.0.may_run(Arc::clone(&instance_id)).await {
             Ok(true) => {}

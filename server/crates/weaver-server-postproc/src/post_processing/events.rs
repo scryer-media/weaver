@@ -22,7 +22,8 @@ use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::listing::DiscoveredScript;
 use super::model::{
-    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult, ScriptStatus,
+    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
+    ScriptStatus, vars,
 };
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
@@ -30,6 +31,7 @@ use super::runner::{
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_posting_store::{UploadJobRow, UploadKind};
 
 // Rows of a job still in the queue: an NZB job's in `active_jobs`, a
 // torrent's in `torrents`. Each `{}` is the job id.
@@ -335,9 +337,27 @@ impl Drop for RunRegistration {
     }
 }
 
+// The name of the job an event is about.
+const JOB_NAME: &str = "WEAVER_JOB_NAME";
+
+// What an event is about, which decides the variables its scripts are told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    // A download, a torrent, or no job at all.
+    #[default]
+    Other,
+    // An upload job, which has no category, no timeline and none of a
+    // download's variables.
+    Upload,
+}
+
 // Snapshot of an event's inputs. Jobless events have no synthetic job id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventContext {
+    // An event stored without it is about no upload.
+    #[serde(default)]
+    pub about: About,
     pub job_id: Option<u64>,
     pub event: ScriptEventLabel,
     pub category: Option<String>,
@@ -368,6 +388,37 @@ impl EventContext {
     // event it was, for none was raised.
     pub fn for_rule(context: &JobExecutionContext) -> Self {
         Self::about_job(context, ScriptEventLabel::Rule)
+    }
+
+    // What a rule's run is told of an upload job: weaver's own variables
+    // alone. It runs in the folder the job's file names are relative to.
+    pub fn for_upload_rule(job: &UploadJobRow) -> Self {
+        let kind = match job.kind {
+            UploadKind::Usenet => "usenet",
+            UploadKind::Torrent => "torrent",
+        };
+        let mut env = BTreeMap::from([
+            (JOB_NAME.to_string(), job.name.clone()),
+            (vars::UPLOAD_KIND.to_string(), kind.to_string()),
+            (
+                vars::UPLOAD_STATUS.to_string(),
+                job.status.as_str().to_string(),
+            ),
+        ]);
+        if let Some(nzb) = &job.nzb_path {
+            env.insert(vars::UPLOAD_NZB.to_string(), nzb.clone());
+        }
+        Self {
+            about: About::Upload,
+            job_id: Some(job.id),
+            event: ScriptEventLabel::Rule,
+            category: None,
+            cwd: PathBuf::from(&job.base_dir),
+            env,
+            facts: CompatibilityFacts::default(),
+            instances: None,
+            scratch: None,
+        }
     }
 
     fn about_job(context: &JobExecutionContext, event: ScriptEventLabel) -> Self {
@@ -418,6 +469,7 @@ impl EventContext {
         .map(|(key, value)| (key.into(), value))
         .collect();
         Self {
+            about: About::Other,
             job_id: Some(context.job_id),
             event,
             category: context.category.clone(),
@@ -449,12 +501,17 @@ impl EventContext {
             .into_iter()
             .find_map(|key| self.env.get(key))
         {
-            env.insert("WEAVER_JOB_NAME".into(), name.clone());
+            env.insert(JOB_NAME.into(), name.clone());
         }
-        env.insert(
-            "WEAVER_CATEGORY".into(),
-            self.category.clone().unwrap_or_default(),
-        );
+        match self.about {
+            About::Other => {
+                env.insert(
+                    "WEAVER_CATEGORY".into(),
+                    self.category.clone().unwrap_or_default(),
+                );
+            }
+            About::Upload => {}
+        }
         env.insert(
             "WEAVER_DIRECTORY".into(),
             self.cwd.to_string_lossy().into_owned(),
@@ -465,9 +522,10 @@ impl EventContext {
     // Every variable the script is told: weaver's own, then the event's.
     // A queue event of a job, or a rule's run for one, also carries the
     // job's tags, comma separated as `NZBPP_TAGS` is (qBittorrent passes a
-    // torrent's as `%G`). They are
-    // the tags in `facts`, read again as each script starts, not the ones
-    // the job had when the event was queued. A jobless event has none.
+    // torrent's as `%G`), under weaver's own name when the job is an upload.
+    // They are the tags in `facts`, read again as each script starts, not
+    // the ones the job had when the event was queued. A jobless event has
+    // none.
     pub(super) fn script_env(&self) -> BTreeMap<String, String> {
         let mut env = self.weaver_env();
         env.extend(self.env.clone());
@@ -477,7 +535,11 @@ impl EventContext {
                 ScriptEventLabel::Queue(_) | ScriptEventLabel::Rule
             )
         {
-            env.insert("NZBNA_TAGS".into(), self.facts.tags.join(","));
+            let name = match self.about {
+                About::Other => "NZBNA_TAGS",
+                About::Upload => vars::TAGS,
+            };
+            env.insert(name.into(), self.facts.tags.join(","));
         }
         env
     }
@@ -896,13 +958,19 @@ async fn run_entry<D: PostprocDatabase>(
         settings.event_scripts.clone(),
     )
     .await?;
+    // An upload has no timeline: nothing would show the entry, or delete it
+    // with the job.
+    let timeline = match context.about {
+        About::Other => context.job_id,
+        About::Upload => None,
+    };
     if matches!(
         result.status,
         ScriptStatus::Failed
             | ScriptStatus::TimedOut
             | ScriptStatus::Cancelled
             | ScriptStatus::Interrupted
-    ) && let Some(job_id) = context.job_id
+    ) && let Some(job_id) = timeline
         && let Err(error) = db.insert_job_event(
             job_id,
             result.finished_at_epoch_ms,
@@ -1440,6 +1508,7 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     #[cfg(any(test, feature = "test-support"))]
     async fn admitted_so_far(&self) {
         let marker = EventContext {
+            about: About::Other,
             job_id: None,
             event: ScriptEventLabel::Queue(QueueEvent::UrlCompleted),
             category: None,

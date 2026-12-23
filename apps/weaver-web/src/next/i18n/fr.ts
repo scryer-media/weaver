@@ -4180,6 +4180,12 @@ export const nextFr: LocaleDictionary = {
   "next.rules.choice.state.complete": "Terminé",
   "next.rules.choice.state.partial": "Partiel",
   "next.rules.choice.state.failed": "Échoué",
+  "next.rules.choice.state.preparing": "Préparation",
+  "next.rules.choice.state.posting": "Publication",
+  "next.rules.choice.state.held": "Retenue",
+  "next.rules.choice.state.posted": "Publiée",
+  "next.rules.choice.state.cancelled": "Annulée",
+  "next.rules.choice.state.created": "Créée",
   "next.rules.choice.tracker_statuses.not_contacted": "Pas encore contacté",
   "next.rules.choice.tracker_statuses.working": "Fonctionnel",
   "next.rules.choice.tracker_statuses.not_working": "Non fonctionnel",
@@ -4253,6 +4259,8 @@ export const nextFr: LocaleDictionary = {
   "next.rules.template.stop-idle-seeds": "Arrêter les partages inactifs",
   "next.rules.template.pause-stalled":
     "Mettre en pause les téléchargements bloqués",
+  "next.rules.template.tag-failed-uploads":
+    "Étiqueter les téléversements échoués",
   "next.rules.try.noMatch": "Aucune correspondance",
   "next.rules.try.held": "En attente de faits",
   "next.rules.try.failed.TIME_LIMIT": "Trop long",

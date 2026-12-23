@@ -555,13 +555,17 @@ pub(crate) async fn run(
         db.clone(),
         shared_config.clone(),
     );
-    // The operator's rules judge the queue and the torrents, both of which are
-    // there by now. A rule may start a script, so they too wait for the
-    // callback address.
+    // The operator's rules judge the queue, the torrents and the uploads, all
+    // of which are there by now. A rule may start a script, so they too wait
+    // for the callback address.
     let rules = weaver_server_rules_jobs::RulesServer::start(
         db.clone(),
         handle.clone(),
         torrents.clone(),
+        Some(weaver_server_rules_jobs::Uploads {
+            posting: posting.clone(),
+            creator: Some(torrent_create.clone()),
+        }),
         shared_config.clone(),
     )?;
     let update_check =

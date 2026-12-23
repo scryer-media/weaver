@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
 use super::directives::{Directive, ScriptOutputEvent};
-use super::events::EventContext;
+use super::events::{About, EventContext};
 use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::InstanceTrigger;
 use super::listing::resolve_script;
@@ -655,6 +655,7 @@ fn jobless<const N: usize>(
     env: [(&str, String); N],
 ) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event,
         category: job.category.clone(),

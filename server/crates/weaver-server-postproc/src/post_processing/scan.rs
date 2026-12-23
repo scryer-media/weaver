@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use super::events::{EventContext, has_subscriber, run_event};
+use super::events::{About, EventContext, has_subscriber, run_event};
 use super::model::ScriptEventLabel;
 use super::runner::CompatibilityFacts;
 use weaver_server_ingest::ingest::submission_options::{SubmissionOptions, SubmitNzbError};
@@ -38,6 +38,7 @@ pub fn numeric_priority(value: &str) -> i64 {
 
 pub fn context(category: Option<String>, parameters: Vec<(String, String)>) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scan,
         category,

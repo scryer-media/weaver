@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::events::{EventContext, run_event};
+use super::events::{About, EventContext, run_event};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::model::{ScriptEventLabel, ScriptTaskTime};
 use super::runner::CompatibilityFacts;
@@ -226,6 +226,7 @@ async fn run_scheduled_script<D: PostprocDatabase>(
     let config = config.read().await;
     let cwd = PathBuf::from(&config.data_dir);
     let mut context = EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scheduler(task_id),
         category: None,

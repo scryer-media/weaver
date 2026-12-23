@@ -194,6 +194,21 @@ impl TestHarness {
         .await
     }
 
+    // Like [`TestHarness::new_with_rules`] but with the services that keep
+    // the upload jobs too, posting switched off.
+    pub async fn new_with_rules_and_posting_off() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            Some(false),
+            true,
+        )
+        .await
+    }
+
     async fn new_with_options_and_security(
         spawn_history_delete_worker: bool,
         security: weaver_server_core::security::RuntimeSecurityConfig,
@@ -367,6 +382,12 @@ impl TestHarness {
                 db.clone(),
                 handle.clone(),
                 None,
+                posting
+                    .clone()
+                    .map(|posting| weaver_server_rules_jobs::Uploads {
+                        posting,
+                        creator: torrent_create.clone(),
+                    }),
                 shared_config.clone(),
             )
             .expect("rules")

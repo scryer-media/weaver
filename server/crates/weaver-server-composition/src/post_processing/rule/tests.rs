@@ -14,7 +14,8 @@ use crate::jobs::record::ActiveJob;
 use crate::persistence::Database;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::{
-    EventContext, PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries, run_event,
+    About, EventContext, PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries,
+    run_event,
 };
 use crate::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
@@ -108,6 +109,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
 
 fn jobless(directory: &Path, event: ScriptEventLabel, env: &[(&str, String)]) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event,
         category: None,
@@ -231,6 +233,8 @@ async fn a_rule_runs_the_instance_it_names_once_for_its_job() {
     ] {
         assert_eq!(told.get(name), Some(&value), "{name}");
     }
+    // The name an upload's tags have.
+    assert_eq!(told.get("WEAVER_TAGS"), None);
     // All a queue event's script is told but which event it was, and the
     // rule beside it.
     let of_event = EventContext::from_job(&context, QueueEvent::NzbDownloaded);

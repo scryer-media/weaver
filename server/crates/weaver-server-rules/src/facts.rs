@@ -223,6 +223,13 @@ pub(crate) const BUCKETS: [(&str, Bucket); CATALOG] = [
     ("completed_files", Bucket::Exact),
     ("remaining_par_files", Bucket::Exact),
     ("has_password", Bucket::Exact),
+    ("total_articles", Bucket::Exact),
+    ("posted_articles", Bucket::Exact),
+    ("accepted_articles", Bucket::Exact),
+    ("failed_tries", Bucket::Exact),
+    ("reposts", Bucket::Exact),
+    ("profile", Bucket::Exact),
+    ("error_code", Bucket::Exact),
 ];
 
 // The buckets in catalog order. An entry with no row would be exact; a test

@@ -192,6 +192,13 @@ pub mod vars {
     // A rule's run: the rule that named the script job.
     pub const RULE_ID: &str = "WEAVER_RULE_ID";
     pub const RULE_NAME: &str = "WEAVER_RULE_NAME";
+    // A rule's run for an upload job: what it uploads (`usenet` or
+    // `torrent`), where the job stands, and the NZB it made, when it has one.
+    pub const UPLOAD_KIND: &str = "WEAVER_UPLOAD_KIND";
+    pub const UPLOAD_STATUS: &str = "WEAVER_UPLOAD_STATUS";
+    pub const UPLOAD_NZB: &str = "WEAVER_UPLOAD_NZB";
+    // A rule's run for an upload job: its tags, comma separated.
+    pub const TAGS: &str = "WEAVER_TAGS";
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]

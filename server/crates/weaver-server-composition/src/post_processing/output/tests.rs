@@ -561,8 +561,11 @@ async fn deleted_jobs_cannot_recreate_output() {
 async fn a_live_torrent_keeps_its_runs_until_it_is_removed() {
     use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
     let db = Database::open_in_memory().unwrap();
-    db.insert_torrent(&crate::torrents::tests::torrent(1, Some([1; 20]), None), &[])
-        .unwrap();
+    db.insert_torrent(
+        &crate::torrents::tests::torrent(1, Some([1; 20]), None),
+        &[],
+    )
+    .unwrap();
     let kept = retain_output(
         db.clone(),
         Some(1),
@@ -589,6 +592,47 @@ async fn a_live_torrent_keeps_its_runs_until_it_is_removed() {
     assert!(late.output_id.is_none());
     assert_eq!(db.trim_script_outputs().unwrap(), 1);
     assert!(runs_of(&db, Some(1)).is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_keeps_its_runs_until_it_is_removed() {
+    use weaver_server_posting_store::{NewUploadJob, PostingStore, UploadKind};
+    let db = Database::open_in_memory().unwrap();
+    let store = PostingStore::new(db.clone());
+    let id = store
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "an upload".to_owned(),
+            created_at: 1,
+            profile_name: None,
+            base_dir: "/posting".to_owned(),
+            total_bytes: 1,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 2,
+            plan: vec![0],
+            tags: Vec::new(),
+            servers: Vec::new(),
+            password: None,
+        })
+        .unwrap();
+    let run = |output: &[u8]| {
+        retain_output(
+            db.clone(),
+            Some(id),
+            result(ScriptEventLabel::Rule),
+            output.to_vec(),
+            Default::default(),
+        )
+    };
+    assert!(run(b"from a rule").await.unwrap().output_id.is_some());
+    assert_eq!(db.trim_script_outputs().unwrap(), 0);
+    assert_eq!(tails(&runs_of(&db, Some(id))), ["from a rule"]);
+
+    assert!(store.remove(id).unwrap().is_some());
+    assert!(run(b"late").await.unwrap().output_id.is_none());
+    assert_eq!(db.trim_script_outputs().unwrap(), 1);
+    assert!(runs_of(&db, Some(id)).is_empty());
 }
 
 fn named(event: ScriptEventLabel, script: &str) -> ScriptResult {

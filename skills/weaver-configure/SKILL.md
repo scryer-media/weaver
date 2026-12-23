@@ -274,21 +274,25 @@ is reported in `tv`.
 
 ## Rules
 
-A rule judges every job, torrent or Usenet download, and says what to do with
-those it matches. Rules are heard in order: where two set the same thing, the
-first is the one followed.
+A rule judges every job and says what to do with those it matches. The `kind`
+of a job is `torrent`, `usenet` (a download), `usenet_upload` (a post) or
+`torrent_upload` (a .torrent being made). Rules are heard in order: where two
+set the same thing, the first is the one followed. While posting is off, no
+rule judges an upload.
 
 `RuleSchema` lists what a rule may read and set. A condition of section
 `SUBJECT` reads a field every job has, one of `FACTS` a value that may be
 missing or not known yet; a rule that reads one not known yet waits for it.
-The outputs:
+Of an upload alone: `total_articles`, `posted_articles`, `accepted_articles`,
+`failed_tries` and `reposts` of a post, `profile` and `error_code`. The
+outputs:
 
 | Output | Does |
 |---|---|
 | `add_tags`, `remove_tags` | Adds or removes tags of the job |
-| `set_upload_limit`, `set_download_limit` | Limits a torrent, in bytes per second. 0 takes the limit away |
+| `set_upload_limit`, `set_download_limit` | Limits a torrent, in bytes per second. 0 takes the limit away. `NOT_APPLICABLE` on an upload |
 | `pause`, `resume` | Pauses or resumes the job |
-| `stop_seeding` | Stops a torrent's seeding |
+| `stop_seeding` | Stops a torrent's seeding. `NOT_APPLICABLE` on an upload |
 | `run_script` | Starts a script on the job, by the name of its instance. The instance's trigger must be a rule |
 
 1. Write the rule as a `model` (join, conditions, outputs) or as a `rego`

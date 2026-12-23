@@ -29,6 +29,10 @@ pub fn templates() -> &'static [Template] {
             id: "pause-stalled",
             model: pause_stalled,
         },
+        Template {
+            id: "tag-failed-uploads",
+            model: tag_failed_uploads,
+        },
     ]
 }
 
@@ -106,5 +110,18 @@ fn pause_stalled() -> Model {
             job("progress_percent", Comparison::LessThan, "100"),
         ],
         output("pause", ""),
+    )
+}
+
+fn tag_failed_uploads() -> Model {
+    all(
+        vec![
+            job("kind", Comparison::Equals, "usenet_upload"),
+            job("state", Comparison::Equals, "failed"),
+        ],
+        Output {
+            values: vec!["upload-failed".to_owned()],
+            ..output("add_tags", "")
+        },
     )
 }
