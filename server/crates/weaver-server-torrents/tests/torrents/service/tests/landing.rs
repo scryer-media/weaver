@@ -103,7 +103,11 @@ async fn stopping(service: &TorrentService) -> tokio::task::JoinHandle<()> {
 }
 
 // The torrent's observed state once `wanted` holds of it.
-async fn seen(service: &TorrentService, job_id: JobId, wanted: impl Fn(&Live) -> bool) -> Observed {
+pub(super) async fn seen(
+    service: &TorrentService,
+    job_id: JobId,
+    wanted: impl Fn(&Live) -> bool,
+) -> Observed {
     let mut published = service.inner.published.subscribe();
     loop {
         published.borrow_and_update();
