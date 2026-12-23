@@ -2181,6 +2181,11 @@ pub struct Seams {
     // A write of what a torrent holds is refused, 1 once its files moved
     // (`sync_held`), 2 before they move (`hold_destination`).
     pub sync_held_fails: std::sync::atomic::AtomicU8,
+    // Run once a torrent's store has counted a piece and the settle is told,
+    // right before its session hears the piece is stored and counts it.
+    pub piece_counted_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Run once a publish has read its torrents, before its rows are put.
+    pub publish_read_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

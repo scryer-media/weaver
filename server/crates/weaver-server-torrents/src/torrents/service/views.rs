@@ -719,7 +719,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         // Whether every stored torrent is here, taken before they are read.
         let every = self.whole().is_ok();
-        let stamp = self.inner.snapshot.stamp();
+        let mut stamp = 0;
         // Presence, and whether any torrent downloads, are counted in the
         // walk that picks the torrents.
         let mut presence = Presence::default();
@@ -730,11 +730,25 @@ impl TorrentService {
             ..Shown::LISTED
         };
         let listed = self
-            .listed_noting(None, shown, true, now, |torrent| {
-                presence.note(torrent);
-                downloading |= torrent.downloading();
-            })
+            .listed_noting(
+                None,
+                shown,
+                true,
+                now,
+                || stamp = self.inner.snapshot.stamp(),
+                |torrent| {
+                    presence.note(torrent);
+                    downloading |= torrent.downloading();
+                },
+            )
             .await;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let meets = super::locked(&self.inner.holds.seams.publish_read_meets).take();
+            if let Some(meets) = meets {
+                meets();
+            }
+        }
         self.note_downloading(downloading);
         let sessions = self.inner.sessions.series();
         let mut torrents = Vec::with_capacity(listed.len());
@@ -806,14 +820,17 @@ impl TorrentService {
     // `publish_hashes` says.
     async fn publish_picked(&self, pick: impl FnOnce(&BTreeMap<JobId, Live>) -> Vec<JobId>) {
         let now = self.inner.clock.unix_ms();
-        let stamp = self.inner.snapshot.stamp();
+        let mut stamp = 0;
         // Its job's row carries its attributes.
         let shown = Shown {
             attributes: true,
             ..Shown::LISTED
         };
         let listed = self
-            .listed_by(shown, true, true, now, |_, live| pick(live))
+            .listed_by(shown, true, true, now, |_, live| {
+                stamp = self.inner.snapshot.stamp();
+                pick(live)
+            })
             .await;
         if listed.is_empty() {
             return;
@@ -870,8 +887,13 @@ impl TorrentService {
 
     async fn publish_job_as(&self, job_id: JobId, added: bool) {
         let now = self.inner.clock.unix_ms();
-        let stamp = self.inner.snapshot.stamp();
-        let view = self.torrent(job_id).await;
+        let mut stamp = 0;
+        let view = self
+            .torrent_read_from(job_id, Shown::WHOLE, || {
+                stamp = self.inner.snapshot.stamp();
+            })
+            .await
+            .map(|(view, _)| view);
         self.inner.snapshot.put_one(job_id, view.as_ref(), stamp);
         let Some(queue) = self.queue() else {
             return;
@@ -1173,11 +1195,23 @@ impl TorrentService {
     /// are shown:
     /// what its save path is read from.
     pub async fn torrent_read(&self, job_id: JobId, shown: Shown) -> Option<(TorrentView, bool)> {
+        self.torrent_read_from(job_id, shown, || ()).await
+    }
+
+    // `torrent_read`, with `begun` run under the live lock before the
+    // torrent is looked for, whether or not there is one.
+    async fn torrent_read_from(
+        &self,
+        job_id: JobId,
+        shown: Shown,
+        begun: impl FnOnce() + Send,
+    ) -> Option<(TorrentView, bool)> {
         self.ensure(&[job_id]).await;
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
         let (mut view, tracked, one_file) = {
             let live = self.inner.live.lock().await;
+            begun();
             let torrent = live.get(&job_id)?;
             let mut view = self.view_of(&settings, torrent, torrent.reading(now), now);
             let one_file = view.is_one_file();
@@ -1535,15 +1569,16 @@ impl TorrentService {
         } else {
             Shown::LISTED
         };
-        self.listed_noting(category, shown, false, now, |_| {})
+        self.listed_noting(category, shown, false, now, || (), |_| {})
             .await
             .into_iter()
             .map(|(view, series, _)| (view, series))
             .collect()
     }
 
-    // As `listed`, with `note` shown every live torrent in the walk that
-    // picks them, and with the totals of their files when `totals` asks for
+    // As `listed`, with `begun` run under the live lock before any torrent
+    // is read, with `note` shown every live torrent in the walk that picks
+    // them, and with the totals of their files when `totals` asks for
     // them (default ones otherwise).
     async fn listed_noting(
         &self,
@@ -1551,6 +1586,7 @@ impl TorrentService {
         shown: Shown,
         totals: bool,
         now: i64,
+        begun: impl FnOnce() + Send,
         note: impl FnMut(&Live) + Send,
     ) -> Vec<(TorrentView, TorrentSeries, FileTotals)> {
         let pick = Pick {
@@ -1558,6 +1594,7 @@ impl TorrentService {
             ..Pick::default()
         };
         self.listed_by(shown, true, totals, now, |settings, live| {
+            begun();
             pick.ids_noting(settings, live, note)
         })
         .await
@@ -1572,7 +1609,8 @@ impl TorrentService {
     // `shown` asks for, with its figures as the exporter reads them when
     // `series` asks for those, both from one reading of its session, and
     // with the totals of its files when `totals` asks for those. Only the
-    // torrents picked are read.
+    // torrents picked are read, under the hold of the live lock `pick` runs
+    // under.
     pub(super) async fn listed_by(
         &self,
         shown: Shown,
@@ -1825,7 +1863,7 @@ impl TorrentService {
             ..Shown::LISTED
         };
         let views = self
-            .listed_noting(None, shown, false, now, |_| {})
+            .listed_noting(None, shown, false, now, || (), |_| {})
             .await
             .into_iter()
             .map(|(view, ..)| view)

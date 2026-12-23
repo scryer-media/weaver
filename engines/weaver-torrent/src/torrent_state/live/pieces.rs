@@ -286,6 +286,23 @@ impl TorrentStateLive {
         Ok(())
     }
 
+    /// A piece put in the storage by hand is had, as one fetched and stored
+    /// is; nothing for one had already.
+    #[cfg(feature = "test-support")]
+    pub fn stored_by_hand(&self, piece: u32) -> anyhow::Result<()> {
+        let Some(id) = self.lengths.validate_piece_index(piece) else {
+            anyhow::bail!("the torrent has no piece {piece}");
+        };
+        if self
+            .lock_read("stored_by_hand")
+            .get_chunks()?
+            .is_piece_have(id)
+        {
+            return Ok(());
+        }
+        self.on_piece_completed(id)
+    }
+
     /// The piece marked had and counted, under the write lock, and what
     /// follows from it. Returns the files it made whole, padding left out;
     /// empty, and unallocated, when it made none.
