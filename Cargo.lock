@@ -7005,6 +7005,7 @@ dependencies = [
  "weaver-server-net-runtime",
  "weaver-server-postproc",
  "weaver-server-rss",
+ "weaver-server-rules-store",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
@@ -7487,6 +7488,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "weaver-server-db",
+]
+
+[[package]]
+name = "weaver-server-rules-store"
+version = "0.18.2"
+dependencies = [
+ "thiserror 2.0.21",
+ "weaver-server-composition",
  "weaver-server-db",
 ]
 
