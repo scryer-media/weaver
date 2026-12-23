@@ -21,7 +21,6 @@ use super::intake::{
     AddError, Begins, NotInserted, Origin, Parsed, link_web_seeds, parse_off, session_seeds,
     with_web_seeds,
 };
-use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::{KeptRoots, TorrentService, give_back};
 use crate::jobs::JobId;
@@ -32,7 +31,6 @@ use crate::torrents::files::{Files, valid_name};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::TorrentEvent;
 use crate::torrents::model::Renamed;
-use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::protected::Protected;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::rename::RenameCode;
@@ -741,14 +739,14 @@ impl TorrentService {
         let job_id = record.job_id;
         let begins = Begins {
             pending: link_web_seeds(&planned.add.web_seeds),
+            counters: planned.add.totals,
             origin: Origin::AnotherClient,
             ..Begins::default()
         };
-        let mut torrent = match self.insert(record, &planned.trackers, None, begins).await {
+        let torrent = match self.insert(record, &planned.trackers, None, begins).await {
             Ok(torrent) => torrent,
             Err(why) => return Err(refusal(self.not_inserted(why).await)),
         };
-        self.take_totals(&mut torrent, planned.add.totals).await;
         self.tag_added(job_id, &planned.add.tags).await;
         self.enqueue(torrent).await;
         // Its route is read; stopped, it fetches nothing.
@@ -802,27 +800,29 @@ impl TorrentService {
         let held = held_at(&record, tops).await;
         let begins = Begins {
             renamed: cleaned.renamed.clone(),
+            levels: levels.clone(),
+            counters: planned.add.totals,
             origin: Origin::AnotherClient,
             ..Begins::default()
         };
-        let inserted = match self
+        let mut torrent = match self
             .insert(record, &planned.trackers, Some(held), begins)
             .await
         {
-            Ok(torrent) => self.keep_levels(torrent, levels).await,
-            Err(why) => Err(self.not_brought(job_id, why).await),
-        };
-        let mut torrent = match inserted {
             Ok(torrent) => torrent,
-            Err((refusal, Row::Gone)) => {
-                give_names_back(job_id, dir, &parsed.layout, cleaned).await;
-                give_back(&own, job_id).await;
+            Err(why) => {
+                let (refusal, row) = self.not_brought(job_id, why).await;
+                match row {
+                    Row::Gone => {
+                        give_names_back(job_id, dir, &parsed.layout, cleaned).await;
+                        give_back(&own, job_id).await;
+                    }
+                    // The names its row has are those its files keep.
+                    Row::Doubtful => {}
+                }
                 return Err(refusal);
             }
-            // The names its row has are those its files keep.
-            Err((refusal, Row::Doubtful)) => return Err(refusal),
         };
-        self.take_totals(&mut torrent, planned.add.totals).await;
         // Finished there, its files are checked here all the same.
         torrent.check_owed = torrent.complete();
         self.begin_added(
@@ -843,45 +843,6 @@ impl TorrentService {
             Ok(_) | Err(_) => Row::Doubtful,
         };
         (refusal(self.not_inserted(why).await), row)
-    }
-
-    // The levels of its files, written before it begins with them. Without
-    // them it would want files it was told to leave: it is not added then.
-    async fn keep_levels(
-        &self,
-        torrent: Live,
-        levels: &[FilePriority],
-    ) -> Result<Live, (ImportRefusal, Row)> {
-        if levels.iter().all(|level| *level == FilePriority::Normal) {
-            return Ok(torrent);
-        }
-        let job_id = torrent.record.job_id;
-        let levels = levels.to_vec();
-        let Err(error) = self
-            .db(move |db| db.set_torrent_file_priorities(job_id, &levels))
-            .await
-        else {
-            return Ok(torrent);
-        };
-        let row = match self.db(move |db| db.delete_torrent(job_id)).await {
-            Ok(_) => Row::Gone,
-            Err(_) => Row::Doubtful,
-        };
-        Err((failed(&error), row))
-    }
-
-    // Its totals so far. Those of its session, which an announce reads, start
-    // at zero. Ones that cannot be written now go with its next reading.
-    async fn take_totals(&self, torrent: &mut Live, totals: TorrentCounters) {
-        let job_id = torrent.record.job_id;
-        torrent.counters = totals;
-        torrent.downloaded_at_start = totals.downloaded_bytes;
-        if let Err(error) = self
-            .db(move |db| db.update_torrent_counters(job_id, &totals))
-            .await
-        {
-            tracing::warn!(job_id = job_id.0, %error, "could not write what a torrent sent and fetched before");
-        }
     }
 }
 

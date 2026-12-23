@@ -298,6 +298,12 @@ pub(super) struct Begins {
     pub(super) snatch: Option<SnatchMade>,
     // The names its files have on disk, where the metainfo has others.
     pub(super) renamed: Renamed,
+    // The levels of its files, when they are known before its metainfo is
+    // read here.
+    pub(super) levels: Vec<FilePriority>,
+    // What it did before it was added. Its session, and so its announces,
+    // counts from zero all the same.
+    pub(super) counters: TorrentCounters,
     pub(super) origin: Origin,
 }
 
@@ -853,6 +859,7 @@ impl TorrentService {
                     snatch: None,
                     renamed: Renamed::new(),
                     origin: Origin::Added,
+                    ..Begins::default()
                 };
                 let mut torrent = match self.insert(record, &trackers, None, begins).await {
                     Ok(torrent) => torrent,
@@ -1453,6 +1460,8 @@ impl TorrentService {
             pending,
             snatch,
             renamed,
+            levels,
+            counters,
             origin,
         } = begins;
         let job_id = record.job_id;
@@ -1478,6 +1487,9 @@ impl TorrentService {
                     pending: &pending,
                     renamed: Some(&named),
                     snatch,
+                    levels: &levels,
+                    counters: Some(&counters)
+                        .filter(|counters| **counters != TorrentCounters::default()),
                 };
                 let insert =
                     || db.insert_placed_torrent(&record, &trackers, held.as_deref(), with);
@@ -1515,7 +1527,7 @@ impl TorrentService {
         match inserted {
             TorrentInsert::Inserted => {
                 let now = self.inner.clock.unix_ms();
-                let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
+                let mut torrent = Live::new(record, counters, peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
                 torrent.pending_web_seeds = pending;

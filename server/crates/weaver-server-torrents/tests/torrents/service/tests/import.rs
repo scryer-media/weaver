@@ -320,6 +320,57 @@ async fn a_finished_torrent_short_of_a_file_is_unfinished_again() {
     service.stop().await;
 }
 
+// A finished torrent whose files Weaver stopped before checking is judged by
+// the check of the next run: one short of a file is unfinished again, and a
+// whole one stays complete, with no script told that it finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_before_the_first_check_ends_judges_the_check_after_it() {
+    for short in [false, true] {
+        let import = Import::new(OWN).await;
+        let Rig {
+            service,
+            routes,
+            db,
+            dir,
+        } = &import.rig;
+        db.enable_queue_scripts_for_test(dir.path());
+        if short {
+            std::fs::remove_file(import.dir.join("set/b.bin")).unwrap();
+        }
+        // No session takes it, so its check never begins in this run.
+        routes.set_down(Some("down"));
+        let job_id = service.import(import.own()).await.unwrap();
+        service.stop().await;
+        assert!(db.torrent_pieces(job_id).unwrap().is_none());
+        let stored = db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(stored.completed_at_ms, Some(COMPLETED_MS));
+
+        routes.set_down(None);
+        let again = service_on(db, dir.path(), routes, job_env(), set_clock());
+        again.publish_to(queue());
+        let mut judged = again.inner.checks_judged.subscribe();
+        reopen(&again).await;
+        judged.wait_for(|judged| *judged > 0).await.unwrap();
+
+        let (completed, have) = if short {
+            (None, 2)
+        } else {
+            (Some(COMPLETED_MS), 3)
+        };
+        let view = again.torrent(job_id).await.unwrap();
+        assert_eq!(view.completed_at_ms, completed, "short: {short}");
+        assert_eq!(view.state, TorrentState::Paused);
+        assert_eq!(view.pieces.unwrap().have, have);
+        again.stop().await;
+        let stored = db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(stored.completed_at_ms, completed, "short: {short}");
+        db.admitted_so_far().await;
+        for event in [QueueEvent::TorrentAdded, QueueEvent::TorrentDownloaded] {
+            assert!(db.queued_script_events(event).is_empty(), "{event:?}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_whole_torrent_that_was_not_finished_completes_here() {
     let import = Import::new(OWN).await;
@@ -466,6 +517,7 @@ async fn a_failure_part_way_gives_every_file_its_name_back() {
     assert_eq!(refused, Err(ImportRefusal::Failed));
     assert_eq!(named(&import.dir), expected(&MARKED));
     import.no_torrents().await;
+    assert!(import.rig.db.list_torrents().unwrap().is_empty());
     service.stop().await;
 }
 
