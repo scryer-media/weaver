@@ -696,6 +696,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
             SchedulerError::InvalidInput(reason)
         }
         ActionError::State(reason) => SchedulerError::Internal(reason),
+        ActionError::Stopping => SchedulerError::Internal(error.to_string()),
         ActionError::Rename(refusal) => match refusal.code {
             RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {
                 SchedulerError::Conflict(refusal.message)

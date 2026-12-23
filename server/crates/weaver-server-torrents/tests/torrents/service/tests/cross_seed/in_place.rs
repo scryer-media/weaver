@@ -500,6 +500,18 @@ async fn a_whole_cross_seed_is_in_place_only_where_it_cannot_be_linked() {
 async fn a_cross_seed_in_place_waits_for_one_that_is_to_move() {
     let held = Held::new().await;
     let service = &held.rig.service;
+    // Its source's completion is written, and with it whether that moves
+    // the files: a place set before then is one it moves them to.
+    let db = &held.rig.db;
+    let mut settles = service.inner.settled.subscribe();
+    settles
+        .wait_for(|_| {
+            db.get_torrent(held.source)
+                .unwrap()
+                .is_some_and(|row| row.completed_at_ms.is_some())
+        })
+        .await
+        .unwrap();
     let to = |place: Option<String>| async {
         let mut live = service.inner.live.lock().await;
         live.get_mut(&held.source).unwrap().record.move_to = place;

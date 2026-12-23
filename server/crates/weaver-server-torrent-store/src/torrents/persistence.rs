@@ -1383,13 +1383,13 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         peers: Option<&ResumePeers>,
         operator_web_seeds: &[String],
     ) -> Result<PathsWritten, StateError>;
-    fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
     fn take_up_torrent_dir(&self, job_id: JobId, dir: &str) -> Result<PathsWritten, StateError>;
     fn record_torrent_dir_move(
         &self,
         job_id: JobId,
         dir: &str,
         carried: Carried,
+        owed: OwedMove,
     ) -> Result<bool, StateError>;
     fn set_torrent_metainfo_bytes(
         &self,
@@ -1910,16 +1910,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
-    // The directory a torrent's files now live under. What it holds is
-    // marked to be written again in the same transaction, so a crash before
-    // that write leaves the next start to write it (`held_set`), and the
-    // paths of its files are written with it. Returns whether the torrent
-    // exists.
-    fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError> {
-        self.record_torrent_dir_move(job_id, dir, Carried::Renamed)
-    }
-
-    // `set_torrent_storage_dir` for a torrent with no file on disk whose
+    // `record_torrent_dir_move` for a torrent with no file on disk whose
     // directory becomes one another torrent's files are in. Nothing is
     // written while one of them is about to be deleted.
     fn take_up_torrent_dir(&self, job_id: JobId, dir: &str) -> Result<PathsWritten, StateError> {
@@ -1953,14 +1944,19 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
-    // `set_torrent_storage_dir` for a torrent whose directory a move took
-    // there: files that were hard links and were copied on the way are links
-    // no longer, in the same transaction.
+    // The directory a torrent's files now live under. What it holds is
+    // marked to be written again in the same transaction, so a crash before
+    // that write leaves the next start to write it (`held_set`), and the
+    // paths of its files are written with it. Files that were hard links and
+    // were copied on the way are links no longer, and a move the torrent
+    // owed goes when this was it, in that transaction too. Returns whether
+    // the torrent exists.
     fn record_torrent_dir_move(
         &self,
         job_id: JobId,
         dir: &str,
         carried: Carried,
+        owed: OwedMove,
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::StorageDir(dir))?);
@@ -1974,9 +1970,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     hold_paths_tx(tx).await?;
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET storage_dir = {}, held_set = FALSE \
-                              WHERE job_id = {}",
-                            &[SqlArg::Text(dir), SqlArg::I64(id)],
+                            "UPDATE torrents SET storage_dir = {}, held_set = FALSE, \
+                             move_to = CASE WHEN {} THEN NULL ELSE move_to END \
+                             WHERE job_id = {}",
+                            &[
+                                SqlArg::Text(dir),
+                                SqlArg::Bool(owed == OwedMove::Done),
+                                SqlArg::I64(id),
+                            ],
                         )
                         .await?;
                     if changed == 0 {
@@ -2083,7 +2084,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     }
 
     // Where the torrent's files sit when not in its storage directory,
-    // what it holds marked to be written again as `set_torrent_storage_dir`
+    // what it holds marked to be written again as `record_torrent_dir_move`
     // marks it.
     fn set_torrent_files_dir(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
@@ -2214,7 +2215,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
-    // The torrent moved where it was to move once complete, or will not.
+    // The torrent is where it was to move once complete, with nothing to
+    // move. A move that ends it says so in its own write (`OwedMove`).
     fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError> {
         let args = vec![SqlArg::OptText(None), SqlArg::I64(stored(job_id.0)?)];
         self.set_torrent_column("move_to", args)
@@ -2273,6 +2275,18 @@ pub struct FilesMove<'a> {
     // pieces are forgotten checks them all.
     pub checking: bool,
     pub carried: Carried,
+    pub owed: OwedMove,
+}
+
+// What a move makes of the one its torrent owes, from the folder it
+// downloaded in to its save folder (`TorrentRecord::move_to`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwedMove {
+    // It is owed still, if it was.
+    #[default]
+    Stays,
+    // This was it, or overtook it.
+    Done,
 }
 
 // What is written with a torrent's row as it is added.
@@ -2936,6 +2950,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             held,
             checking,
             carried,
+            owed,
         } = moved;
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::FilesDir(Some(to)))?);
@@ -2952,11 +2967,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET files_dir = {}, save_path = {}, \
-                             held_set = {} WHERE job_id = {}",
+                             held_set = {}, \
+                             move_to = CASE WHEN {} THEN NULL ELSE move_to END \
+                             WHERE job_id = {}",
                             &[
                                 SqlArg::OptText(Some(to.clone())),
                                 SqlArg::OptText(Some(to)),
                                 SqlArg::Bool(true),
+                                SqlArg::Bool(owed == OwedMove::Done),
                                 SqlArg::I64(id),
                             ],
                         )

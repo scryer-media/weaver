@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
+use super::file_work::Working;
 use super::intake::Resolving;
 use super::live::Live;
 use super::restore::Attached;
@@ -1007,8 +1008,8 @@ impl TorrentService {
         priorities: &[(u32, FilePriority)],
     ) -> Result<(), ActionError> {
         let copy = self.level(job_id, priorities).await?;
-        if let Some((store, asked)) = copy {
-            self.start_copy(job_id, store, asked).await;
+        if let Some((store, asked, work)) = copy {
+            self.start_copy(job_id, store, asked, work).await;
             self.publish().await;
             return Ok(());
         }
@@ -1023,7 +1024,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         priorities: &[(u32, FilePriority)],
-    ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>)>, ActionError> {
+    ) -> Result<Option<(Arc<TorrentStore>, Vec<FilePriority>, Working)>, ActionError> {
         self.ensure(&[job_id]).await;
         let mut live = self.live_for_edit(&[job_id]).await;
         let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
@@ -1074,6 +1075,7 @@ impl TorrentService {
         if let Some(store) = torrent.store.clone()
             && store.needs_copy(&ignored)
         {
+            let work = self.inner.file_work.begin()?;
             // Stored before the copy, so one that cannot be stored
             // changes nothing and is the caller's error. A store
             // opened with levels its copy did not reach copies the
@@ -1088,7 +1090,7 @@ impl TorrentService {
                 next: None,
                 reopened,
             });
-            return Ok(Some((store, asked)));
+            return Ok(Some((store, asked, work)));
         }
         // No file's bytes to copy: only which files are set aside
         // changes, in memory. The levels are stored first, so no
@@ -1125,9 +1127,10 @@ impl TorrentService {
         job_id: JobId,
         store: Arc<TorrentStore>,
         asked: Vec<FilePriority>,
+        work: Working,
     ) {
         let service = self.clone();
-        let task = tokio::spawn(async move { service.copy_out(job_id, store, asked).await });
+        let task = work.run(async move { service.copy_out(job_id, store, asked).await });
         // A job already over has left nothing to keep its handle on.
         let _ = self
             .with_torrent(job_id, |torrent| {
@@ -1167,12 +1170,17 @@ impl TorrentService {
                 ticks.mark_unchanged();
                 let copied = relevel_off(Arc::clone(&store), ignored.clone()).await;
                 // Not known yet who else lists the files: the copy waits for
-                // that, as a write does. The torrent's end ends this wait.
+                // that, as a write does. The torrent's end ends this wait,
+                // and so does the service's: nothing was copied, and the
+                // next start's store copies them out as it is made.
                 if !matches!(&copied, Err(error) if ListersUnknown::is_io(error)) {
                     break copied;
                 }
-                if ticks.changed().await.is_err() {
-                    break copied;
+                tokio::select! {
+                    ticked = ticks.changed() => if ticked.is_err() {
+                        break copied;
+                    },
+                    () = self.inner.file_work.closed() => return,
                 }
                 let asked = Arc::clone(&store);
                 let _ = tokio::task::spawn_blocking(move || asked.look_again()).await;
