@@ -14,7 +14,7 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import { jobIds, testIds } from "@/next/testids";
-import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   DangerButton,
   PrimaryButton,
@@ -23,9 +23,10 @@ import {
   Select,
   TextField,
   Toggle,
-} from "../../../components/controls";
-import { Dialog } from "../../../components/Dialog";
-import { formatPercent, formatSize } from "../../../data/format";
+} from "../components/controls";
+import { Dialog } from "../components/Dialog";
+import { formatPercent, formatSize } from "../data/format";
+import type { InterpreterId } from "../data/post-processing-settings";
 import {
   lineLabel,
   runtimeDroppedLine,
@@ -38,18 +39,26 @@ import {
   type ScriptRuntime,
   type ScriptRuntimeLine,
   type ScriptRuntimeName,
-} from "../../../data/script-runtimes";
-import { useVisibleInterval } from "../../../data/timers";
+} from "../data/script-runtimes";
+import { useVisibleInterval } from "../data/timers";
 
 const REFRESH_MS = 2_000;
 
 type Outcome = Promise<{ error?: CombinedError }>;
 
-/** The toolchains the daemon installs, followed while one is on its way. */
-export function useScriptRuntimes() {
+/**
+ * The toolchains the daemon installs, followed while one is on its way.
+ *
+ * A screen whose own query already reads them passes `held`, and nothing is
+ * asked again until something changes.
+ */
+export function useScriptRuntimes(held?: {
+  runtimes: ScriptRuntime[] | undefined;
+}) {
   const [{ data }, refresh] = useQuery<{ scriptRuntimes: ScriptRuntime[] }>({
     query: SCRIPT_RUNTIMES_QUERY,
     requestPolicy: "cache-and-network",
+    pause: held !== undefined,
   });
   const [, install] = useMutation(INSTALL_SCRIPT_RUNTIME_MUTATION);
   const [, upgrade] = useMutation(UPGRADE_SCRIPT_RUNTIME_MUTATION);
@@ -59,7 +68,7 @@ export function useScriptRuntimes() {
   const [, check] = useMutation(CHECK_SCRIPT_RUNTIMES_MUTATION);
   const [, remove] = useMutation(REMOVE_SCRIPT_RUNTIME_MUTATION);
 
-  const runtimes = data?.scriptRuntimes ?? [];
+  const runtimes = data?.scriptRuntimes ?? held?.runtimes ?? [];
   const reread = () => refresh({ requestPolicy: "network-only" });
   useVisibleInterval(reread, runtimes.some(runtimeMoving) ? REFRESH_MS : null);
 
@@ -92,6 +101,11 @@ export type ScriptRuntimesControl = ReturnType<typeof useScriptRuntimes>;
 
 type Source = "path" | "managed";
 
+/** Turns a settings page id into the id the screen gives that control. */
+type TestKey = (id: string) => string;
+
+const settingsKey: TestKey = (id) => id;
+
 /**
  * Where an interpreter comes from: a path the operator names, or the
  * toolchain the daemon installs. A typed path is the one in use, so
@@ -105,14 +119,16 @@ export function InterpreterField({
   onChange,
   runtime,
   control,
+  testKey = settingsKey,
 }: {
-  id: string;
+  id: InterpreterId;
   label: string;
   value: string;
   placeholder: string;
   onChange: (next: string) => void;
   runtime: ScriptRuntimeName;
   control: ScriptRuntimesControl;
+  testKey?: TestKey;
 }) {
   const t = useTranslate();
   const [chosen, setChosen] = useState<Source | null>(null);
@@ -125,7 +141,7 @@ export function InterpreterField({
       label={label}
       placeholder={placeholder}
       className="w-[268px] max-w-full"
-      testId={testIds.field(id)}
+      testId={testIds.field(testKey(id))}
     />
   );
   if (!offered) return path;
@@ -145,7 +161,7 @@ export function InterpreterField({
           { value: "managed", label: t("next.job.downloaded") },
         ]}
         label={label}
-        testId={testIds.field(`${id}Source`)}
+        testId={testIds.field(testKey(`${id}Source`))}
         onChange={(next) => {
           setChosen(next);
           if (next === "managed" && value !== "") onChange("");
@@ -158,6 +174,7 @@ export function InterpreterField({
           label={label}
           managed={managed}
           control={control}
+          testKey={testKey}
           onRemove={() => setChosen("managed")}
         />
       )}
@@ -169,16 +186,19 @@ function ManagedToolchain({
   label,
   managed,
   control,
+  testKey,
   onRemove,
 }: {
   label: string;
   managed: ScriptRuntime;
   control: ScriptRuntimesControl;
+  testKey: TestKey;
   /** The row stays on the toolchain once it is gone, to download another. */
   onRemove: () => void;
 }) {
   const t = useTranslate();
   const { runtime } = managed;
+  const key = testKey(runtime);
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -201,14 +221,14 @@ function ManagedToolchain({
 
   return (
     <div
-      data-testid={jobIds.scriptRuntime(runtime)}
+      data-testid={jobIds.scriptRuntime(key)}
       data-state={managed.state}
       className="flex min-w-0 max-w-full flex-col items-start gap-[10px] sm:items-end"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         {managed.version === null ? null : (
           <span
-            data-testid={jobIds.scriptRuntimeVersion(runtime)}
+            data-testid={jobIds.scriptRuntimeVersion(key)}
             className="font-wv-mono text-[12.5px] text-wv-fg"
           >
             {versionLabel(managed.version)}
@@ -232,7 +252,7 @@ function ManagedToolchain({
           <SecondaryButton
             icon="downloads"
             disabled={sending}
-            testId={jobIds.scriptRuntimeDownload(runtime)}
+            testId={jobIds.scriptRuntimeDownload(key)}
             onClick={() => {
               setPicking(true);
               void send(control.check(runtime));
@@ -246,7 +266,7 @@ function ManagedToolchain({
             key={version}
             icon="update"
             disabled={sending}
-            testId={jobIds.scriptRuntimeUpgrade(runtime, version)}
+            testId={jobIds.scriptRuntimeUpgrade(key, version)}
             onClick={() => void send(control.upgrade(runtime, version))}
           >
             {t("next.scriptRuntime.upgrade", {
@@ -258,7 +278,7 @@ function ManagedToolchain({
           <DangerButton
             icon="remove"
             disabled={sending || installing}
-            testId={jobIds.scriptRuntimeRemove(runtime)}
+            testId={jobIds.scriptRuntimeRemove(key)}
             onClick={() => setRemoving(true)}
           >
             {t("next.common.remove")}
@@ -272,7 +292,7 @@ function ManagedToolchain({
             checked={managed.autoUpdate}
             disabled={sending}
             label={`${label}: ${t("next.scriptRuntime.autoUpdate")}`}
-            testId={jobIds.scriptRuntimeAutoUpdate(runtime)}
+            testId={jobIds.scriptRuntimeAutoUpdate(key)}
             onChange={(enabled) =>
               void send(control.setAutoUpdate(runtime, enabled))
             }
@@ -290,6 +310,7 @@ function ManagedToolchain({
         managed={managed}
         refused={refused}
         sending={sending}
+        testKey={testKey}
         onDismiss={() => setPicking(false)}
         onPick={async (line) => {
           if (await send(control.install(runtime, line))) setPicking(false);
@@ -319,6 +340,7 @@ function LinePicker({
   managed,
   refused,
   sending,
+  testKey,
   onDismiss,
   onPick,
 }: {
@@ -327,6 +349,7 @@ function LinePicker({
   managed: ScriptRuntime;
   refused: string | null;
   sending: boolean;
+  testKey: TestKey;
   onDismiss: () => void;
   onPick: (line: ScriptRuntimeLine) => void;
 }) {
@@ -343,7 +366,7 @@ function LinePicker({
       title={label}
       width={440}
       onDismiss={onDismiss}
-      testId={testIds.dialog("script-runtime-line")}
+      testId={testIds.dialog(testKey("script-runtime-line"))}
       footer={
         <>
           <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
@@ -373,7 +396,7 @@ function LinePicker({
                 label: lineLabel(offer.line),
               }))}
               label={t("next.system.version")}
-              testId={testIds.field("scriptRuntimeLine")}
+              testId={testIds.field(testKey("scriptRuntimeLine"))}
               onChange={setChosen}
             />
           </div>

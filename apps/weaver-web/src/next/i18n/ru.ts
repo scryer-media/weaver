@@ -2113,6 +2113,7 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Производительность",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустить настройку",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продолжить",
   "next.firstRun.saving": "Сохранение…",
@@ -2147,6 +2148,7 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.categories.remove": "Удалить {{name}}",
   "next.firstRun.categories.saveFailed":
     "Не удалось сохранить категорию: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Всё готово",
   "next.firstRun.done.body":
     "Добавьте NZB, чтобы начать первую загрузку. Всё это можно изменить позже в настройках.",

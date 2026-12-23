@@ -2030,6 +2030,7 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Ydeevne",
   "next.firstRun.stepDone": "Færdig",
   "next.firstRun.skipSetup": "Spring opsætning over",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Tilbage",
   "next.firstRun.continue": "Fortsæt",
   "next.firstRun.saving": "Gemmer…",
@@ -2064,6 +2065,7 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.categories.remove": "Fjern {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategorien kunne ikke gemmes: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Du er klar",
   "next.firstRun.done.body":
     "Tilføj en NZB for at starte din første download. Alt her kan ændres senere under Indstillinger.",

@@ -3377,6 +3377,26 @@ const SCRIPT_RUNTIME_FIELDS = gql`
   }
 `;
 
+/** What the first-run setup's scripts step shows, and the limits its save has to repeat. */
+export const FIRST_RUN_SCRIPTS_QUERY = gql`
+  query FirstRunScripts {
+    postProcessingSettings {
+      scriptDirectory
+      executionEnabled
+      concurrency
+      terminationGraceSeconds
+      pythonInterpreter
+      powershellInterpreter
+      batchInterpreter
+      goInterpreter
+    }
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
 /** The toolchains the daemon installs for scripts. */
 export const SCRIPT_RUNTIMES_QUERY = gql`
   query ScriptRuntimes {

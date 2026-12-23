@@ -2085,6 +2085,7 @@ export const nextFr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performance",
   "next.firstRun.stepDone": "Terminé",
   "next.firstRun.skipSetup": "Ignorer la configuration",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Retour",
   "next.firstRun.continue": "Continuer",
   "next.firstRun.saving": "Enregistrement…",
@@ -2120,6 +2121,7 @@ export const nextFr: LocaleDictionary = {
   "next.firstRun.categories.remove": "Supprimer {{name}}",
   "next.firstRun.categories.saveFailed":
     "Impossible d'enregistrer la catégorie : {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Tout est prêt",
   "next.firstRun.done.body":
     "Ajoutez un NZB pour lancer votre premier téléchargement. Tout ceci reste modifiable plus tard dans les Paramètres.",

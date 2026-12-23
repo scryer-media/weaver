@@ -1252,3 +1252,47 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
   assert.deepEqual(errors, []);
   await context.close();
 });
+
+test("the setup's scripts step saves on Continue, every interpreter at once, and nothing on Skip", async () => {
+  const { page, context, errors } = await open({
+    form: null,
+    query: "screen=first-run",
+  });
+  const saves = () =>
+    page.evaluate(() =>
+      window.androidFixture.sent
+        .filter((entry) => entry.name === "SetPostProcessingSettings")
+        .map((entry) => entry.variables),
+    );
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("heading", { name: "Setup folders" }).waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("heading", { name: "Performance" }).waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const powershell = page.getByTestId("field-first-run-powershellInterpreter");
+  await powershell.fill("/opt/pwsh");
+  await page.getByTestId("first-run-scripts-skip").click();
+  await page.getByRole("button", { name: "Open Weaver" }).waitFor();
+  assert.deepEqual(await saves(), []);
+
+  await page.getByRole("button", { name: "Back" }).click();
+  await powershell.fill("/opt/pwsh");
+  await page.getByTestId("first-run-scripts-continue").click();
+  await page.getByRole("button", { name: "Open Weaver" }).waitFor();
+  assert.deepEqual(await saves(), [
+    {
+      input: {
+        executionEnabled: false,
+        concurrency: 32,
+        terminationGraceSeconds: 10,
+        pythonInterpreter: "/usr/bin/python3",
+        powershellInterpreter: "/opt/pwsh",
+        batchInterpreter: null,
+        goInterpreter: null,
+      },
+    },
+  ]);
+  assert.deepEqual(errors, []);
+  await context.close();
+});

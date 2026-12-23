@@ -1926,6 +1926,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.firstRun.stepPerformance": "效能",
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "略過設定",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "繼續",
   "next.firstRun.saving": "正在儲存…",
@@ -1957,6 +1958,7 @@ export const nextZhTw: LocaleDictionary = {
     "類別會讓其下載擁有專屬的資料夾。傳送下載給 Weaver 的應用程式通常會指定一個類別，例如 tv 或 movies。",
   "next.firstRun.categories.remove": "移除 {{name}}",
   "next.firstRun.categories.saveFailed": "無法儲存類別：{{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "一切就緒",
   "next.firstRun.done.body":
     "新增一個 NZB 即可開始第一次下載。這裡的所有設定日後都能在「設定」中變更。",

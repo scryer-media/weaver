@@ -2032,6 +2032,7 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestanda",
   "next.firstRun.stepDone": "Klart",
   "next.firstRun.skipSetup": "Hoppa över konfigurationen",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Tillbaka",
   "next.firstRun.continue": "Fortsätt",
   "next.firstRun.saving": "Sparar…",
@@ -2067,6 +2068,7 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.categories.remove": "Ta bort {{name}}",
   "next.firstRun.categories.saveFailed":
     "Det gick inte att spara kategorin: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Allt är klart",
   "next.firstRun.done.body":
     "Lägg till en NZB för att starta din första nedladdning. Allt här kan ändras senare under Inställningar.",

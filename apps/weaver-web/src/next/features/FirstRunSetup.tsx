@@ -1,20 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useClient, useMutation, useQuery } from "urql";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { useClient, useMutation, useQuery, type CombinedError } from "urql";
 import {
   ADD_CATEGORY_MUTATION,
   ADD_SERVER_MUTATION,
   BEGIN_FIRST_RUN_SETUP_MUTATION,
   CATEGORIES_QUERY,
   FINISH_FIRST_RUN_SETUP_MUTATION,
+  FIRST_RUN_SCRIPTS_QUERY,
   FIRST_RUN_SETUP_QUERY,
   HARDWARE_PROFILE_QUERY,
   PATH_STORAGE_QUERY,
   REMOVE_CATEGORY_MUTATION,
   SERVERS_QUERY,
   SET_HARDWARE_PROFILE_MUTATION,
+  SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION,
+  SET_POST_PROCESSING_SETTINGS_MUTATION,
   SETTINGS_QUERY,
   SYSTEM_INFO_QUERY,
   TEST_CONNECTION_MUTATION,
@@ -23,7 +32,9 @@ import {
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
+import { refusalMessage } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
+import { firstRunIds, jobIds, testIds } from "@/next/testids";
 import { Eyebrow, Square } from "../components/chrome";
 import {
   NumberField,
@@ -39,6 +50,15 @@ import { LanguagePicker } from "../components/LanguagePicker";
 import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
+import {
+  scriptSetupForm,
+  scriptStepSaves,
+  type ScriptSetup,
+  type ScriptSetupForm,
+  type ScriptStepExit,
+  type ScriptStepSaves,
+} from "../data/first-run-scripts";
+import { stepFrom, stepsFor, type FirstRunStep } from "../data/first-run-steps";
 import { formatHostnames, formatLatency } from "../data/format";
 import {
   initialProfile,
@@ -47,7 +67,13 @@ import {
   type HardwareProfileSettings,
 } from "../data/hardware-profiles";
 import { WV } from "../data/palette";
+import type { ScriptRuntime } from "../data/script-runtimes";
 import { PathField } from "./DirectoryBrowserDialog";
+import {
+  ScriptDirectoryConfirm,
+  ScriptDirectoryField,
+} from "./ScriptDirectory";
+import { InterpreterField, useScriptRuntimes } from "./ScriptRuntimes";
 import type { SeedingPolicy } from "../pages/settings/seeding";
 
 interface FirstRunSetupState {
@@ -118,21 +144,6 @@ const NEW_PROVIDER: ProviderForm = {
   certificate: null,
 };
 
-type Step = "provider" | "folders" | "performance" | "done";
-
-/**
- * The walk's steps, in order.
- *
- * Performance is only one of them on a machine with something to choose: a
- * board that can honour a single profile is asked nothing and walks the three
- * steps every install has always had.
- */
-function stepsFor(offersProfile: boolean): readonly Step[] {
-  return offersProfile
-    ? ["provider", "folders", "performance", "done"]
-    : ["provider", "folders", "done"];
-}
-
 function normalizeHost(host: string): string {
   return host
     .trim()
@@ -196,7 +207,7 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
 
 function FirstRunWizard({ onDone }: { onDone: () => void }) {
   const t = useTranslate();
-  const [step, setStep] = useState<Step>("provider");
+  const [step, setStep] = useState<FirstRunStep>("provider");
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [, beginSetup] = useMutation(BEGIN_FIRST_RUN_SETUP_MUTATION);
@@ -237,11 +248,41 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
 
   const steps = stepsFor(offersProfileChoice(profileData?.hardwareProfile));
   const index = Math.max(steps.indexOf(step), 0);
-  const labels: Record<Step, string> = {
+  const labels: Record<FirstRunStep, string> = {
     provider: t("next.firstRun.stepProvider"),
     folders: t("next.firstRun.stepFolders"),
     performance: t("next.firstRun.stepPerformance"),
+    scripts: t("next.settings.panel.scripts"),
     done: t("next.firstRun.stepDone"),
+  };
+  const back = () => setStep(stepFrom(steps, step, -1));
+  const forward = () => setStep(stepFrom(steps, step, 1));
+
+  const screen = (): ReactElement => {
+    switch (step) {
+      case "provider":
+        return <ProviderStep onContinue={forward} />;
+      case "folders":
+        return <FoldersStep onBack={back} onContinue={forward} />;
+      case "performance":
+        return (
+          <PerformanceStep
+            settings={profileData?.hardwareProfile ?? null}
+            onBack={back}
+            onContinue={forward}
+          />
+        );
+      case "scripts":
+        return <ScriptsStep onBack={back} onContinue={forward} />;
+      case "done":
+        return (
+          <DoneStep
+            onBack={back}
+            onOpen={() => void finish()}
+            finishing={finishing}
+          />
+        );
+    }
   };
 
   return (
@@ -277,12 +318,8 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 </button>
               )}
             </div>
-            <ol
-              className={cn(
-                "grid gap-1.5",
-                steps.length === 4 ? "grid-cols-4" : "grid-cols-3",
-              )}
-            >
+            {/* One equal column to each step, however many there are. */}
+            <ol className="grid auto-cols-fr grid-flow-col gap-1.5">
               {steps.map((entry, position) => (
                 <li
                   key={entry}
@@ -309,32 +346,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
             </ol>
           </div>
 
-          {step === "provider" ? (
-            <ProviderStep onContinue={() => setStep("folders")} />
-          ) : step === "folders" ? (
-            <FoldersStep
-              onBack={() => setStep("provider")}
-              onContinue={() =>
-                setStep(steps.includes("performance") ? "performance" : "done")
-              }
-            />
-          ) : step === "performance" ? (
-            <PerformanceStep
-              settings={profileData?.hardwareProfile ?? null}
-              onBack={() => setStep("folders")}
-              onContinue={() => setStep("done")}
-            />
-          ) : (
-            <DoneStep
-              onBack={() =>
-                setStep(
-                  steps.includes("performance") ? "performance" : "folders",
-                )
-              }
-              onOpen={() => void finish()}
-              finishing={finishing}
-            />
-          )}
+          {screen()}
 
           {finishError ? (
             <div
@@ -1314,6 +1326,248 @@ function PerformanceStep({
       )}
       {error ? <ErrorLine>{error}</ErrorLine> : null}
     </StepBody>
+  );
+}
+
+/* ------------------------------------------------------------- scripts step */
+
+/** One interpreter: its name, and what it is run with. */
+function InterpreterRow({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-[7px] sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+      <span className="text-[12px] font-medium text-wv-secondary sm:pt-[9px]">
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+/** What the scripts directory's confirmation goes on to do. */
+type DirectoryAsk = "change" | "continue";
+
+/** Picks what scripts run with and where they are read from. */
+function ScriptsStep({
+  onBack,
+  onContinue,
+}: {
+  onBack: () => void;
+  onContinue: () => void;
+}) {
+  const t = useTranslate();
+  const [{ data }] = useQuery<{
+    postProcessingSettings: ScriptSetup;
+    scriptRuntimes: ScriptRuntime[];
+  }>({
+    query: FIRST_RUN_SCRIPTS_QUERY,
+    requestPolicy: "network-only",
+  });
+  const [, saveSettings] = useMutation(SET_POST_PROCESSING_SETTINGS_MUTATION);
+  const [, saveDirectory] = useMutation<{
+    setPostProcessingScriptDirectory: ScriptSetup;
+  }>(SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION);
+  const runtimes = useScriptRuntimes({ runtimes: data?.scriptRuntimes });
+
+  // What a save answered with stands in for what was read before it.
+  const [answered, setAnswered] = useState<ScriptSetup | null>(null);
+  const [edited, setEdited] = useState<ScriptSetupForm | null>(null);
+  const [asking, setAsking] = useState<DirectoryAsk | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const saved = answered ?? data?.postProcessingSettings ?? null;
+  const form = edited ?? (saved ? scriptSetupForm(saved) : null);
+
+  /** Whether everything was saved; what was not stays in the form. */
+  const send = async (
+    { directory, input }: ScriptStepSaves,
+    sent: ScriptSetupForm,
+  ): Promise<boolean> => {
+    setSaving(true);
+    setError(null);
+    let failed: CombinedError | undefined;
+    if (directory !== null) {
+      const result = await saveDirectory({ directory });
+      failed = result.error;
+      const answer = result.data?.setPostProcessingScriptDirectory;
+      if (!failed && answer) {
+        setAnswered(answer);
+        // Anything typed while it was on its way stays.
+        setEdited((current) => ({
+          ...(current ?? sent),
+          scriptDirectory: answer.scriptDirectory,
+        }));
+      }
+    }
+    if (!failed && input !== null) {
+      failed = (await saveSettings({ input })).error;
+    }
+    setSaving(false);
+    if (failed) {
+      setError(
+        t("next.firstRun.scripts.saveFailed", {
+          message: refusalMessage(t, failed),
+        }),
+      );
+    }
+    return failed === undefined;
+  };
+
+  const finish = async (saves: ScriptStepSaves, sent: ScriptSetupForm) => {
+    if (
+      (saves.directory === null && saves.input === null) ||
+      (await send(saves, sent))
+    ) {
+      onContinue();
+    }
+  };
+
+  const leave = (exit: ScriptStepExit) => {
+    if (!saved || !form) {
+      // Nothing was read, so there is nothing to save either.
+      onContinue();
+      return;
+    }
+    const saves = scriptStepSaves(exit, saved, form);
+    if (saves.directory !== null) {
+      setAsking("continue");
+      return;
+    }
+    void finish(saves, form);
+  };
+
+  const confirmed = () => {
+    setAsking(null);
+    if (!saved || !form || asking === null) {
+      return;
+    }
+    const saves = scriptStepSaves("continue", saved, form);
+    switch (asking) {
+      case "change":
+        void send({ directory: saves.directory, input: null }, form);
+        return;
+      case "continue":
+        void finish(saves, form);
+        return;
+    }
+  };
+
+  const patch = (next: Partial<ScriptSetupForm>) => {
+    if (form) {
+      setEdited({ ...form, ...next });
+      setError(null);
+    }
+  };
+
+  return (
+    <>
+      <StepBody
+        title={t("next.settings.panel.scripts")}
+        footer={
+          <>
+            <SecondaryButton
+              onClick={onBack}
+              disabled={saving}
+              testId={firstRunIds.scriptsBack}
+            >
+              {t("next.firstRun.back")}
+            </SecondaryButton>
+            <SecondaryButton
+              onClick={() => leave("skip")}
+              disabled={saving}
+              className="ml-auto"
+              testId={firstRunIds.scriptsSkip}
+            >
+              {t("next.firstRun.skip")}
+            </SecondaryButton>
+            <PrimaryButton
+              onClick={() => leave("continue")}
+              disabled={form === null || saving}
+              testId={firstRunIds.scriptsContinue}
+            >
+              {saving ? t("next.firstRun.saving") : t("next.firstRun.continue")}
+            </PrimaryButton>
+          </>
+        }
+      >
+        {saved === null || form === null ? (
+          <div role="status" className="flex items-center gap-3">
+            <LoadingMark className="h-5" />
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <InterpreterRow label="Python">
+              <InterpreterField
+                id="pythonInterpreter"
+                label="Python"
+                value={form.pythonInterpreter}
+                placeholder="/usr/bin/python3"
+                onChange={(next) => patch({ pythonInterpreter: next })}
+                runtime="PYTHON"
+                control={runtimes}
+                testKey={firstRunIds.key}
+              />
+            </InterpreterRow>
+            <InterpreterRow label="Go">
+              <InterpreterField
+                id="goInterpreter"
+                label="Go"
+                value={form.goInterpreter}
+                placeholder="/usr/local/go/bin/go"
+                onChange={(next) => patch({ goInterpreter: next })}
+                runtime="GO"
+                control={runtimes}
+                testKey={firstRunIds.key}
+              />
+            </InterpreterRow>
+            <InterpreterRow label="PowerShell">
+              <TextField
+                label="PowerShell"
+                value={form.powershellInterpreter}
+                placeholder="pwsh"
+                onChange={(next) => patch({ powershellInterpreter: next })}
+                className="w-[268px] max-w-full"
+                testId={testIds.field(firstRunIds.key("powershellInterpreter"))}
+              />
+            </InterpreterRow>
+            <InterpreterRow label="Batch">
+              <TextField
+                label="Batch"
+                value={form.batchInterpreter}
+                placeholder="cmd.exe"
+                onChange={(next) => patch({ batchInterpreter: next })}
+                className="w-[268px] max-w-full"
+                testId={testIds.field(firstRunIds.key("batchInterpreter"))}
+              />
+            </InterpreterRow>
+            <FormField label={t("next.postProcessing.directory")}>
+              <ScriptDirectoryField
+                value={form.scriptDirectory}
+                saved={saved.scriptDirectory}
+                busy={saving}
+                onChange={(next) => patch({ scriptDirectory: next })}
+                onApply={() => setAsking("change")}
+                testId={firstRunIds.key(jobIds.scriptDirectory)}
+              />
+            </FormField>
+          </div>
+        )}
+        {error ? <ErrorLine>{error}</ErrorLine> : null}
+      </StepBody>
+      <ScriptDirectoryConfirm
+        open={asking !== null}
+        directory={form?.scriptDirectory ?? ""}
+        busy={saving}
+        onConfirm={confirmed}
+        onDismiss={() => setAsking(null)}
+      />
+    </>
   );
 }
 

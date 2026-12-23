@@ -2000,6 +2000,7 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.stepPerformance": "성능",
   "next.firstRun.stepDone": "완료",
   "next.firstRun.skipSetup": "설정 건너뛰기",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "뒤로",
   "next.firstRun.continue": "계속",
   "next.firstRun.saving": "저장 중…",
@@ -2033,6 +2034,7 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.categories.remove": "{{name}} 삭제",
   "next.firstRun.categories.saveFailed":
     "카테고리를 저장하지 못했습니다: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "준비가 끝났습니다",
   "next.firstRun.done.body":
     "NZB를 추가하면 첫 다운로드가 시작됩니다. 여기의 모든 항목은 나중에 설정에서 바꿀 수 있습니다.",

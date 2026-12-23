@@ -2124,6 +2124,7 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performanță",
   "next.firstRun.stepDone": "Gata",
   "next.firstRun.skipSetup": "Omite configurarea",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Înapoi",
   "next.firstRun.continue": "Continuă",
   "next.firstRun.saving": "Se salvează…",
@@ -2159,6 +2160,7 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.categories.remove": "Elimină {{name}}",
   "next.firstRun.categories.saveFailed":
     "Categoria nu a putut fi salvată: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Totul este pregătit",
   "next.firstRun.done.body":
     "Adăugați un NZB pentru a începe prima descărcare. Totul de aici poate fi schimbat mai târziu în Setări.",

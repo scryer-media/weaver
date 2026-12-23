@@ -2070,6 +2070,7 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Перформансе",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Прескочи подешавање",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Настави",
   "next.firstRun.saving": "Чување…",
@@ -2105,6 +2106,7 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.categories.remove": "Уклони {{name}}",
   "next.firstRun.categories.saveFailed":
     "Категорија није могла да се сачува: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Спремни сте",
   "next.firstRun.done.body":
     "Додајте NZB да бисте започели прво преузимање. Све овде можете касније да промените у подешавањима.",

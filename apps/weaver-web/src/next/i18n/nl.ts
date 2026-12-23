@@ -2078,6 +2078,7 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestaties",
   "next.firstRun.stepDone": "Klaar",
   "next.firstRun.skipSetup": "Installatie overslaan",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Terug",
   "next.firstRun.continue": "Doorgaan",
   "next.firstRun.saving": "Opslaan…",
@@ -2112,6 +2113,7 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.categories.remove": "{{name}} verwijderen",
   "next.firstRun.categories.saveFailed":
     "Kon de categorie niet opslaan: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Je bent klaar",
   "next.firstRun.done.body":
     "Voeg een NZB toe om je eerste download te starten. Alles hier kun je later wijzigen in Instellingen.",

@@ -2063,6 +2063,7 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Teljesítmény",
   "next.firstRun.stepDone": "Kész",
   "next.firstRun.skipSetup": "Beállítás kihagyása",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Vissza",
   "next.firstRun.continue": "Tovább",
   "next.firstRun.saving": "Mentés…",
@@ -2098,6 +2099,7 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.categories.remove": "Eltávolítás: {{name}}",
   "next.firstRun.categories.saveFailed":
     "Nem sikerült menteni a kategóriát: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Minden kész",
   "next.firstRun.done.body":
     "Az első letöltés elindításához adjon hozzá egy NZB-t. Itt mindent később is módosíthat a Beállításokban.",

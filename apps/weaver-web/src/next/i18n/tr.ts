@@ -2036,6 +2036,7 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performans",
   "next.firstRun.stepDone": "Bitti",
   "next.firstRun.skipSetup": "Kurulumu atla",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Geri",
   "next.firstRun.continue": "Devam",
   "next.firstRun.saving": "Kaydediliyor…",
@@ -2068,6 +2069,7 @@ export const nextTr: LocaleDictionary = {
     "Kategori, indirmelerine kendi klasörünü verir. Weaver'a indirme gönderen uygulamalar genellikle tv veya movies gibi bir kategori adı belirtir.",
   "next.firstRun.categories.remove": "Kaldır: {{name}}",
   "next.firstRun.categories.saveFailed": "Kategori kaydedilemedi: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Hazırsınız",
   "next.firstRun.done.body":
     "İlk indirmenizi başlatmak için bir NZB ekleyin. Buradaki her şey daha sonra Ayarlar'dan değiştirilebilir.",

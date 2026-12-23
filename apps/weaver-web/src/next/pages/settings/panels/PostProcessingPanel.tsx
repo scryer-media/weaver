@@ -43,6 +43,14 @@ import { Cell } from "../../../components/rows";
 import { EM_DASH } from "../../../data/format";
 import { WV } from "../../../data/palette";
 import {
+  CONCURRENCY_MAX,
+  interpreterForm,
+  requiredSettingsInput,
+  type ExecutionLimits,
+  type InterpreterForm,
+  type SavedInterpreters,
+} from "../../../data/post-processing-settings";
+import {
   categoryScoped,
   formatTimeout,
   groupInstances,
@@ -53,7 +61,14 @@ import {
   type InstanceGroup,
   type ScriptInstance,
 } from "../../../data/script-instances";
-import { PathField } from "../../../features/DirectoryBrowserDialog";
+import {
+  ScriptDirectoryConfirm,
+  ScriptDirectoryField,
+} from "../../../features/ScriptDirectory";
+import {
+  InterpreterField,
+  useScriptRuntimes,
+} from "../../../features/ScriptRuntimes";
 import { useTouchLayout } from "../../../components/use-touch-layout";
 import { countLabel } from "../../../i18n/labels";
 import {
@@ -69,7 +84,6 @@ import {
   ScriptInstanceEditor,
   type InstanceEditorTarget,
 } from "./ScriptInstanceEditor";
-import { InterpreterField, useScriptRuntimes } from "./ScriptRuntimes";
 import { ScriptTestDialog } from "./ScriptTestDialog";
 import { jobIds } from "@/next/testids";
 
@@ -86,15 +100,9 @@ import { jobIds } from "@/next/testids";
 /** When the instances that are not narrowed to a category run. */
 type GlobalScriptsRun = "ALWAYS" | "ONLY_WITHOUT_CATEGORY_SCRIPTS";
 
-interface PostProcessingSettings extends EventScriptOptions {
+interface PostProcessingSettings
+  extends EventScriptOptions, ExecutionLimits, SavedInterpreters {
   scriptDirectory: string;
-  executionEnabled: boolean;
-  concurrency: number;
-  terminationGraceSeconds: number;
-  pythonInterpreter?: string | null;
-  powershellInterpreter?: string | null;
-  batchInterpreter?: string | null;
-  goInterpreter?: string | null;
   unacceptableExtensions: string[];
   strictSecurityRefusesExecution: boolean;
   globalScriptsRun: GlobalScriptsRun;
@@ -103,23 +111,14 @@ interface PostProcessingSettings extends EventScriptOptions {
   confinementPaths: string[];
 }
 
-interface ExecutionForm extends EventScriptOptions {
-  executionEnabled: boolean;
+interface ExecutionForm
+  extends EventScriptOptions, ExecutionLimits, InterpreterForm {
   globalScriptsRun: GlobalScriptsRun;
-  concurrency: number;
-  terminationGraceSeconds: number;
-  pythonInterpreter: string;
-  powershellInterpreter: string;
-  batchInterpreter: string;
-  goInterpreter: string;
   confineScripts: boolean;
   requireConfinement: boolean;
   /** One folder to a line. */
   confinementPaths: string;
 }
-
-/** The daemon runs between 1 and 128 scripts at once. */
-const CONCURRENCY_MAX = 128;
 
 const DEFAULTS: ExecutionForm = {
   ...eventScriptDefaults,
@@ -127,10 +126,7 @@ const DEFAULTS: ExecutionForm = {
   globalScriptsRun: "ALWAYS",
   concurrency: 32,
   terminationGraceSeconds: 10,
-  pythonInterpreter: "",
-  powershellInterpreter: "",
-  batchInterpreter: "",
-  goInterpreter: "",
+  ...interpreterForm({}),
   confineScripts: true,
   requireConfinement: false,
   confinementPaths: "",
@@ -187,10 +183,7 @@ export function ScriptConfigurationPanel() {
             ...eventScriptOptions(settings),
             concurrency: settings.concurrency,
             terminationGraceSeconds: settings.terminationGraceSeconds,
-            pythonInterpreter: settings.pythonInterpreter ?? "",
-            powershellInterpreter: settings.powershellInterpreter ?? "",
-            batchInterpreter: settings.batchInterpreter ?? "",
-            goInterpreter: settings.goInterpreter ?? "",
+            ...interpreterForm(settings),
             confineScripts: settings.confineScripts,
             requireConfinement: settings.requireConfinement,
             confinementPaths: settings.confinementPaths.join("\n"),
@@ -220,20 +213,8 @@ export function ScriptConfigurationPanel() {
       void saveSettings({
         input: {
           ...eventScriptOptions(values),
-          executionEnabled: values.executionEnabled,
+          ...requiredSettingsInput(values),
           globalScriptsRun: values.globalScriptsRun,
-          concurrency: Math.min(
-            CONCURRENCY_MAX,
-            Math.max(1, Math.round(values.concurrency || 1)),
-          ),
-          terminationGraceSeconds: Math.max(
-            0,
-            Math.round(values.terminationGraceSeconds || 0),
-          ),
-          pythonInterpreter: values.pythonInterpreter.trim() || null,
-          powershellInterpreter: values.powershellInterpreter.trim() || null,
-          batchInterpreter: values.batchInterpreter.trim() || null,
-          goInterpreter: values.goInterpreter.trim() || null,
           confineScripts: values.confineScripts,
           requireConfinement: values.requireConfinement,
           // Sent only when edited, so saving another setting never has the
@@ -477,27 +458,14 @@ export function ScriptConfigurationPanel() {
             kind: "custom",
             summary: scriptDirectory,
             control: (
-              <div
-                data-testid={jobIds.scriptDirectory}
-                className="flex min-w-0 flex-wrap items-center gap-3"
-              >
-                <PathField
-                  label={t("next.postProcessing.directory")}
-                  value={scriptDirectory}
-                  className="w-[360px] max-w-full"
-                  onChange={setDirectory}
-                />
-                <SecondaryButton
-                  icon="changeFolder"
-                  disabled={
-                    directoryState.fetching ||
-                    scriptDirectory.trim() === (settings?.scriptDirectory ?? "")
-                  }
-                  onClick={() => setConfirmDirectory(true)}
-                >
-                  {t("next.postProcessing.change")}
-                </SecondaryButton>
-              </div>
+              <ScriptDirectoryField
+                value={scriptDirectory}
+                saved={settings?.scriptDirectory ?? ""}
+                busy={directoryState.fetching}
+                onChange={setDirectory}
+                onApply={() => setConfirmDirectory(true)}
+                testId={jobIds.scriptDirectory}
+              />
             ),
           },
         },
@@ -509,13 +477,10 @@ export function ScriptConfigurationPanel() {
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
 
-      <ConfirmDialog
+      <ScriptDirectoryConfirm
         open={confirmDirectory}
-        title={t("next.postProcessing.changeDirTitle")}
-        note={scriptDirectory}
+        directory={scriptDirectory}
         busy={directoryState.fetching}
-        confirmLabel={t("next.postProcessing.changeDirConfirm")}
-        body={t("next.postProcessing.changeDirBody")}
         onConfirm={applyDirectory}
         onDismiss={() => setConfirmDirectory(false)}
       />

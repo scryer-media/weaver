@@ -2069,6 +2069,7 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Výkon",
   "next.firstRun.stepDone": "Hotovo",
   "next.firstRun.skipSetup": "Přeskočit nastavení",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Zpět",
   "next.firstRun.continue": "Pokračovat",
   "next.firstRun.saving": "Ukládání…",
@@ -2104,6 +2105,7 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.categories.remove": "Odebrat {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategorii se nepodařilo uložit: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Vše je připraveno",
   "next.firstRun.done.body":
     "Přidejte NZB a spusťte své první stahování. Vše zde můžete později změnit v Nastavení.",

@@ -2061,6 +2061,7 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Suorituskyky",
   "next.firstRun.stepDone": "Valmis",
   "next.firstRun.skipSetup": "Ohita määritys",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Takaisin",
   "next.firstRun.continue": "Jatka",
   "next.firstRun.saving": "Tallennetaan…",
@@ -2096,6 +2097,7 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.categories.remove": "Poista {{name}}",
   "next.firstRun.categories.saveFailed":
     "Kategoriaa ei voitu tallentaa: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Valmista tuli",
   "next.firstRun.done.body":
     "Aloita ensimmäinen latauksesi lisäämällä NZB. Kaikkea tässä voi muuttaa myöhemmin Asetuksissa.",

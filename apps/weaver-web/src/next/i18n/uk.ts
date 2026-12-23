@@ -2161,6 +2161,7 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Продуктивність",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустити налаштування",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продовжити",
   "next.firstRun.saving": "Збереження…",
@@ -2195,6 +2196,7 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.categories.remove": "Вилучити {{name}}",
   "next.firstRun.categories.saveFailed":
     "Не вдалося зберегти категорію: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Усе готово",
   "next.firstRun.done.body":
     "Додайте NZB, щоб почати перше завантаження. Усе тут можна змінити пізніше в налаштуваннях.",

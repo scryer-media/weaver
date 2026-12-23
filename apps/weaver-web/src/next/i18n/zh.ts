@@ -1908,6 +1908,7 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.stepPerformance": "性能",
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "跳过设置",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "继续",
   "next.firstRun.saving": "正在保存…",
@@ -1939,6 +1940,7 @@ export const nextZh: LocaleDictionary = {
     "类别会为其下载提供专用文件夹。向 Weaver 发送下载的应用通常会指定一个类别，例如 tv 或 movies。",
   "next.firstRun.categories.remove": "删除 {{name}}",
   "next.firstRun.categories.saveFailed": "无法保存类别：{{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "一切就绪",
   "next.firstRun.done.body":
     "添加一个 NZB 即可开始第一次下载。这里的所有设置之后都可以在“设置”中更改。",

@@ -2045,6 +2045,7 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "パフォーマンス",
   "next.firstRun.stepDone": "完了",
   "next.firstRun.skipSetup": "セットアップをスキップ",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "戻る",
   "next.firstRun.continue": "続行",
   "next.firstRun.saving": "保存中…",
@@ -2081,6 +2082,7 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.categories.remove": "{{name}} を削除",
   "next.firstRun.categories.saveFailed":
     "カテゴリを保存できませんでした: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "準備が整いました",
   "next.firstRun.done.body":
     "NZB を追加すると最初のダウンロードが始まります。ここでの設定は後から設定画面で変更できます。",

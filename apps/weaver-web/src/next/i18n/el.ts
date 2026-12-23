@@ -2102,6 +2102,7 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Απόδοση",
   "next.firstRun.stepDone": "Τέλος",
   "next.firstRun.skipSetup": "Παράλειψη ρύθμισης",
+  "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Πίσω",
   "next.firstRun.continue": "Συνέχεια",
   "next.firstRun.saving": "Αποθήκευση…",
@@ -2137,6 +2138,7 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.categories.remove": "Αφαίρεση {{name}}",
   "next.firstRun.categories.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της κατηγορίας: {{message}}",
+  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Είστε έτοιμοι",
   "next.firstRun.done.body":
     "Προσθέστε ένα NZB για να ξεκινήσει η πρώτη σας λήψη. Όλα εδώ μπορούν να αλλάξουν αργότερα στις Ρυθμίσεις.",
