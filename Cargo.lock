@@ -179,8 +179,8 @@ dependencies = [
 
 [[package]]
 name = "application-updater"
-version = "0.1.4"
-source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.4#f89def63cb33a621189368af8879ab73df9c5da3"
+version = "0.1.5"
+source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.5#0a12ae4933f51e6d03f4278af76b6a4ce48194e2"
 dependencies = [
  "artifact-trust",
  "blake3",
