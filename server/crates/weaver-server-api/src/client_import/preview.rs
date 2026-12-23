@@ -6,17 +6,21 @@ use std::path::PathBuf;
 
 use async_graphql::{Context, Result};
 use weaver_server_core::Database;
-use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
+use weaver_server_core::bandwidth::ScheduleEntry;
+use weaver_server_core::post_processing::instances::{
+    PostProcessingInstancesQueries, ScriptInstance,
+};
 use weaver_server_core::post_processing::listing::list_scripts;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
-use weaver_server_core::settings::SharedConfig;
-use weaver_server_import::{ScriptTrigger, TlsMode};
+use weaver_server_core::settings::{SettingsSchedulesQueries, SharedConfig};
+use weaver_server_import::{ImportedScript, ScriptTrigger, TlsMode};
 
-use super::read::{ReadConfig, read_config};
+use super::read::{ReadConfig, identity, read_config};
+use super::schedules::{self, Covered, NamedJobs, SavedParts, ServerIds};
 use super::types::{
     ClientConfigInput, ClientConfigPreview, ImportCategoryPreview, ImportFolderPreview,
-    ImportLimitsPreview, ImportScriptPreview, ImportScriptState, ImportServerPreview,
-    ImportSkippedCount, ImportTorrentSettingPreview,
+    ImportLimitsPreview, ImportSchedulePreview, ImportScriptPreview, ImportScriptState,
+    ImportServerPreview, ImportSkippedCount, ImportTorrentSettingPreview,
 };
 use crate::observability::{state_error, with_timed_config_read};
 use crate::post_processing::types::ScriptKindGql;
@@ -34,8 +38,8 @@ pub(super) async fn preview(
                 config
                     .servers
                     .iter()
-                    .map(ServerIdentity::of)
-                    .collect::<HashSet<_>>(),
+                    .map(|server| (ServerIdentity::of(server), server.id))
+                    .collect::<ServerIds>(),
                 config
                     .categories
                     .iter()
@@ -47,16 +51,33 @@ pub(super) async fn preview(
     .await;
     let db = ctx.data::<Database>()?.clone();
     read_config(input, move |read| {
-        let scripts = scripts(&db, &read)?;
-        Ok(rows(read, scripts, &servers, &categories))
+        let jobs = Jobs::read(&db, &read)?;
+        let entries: Vec<ScheduleEntry> = if read.schedules.is_empty() {
+            Vec::new()
+        } else {
+            db.list_schedules().map_err(state_error)?
+        };
+        let schedules = schedules::rows(
+            &read.schedules,
+            &read.server_identities,
+            &SavedParts {
+                servers: &servers,
+                schedules: &entries,
+                jobs: &jobs.saved,
+            },
+            |script| jobs.there.contains(script),
+        );
+        let scripts = jobs.rows(&read.scripts);
+        Ok(rows(read, schedules, scripts, &servers, &categories))
     })
     .await
 }
 
 fn rows(
     read: ReadConfig,
+    schedules: Vec<ImportSchedulePreview>,
     scripts: Vec<ImportScriptPreview>,
-    servers: &HashSet<ServerIdentity>,
+    servers: &ServerIds,
     categories: &HashSet<String>,
 ) -> ClientConfigPreview {
     ClientConfigPreview {
@@ -65,11 +86,7 @@ fn rows(
             .servers
             .into_iter()
             .map(|server| ImportServerPreview {
-                already_saved: servers.contains(&ServerIdentity::new(
-                    &server.host,
-                    server.port,
-                    server.user_name.as_deref(),
-                )),
+                already_saved: servers.contains_key(&identity(&server)),
                 display_name: server.display_name,
                 host: server.host,
                 port: server.port,
@@ -112,6 +129,7 @@ fn rows(
             download_bytes_per_second: read.limits.download,
             upload_bytes_per_second: read.limits.upload,
         },
+        schedules,
         scripts,
         torrent_settings: read
             .torrent
@@ -129,52 +147,65 @@ fn rows(
     }
 }
 
-// Each script beside what is in the scripts folder: the config's own when it
-// is here, as saving the folders makes it Weaver's, and Weaver's otherwise.
-fn scripts(db: &Database, read: &ReadConfig) -> Result<Vec<ImportScriptPreview>> {
-    if read.scripts.is_empty() {
-        return Ok(Vec::new());
+// The script jobs there are, and what is in the scripts folder: the config's
+// own when it is here, as saving the folders makes it Weaver's, and Weaver's
+// otherwise.
+#[derive(Default)]
+struct Jobs {
+    saved: Vec<ScriptInstance>,
+    there: HashSet<String>,
+}
+
+impl Jobs {
+    // Every script a schedule runs is one of the config's scripts.
+    fn read(db: &Database, read: &ReadConfig) -> Result<Self> {
+        if read.scripts.is_empty() {
+            return Ok(Self::default());
+        }
+        let folder = match read.scripts_folder() {
+            Some(folder) => PathBuf::from(folder),
+            None => db.post_processing_script_directory().map_err(state_error)?,
+        };
+        Ok(Self {
+            saved: db.script_instances().map_err(state_error)?,
+            // A folder that cannot be read has no script to offer.
+            there: list_scripts(&folder)
+                .map(|listing| {
+                    listing
+                        .scripts
+                        .into_iter()
+                        .map(|script| script.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
     }
-    let jobs: HashSet<String> = db
-        .script_instances()
-        .map_err(state_error)?
-        .into_iter()
-        .map(|job| job.name)
-        .collect();
-    let folder = match read.scripts_folder() {
-        Some(folder) => PathBuf::from(folder),
-        None => db.post_processing_script_directory().map_err(state_error)?,
-    };
-    // A folder that cannot be read has no script to offer.
-    let there: HashSet<String> = list_scripts(&folder)
-        .map(|listing| {
-            listing
-                .scripts
-                .into_iter()
-                .map(|script| script.name.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(read
-        .scripts
-        .iter()
-        .map(|script| ImportScriptPreview {
-            file_name: script.file_name.clone(),
-            triggers: if script.triggers.is_empty() {
-                vec![ScriptKindGql::PostProcessing]
-            } else {
-                script.triggers.iter().copied().map(kind).collect()
-            },
-            option_count: script.options.len() as u32,
-            state: if jobs.contains(&script.file_name) {
-                ImportScriptState::AlreadyAdded
-            } else if there.contains(&script.file_name) {
-                ImportScriptState::Found
-            } else {
-                ImportScriptState::Missing
-            },
-        })
-        .collect())
+
+    fn rows(&self, scripts: &[ImportedScript]) -> Vec<ImportScriptPreview> {
+        let named = NamedJobs::of(&self.saved);
+        scripts
+            .iter()
+            .map(|script| ImportScriptPreview {
+                file_name: script.file_name.clone(),
+                triggers: if script.triggers.is_empty() {
+                    vec![ScriptKindGql::PostProcessing]
+                } else {
+                    script.triggers.iter().copied().map(kind).collect()
+                },
+                option_count: script.options.len() as u32,
+                state: match named.cover(script) {
+                    Covered::Whole => ImportScriptState::AlreadyAdded,
+                    Covered::No | Covered::Schedule => {
+                        if self.there.contains(&script.file_name) {
+                            ImportScriptState::Found
+                        } else {
+                            ImportScriptState::Missing
+                        }
+                    }
+                },
+            })
+            .collect()
+    }
 }
 
 // The kind of script Weaver runs at the same moment.

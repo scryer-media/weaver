@@ -22,7 +22,8 @@ pub use error::ImportError;
 pub use plan::{
     CategoryPriority, CategoryScripts, CertificateCheck, EncryptionMode, ExternalCommand,
     ExternalCommands, ImportPlan, ImportedCategory, ImportedFolders, ImportedLimits,
-    ImportedScript, ImportedServer, Limit, LimitAction, LimitMatch, ListenPort, PostProcessing,
+    ImportedSchedule, ImportedScheduleAction, ImportedScript, ImportedServer, ImportedServerRef,
+    ImportedTime, ImportedWeekday, Limit, LimitAction, LimitMatch, ListenPort, PostProcessing,
     ScriptOption, ScriptTrigger, SkipReason, Skipped, TlsMode, TorrentSettings,
 };
 pub use secret::{ImportedValue, Secret};
@@ -39,6 +40,7 @@ pub const MAX_SERVERS: usize = 64;
 pub const MAX_CATEGORIES: usize = 512;
 pub const MAX_SCRIPTS: usize = 256;
 pub const MAX_SCRIPT_OPTIONS: usize = 1024;
+pub const MAX_SCHEDULES: usize = 256;
 
 /// The client a config file belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

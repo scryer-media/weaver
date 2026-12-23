@@ -7,8 +7,20 @@ use crate::SkipReason;
 /// for the settings the plan takes.
 const OLD_NAMES: &[(&str, &str)] = &[
     (
+        "BitTorrent/Session/AlternativeGlobalDLSpeedLimit",
+        "Preferences/Connection/GlobalDLLimitAlt",
+    ),
+    (
+        "BitTorrent/Session/AlternativeGlobalUPSpeedLimit",
+        "Preferences/Connection/GlobalUPLimitAlt",
+    ),
+    (
         "BitTorrent/Session/AnonymousModeEnabled",
         "Preferences/Advanced/AnonymousMode",
+    ),
+    (
+        "BitTorrent/Session/BandwidthSchedulerEnabled",
+        "Preferences/Scheduler/Enabled",
     ),
     (
         "BitTorrent/Session/DefaultSavePath",
@@ -96,10 +108,8 @@ pub(super) fn skip_reason(key: &str) -> SkipReason {
         ("RssFeedDownloader/", SkipReason::Rss),
         ("Stats/", SkipReason::QueueOrHistory),
     ];
-    match key {
-        "BitTorrent/Session/BandwidthSchedulerEnabled" => return SkipReason::Schedule,
-        "BitTorrent/Session/Tags" => return SkipReason::QueueOrHistory,
-        _ => {}
+    if key == "BitTorrent/Session/Tags" {
+        return SkipReason::QueueOrHistory;
     }
     if OLD_NAMES.iter().any(|(_, old)| *old == key) {
         return SkipReason::IgnoredByClient;

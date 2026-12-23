@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{NZBGET, all_text, assert_absent, assert_skipped, plain, read, skipped, try_read};
+use super::{
+    NZBGET, all_text, assert_absent, assert_skipped, at, plain, read, schedule, skipped, try_read,
+};
 use crate::{
     CategoryScripts, CertificateCheck, ExternalCommands, ImportError, ImportPlan, ImportedCategory,
-    ImportedFolders, ImportedLimits, ImportedScript, ImportedServer, ImportedValue, MAX_LINE_BYTES,
+    ImportedFolders, ImportedLimits, ImportedScheduleAction, ImportedScript, ImportedServer,
+    ImportedServerRef, ImportedTime, ImportedValue, ImportedWeekday, MAX_LINE_BYTES,
     PostProcessing, ScriptOption, ScriptTrigger, Secret, SkipReason, SourceClient, TlsMode,
 };
 
@@ -95,6 +98,29 @@ fn a_whole_config_is_read() {
             },
         ]
     );
+    let weekend = [ImportedWeekday::Saturday, ImportedWeekday::Sunday];
+    let slow = ImportedScheduleAction::DownloadLimit(Some(512 * 1024));
+    assert_eq!(
+        plan.schedules,
+        [
+            schedule(&[], at(8, 0), ImportedScheduleAction::PauseDownload),
+            schedule(
+                &[],
+                ImportedTime::EveryHour { minute: 30 },
+                ImportedScheduleAction::RunScript("Nightly.sh".to_owned()),
+            ),
+            schedule(&weekend, at(22, 0), slow.clone()),
+            schedule(&weekend, at(23, 30), slow),
+            schedule(
+                &[],
+                at(2, 15),
+                ImportedScheduleAction::ServerOff(ImportedServerRef {
+                    name: "block.invalid".to_owned(),
+                    server: Some(1),
+                }),
+            ),
+        ]
+    );
     let script = |name: &str, triggers: &[ScriptTrigger], is_default| ImportedScript {
         file_name: name.to_owned(),
         triggers: triggers.to_vec(),
@@ -154,15 +180,15 @@ fn what_is_left_out_is_listed() {
             ("AddPassword", SkipReason::OwnInterface),
             ("Feed1.Name", SkipReason::Rss),
             ("Feed1.URL", SkipReason::Rss),
-            ("Task1.Command", SkipReason::Schedule),
-            ("Task1.Time", SkipReason::Schedule),
-            ("Task2.Time", SkipReason::Schedule),
+            ("Task5.Command", SkipReason::Schedule),
             ("SaveQueue", SkipReason::IgnoredByClient),
             ("MadeUpOption", SkipReason::UnknownKey),
         ],
     );
     assert!(skipped(&plan, "MainDir").is_empty());
-    assert!(skipped(&plan, "Task2.Param").is_empty());
+    for key in ["Task1.Command", "Task1.Time", "Task2.Param", "Task5.Param"] {
+        assert!(skipped(&plan, key).is_empty(), "{key}");
+    }
 }
 
 #[test]
@@ -174,6 +200,7 @@ fn secrets_stay_out_of_debug_and_the_clients_own_out_of_the_plan() {
         "web-pass-2",
         "web-pass-3",
         "feed-key-1",
+        "task-key-1",
     ];
     assert_absent(&all_text(&plan), &own);
     let debug = format!("{plan:?}");
@@ -369,4 +396,174 @@ fn a_line_that_is_no_setting_is_listed_by_number() {
         ],
     );
     assert_absent(&format!("{plan:?}"), &["secret words"]);
+}
+
+/// One task with these fields, beside a server that is incomplete, one without
+/// a name and one with a name.
+fn task(fields: &str) -> ImportPlan {
+    plan(&format!(
+        "Server1.Host=a\nServer2.Host=b\nServer2.Port=1\nServer2.Connections=1\n\
+         Server3.Name=Main\nServer3.Host=c\nServer3.Port=1\nServer3.Connections=1\n\
+         {}\n",
+        fields
+            .split('|')
+            .map(|field| format!("Task1.{field}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
+}
+
+#[test]
+fn task_commands_are_converted() {
+    let server = |name: &str, server| ImportedServerRef {
+        name: name.to_owned(),
+        server,
+    };
+    for (command, actions) in [
+        ("pause", vec![ImportedScheduleAction::PauseDownload]),
+        (
+            "UnpauseDownload",
+            vec![ImportedScheduleAction::ResumeDownload],
+        ),
+        (
+            "PausePostProcess",
+            vec![ImportedScheduleAction::PausePostProcessing],
+        ),
+        (
+            "ResumePost",
+            vec![ImportedScheduleAction::ResumePostProcessing],
+        ),
+        ("PauseScan", vec![ImportedScheduleAction::PauseWatchFolder]),
+        (
+            "UnpauseScan",
+            vec![ImportedScheduleAction::ResumeWatchFolder],
+        ),
+        (
+            "Rate|Param=0",
+            vec![ImportedScheduleAction::DownloadLimit(None)],
+        ),
+        (
+            "Rate|Param=",
+            vec![ImportedScheduleAction::DownloadLimit(None)],
+        ),
+        (
+            "Rate|DownloadRate=100",
+            vec![ImportedScheduleAction::DownloadLimit(Some(102_400))],
+        ),
+        (
+            "FetchFeed|Param=0",
+            vec![ImportedScheduleAction::FetchFeeds],
+        ),
+        (
+            "ActivateServer|Param=1, server2; MAIN, 9",
+            vec![
+                ImportedScheduleAction::ServerOn(server("1", None)),
+                ImportedScheduleAction::ServerOn(server("b", Some(0))),
+                ImportedScheduleAction::ServerOn(server("Main", Some(1))),
+                ImportedScheduleAction::ServerOn(server("9", None)),
+            ],
+        ),
+        (
+            "Script|Process=A.py, a.PY",
+            vec![
+                ImportedScheduleAction::RunScript("A.py".to_owned()),
+                ImportedScheduleAction::RunScript("A.py".to_owned()),
+            ],
+        ),
+    ] {
+        let plan = task(&format!("Time=1:05|Command={command}"));
+        let expected: Vec<_> = actions
+            .into_iter()
+            .map(|action| schedule(&[], at(1, 5), action))
+            .collect();
+        assert_eq!(plan.schedules, expected, "{command}");
+        assert_eq!(plan.skipped.len(), 1, "only the first server: {command}");
+    }
+}
+
+#[test]
+fn task_times_and_days_are_read_as_the_client_reads_them() {
+    use ImportedWeekday::{Friday, Monday, Saturday, Thursday, Tuesday, Wednesday};
+    let pause = ImportedScheduleAction::PauseDownload;
+    for (days, read) in [
+        ("1-3, 5", &[Monday, Tuesday, Wednesday, Friday][..]),
+        ("4 6", &[Thursday, Saturday]),
+        ("1-7", &[]),
+        ("", &[]),
+    ] {
+        let plan = task(&format!("Time=8:5|WeekDays={days}|Command=Pause"));
+        assert_eq!(
+            plan.schedules,
+            [schedule(read, at(8, 5), pause.clone())],
+            "{days}"
+        );
+    }
+    for days in ["5-1", "-3", "8", "Mon"] {
+        let plan = task(&format!("Time=8:5|WeekDays={days}|Command=Pause"));
+        assert!(plan.schedules.is_empty(), "{days}");
+        assert_skipped(&plan, &[("Task1.WeekDays", SkipReason::UnsupportedValue)]);
+    }
+    // The times before a wrong one stay.
+    for wrong in ["24:00", "8:60", "8", "8:0:0", "8:*", "noon"] {
+        let plan = task(&format!("Time=*:07; 23:59, {wrong}, 1:00|Command=Pause"));
+        assert_eq!(
+            plan.schedules,
+            [
+                schedule(&[], ImportedTime::EveryHour { minute: 7 }, pause.clone()),
+                schedule(&[], at(23, 59), pause.clone()),
+            ],
+            "{wrong}"
+        );
+        assert_skipped(&plan, &[("Task1.Time", SkipReason::UnsupportedValue)]);
+    }
+    let plan = task("Time=*, 1:00|Command=Pause");
+    assert_eq!(plan.schedules, [schedule(&[], at(1, 0), pause)]);
+    assert_skipped(&plan, &[("Task1.Time", SkipReason::Schedule)]);
+}
+
+#[test]
+fn tasks_that_cannot_be_stated_are_listed() {
+    for (fields, key, reason) in [
+        ("Time=1:00", "Task1", SkipReason::Incomplete),
+        ("Command=Pause", "Task1", SkipReason::Incomplete),
+        (
+            "Time=1:00|Command=Dance",
+            "Task1.Command",
+            SkipReason::UnsupportedValue,
+        ),
+        (
+            "Time=1:00|Command=Process|Param=/x --key k",
+            "Task1.Command",
+            SkipReason::Schedule,
+        ),
+        (
+            "Time=1:00|Command=FetchFeed|Param=2",
+            "Task1.Command",
+            SkipReason::Schedule,
+        ),
+        (
+            "Time=1:00|Command=Script",
+            "Task1.Command",
+            SkipReason::IgnoredByClient,
+        ),
+        (
+            "Time=1:00|Command=Rate",
+            "Task1.Command",
+            SkipReason::IgnoredByClient,
+        ),
+        (
+            "Time=1:00|Command=Rate|Param=-1",
+            "Task1.Param",
+            SkipReason::UnsupportedValue,
+        ),
+        (
+            "Time=1:00|Command=Rate|DownloadRate=fast",
+            "Task1.DownloadRate",
+            SkipReason::UnsupportedValue,
+        ),
+    ] {
+        let plan = task(fields);
+        assert!(plan.schedules.is_empty(), "{fields}");
+        assert_eq!(skipped(&plan, key), [reason], "{fields}");
+    }
 }

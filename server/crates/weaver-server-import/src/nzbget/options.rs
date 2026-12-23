@@ -160,10 +160,14 @@ impl Options {
 
     /// Reports the option under its own spelling.
     pub(super) fn unsupported(&self, key: &str, plan: &mut ImportPlan) {
+        self.skip(key, SkipReason::UnsupportedValue, plan);
+    }
+
+    pub(super) fn skip(&self, key: &str, reason: SkipReason, plan: &mut ImportPlan) {
         if let Some(position) = self.written(key)
             && let Some(written) = &self.entries[position].written
         {
-            plan.skip(written, SkipReason::UnsupportedValue);
+            plan.skip(written, reason);
         }
     }
 

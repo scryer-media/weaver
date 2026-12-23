@@ -10,8 +10,9 @@ use base64::Engine as _;
 use weaver_server_core::settings::TorrentLimit;
 use weaver_server_import::{
     CategoryPriority, CategoryScripts, CertificateCheck, EncryptionMode, ImportInput, ImportPlan,
-    ImportedCategory, ImportedFolders, ImportedLimits, ImportedScript, ImportedServer, Limit,
-    LimitAction, LimitMatch, ListenPort, MAX_INPUT_BYTES, SourceClient, TlsMode, TorrentSettings,
+    ImportedCategory, ImportedFolders, ImportedLimits, ImportedSchedule, ImportedScheduleAction,
+    ImportedScript, ImportedServer, Limit, LimitAction, LimitMatch, ListenPort, MAX_INPUT_BYTES,
+    SourceClient, TlsMode, TorrentSettings,
 };
 
 use super::errors::ClientConfigError;
@@ -20,6 +21,7 @@ use super::types::{
     InvalidReason,
 };
 use crate::observability::spawn_blocking_with;
+use crate::schema::servers_mutation::ServerIdentity;
 
 /// Most scripts folders of one config looked at.
 const MAX_SCRIPT_FOLDERS: usize = 32;
@@ -29,9 +31,12 @@ const MAX_SCRIPT_FOLDERS: usize = 32;
 pub(super) struct ReadConfig {
     pub client: SourceClient,
     pub servers: Vec<ImportedServer>,
+    /// Whom each of the config's servers is, in the same order.
+    pub server_identities: Vec<ServerIdentity>,
     pub folders: Vec<ConfigFolder>,
     pub categories: Vec<ConfigCategory>,
     pub limits: ImportedLimits,
+    pub schedules: Vec<ImportedSchedule>,
     pub scripts: Vec<ImportedScript>,
     pub torrent: Vec<TorrentChange>,
     pub skipped: BTreeMap<ImportSkipReason, u32>,
@@ -210,6 +215,8 @@ impl ReadConfig {
                 .torrent_settings
                 .map(|settings| torrent_changes(settings, &mut skipped))
                 .unwrap_or_default(),
+            schedules: storable_schedules(plan.schedules, &mut skipped),
+            server_identities: plan.servers.iter().map(identity).collect(),
             servers: plan.servers,
             scripts: plan.scripts,
             skipped: skipped.0,
@@ -368,6 +375,43 @@ fn count_lost(category: &ImportedCategory, skipped: &mut Skipped) {
         ) => false,
     });
     skipped.unless(category.post_processing.is_none());
+}
+
+pub(super) fn identity(server: &ImportedServer) -> ServerIdentity {
+    ServerIdentity::new(&server.host, server.port, server.user_name.as_deref())
+}
+
+// The schedules whose rate the settings can hold.
+fn storable_schedules(
+    schedules: Vec<ImportedSchedule>,
+    skipped: &mut Skipped,
+) -> Vec<ImportedSchedule> {
+    schedules
+        .into_iter()
+        .filter(|schedule| match &schedule.action {
+            ImportedScheduleAction::DownloadLimit(rate)
+            | ImportedScheduleAction::UploadLimit(rate) => {
+                rate.is_none() || storable_rate(*rate, skipped).is_some()
+            }
+            ImportedScheduleAction::PauseDownload
+            | ImportedScheduleAction::ResumeDownload
+            | ImportedScheduleAction::PausePostProcessing
+            | ImportedScheduleAction::ResumePostProcessing
+            | ImportedScheduleAction::ServerOn(_)
+            | ImportedScheduleAction::ServerOff(_)
+            | ImportedScheduleAction::PauseAll
+            | ImportedScheduleAction::ResumeAll
+            | ImportedScheduleAction::PauseWatchFolder
+            | ImportedScheduleAction::ResumeWatchFolder
+            | ImportedScheduleAction::ScanWatchFolder
+            | ImportedScheduleAction::FetchFeeds
+            | ImportedScheduleAction::RunScript(_)
+            | ImportedScheduleAction::QuotaOn
+            | ImportedScheduleAction::QuotaOff
+            | ImportedScheduleAction::RemoveFailed
+            | ImportedScheduleAction::RemoveCompleted => true,
+        })
+        .collect()
 }
 
 // A rate the settings can hold.

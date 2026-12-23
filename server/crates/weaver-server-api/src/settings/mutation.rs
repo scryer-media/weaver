@@ -53,6 +53,44 @@ async fn schedule_response(
     Ok(entries.into_iter().map(Into::into).collect())
 }
 
+// Adds the schedules `new` gives for the saved ones and puts them in force:
+// the one way they are added. Gives every schedule saved then.
+pub(crate) async fn add_schedules(
+    ctx: &Context<'_>,
+    new: impl FnOnce(
+        &[weaver_server_core::bandwidth::ScheduleEntry],
+    ) -> Vec<weaver_server_core::bandwidth::ScheduleEntry>,
+) -> Result<Vec<weaver_server_core::bandwidth::ScheduleEntry>> {
+    let db = ctx.data::<Database>()?.clone();
+    let schedules_state = ctx
+        .data::<weaver_server_core::bandwidth::schedule::SharedSchedules>()?
+        .clone();
+    let mut schedules_guard = schedules_state.write().await;
+    let mut entries = spawn_blocking_with(
+        {
+            let db = db.clone();
+            move || db.list_schedules()
+        },
+        state_error,
+    )
+    .await?;
+    let added = new(&entries);
+    if added.is_empty() {
+        return Ok(entries);
+    }
+    entries.extend(added);
+    let entries = spawn_blocking_with(
+        move || {
+            db.save_schedules(&entries)?;
+            db.list_schedules()
+        },
+        state_error,
+    )
+    .await?;
+    *schedules_guard = entries.clone();
+    Ok(entries)
+}
+
 // Saves what `input` gives of the general settings and puts it in force: the
 // one way they are saved. `_held` is the settings mutation lock, which the
 // caller holds from reading what it changes.
@@ -649,33 +687,9 @@ impl SettingsMutation {
         ctx: &Context<'_>,
         input: crate::settings::types::ScheduleInput,
     ) -> Result<Vec<crate::settings::types::Schedule>> {
-        let db = ctx.data::<Database>()?.clone();
-        let schedules_state = ctx
-            .data::<weaver_server_core::bandwidth::schedule::SharedSchedules>()?
-            .clone();
         validate_schedule_input(ctx, &input).await?;
         let entry = input.into_entry().map_err(invalid_input)?;
-        let mut schedules_guard = schedules_state.write().await;
-        let mut entries = spawn_blocking_with(
-            {
-                let db = db.clone();
-                move || db.list_schedules()
-            },
-            state_error,
-        )
-        .await?;
-        entries.push(entry);
-        let entries_for_save = entries.clone();
-        let entries = spawn_blocking_with(
-            move || {
-                db.save_schedules(&entries_for_save)?;
-                db.list_schedules()
-            },
-            state_error,
-        )
-        .await?;
-        *schedules_guard = entries.clone();
-        drop(schedules_guard);
+        let entries = add_schedules(ctx, |_| vec![entry]).await?;
         schedule_response(ctx, entries).await
     }
     #[graphql(guard = "AdminGuard")]

@@ -39,4 +39,6 @@ pub enum ImportError {
     TooManyScripts,
     #[error("a script has too many options")]
     TooManyScriptOptions,
+    #[error("the file has too many schedules")]
+    TooManySchedules,
 }

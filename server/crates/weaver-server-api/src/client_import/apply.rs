@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,8 @@ use weaver_server_import::{
     LimitAction, LimitMatch, ScriptTrigger, TlsMode,
 };
 
-use super::read::{ConfigCategory, ConfigFolder, TorrentChange, read_config};
+use super::read::{ConfigCategory, ConfigFolder, ReadConfig, TorrentChange, read_config};
+use super::schedules::{Covered, NamedJobs, ServerIds, new_entries, run_scripts, save_jobs};
 use super::types::{
     ClientConfigApplied, ClientConfigInput, ImportFolderKind, ImportRefusalCode, ImportSection,
     ImportSectionResult,
@@ -37,8 +38,8 @@ use crate::schema::categories_mutation::{CategoryAddition, add_named_categories}
 use crate::schema::post_processing_mutation::{
     StoreInstanceError, save_script_directory, store_script_instance,
 };
-use crate::schema::servers_mutation::{ServerAddition, add_untested_servers};
-use crate::schema::settings_mutation::save_general_settings;
+use crate::schema::servers_mutation::{ServerAddition, ServerIdentity, add_untested_servers};
+use crate::schema::settings_mutation::{add_schedules, save_general_settings};
 use crate::servers::types::ServerInput;
 use crate::settings::types::{
     GeneralSettingsInput, LeafInput, LeafStateGql, SeedingPolicyInput, TorrentSettingsInput,
@@ -55,8 +56,9 @@ pub(super) async fn apply(
     // What scripts are and where they come from is changed only soon after
     // signing in. That is asked before anything is saved.
     let scripts = sections.contains(&ImportSection::Scripts) && !read.scripts.is_empty();
+    let scheduled = sections.contains(&ImportSection::Schedules) && run_scripts(&read.schedules);
     let folder = sections.contains(&ImportSection::Folders) && read.scripts_folder().is_some();
-    if scripts || folder {
+    if scripts || scheduled || folder {
         FreshAdminGuard.check(ctx).await?;
     }
     let mut results = Vec::with_capacity(sections.len());
@@ -67,6 +69,7 @@ pub(super) async fn apply(
             ImportSection::Folders => save_folders(ctx, take(&mut read.folders)).await?,
             ImportSection::Categories => save_categories(ctx, take(&mut read.categories)).await?,
             ImportSection::Limits => save_limits(ctx, read.limits).await?,
+            ImportSection::Schedules => save_schedules(ctx, &mut read).await?,
             ImportSection::Scripts => save_scripts(ctx, take(&mut read.scripts)).await?,
             ImportSection::TorrentSettings => {
                 save_torrent_settings(ctx, take(&mut read.torrent)).await?
@@ -296,6 +299,54 @@ async fn save_limits(ctx: &Context<'_>, limits: ImportedLimits) -> Result<Import
     Ok(result)
 }
 
+async fn save_schedules(ctx: &Context<'_>, read: &mut ReadConfig) -> Result<ImportSectionResult> {
+    let mut result = ImportSectionResult::new(ImportSection::Schedules);
+    let schedules = take(&mut read.schedules);
+    if schedules.is_empty() {
+        return Ok(result);
+    }
+    // The servers of this config are among these when they were saved first.
+    let servers: ServerIds = with_timed_config_read(
+        ctx.data::<SharedConfig>()?,
+        "client_import.schedules.servers",
+        |config| {
+            config
+                .servers
+                .iter()
+                .map(|server| (ServerIdentity::of(server), server.id))
+                .collect()
+        },
+    )
+    .await;
+    add_schedules(ctx, |saved| {
+        new_entries(
+            &schedules,
+            &read.server_identities,
+            &servers,
+            saved,
+            &mut result,
+        )
+    })
+    .await?;
+    if !run_scripts(&schedules) {
+        return Ok(result);
+    }
+    let db = ctx.data::<Database>()?.clone();
+    let scripts = take(&mut read.scripts);
+    let (scripts, result) = spawn_blocking_with(
+        move || {
+            let directory = db.post_processing_script_directory().map_err(state_error)?;
+            let saved = db.script_instances().map_err(state_error)?;
+            save_jobs(&db, &directory, &schedules, &scripts, &saved, &mut result)?;
+            Ok::<_, async_graphql::Error>((scripts, result))
+        },
+        |error| error,
+    )
+    .await?;
+    read.scripts = scripts;
+    Ok(result)
+}
+
 async fn save_scripts(
     ctx: &Context<'_>,
     scripts: Vec<ImportedScript>,
@@ -307,19 +358,20 @@ async fn save_scripts(
     spawn_blocking_with(
         move || {
             let directory = db.post_processing_script_directory().map_err(state_error)?;
-            let jobs: HashSet<String> = db
-                .script_instances()
-                .map_err(state_error)?
-                .into_iter()
-                .map(|job| job.name)
-                .collect();
+            let jobs = NamedJobs::of(&db.script_instances().map_err(state_error)?);
             let mut result = ImportSectionResult::new(ImportSection::Scripts);
-            for script in scripts {
-                if jobs.contains(&script.file_name) {
-                    result.already_saved += 1;
-                } else {
-                    save_script(&db, &directory, script, &mut result)?;
+            for mut script in scripts {
+                match jobs.cover(&script) {
+                    Covered::Whole => {
+                        result.already_saved += 1;
+                        continue;
+                    }
+                    Covered::Schedule => script
+                        .triggers
+                        .retain(|trigger| *trigger != ScriptTrigger::Scheduler),
+                    Covered::No => {}
                 }
+                save_script(&db, &directory, script, &mut result)?;
             }
             Ok(result)
         },
@@ -370,19 +422,22 @@ fn save_script(
                 result.refuse(script.file_name.as_str(), code);
             }
         }
-        Err(StoreInstanceError::Script(error)) => {
-            result.refuse(script.file_name, listing_refusal(&error));
-        }
-        Err(StoreInstanceError::Instance(
-            ScriptInstanceError::Invalid(_) | ScriptInstanceError::NoOwnSecret(_),
-        )) => result.refuse(script.file_name, ImportRefusalCode::ScriptNotValid),
-        Err(
-            error @ StoreInstanceError::Instance(
-                ScriptInstanceError::NotFound | ScriptInstanceError::Storage(_),
-            ),
-        ) => return Err(error.into()),
+        Err(error) => result.refuse(script.file_name, store_refusal(error)?),
     }
     Ok(())
+}
+
+/// Why a script job was refused, unless the fault is not the config's.
+pub(super) fn store_refusal(error: StoreInstanceError) -> Result<ImportRefusalCode> {
+    match error {
+        StoreInstanceError::Script(error) => Ok(listing_refusal(&error)),
+        StoreInstanceError::Instance(
+            ScriptInstanceError::Invalid(_) | ScriptInstanceError::NoOwnSecret(_),
+        ) => Ok(ImportRefusalCode::ScriptNotValid),
+        error @ StoreInstanceError::Instance(
+            ScriptInstanceError::NotFound | ScriptInstanceError::Storage(_),
+        ) => Err(error.into()),
+    }
 }
 
 fn listing_refusal(error: &ListingError) -> ImportRefusalCode {
@@ -395,7 +450,7 @@ fn listing_refusal(error: &ListingError) -> ImportRefusalCode {
     }
 }
 
-fn script_job(
+pub(super) fn script_job(
     script: &ImportedScript,
     name: ScriptName,
     trigger: InstanceTrigger,

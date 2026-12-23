@@ -46,8 +46,6 @@ pub(super) fn misc_reason(key: &str) -> SkipReason {
         | "preserve_paused_state" => SkipReason::QueueOrHistory,
         // cfg.py L551, L571, L595.
         "rss_rate" | "rss_filenames" | "rss_odd_titles" => SkipReason::Rss,
-        // cfg.py L550.
-        "schedlines" => SkipReason::Schedule,
         // cfg.py L626-L636.
         "email_server" | "email_to" | "email_from" | "email_account" | "email_pwd"
         | "email_endjob" | "email_full" | "email_dir" | "email_rss" | "email_cats" => {

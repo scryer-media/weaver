@@ -9,6 +9,7 @@ mod apply;
 mod errors;
 mod preview;
 mod read;
+mod schedules;
 mod types;
 
 use async_graphql::{Context, Object, Result};
@@ -37,8 +38,9 @@ impl ClientImportMutation {
 
     /// Saves the named sections of another client's config file. What is
     /// saved already is left as it is, so the same file can be applied again.
-    /// Servers are not tested, and script jobs are made disabled. Saving a
-    /// scripts folder or script jobs needs a recent sign-in.
+    /// Servers are not tested, script jobs are made disabled, and a schedule
+    /// is on or off as it was in the client. Saving a scripts folder or
+    /// script jobs needs a recent sign-in.
     #[graphql(guard = "AdminGuard")]
     async fn apply_client_config(
         &self,

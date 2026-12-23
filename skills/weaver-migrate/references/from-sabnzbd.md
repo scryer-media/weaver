@@ -7,15 +7,21 @@
 | News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
 | Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
 | Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
+| Schedules: pause and resume, speed limit, server on and off, quota on and off, history clean-up | first-run setup; else the Weaver web UI |
 | Post-processing scripts | this skill, as `POST_PROCESSING` jobs |
 | Queue, history, downloads in progress | not imported: finish them in SABnzbd or re-add them in Weaver |
-| Everything else (RSS, schedules, sorting, notifications) | not covered here; the Weaver web UI |
+| Everything else (RSS, sorting, notifications) | not covered here; the Weaver web UI |
 
 First-run setup reads `sabnzbd.ini`, which the operator uploads in the web UI.
 A folder is saved only when it exists on the Weaver host under the same path; a
 category whose folder does not is saved without one. A category's priority,
 post-processing level and `None` script do not carry over. SABnzbd's queue and
 history are not imported.
+
+A schedule arrives on or off as it was in SABnzbd. A speed limit in percent is
+worked out from the config's own line speed. A server schedule is saved only
+when that server is in Weaver. Not imported: watched-folder scans, RSS fetches,
+shutdown, restart, backup, and pause or resume of one category or priority.
 
 A script of the config that is already in Weaver's scripts directory can be
 imported as a **disabled** job under the script's file name, for the categories

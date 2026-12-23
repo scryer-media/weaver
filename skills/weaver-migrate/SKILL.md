@@ -5,8 +5,8 @@ description: Moves an operator from SABnzbd, NZBGet or qBittorrent to Weaver - m
 
 # Migrate to Weaver
 
-Script migration first. Servers, folders, categories and speed limits come from
-the old config file in Weaver's first-run setup, or go through
+Script migration first. Servers, folders, categories, speed limits and schedules
+come from the old config file in Weaver's first-run setup, or go through
 `weaver-configure`.
 Reads are safe. Every write and every test run is shown to the operator first
 and waits for a yes.
@@ -165,5 +165,5 @@ Each file's leading comment gives its purpose and a variables example.
   or leave it in the old client.
 - When the scripts directory or the work directory is unclear.
 - When the request needs something not covered: queue or history import,
-  removals, the scripts directory, RSS, schedules, torrents settings. Give the
-  web UI area instead.
+  removals, the scripts directory, RSS, torrents settings, changing a schedule.
+  Give the web UI area instead.

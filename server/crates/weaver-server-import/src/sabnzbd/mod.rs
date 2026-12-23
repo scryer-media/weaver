@@ -6,6 +6,9 @@
 
 mod ini;
 mod keys;
+mod schedules;
+
+use std::collections::HashMap;
 
 use self::ini::{IniValue, Section};
 use crate::{
@@ -26,6 +29,7 @@ pub(crate) fn parse(text: &str) -> Result<ImportPlan, ImportError> {
     }
     let mut plan = ImportPlan::default();
     let mut scripts = ScriptSet::new(false);
+    let mut servers = HashMap::new();
     for (key, _) in &root.keys {
         let reason = match key.as_str() {
             "__version__" | "__encoding__" => SkipReason::NoPlanField,
@@ -52,7 +56,7 @@ pub(crate) fn parse(text: &str) -> Result<ImportPlan, ImportError> {
                 continue;
             }
             "servers" => {
-                read_servers(section, conversion, &mut plan)?;
+                servers = read_servers(section, conversion, &mut plan)?;
                 continue;
             }
             "categories" => {
@@ -69,6 +73,9 @@ pub(crate) fn parse(text: &str) -> Result<ImportPlan, ImportError> {
             _ => SkipReason::UnknownKey,
         };
         skip_section(section, section.name.as_str(), reason, &mut plan);
+    }
+    if let Some(misc) = root.section("misc") {
+        schedules::read(misc, &servers, &mut plan)?;
     }
     plan.scripts = scripts.into_scripts();
     Ok(plan)
@@ -139,6 +146,8 @@ fn read_misc(
                 }
                 continue;
             }
+            // Read once the servers are known.
+            schedules::KEY => continue,
             _ => {
                 plan.skip(path, keys::misc_reason(key));
                 continue;
@@ -156,12 +165,14 @@ fn read_misc(
     Ok(())
 }
 
-/// config.py L558-L598: ConfigServer.
+/// config.py L558-L598: ConfigServer. Gives the place each section's server has
+/// in the plan.
 fn read_servers(
     servers: &Section,
     conversion: i64,
     plan: &mut ImportPlan,
-) -> Result<(), ImportError> {
+) -> Result<HashMap<String, usize>, ImportError> {
+    let mut places = HashMap::new();
     for (key, _) in &servers.keys {
         plan.skip(format!("servers.{key}"), SkipReason::UnknownKey);
     }
@@ -253,9 +264,10 @@ fn read_servers(
         if server.display_name.is_empty() {
             server.display_name = section.name.clone();
         }
+        places.insert(section.name.clone(), plan.servers.len());
         plan.servers.push(server);
     }
-    Ok(())
+    Ok(places)
 }
 
 /// config.py L582. Before conversion 4 "2" was the strictest (cfg.py L936).

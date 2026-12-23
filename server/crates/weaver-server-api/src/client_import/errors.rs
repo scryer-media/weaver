@@ -74,6 +74,7 @@ impl From<ImportError> for ClientConfigError {
             ImportError::TooManyServers => Self::invalid(InvalidReason::TooManyServers),
             ImportError::TooManyCategories => Self::invalid(InvalidReason::TooManyCategories),
             ImportError::TooManyScripts => Self::invalid(InvalidReason::TooManyScripts),
+            ImportError::TooManySchedules => Self::invalid(InvalidReason::TooManySchedules),
             ImportError::TooManyScriptOptions => Self::invalid(InvalidReason::TooManyScriptOptions),
         }
     }

@@ -15,6 +15,8 @@ pub(super) enum QtValue {
     Float(f64),
     /// Names and their values, in file order.
     Map(Vec<(String, QtValue)>),
+    /// A time of day, in milliseconds since midnight.
+    Time(u32),
     /// `@Invalid()`: the client reads it as not set.
     Unset,
     /// A list, bytes, or a type no imported setting uses.
@@ -67,7 +69,7 @@ impl QtValue {
             Self::Bool(value) => Some(value.to_string()),
             Self::Int(value) => Some(value.to_string()),
             Self::Float(value) => Some(value.to_string()),
-            Self::Map(_) | Self::Unset | Self::Other => None,
+            Self::Map(_) | Self::Time(_) | Self::Unset | Self::Other => None,
         }
     }
 
@@ -76,7 +78,7 @@ impl QtValue {
             Self::Text(text) => text.trim().parse().ok(),
             Self::Bool(value) => Some(i64::from(*value)),
             Self::Int(value) => Some(*value),
-            Self::Float(_) | Self::Map(_) | Self::Unset | Self::Other => None,
+            Self::Float(_) | Self::Map(_) | Self::Time(_) | Self::Unset | Self::Other => None,
         }
     }
 
@@ -85,7 +87,9 @@ impl QtValue {
             Self::Text(text) => text.trim().parse().ok()?,
             Self::Int(value) => *value as f64,
             Self::Float(value) => *value,
-            Self::Bool(_) | Self::Map(_) | Self::Unset | Self::Other => return None,
+            Self::Bool(_) | Self::Map(_) | Self::Time(_) | Self::Unset | Self::Other => {
+                return None;
+            }
         };
         value.is_finite().then_some(value)
     }
@@ -101,7 +105,7 @@ impl QtValue {
             },
             Self::Bool(value) => Some(*value),
             Self::Int(value) => Some(*value != 0),
-            Self::Float(_) | Self::Map(_) | Self::Unset | Self::Other => None,
+            Self::Float(_) | Self::Map(_) | Self::Time(_) | Self::Unset | Self::Other => None,
         }
     }
 
@@ -112,6 +116,21 @@ impl QtValue {
             | Self::Bool(_)
             | Self::Int(_)
             | Self::Float(_)
+            | Self::Time(_)
+            | Self::Unset
+            | Self::Other => None,
+        }
+    }
+
+    /// Milliseconds since midnight.
+    pub(super) fn time(&self) -> Option<u32> {
+        match self {
+            Self::Time(time) => Some(*time),
+            Self::Text(_)
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Map(_)
             | Self::Unset
             | Self::Other => None,
         }
@@ -252,6 +271,7 @@ impl Stream<'_> {
                 .take()
                 .map(|bytes| QtValue::Float(f32::from_be_bytes(bytes).into())),
             10 => self.string().map(QtValue::Text),
+            15 => self.count().map(QtValue::Time),
             // A sorted map and a hash.
             8 | 28 if depth < MAX_DEPTH => {
                 let count = self.count()?;

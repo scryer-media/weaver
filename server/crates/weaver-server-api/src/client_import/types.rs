@@ -40,6 +40,7 @@ pub enum ImportSection {
     Folders,
     Categories,
     Limits,
+    Schedules,
     Scripts,
     TorrentSettings,
 }
@@ -89,6 +90,7 @@ pub struct ClientConfigPreview {
     pub folders: Vec<ImportFolderPreview>,
     pub categories: Vec<ImportCategoryPreview>,
     pub limits: ImportLimitsPreview,
+    pub schedules: Vec<ImportSchedulePreview>,
     pub scripts: Vec<ImportScriptPreview>,
     pub torrent_settings: Vec<ImportTorrentSettingPreview>,
     /// How many of the config's settings are left out, once for each reason.
@@ -130,6 +132,61 @@ pub struct ImportCategoryPreview {
 pub struct ImportLimitsPreview {
     pub download_bytes_per_second: Option<u64>,
     pub upload_bytes_per_second: Option<u64>,
+}
+
+/// One thing the client does at one time of day.
+#[derive(Debug, SimpleObject)]
+pub struct ImportSchedulePreview {
+    /// `mon` to `sun`; empty for every day.
+    pub days: Vec<String>,
+    /// `HH:MM`, in 24-hour time.
+    pub time: String,
+    pub enabled: bool,
+    pub action: ImportScheduleAction,
+    /// A limit in bytes per second, null for no limit; the server's name; or
+    /// the script's file name.
+    pub detail: Option<String>,
+    pub state: ImportScheduleState,
+}
+
+/// What a client does on a schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ImportScheduleAction {
+    PauseDownload,
+    ResumeDownload,
+    PausePostProcessing,
+    ResumePostProcessing,
+    DownloadLimit,
+    UploadLimit,
+    ServerOn,
+    ServerOff,
+    /// Downloads, the watch folder and feeds.
+    PauseAll,
+    ResumeAll,
+    PauseWatchFolder,
+    ResumeWatchFolder,
+    ScanWatchFolder,
+    FetchFeeds,
+    RunScript,
+    QuotaOn,
+    QuotaOff,
+    /// Removes failed jobs from the history, with their files.
+    RemoveFailed,
+    /// Removes finished jobs from the history. Their files stay.
+    RemoveCompleted,
+}
+
+/// What saving a schedule comes to, once the config's other parts are saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ImportScheduleState {
+    CanAdd,
+    /// A schedule with the same days, time and action is saved.
+    AlreadySaved,
+    /// No schedule of Weaver's does the same.
+    NoWeaverAction,
+    /// The server it is for is neither saved nor in the config.
+    ServerNotSaved,
+    ScriptMissing,
 }
 
 #[derive(Debug, SimpleObject)]
@@ -231,6 +288,7 @@ pub enum InvalidReason {
     TooManyCategories,
     TooManyScripts,
     TooManyScriptOptions,
+    TooManySchedules,
 }
 
 #[derive(Debug, SimpleObject)]
@@ -269,7 +327,7 @@ impl ImportSectionResult {
 #[derive(Debug, SimpleObject)]
 pub struct ImportRefusal {
     /// The server's host, the folder's path, the category's or script's name,
-    /// or the port.
+    /// the port, or what a schedule does or is for.
     pub name: String,
     pub code: ImportRefusalCode,
 }
@@ -295,6 +353,10 @@ pub enum ImportRefusalCode {
     OneTriggerPerJob,
     /// The environment sets the port.
     ListenPortPinned,
+    /// No schedule of Weaver's does the same.
+    NoWeaverAction,
+    /// The server a schedule is for is not saved.
+    ServerNotSaved,
 }
 
 impl ImportFolderState {

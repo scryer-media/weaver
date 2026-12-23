@@ -8,7 +8,8 @@ mod qbittorrent;
 mod sabnzbd;
 
 use crate::{
-    ImportError, ImportInput, ImportPlan, ImportedValue, Secret, SkipReason, SourceClient, parse,
+    ImportError, ImportInput, ImportPlan, ImportedSchedule, ImportedScheduleAction, ImportedTime,
+    ImportedValue, ImportedWeekday, Secret, SkipReason, SourceClient, parse,
 };
 
 const SABNZBD: &str = include_str!("../../tests/fixtures/sabnzbd.ini");
@@ -49,6 +50,24 @@ fn plain(value: &str) -> ImportedValue {
     ImportedValue::Plain(value.to_owned())
 }
 
+const fn at(hour: u8, minute: u8) -> ImportedTime {
+    ImportedTime::At { hour, minute }
+}
+
+/// One that is switched on.
+fn schedule(
+    days: &[ImportedWeekday],
+    time: ImportedTime,
+    action: ImportedScheduleAction,
+) -> ImportedSchedule {
+    ImportedSchedule {
+        days: days.iter().copied().collect(),
+        time,
+        enabled: true,
+        action,
+    }
+}
+
 /// Every text the plan holds, secrets included.
 fn all_text(plan: &ImportPlan) -> String {
     let mut text = Vec::new();
@@ -79,8 +98,8 @@ fn all_text(plan: &ImportPlan) -> String {
     }
     // Everything whose `Debug` hides nothing.
     text.push(format!(
-        "{:?} {:?} {:?} {:?}",
-        plan.folders, plan.categories, plan.torrent_settings, plan.skipped
+        "{:?} {:?} {:?} {:?} {:?}",
+        plan.folders, plan.categories, plan.schedules, plan.torrent_settings, plan.skipped
     ));
     text.join("\n")
 }

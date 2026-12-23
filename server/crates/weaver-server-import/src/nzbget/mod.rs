@@ -5,6 +5,7 @@
 
 mod keys;
 mod options;
+mod tasks;
 
 use self::options::{Holds, Options};
 use crate::{
@@ -73,10 +74,11 @@ pub(crate) fn parse(text: &str) -> Result<ImportPlan, ImportError> {
         }
     }
 
+    let servers = read_servers(&mut options, &mut plan)?;
     let counts = Counts {
-        servers: read_servers(&mut options, &mut plan)?,
+        servers: servers.len(),
         categories: read_categories(&mut options, &in_categories, &mut plan, &mut scripts)?,
-        tasks: read_tasks(&mut options, &mut plan, &mut scripts)?,
+        tasks: tasks::read(&mut options, &servers, &mut plan, &mut scripts)?,
         feeds: read_feeds(&mut options, &mut plan, &mut scripts)?,
     };
 
@@ -156,8 +158,18 @@ fn count(text: &str) -> Option<u32> {
     }
 }
 
+/// A numbered server under the name the client knows it by.
+struct NumberedServer {
+    name: String,
+    /// Its place in the plan. `None`: it is not complete.
+    place: Option<usize>,
+}
+
 /// Options.cpp L987: InitServers.
-fn read_servers(options: &mut Options, plan: &mut ImportPlan) -> Result<usize, ImportError> {
+fn read_servers(
+    options: &mut Options,
+    plan: &mut ImportPlan,
+) -> Result<Vec<NumberedServer>, ImportError> {
     // Notes, IpVersion and CertVerification alone do not make a server.
     const DEFINES: [&str; 15] = [
         "active",
@@ -176,11 +188,12 @@ fn read_servers(options: &mut Options, plan: &mut ImportPlan) -> Result<usize, I
         "retention",
         "quota",
     ];
+    let mut servers = Vec::new();
     let mut number = 1;
     loop {
         let key = |field: &str| format!("server{number}.{field}");
         if !DEFINES.iter().any(|field| options.is_set(&key(field))) {
-            return Ok(number - 1);
+            return Ok(servers);
         }
         if number > MAX_SERVERS {
             return Err(ImportError::TooManyServers);
@@ -191,7 +204,13 @@ fn read_servers(options: &mut Options, plan: &mut ImportPlan) -> Result<usize, I
         let host = options
             .take(&key("host"), plan)
             .and_then(|host| filled(host.trim()));
+        // What the client calls a server without a name.
+        let unnamed = format!("server{number}");
         let Some(host) = host.filter(|_| complete) else {
+            servers.push(NumberedServer {
+                name: unnamed,
+                place: None,
+            });
             for field in keys::SERVER {
                 options.mark(&key(field));
             }
@@ -216,11 +235,15 @@ fn read_servers(options: &mut Options, plan: &mut ImportPlan) -> Result<usize, I
             certificate_check,
         );
         let retention = read(options, plan, &key("retention"), 0, count);
+        let name = options
+            .take(&key("name"), plan)
+            .and_then(|name| filled(name.trim()));
+        servers.push(NumberedServer {
+            name: name.clone().unwrap_or(unnamed),
+            place: Some(plan.servers.len()),
+        });
         let server = ImportedServer {
-            display_name: options
-                .take(&key("name"), plan)
-                .and_then(|name| filled(name.trim()))
-                .unwrap_or_else(|| host.clone()),
+            display_name: name.unwrap_or_else(|| host.clone()),
             host,
             port: read(options, plan, &key("port"), 119, |text| {
                 text.trim().parse::<u16>().ok().filter(|port| *port > 0)
@@ -313,44 +336,6 @@ fn read_categories(
             category.scripts = CategoryScripts::Named(list);
         }
         plan.categories.push(category);
-        number += 1;
-    }
-}
-
-/// Options.cpp L1230: InitScheduler. Only a task that runs scripts is of use.
-fn read_tasks(
-    options: &mut Options,
-    plan: &mut ImportPlan,
-    scripts: &mut ScriptSet,
-) -> Result<usize, ImportError> {
-    let mut number = 1;
-    loop {
-        let key = |field: &str| format!("task{number}.{field}");
-        if !keys::TASK.iter().any(|field| options.is_set(&key(field))) {
-            return Ok(number - 1);
-        }
-        let runs_script = options.is_set(&key("time"))
-            && options
-                .take(&key("command"), plan)
-                .is_some_and(|command| command.eq_ignore_ascii_case("script"));
-        if runs_script {
-            // The names moved from Process to Param.
-            for field in ["param", "process"] {
-                let list = options
-                    .take(&key(field), plan)
-                    .map(|list| names(&list))
-                    .unwrap_or_default();
-                for name in &list {
-                    scripts.trigger(name, ScriptTrigger::Scheduler)?;
-                }
-                if !list.is_empty() {
-                    break;
-                }
-            }
-        } else if options.is_set(&key("command")) {
-            plan.skip(format!("Task{number}.Command"), SkipReason::Schedule);
-            options.mark(&key("command"));
-        }
         number += 1;
     }
 }

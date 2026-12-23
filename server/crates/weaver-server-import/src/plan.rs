@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
-use crate::{ImportedValue, Secret};
+use crate::{ImportError, ImportedValue, MAX_SCHEDULES, Secret};
 
 /// Everything found in a client's config. A key of the file is either used
 /// here or listed in `skipped`.
@@ -13,6 +13,7 @@ pub struct ImportPlan {
     pub folders: ImportedFolders,
     pub categories: Vec<ImportedCategory>,
     pub limits: ImportedLimits,
+    pub schedules: Vec<ImportedSchedule>,
     pub scripts: Vec<ImportedScript>,
     /// qBittorrent only.
     pub external_commands: ExternalCommands,
@@ -29,6 +30,14 @@ impl ImportPlan {
             key: key.into(),
             reason,
         });
+    }
+
+    pub(crate) fn schedule(&mut self, schedule: ImportedSchedule) -> Result<(), ImportError> {
+        if self.schedules.len() == MAX_SCHEDULES {
+            return Err(ImportError::TooManySchedules);
+        }
+        self.schedules.push(schedule);
+        Ok(())
     }
 }
 
@@ -145,6 +154,136 @@ pub enum PostProcessing {
 pub struct ImportedLimits {
     pub download: Option<u64>,
     pub upload: Option<u64>,
+}
+
+/// Something the client does at a time of day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedSchedule {
+    /// Empty: every day.
+    pub days: BTreeSet<ImportedWeekday>,
+    pub time: ImportedTime,
+    pub enabled: bool,
+    pub action: ImportedScheduleAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ImportedWeekday {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl ImportedWeekday {
+    /// All three clients count from Monday, which is 1.
+    pub(crate) const fn numbered(day: u32) -> Option<Self> {
+        match day {
+            1 => Some(Self::Monday),
+            2 => Some(Self::Tuesday),
+            3 => Some(Self::Wednesday),
+            4 => Some(Self::Thursday),
+            5 => Some(Self::Friday),
+            6 => Some(Self::Saturday),
+            7 => Some(Self::Sunday),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Monday => Self::Tuesday,
+            Self::Tuesday => Self::Wednesday,
+            Self::Wednesday => Self::Thursday,
+            Self::Thursday => Self::Friday,
+            Self::Friday => Self::Saturday,
+            Self::Saturday => Self::Sunday,
+            Self::Sunday => Self::Monday,
+        }
+    }
+}
+
+/// A moment on the client's 24-hour clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ImportedTime {
+    At {
+        hour: u8,
+        minute: u8,
+    },
+    /// At this minute of every hour.
+    EveryHour {
+        minute: u8,
+    },
+}
+
+impl ImportedTime {
+    pub(crate) fn at(hour: u32, minute: u32) -> Option<Self> {
+        Some(Self::At {
+            hour: u8::try_from(hour).ok().filter(|hour| *hour < 24)?,
+            minute: Self::minute(minute)?,
+        })
+    }
+
+    pub(crate) fn every_hour(minute: u32) -> Option<Self> {
+        Self::minute(minute).map(|minute| Self::EveryHour { minute })
+    }
+
+    fn minute(minute: u32) -> Option<u8> {
+        u8::try_from(minute).ok().filter(|minute| *minute < 60)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportedScheduleAction {
+    PauseDownload,
+    ResumeDownload,
+    PausePostProcessing,
+    ResumePostProcessing,
+    /// Bytes per second. `None`: no limit.
+    DownloadLimit(Option<u64>),
+    UploadLimit(Option<u64>),
+    ServerOn(ImportedServerRef),
+    ServerOff(ImportedServerRef),
+    /// Downloads, the watched folder and RSS.
+    PauseAll,
+    ResumeAll,
+    PauseWatchFolder,
+    ResumeWatchFolder,
+    ScanWatchFolder,
+    FetchFeeds,
+    RunScript(String),
+    /// Downloads count towards the quota.
+    QuotaOn,
+    QuotaOff,
+    /// Failed jobs leave the history, and their files go too.
+    RemoveFailed,
+    /// Completed jobs leave the history. Their files stay.
+    RemoveCompleted,
+}
+
+/// A server as a schedule names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedServerRef {
+    /// The display name of a server of the plan, and otherwise what the
+    /// schedule says.
+    pub name: String,
+    /// Its place in [`ImportPlan::servers`]. `None`: the plan has no such
+    /// server.
+    pub server: Option<usize>,
+}
+
+impl ImportedServerRef {
+    pub(crate) fn new(written: &str, server: Option<usize>, servers: &[ImportedServer]) -> Self {
+        Self {
+            name: server
+                .and_then(|place| servers.get(place))
+                .map_or(written, |server| server.display_name.as_str())
+                .to_owned(),
+            server,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

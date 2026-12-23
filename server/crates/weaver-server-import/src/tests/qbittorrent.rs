@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{CATEGORIES, QBITTORRENT, all_text, assert_absent, assert_skipped, read, skipped};
+use super::{
+    CATEGORIES, QBITTORRENT, all_text, assert_absent, assert_skipped, at, read, schedule, skipped,
+};
 use crate::{
     CategoryScripts, EncryptionMode, ExternalCommand, ExternalCommands, ImportInput, ImportPlan,
-    ImportedCategory, ImportedFolders, ImportedLimits, Limit, LimitAction, LimitMatch, ListenPort,
-    ScriptTrigger, SkipReason, SourceClient, TorrentSettings, parse, qbittorrent::keys,
+    ImportedCategory, ImportedFolders, ImportedLimits, ImportedSchedule, ImportedScheduleAction,
+    ImportedWeekday, Limit, LimitAction, LimitMatch, ListenPort, ScriptTrigger, SkipReason,
+    SourceClient, TorrentSettings, parse, qbittorrent::keys,
 };
 
 fn plan(text: &str) -> ImportPlan {
@@ -67,6 +70,43 @@ fn a_whole_config_is_read() {
             upload: Some(512 * 1024),
         }
     );
+    // Hours that end on the next day.
+    let friday = [ImportedWeekday::Friday];
+    let saturday = [ImportedWeekday::Saturday];
+    assert_eq!(
+        plan.schedules,
+        [
+            schedule(
+                &friday,
+                at(22, 0),
+                ImportedScheduleAction::DownloadLimit(Some(1024 * 1024)),
+            ),
+            schedule(
+                &friday,
+                at(22, 0),
+                ImportedScheduleAction::UploadLimit(None)
+            ),
+            schedule(
+                &saturday,
+                at(6, 30),
+                ImportedScheduleAction::DownloadLimit(Some(10240 * 1024)),
+            ),
+            schedule(
+                &saturday,
+                at(6, 30),
+                ImportedScheduleAction::UploadLimit(Some(512 * 1024)),
+            ),
+        ]
+    );
+    for key in [
+        "BitTorrent/Session/AlternativeGlobalDLSpeedLimit",
+        "BitTorrent/Session/BandwidthSchedulerEnabled",
+        "Preferences/Scheduler/days",
+        "Preferences/Scheduler/end_time",
+        "Preferences/Scheduler/start_time",
+    ] {
+        assert!(skipped(&plan, key).is_empty(), "{key}");
+    }
     assert_eq!(
         plan.categories,
         [
@@ -118,10 +158,6 @@ fn a_whole_config_is_read() {
         &[
             ("Application/FileLogger/Path", SkipReason::NoPlanField),
             ("BitTorrent/MergeTrackersEnabled", SkipReason::NoPlanField),
-            (
-                "BitTorrent/Session/BandwidthSchedulerEnabled",
-                SkipReason::Schedule,
-            ),
             ("BitTorrent/Session/Categories", SkipReason::IgnoredByClient),
             (
                 "BitTorrent/Session/QueueingSystemEnabled",
@@ -355,4 +391,123 @@ fn encryption_modes_are_converted() {
 #[test]
 fn the_list_of_known_keys_is_sorted() {
     assert!(keys::known_is_sorted());
+}
+
+fn hours(
+    enabled: bool,
+    days: [&[ImportedWeekday]; 2],
+    [start, end]: [(u8, u8); 2],
+) -> Vec<ImportedSchedule> {
+    let rate = Some(10 * 1024);
+    [(days[0], start, rate), (days[1], end, None)]
+        .into_iter()
+        .flat_map(|(days, (hour, minute), rate)| {
+            [
+                ImportedScheduleAction::DownloadLimit(rate),
+                ImportedScheduleAction::UploadLimit(rate),
+            ]
+            .map(|action| ImportedSchedule {
+                enabled,
+                ..schedule(days, at(hour, minute), action)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_scheduler_with_nothing_else_set_has_the_clients_defaults() {
+    let (plan, _) = session("Session\\BandwidthSchedulerEnabled=true");
+    assert_eq!(plan.schedules, hours(true, [&[], &[]], [(8, 0), (20, 0)]));
+}
+
+#[test]
+fn alternative_rates_without_a_scheduler_are_listed() {
+    let (plan, _) = session(
+        "Session\\BandwidthSchedulerEnabled=false\nSession\\AlternativeGlobalDLSpeedLimit=5",
+    );
+    assert!(plan.schedules.is_empty());
+    assert_skipped(
+        &plan,
+        &[(
+            "BitTorrent/Session/AlternativeGlobalDLSpeedLimit",
+            SkipReason::NoPlanField,
+        )],
+    );
+}
+
+#[test]
+fn scheduler_days_are_converted() {
+    use ImportedWeekday::{Friday, Monday, Saturday, Sunday, Thursday, Tuesday, Wednesday};
+    let weekdays: &[_] = &[Monday, Tuesday, Wednesday, Thursday, Friday];
+    for (version, value, days, listed) in [
+        (12, "Weekday", weekdays, false),
+        (12, "Weekend", &[Saturday, Sunday], false),
+        (12, "EveryDay", &[], false),
+        (12, "Someday", &[], true),
+        (12, "1", &[], true),
+        (0, "1", weekdays, false),
+        (0, "2", &[Saturday, Sunday], false),
+        (0, "9", &[Sunday], false),
+        (0, "10", &[], true),
+    ] {
+        let plan = plan(&format!(
+            "[Meta]\nMigrationVersion={version}\n[Preferences]\nScheduler\\days={value}\n"
+        ));
+        // It was set up once, and is switched off.
+        assert_eq!(
+            plan.schedules,
+            hours(false, [days, days], [(8, 0), (20, 0)]),
+            "{value}"
+        );
+        assert_eq!(
+            skipped(&plan, "Preferences/Scheduler/days").len(),
+            usize::from(listed),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn scheduler_times_that_are_no_hours_are_listed() {
+    // 20:00 to 20:00.
+    let same = plan(
+        "[Meta]\nMigrationVersion=12\n[Preferences]\n\
+         Scheduler\\start_time=@Variant(\\0\\0\\0\\xf\\x4J\\xa2\\0)\n",
+    );
+    assert!(same.schedules.is_empty());
+    assert_skipped(
+        &same,
+        &[(
+            "Preferences/Scheduler/end_time",
+            SkipReason::UnsupportedValue,
+        )],
+    );
+    // A time that is not one, and text.
+    let wrong = plan(
+        "[Meta]\nMigrationVersion=12\n[Preferences]\n\
+         Scheduler\\start_time=@Variant(\\0\\0\\0\\xf\\xff\\xff\\xff\\xff)\nScheduler\\end_time=20:00\n",
+    );
+    assert_eq!(wrong.schedules, hours(false, [&[], &[]], [(8, 0), (20, 0)]));
+    assert_skipped(
+        &wrong,
+        &[
+            (
+                "Preferences/Scheduler/start_time",
+                SkipReason::UnsupportedValue,
+            ),
+            (
+                "Preferences/Scheduler/end_time",
+                SkipReason::UnsupportedValue,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_schedulers_old_names_count_before_the_renames() {
+    let plan = plan(
+        "[Meta]\nMigrationVersion=1\n[Preferences]\nScheduler\\Enabled=true\n\
+         Connection\\GlobalDLLimitAlt=10\nConnection\\GlobalUPLimitAlt=10\n",
+    );
+    assert_eq!(plan.schedules, hours(true, [&[], &[]], [(8, 0), (20, 0)]));
 }

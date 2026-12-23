@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use super::{QBITTORRENT, read, try_read};
 use crate::{
     ImportError, ImportInput, MAX_CATEGORIES, MAX_INPUT_BYTES, MAX_KEYS, MAX_LINE_BYTES,
-    MAX_NAME_BYTES, MAX_SCRIPT_OPTIONS, MAX_SCRIPTS, MAX_SERVERS, SourceClient, parse,
+    MAX_NAME_BYTES, MAX_SCHEDULES, MAX_SCRIPT_OPTIONS, MAX_SCRIPTS, MAX_SERVERS, SourceClient,
+    parse,
 };
 
 const CLIENTS: [(SourceClient, &str); 3] = [
@@ -206,4 +207,32 @@ fn the_categories_file_is_bound_and_must_be_an_object() {
     );
     let long = format!("{{{}}}", " ".repeat(MAX_LINE_BYTES));
     assert_eq!(import(long.as_bytes()), Ok(()));
+}
+
+#[test]
+fn schedules_are_bound() {
+    let sabnzbd = |count| format!("[misc]\nschedlines = {}\n", "1 0 3 1 pause,".repeat(count));
+    let tasks = |count| {
+        lines("MainDir=/a\n", count, |number| {
+            format!("Task{number}.Time=1:00\nTask{number}.Command=Pause")
+        })
+    };
+    let times = |count| {
+        format!(
+            "MainDir=/a\nTask1.Command=Pause\nTask1.Time={}\n",
+            "1:00,".repeat(count)
+        )
+    };
+    for (client, config) in [
+        (SourceClient::Sabnzbd, &sabnzbd as &dyn Fn(usize) -> String),
+        (SourceClient::Nzbget, &tasks),
+        (SourceClient::Nzbget, &times),
+    ] {
+        let plan = read(client, &config(MAX_SCHEDULES));
+        assert_eq!(plan.schedules.len(), MAX_SCHEDULES);
+        assert_eq!(
+            try_read(client, &config(MAX_SCHEDULES + 1)),
+            Err(ImportError::TooManySchedules)
+        );
+    }
 }

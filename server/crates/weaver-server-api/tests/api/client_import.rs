@@ -5,7 +5,12 @@ use async_graphql::{Response, Variables};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerScope;
+use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget, Weekday};
+use weaver_server_core::post_processing::instances::{
+    InstanceTrigger, PostProcessingInstancesQueries,
+};
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
+use weaver_server_core::settings::SettingsSchedulesQueries;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -22,6 +27,7 @@ const PREVIEW: &str = "mutation($input: ClientConfigInput!) { previewClientConfi
     folders { kind path state }
     categories { name folder folderState alreadySaved }
     limits { downloadBytesPerSecond uploadBytesPerSecond }
+    schedules { days time enabled action detail state }
     scripts { fileName triggers optionCount state }
     torrentSettings { setting value }
     skipped { reason count }
@@ -86,6 +92,43 @@ fn section(name: &str, applied: u32, already_saved: u32, refused: Value) -> Valu
         "alreadySaved": already_saved,
         "refused": refused,
     })
+}
+
+fn scheduled(
+    days: &[&str],
+    time: &str,
+    enabled: bool,
+    action: &str,
+    detail: Option<&str>,
+    state: &str,
+) -> Value {
+    json!({
+        "days": days,
+        "time": time,
+        "enabled": enabled,
+        "action": action,
+        "detail": detail,
+        "state": state,
+    })
+}
+
+fn states(preview: &Value) -> Vec<&str> {
+    preview["schedules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["state"].as_str().unwrap())
+        .collect()
+}
+
+fn limits(download: Option<u64>, upload: Option<u64>) -> ScheduleAction {
+    ScheduleAction::SpeedLimit {
+        limits: vec![SpeedLimitChange {
+            target: SpeedTarget::Global,
+            bytes_per_sec: download,
+            upload_bytes_per_sec: upload,
+        }],
+    }
 }
 
 fn skipped(preview: &Value, reason: &str) -> Vec<u64> {
@@ -171,6 +214,38 @@ async fn client_import_previews_a_sabnzbd_config() {
         answer["limits"],
         json!({ "downloadBytesPerSecond": 10_485_760, "uploadBytesPerSecond": null })
     );
+    // The server of the third is saved with the config's servers.
+    assert_eq!(
+        answer["schedules"],
+        json!([
+            scheduled(
+                &[],
+                "03:00",
+                true,
+                "DOWNLOAD_LIMIT",
+                Some("10485760"),
+                "CAN_ADD"
+            ),
+            scheduled(&["mon"], "06:30", true, "RESUME_ALL", None, "CAN_ADD"),
+            scheduled(
+                &["sat", "sun"],
+                "22:00",
+                false,
+                "SERVER_OFF",
+                Some("block.invalid"),
+                "CAN_ADD",
+            ),
+            scheduled(
+                &[],
+                "04:15",
+                true,
+                "SCAN_WATCH_FOLDER",
+                None,
+                "NO_WEAVER_ACTION"
+            ),
+        ])
+    );
+    assert_eq!(skipped(&answer, "SCHEDULE"), [1]);
     assert_eq!(
         answer["scripts"],
         json!([
@@ -199,6 +274,7 @@ async fn client_import_previews_an_nzbget_config() {
             "web-pass-3",
             "homeadmin",
             "feed-key-1",
+            "task-key-1",
             "pa=ss#1",
             "script-pass-1",
             "script-token-1",
@@ -231,6 +307,30 @@ async fn client_import_previews_an_nzbget_config() {
         ])
     );
     assert_eq!(answer["limits"]["downloadBytesPerSecond"], 2048 * 1024);
+    let schedules = answer["schedules"].as_array().unwrap();
+    assert_eq!(schedules.len(), 1 + 24 + 2 + 1);
+    assert_eq!(
+        schedules[0],
+        scheduled(&[], "08:00", true, "PAUSE_DOWNLOAD", None, "CAN_ADD")
+    );
+    // One that runs every hour is shown at each.
+    for (hour, row) in schedules[1..25].iter().enumerate() {
+        assert_eq!(
+            *row,
+            scheduled(
+                &[],
+                &format!("{hour:02}:30"),
+                true,
+                "RUN_SCRIPT",
+                Some("Nightly.sh"),
+                "SCRIPT_MISSING",
+            )
+        );
+    }
+    assert_eq!(schedules[26]["time"], "23:30");
+    assert_eq!(schedules[26]["detail"], "524288");
+    assert_eq!(schedules[27]["action"], "SERVER_OFF");
+    assert_eq!(schedules[27]["state"], "CAN_ADD");
     assert_eq!(
         answer["scripts"],
         json!([
@@ -270,6 +370,36 @@ async fn client_import_previews_a_qbittorrent_config() {
             "downloadBytesPerSecond": 10_240 * 1024,
             "uploadBytesPerSecond": 512 * 1024,
         })
+    );
+    assert_eq!(
+        answer["schedules"],
+        json!([
+            scheduled(
+                &["fri"],
+                "22:00",
+                true,
+                "DOWNLOAD_LIMIT",
+                Some("1048576"),
+                "CAN_ADD"
+            ),
+            scheduled(&["fri"], "22:00", true, "UPLOAD_LIMIT", None, "CAN_ADD"),
+            scheduled(
+                &["sat"],
+                "06:30",
+                true,
+                "DOWNLOAD_LIMIT",
+                Some("10485760"),
+                "CAN_ADD"
+            ),
+            scheduled(
+                &["sat"],
+                "06:30",
+                true,
+                "UPLOAD_LIMIT",
+                Some("524288"),
+                "CAN_ADD"
+            ),
+        ])
     );
     assert_eq!(
         answer["torrentSettings"],
@@ -529,4 +659,200 @@ async fn client_import_needs_an_admin() {
         let response = harness.execute_as(mutation, CallerScope::Control).await;
         assert_eq!(extension(&response, "code"), "FORBIDDEN");
     }
+}
+
+#[tokio::test]
+async fn client_import_applies_schedules_once() {
+    let harness = TestHarness::new().await;
+    // The first server is switched off, so nothing looks its name up.
+    let config = SABNZBD.replace("enable = 1\nrequired", "enable = 0\nrequired");
+    let no_action = json!({ "name": "scan watch folder", "code": "NO_WEAVER_ACTION" });
+
+    let first = applied(&harness, &config, &["SCHEDULES"]).await;
+    assert_eq!(
+        first,
+        [section(
+            "SCHEDULES",
+            2,
+            0,
+            json!([
+                { "name": "block.invalid", "code": "SERVER_NOT_SAVED" },
+                no_action,
+            ]),
+        )]
+    );
+    // Servers are saved before the schedules that name them.
+    let second = applied(&harness, &config, &["SCHEDULES", "SERVERS"]).await;
+    assert_eq!(second[1], section("SCHEDULES", 1, 2, json!([no_action])));
+
+    let server_id = harness
+        .config
+        .read()
+        .await
+        .servers
+        .iter()
+        .find(|server| server.host == "block.invalid")
+        .unwrap()
+        .id;
+    let saved = harness.db.list_schedules().unwrap();
+    let kept: Vec<_> = saved
+        .iter()
+        .map(|entry| {
+            (
+                entry.days.as_slice(),
+                entry.time.as_str(),
+                entry.enabled,
+                entry.action.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (&[][..], "03:00", true, limits(Some(10_485_760), None)),
+            (&[Weekday::Mon], "06:30", true, ScheduleAction::Resume),
+            (
+                &[Weekday::Sat, Weekday::Sun],
+                "22:00",
+                false,
+                ScheduleAction::SetServerActive {
+                    server_id,
+                    active: false,
+                },
+            ),
+        ]
+    );
+
+    let third = applied(&harness, &config, &["SCHEDULES"]).await;
+    assert_eq!(third, [section("SCHEDULES", 0, 3, json!([no_action]))]);
+    assert_eq!(harness.db.list_schedules().unwrap(), saved);
+    let answer = previewed(&harness, json!({ "configBase64": encode(&config) }), &[]).await;
+    assert_eq!(
+        states(&answer),
+        [
+            "ALREADY_SAVED",
+            "ALREADY_SAVED",
+            "ALREADY_SAVED",
+            "NO_WEAVER_ACTION",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn client_import_puts_both_limits_of_a_moment_in_one_schedule() {
+    let harness = TestHarness::new().await;
+    let first = applied(&harness, QBITTORRENT, &["SCHEDULES"]).await;
+    assert_eq!(first, [section("SCHEDULES", 4, 0, json!([]))]);
+    let saved = harness.db.list_schedules().unwrap();
+    let kept: Vec<_> = saved
+        .iter()
+        .map(|entry| (entry.days[0], entry.time.as_str(), entry.action.clone()))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (Weekday::Fri, "22:00", limits(Some(1_048_576), None)),
+            (
+                Weekday::Sat,
+                "06:30",
+                limits(Some(10_485_760), Some(524_288))
+            ),
+        ]
+    );
+    let second = applied(&harness, QBITTORRENT, &["SCHEDULES"]).await;
+    assert_eq!(second, [section("SCHEDULES", 0, 4, json!([]))]);
+    assert_eq!(harness.db.list_schedules().unwrap(), saved);
+}
+
+#[tokio::test]
+async fn client_import_puts_the_times_of_one_action_in_one_schedule() {
+    let harness = TestHarness::new().await;
+    let config = format!("{NZBGET}\nTask6.Time=05:00, 04:00\nTask6.Command=PauseScan\n");
+    let first = applied(&harness, &config, &["SCHEDULES"]).await;
+    assert_eq!(first[0]["applied"], 5);
+    let saved = harness.db.list_schedules().unwrap();
+    let scan = saved
+        .iter()
+        .find(|entry| entry.action == ScheduleAction::PauseWatchFolderScanning)
+        .unwrap();
+    assert_eq!(scan.times, ["04:00", "05:00"]);
+    // One action at a time of its own for each limit.
+    assert_eq!(saved.len(), 4);
+}
+
+#[tokio::test]
+async fn client_import_saves_a_scheduled_script_with_its_times() {
+    let harness = TestHarness::new().await;
+    let config = format!(
+        "{NZBGET}\nTask6.Time=02:00\nTask6.WeekDays=1\nTask6.Command=Script\nTask6.Param=Notify.py\n"
+    );
+    let missing = applied(&harness, &config, &["SCHEDULES"]).await;
+    let refused = missing[0]["refused"].as_array().unwrap();
+    for script in ["Nightly.sh", "Notify.py"] {
+        assert!(refused.contains(&json!({ "name": script, "code": "SCRIPT_MISSING" })));
+    }
+    assert!(harness.db.script_instances().unwrap().is_empty());
+
+    let data_dir = std::path::PathBuf::from(harness.config.read().await.data_dir.clone());
+    std::fs::create_dir_all(data_dir.join("scripts")).unwrap();
+    std::fs::write(data_dir.join("scripts/Nightly.sh"), "#!/bin/sh\n").unwrap();
+    std::fs::write(data_dir.join("scripts/Notify.py"), "print('done')\n").unwrap();
+    let sections = applied(&harness, &config, &["SCRIPTS", "SCHEDULES"]).await;
+    assert_eq!(sections[0]["applied"], 2);
+    // The other script's job is for after a download.
+    assert_eq!(sections[1]["applied"], 1);
+    assert_eq!(sections[1]["alreadySaved"], 1);
+
+    let jobs = harness.db.script_instances().unwrap();
+    let made: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            (
+                job.name.as_str(),
+                job.trigger,
+                job.enabled,
+                job.schedule.days.as_slice(),
+                job.schedule.times.clone(),
+                job.inputs.len(),
+            )
+        })
+        .collect();
+    let none = Vec::<String>::new();
+    assert_eq!(
+        made,
+        [
+            (
+                "Nightly.sh",
+                InstanceTrigger::Schedule,
+                false,
+                &[][..],
+                vec!["*:30".to_owned()],
+                0,
+            ),
+            (
+                "Notify.py",
+                InstanceTrigger::Schedule,
+                false,
+                &[Weekday::Mon],
+                vec!["02:00".to_owned()],
+                4,
+            ),
+            (
+                "Notify.py",
+                InstanceTrigger::PostProcessing,
+                false,
+                &[],
+                none,
+                4,
+            ),
+        ]
+    );
+
+    let again = applied(&harness, &config, &["SCRIPTS", "SCHEDULES"]).await;
+    for section in &again {
+        assert_eq!(section["applied"], 0, "{section}");
+    }
+    assert_eq!(harness.db.script_instances().unwrap(), jobs);
+    let answer = previewed(&harness, json!({ "configBase64": encode(&config) }), &[]).await;
+    assert_eq!(states(&answer)[1], "ALREADY_SAVED");
 }

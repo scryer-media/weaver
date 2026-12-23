@@ -50,16 +50,17 @@ impl ScriptSet {
         Ok(&mut self.scripts[position])
     }
 
+    /// Gives the script's name as it was first written.
     pub(crate) fn trigger(
         &mut self,
         name: &str,
         trigger: ScriptTrigger,
-    ) -> Result<(), ImportError> {
+    ) -> Result<&str, ImportError> {
         let script = self.entry(name)?;
         if !script.triggers.contains(&trigger) {
             script.triggers.push(trigger);
         }
-        Ok(())
+        Ok(&script.file_name)
     }
 
     pub(crate) fn make_default(&mut self, name: &str) -> Result<(), ImportError> {

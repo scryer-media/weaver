@@ -6,6 +6,7 @@
 
 mod ini;
 pub(crate) mod keys;
+mod schedule;
 mod value;
 
 use std::collections::HashMap;
@@ -98,6 +99,14 @@ impl Settings {
         }
         value
     }
+
+    /// Leaves one setting out, for this reason.
+    fn leave(&mut self, key: &str, reason: SkipReason, plan: &mut ImportPlan) {
+        if let Some(position) = self.find(key) {
+            self.settings[position].used = true;
+            plan.skip(self.settings[position].key.as_str(), reason);
+        }
+    }
 }
 
 pub(crate) fn parse(text: &str, categories: Option<&[u8]>) -> Result<ImportPlan, ImportError> {
@@ -118,6 +127,8 @@ pub(crate) fn parse(text: &str, categories: Option<&[u8]>) -> Result<ImportPlan,
     plan.limits.upload = settings
         .take("BitTorrent/Session/GlobalUPSpeedLimit", &mut plan, rate)
         .flatten();
+
+    schedule::read(&mut settings, &mut plan)?;
 
     // preferences.cpp L1260-L1299.
     plan.external_commands.on_added = read_command(

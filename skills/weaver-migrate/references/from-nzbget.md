@@ -7,15 +7,22 @@
 | News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
 | Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
 | Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
+| Schedules (`TaskN.*`): pause and resume, speed limit, server on and off, scheduled scripts | first-run setup; else the Weaver web UI |
 | Extension scripts (post-processing, queue, scan, scheduler, feed) | this skill, one job per trigger |
 | Queue, history, downloads in progress | not imported: finish them in NZBGet or re-add them in Weaver |
-| Everything else (RSS, schedules, dupe settings) | not covered here; the Weaver web UI |
+| Everything else (RSS, dupe settings) | not covered here; the Weaver web UI |
 
 First-run setup reads `nzbget.conf`, which the operator uploads in the web UI. A
 folder is saved only when it exists on the Weaver host under the same path; a
 category whose folder does not is saved without one. Weaver takes scripts from
 one folder: the first of NZBGet's that exists. NZBGet's queue and history are
 not imported.
+
+A task becomes a schedule that is on. A server task is saved only when that
+server is in Weaver. A script task becomes a **disabled** job with the task's
+days and times, when the script is in Weaver's scripts directory. Not imported:
+feed fetches, `Process` commands, and tasks that run when NZBGet starts. In
+Weaver, resuming downloads on a schedule also resumes the watch folder and RSS.
 
 ## Scripts
 
@@ -29,8 +36,9 @@ Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) become
 inputs on the job. A script that is already in Weaver's scripts directory can be
 imported with the config: one **disabled** job under the script's file name, with
 its options as inputs, passwords sealed. It has one trigger, post-processing
-when the config names none, and a schedule job has no run times: set both to
-what the script's header says. Check `ListScriptJobs` before creating a second
+when the config names none: set it to what the script's header says. A script
+that a task runs also gets a schedule job, with the task's run times when the
+schedules are imported with the scripts. Check `ListScriptJobs` before creating a second
 one.
 
 ## Inputs

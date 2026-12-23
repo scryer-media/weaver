@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{SABNZBD, all_text, assert_absent, assert_skipped, read, skipped, try_read};
+use super::{
+    SABNZBD, all_text, assert_absent, assert_skipped, at, read, schedule, skipped, try_read,
+};
 use crate::{
     CategoryPriority, CategoryScripts, CertificateCheck, ExternalCommands, ImportError, ImportPlan,
-    ImportedCategory, ImportedFolders, ImportedLimits, ImportedScript, ImportedServer,
-    PostProcessing, ScriptTrigger, Secret, SkipReason, SourceClient, TlsMode,
+    ImportedCategory, ImportedFolders, ImportedLimits, ImportedSchedule, ImportedScheduleAction,
+    ImportedScript, ImportedServer, ImportedServerRef, ImportedWeekday, PostProcessing,
+    ScriptTrigger, Secret, SkipReason, SourceClient, TlsMode,
 };
 
 fn plan(text: &str) -> ImportPlan {
@@ -122,6 +125,33 @@ fn a_whole_config_is_read() {
             },
         ]
     );
+    assert_eq!(
+        plan.schedules,
+        [
+            schedule(
+                &[],
+                at(3, 0),
+                ImportedScheduleAction::DownloadLimit(Some(10 * 1024 * 1024)),
+            ),
+            schedule(
+                &[ImportedWeekday::Monday],
+                at(6, 30),
+                ImportedScheduleAction::ResumeAll,
+            ),
+            ImportedSchedule {
+                enabled: false,
+                ..schedule(
+                    &[ImportedWeekday::Saturday, ImportedWeekday::Sunday],
+                    at(22, 0),
+                    ImportedScheduleAction::ServerOff(ImportedServerRef {
+                        name: "block.invalid".to_owned(),
+                        server: Some(1),
+                    }),
+                )
+            },
+            schedule(&[], at(4, 15), ImportedScheduleAction::ScanWatchFolder),
+        ]
+    );
     let script = |name: &str, trigger, is_default, categories: &[&str]| ImportedScript {
         file_name: name.to_owned(),
         triggers: vec![trigger],
@@ -154,7 +184,7 @@ fn what_is_left_out_is_listed() {
             ("misc.api_key", SkipReason::OwnInterface),
             ("misc.nzb_key", SkipReason::OwnInterface),
             ("misc.history_retention_option", SkipReason::QueueOrHistory),
-            ("misc.schedlines", SkipReason::Schedule),
+            ("misc.schedlines[5]", SkipReason::Schedule),
             ("misc.rss_rate", SkipReason::Rss),
             ("misc.email_pwd", SkipReason::Notification),
             ("misc.end_queue_script", SkipReason::NoMatchingTrigger),
@@ -188,6 +218,7 @@ fn every_misc_key_is_used_or_listed() {
         "script_dir",
         "dirscan_dir",
         "pre_script",
+        "schedlines",
     ];
     let misc = SABNZBD
         .split("[misc]\n")
@@ -401,4 +432,110 @@ fn category_values_are_converted_or_listed() {
             ("categories.c.pp", SkipReason::UnsupportedValue),
         ],
     );
+}
+
+fn schedules(lines: &str) -> ImportPlan {
+    plan(&format!(
+        "[misc]\nbandwidth_max = 10M\nschedlines = {lines}\n[servers]\n[[s]]\nhost = h\ndisplayname = Main\n[[t]]\n"
+    ))
+}
+
+#[test]
+fn schedule_actions_are_converted() {
+    let server = |name: &str, server| ImportedServerRef {
+        name: name.to_owned(),
+        server,
+    };
+    for (action, converted) in [
+        ("pause", ImportedScheduleAction::PauseDownload),
+        ("PAUSE_ALL", ImportedScheduleAction::PauseAll),
+        ("resume", ImportedScheduleAction::ResumeAll),
+        ("pause_post", ImportedScheduleAction::PausePostProcessing),
+        ("resume_post", ImportedScheduleAction::ResumePostProcessing),
+        ("rss_scan", ImportedScheduleAction::FetchFeeds),
+        ("enable_quota", ImportedScheduleAction::QuotaOn),
+        ("disable_quota", ImportedScheduleAction::QuotaOff),
+        ("remove_failed", ImportedScheduleAction::RemoveFailed),
+        ("remove_completed", ImportedScheduleAction::RemoveCompleted),
+        (
+            "enable_server s",
+            ImportedScheduleAction::ServerOn(server("Main", Some(0))),
+        ),
+        (
+            "disable_server gone",
+            ImportedScheduleAction::ServerOff(server("gone", None)),
+        ),
+        (
+            "speedlimit 25",
+            ImportedScheduleAction::DownloadLimit(Some(2_621_440)),
+        ),
+        (
+            "speedlimit 50%",
+            ImportedScheduleAction::DownloadLimit(Some(5_242_880)),
+        ),
+        (
+            "speedlimit 200%",
+            ImportedScheduleAction::DownloadLimit(Some(20_971_520)),
+        ),
+        (
+            "speedlimit 500K",
+            ImportedScheduleAction::DownloadLimit(Some(512_000)),
+        ),
+        ("speedlimit 0", ImportedScheduleAction::DownloadLimit(None)),
+    ] {
+        let plan = schedules(&format!("1 5 23 12 {action},"));
+        assert_eq!(
+            plan.schedules,
+            [schedule(
+                &[ImportedWeekday::Monday, ImportedWeekday::Tuesday],
+                at(23, 5),
+                converted,
+            )],
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn schedules_that_cannot_be_stated_are_listed() {
+    for (line, reason) in [
+        ("1 0 3 1 shutdown", SkipReason::Schedule),
+        ("1 0 3 1 restart", SkipReason::Schedule),
+        ("1 0 3 1 create_backup", SkipReason::Schedule),
+        ("1 0 3 1 pause_all_low", SkipReason::Schedule),
+        ("1 0 3 1 pause_cat tv", SkipReason::Schedule),
+        ("1 0 3 1 dance", SkipReason::IgnoredByClient),
+        ("1 0 3 1 speedlimit", SkipReason::IgnoredByClient),
+        ("1 0 3 1", SkipReason::IgnoredByClient),
+        ("1 60 3 1 pause", SkipReason::UnsupportedValue),
+        ("1 0 24 1 pause", SkipReason::UnsupportedValue),
+        ("1 0 x 1 pause", SkipReason::UnsupportedValue),
+        ("1 0 3 89 pause", SkipReason::UnsupportedValue),
+        ("1 0 3 1 speedlimit x%", SkipReason::UnsupportedValue),
+        ("1 0 3 1 speedlimit 1 2", SkipReason::UnsupportedValue),
+    ] {
+        let plan = schedules(&format!("{line}, 1 0 3 * pause"));
+        assert_eq!(
+            plan.schedules,
+            [schedule(
+                &[],
+                at(3, 0),
+                ImportedScheduleAction::PauseDownload
+            )],
+            "{line}"
+        );
+        assert_eq!(skipped(&plan, "misc.schedlines[1]"), [reason], "{line}");
+    }
+    // A share of a line speed that is not given.
+    let unset = plan("[misc]\nschedlines = 1 0 3 1 speedlimit 50,\n");
+    assert_skipped(
+        &unset,
+        &[("misc.schedlines[1]", SkipReason::UnsupportedValue)],
+    );
+    let text = schedules("1 0 3 1 pause");
+    assert!(text.schedules.is_empty());
+    assert_skipped(&text, &[("misc.schedlines", SkipReason::UnsupportedValue)]);
+    let empty = schedules("\"\"");
+    assert!(empty.schedules.is_empty());
+    assert!(skipped(&empty, "misc.schedlines").is_empty());
 }
