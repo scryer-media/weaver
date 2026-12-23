@@ -2085,7 +2085,28 @@ function connectionOf(
     return { ...DEFAULT_CONNECTION };
   }
   const { basePortPinned: _pinned, ...connection } = torrent;
-  return { ...DEFAULT_CONNECTION, ...connection };
+  return {
+    ...DEFAULT_CONNECTION,
+    ...connection,
+    stunServer: stunLines(connection.stunServer),
+  };
+}
+
+/** The saved comma-separated STUN servers, one to a line for the form. */
+function stunLines(saved: string): string {
+  return stunEntries(saved).join("\n");
+}
+
+/** The form's STUN servers as they are saved: comma-separated. */
+function stunSaved(lines: string): string {
+  return stunEntries(lines).join(",");
+}
+
+function stunEntries(text: string): string[] {
+  return text
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
 }
 
 interface TorrentForm {
@@ -2113,7 +2134,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   peerUtp: true,
   webrtc: false,
   stunServer:
-    "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478",
+    "stun.cloudflare.com:3478\nstun.l.google.com:19302\nglobal.stun.twilio.com:3478",
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
@@ -2202,11 +2223,15 @@ function connectionChanges(
   form: TorrentConnection,
   saved: TorrentConnection,
 ): Partial<TorrentConnection> {
-  return Object.fromEntries(
+  const changes = Object.fromEntries(
     (Object.keys(form) as (keyof TorrentConnection)[])
-      .filter((key) => form[key] !== saved[key])
+      .filter((key) => key !== "stunServer" && form[key] !== saved[key])
       .map((key) => [key, form[key]]),
   ) as Partial<TorrentConnection>;
+  const stunServer = stunSaved(form.stunServer);
+  return stunServer === stunSaved(saved.stunServer)
+    ? changes
+    : { ...changes, stunServer };
 }
 
 export function TorrentsPanel() {
@@ -2513,8 +2538,8 @@ export function TorrentsPanel() {
                   help: t("next.torrents.stunServerHelp"),
                   keywords: "stun webrtc webtorrent udp",
                   control: {
-                    kind: "text",
-                    mono: true,
+                    kind: "textarea",
+                    rows: 4,
                     value: values.torrent.stunServer,
                     onChange: (stunServer) => typeTorrent({ stunServer }),
                     onCommit: commitTyped,

@@ -311,10 +311,7 @@ async fn a_rename_and_a_move_refuse_each_other() {
             .rename_root_folder_as(CallerScope::Admin, job_id, "other")
             .await,
     ] {
-        assert!(
-            matches!(&refused, Err(ActionError::Invalid(text)) if text == "the torrent is already moving"),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(ActionError::Moving)), "{refused:?}");
     }
     set_moving(Some(Moving::Rename)).await;
     let location = rig
@@ -325,7 +322,7 @@ async fn a_rename_and_a_move_refuse_each_other() {
         .into_owned();
     assert!(matches!(
         rig.service.set_location(job_id, location).await,
-        Err(ActionError::Invalid(text)) if text == "the torrent is already moving"
+        Err(ActionError::Moving)
     ));
     set_moving(None).await;
     assert!(dir.join("a.bin").exists());

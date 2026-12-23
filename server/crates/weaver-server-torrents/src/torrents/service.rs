@@ -448,6 +448,9 @@ pub enum ActionError {
     // The change names something the torrent does not hold.
     #[error("{0}")]
     Conflict(String),
+    // A move, a rename or a placing of its files is under way.
+    #[error("the torrent is already moving")]
+    Moving,
     // The service stops: it begins nothing more.
     #[error("the torrent service is stopping")]
     Stopping,
@@ -2128,6 +2131,8 @@ pub struct Seams {
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // How many landings began to wait for another move to end.
+    pub landings_held: watch::Sender<usize>,
     // How many stops began to wait for the work on files under way.
     pub stops_waited: watch::Sender<usize>,
     // The next move of a torrent's directory goes as between two disks.
@@ -2176,6 +2181,11 @@ pub struct Seams {
     // A write of what a torrent holds is refused, 1 once its files moved
     // (`sync_held`), 2 before they move (`hold_destination`).
     pub sync_held_fails: std::sync::atomic::AtomicU8,
+    // Run once a torrent's store has counted a piece and the settle is told,
+    // right before its session hears the piece is stored and counts it.
+    pub piece_counted_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Run once a publish has read its torrents, before its rows are put.
+    pub publish_read_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

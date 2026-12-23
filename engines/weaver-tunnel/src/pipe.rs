@@ -755,12 +755,14 @@ pub enum DialError {
     Fatal(TunnelError),
 }
 
-// What ran out of time: a stage of the path, as it describes itself, or a
-// pool member's session preparation ahead of a dial.
+// What ran out of time: a stage of the path, as it describes itself, a pool
+// member's session preparation ahead of a dial, or a dial through a member
+// whose session was up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimedOut {
     Stage(String),
     Preparation { member: u32 },
+    Member { member: u32 },
 }
 
 impl std::fmt::Display for TimedOut {
@@ -768,6 +770,7 @@ impl std::fmt::Display for TimedOut {
         match self {
             Self::Stage(stage) => f.write_str(stage),
             Self::Preparation { member } => write!(f, "pool member {member} preparation"),
+            Self::Member { member } => write!(f, "pool member {member}"),
         }
     }
 }
@@ -873,6 +876,32 @@ impl DialError {
             | Self::I2p(_)
             | Self::Timeout { .. }
             | Self::Fatal(_) => None,
+        }
+    }
+    // Whether the dial failed past a path that was open: the far end could
+    // not be reached, by the path's own dial or its proxy's word, or has no
+    // address the path can dial. False when the path itself is closed, down,
+    // full or changing.
+    pub fn is_destinations(&self) -> bool {
+        match self {
+            Self::Refused(_) | Self::Destination(_) => true,
+            Self::Hop { source, .. } => crate::transport::is_destination_unreachable(source),
+            Self::I2p(fault) => fault.is_destinations(),
+            Self::Skipped(
+                Skip::NoneOfCheckedAddresses { .. }
+                | Skip::NoCompatibleAddress
+                | Skip::NoDestination,
+            ) => true,
+            Self::Timeout { stage } => match stage {
+                TimedOut::Member { .. } => true,
+                TimedOut::Stage(_) | TimedOut::Preparation { .. } => false,
+            },
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Bind(_)
+            | Self::Egress(_)
+            | Self::Fatal(_) => false,
         }
     }
     pub fn is_evidence(&self) -> bool {

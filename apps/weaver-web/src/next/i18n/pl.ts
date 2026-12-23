@@ -1382,6 +1382,7 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiwum przekracza limit rozmiaru lub rekordów",
   "next.i2p.issue.empty": "Brak użytecznych rekordów routerów",
   "next.i2p.issue.duplicate": "Brak nowych rekordów routerów",
+  "next.i2p.fetchList": "Pobierz podpisaną listę z GitHub",
   "next.i2p.proposedList": "Użyj wbudowanej listy startowej",
   "next.i2p.editSources": "Edytuj źródła HTTPS lub użyj lokalnego pliku SU3",
   "next.i2p.httpsLines": "Źródła HTTPS, jeden adres URL w wierszu",
@@ -2450,6 +2451,15 @@ export const nextPl: LocaleDictionary = {
     "Tylko trasa torrentów może używać serwera proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
+  "next.i2p.fetch.unreachable":
+    "Trasa wychodząca nie dotarła do listy startowej I2P.",
+  "next.i2p.fetch.notPublished": "Lista startowa I2P nie jest opublikowana.",
+  "next.i2p.fetch.status":
+    "Serwer listy startowej I2P zwrócił nieoczekiwany stan HTTP.",
+  "next.i2p.fetch.signature":
+    "Lista startowa I2P nie przeszła weryfikacji podpisu.",
+  "next.i2p.fetch.older":
+    "Oferowana lista startowa I2P jest starsza niż lista, którą ten Weaver już widział.",
   "next.i2p.conflict.changeInProgress":
     "Inna zmiana routera I2P jest jeszcze wprowadzana. Spróbuj ponownie po jej zakończeniu.",
   "next.i2p.conflict.stopping":

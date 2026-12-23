@@ -2541,6 +2541,259 @@ async fn stored_complete(rig: &Rig, job_id: JobId) {
         .unwrap();
 }
 
+// Every turn of the settle loop under way is over, and one begun since has
+// looked at `job_id`: a turn may have taken what the torrent said before.
+async fn settled_since(service: &TorrentService, job_id: JobId) {
+    let mut settles = service.inner.settled.subscribe();
+    for _ in 0..2 {
+        service.inner.signal.look(job_id);
+        settles.changed().await.unwrap();
+    }
+}
+
+// Every piece of the torrent is in its store, its session short of one, and
+// nothing says it is done: not its record, its row, nor its queue job.
+async fn assert_still_downloading(rig: &Rig, jobs: &SchedulerHandle, job_id: JobId) {
+    settled_since(&rig.service, job_id).await;
+    rig.service.publish().await;
+    {
+        let live = rig.service.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        assert!(torrent.store.as_ref().unwrap().has_files(|_| true));
+        assert!(!torrent.attached.as_ref().unwrap().handle.stats().finished);
+        assert_eq!(torrent.record.completed_at_ms, None);
+    }
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.completed_at_ms, None);
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_ne!(row.view.state, TorrentState::Seeding);
+    assert!(row.view.progress < 1.0);
+    let job = jobs.state().get_job(job_id).unwrap();
+    assert_ne!(job.status, crate::jobs::model::JobStatus::Seeding);
+}
+
+// The store counts a torrent's last piece before its session does. The
+// torrent completes, and seeds, once both have: no row says it seeds while
+// its figures are a piece short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_seeds_once_its_session_counts_its_last_piece() {
+    let data = vec![0x5a_u8; 16_384];
+    let files = [("last/a.bin", data.as_slice())];
+    let bytes = metainfo("last", &files, 16_384, false);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &bytes, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let url = tracker(peer).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    // The one piece's way back to the session waits here. A test that ends
+    // early drops `open`, which lets it go.
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&rig.service.inner.holds.seams.piece_counted_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    at_gate.await.unwrap();
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    let mut rows = rig.service.snapshot().subscribe();
+    open.send(()).unwrap();
+    let row = loop {
+        rows.borrow_and_update();
+        let row = rig.service.snapshot().row(job_id).unwrap();
+        if row.view.state == TorrentState::Seeding {
+            break row;
+        }
+        rows.changed().await.unwrap();
+    };
+    assert_eq!(row.view.progress, 1.0);
+    assert_eq!(row.view.wanted_have_bytes, row.view.wanted_bytes);
+    assert_eq!(row.view.have_bytes, data.len() as u64);
+    stored_complete(&rig, job_id).await;
+    rig.service.stop().await;
+    seeding.stop().await;
+}
+
+// `answering_tracker` telling the query of each announce it answered, in
+// order, as its event, `downloaded` and `left`.
+async fn counting_tracker(
+    peer: std::net::SocketAddrV4,
+) -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(String, u64, u64)>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, request) = heard_request(&listener).await;
+            let query = request.split(['?', ' ']).nth(2).unwrap();
+            let param = |name: &str| {
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(key, value)| (key == name).then_some(value))
+            };
+            let announce = (
+                param("event").unwrap_or_default().to_owned(),
+                param("downloaded").unwrap().parse().unwrap(),
+                param("left").unwrap().parse().unwrap(),
+            );
+            let mut body = b"d8:intervali1800e5:peers6:".to_vec();
+            body.extend_from_slice(&peer.ip().octets());
+            body.extend_from_slice(&peer.port().to_be_bytes());
+            body.push(b'e');
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .await
+                .unwrap();
+            let _ = tell.send(announce);
+        }
+    });
+    (url, told)
+}
+
+// The operator pauses a torrent after its store wrote its last piece and
+// before its session counted it. The session counts it all the same, and
+// the torrent completes while it is paused, and stays paused. Resumed, it
+// seeds: it asks its peer for nothing, and its tracker hears `started` with
+// nothing left, then the `completed` it was owed at the next announce, once
+// (libtorrent `torrent::send_tracker_request`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_paused() {
+    let data = vec![0x5a_u8; 16_384];
+    let size = data.len() as u64;
+    let files = [("last/a.bin", data.as_slice())];
+    let bytes = metainfo("last", &files, 16_384, false);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &bytes, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let (url, mut announces) = counting_tracker(peer).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    // The one piece's way back to the session waits here. A test that ends
+    // early drops `open`, which lets it go.
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&rig.service.inner.holds.seams.piece_counted_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    at_gate.await.unwrap();
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("started".to_owned(), 0, size)
+    );
+    let handle = handle_of(&rig.service, job_id).await;
+    announces_answered(&rig.service, job_id).await;
+    rig.service.pause(job_id).await.unwrap();
+    assert!(handle.live().is_none());
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    let mut rows = rig.service.snapshot().subscribe();
+    open.send(()).unwrap();
+    loop {
+        rows.borrow_and_update();
+        if rig.service.snapshot().row(job_id).unwrap().view.progress == 1.0 {
+            break;
+        }
+        rows.changed().await.unwrap();
+    }
+    stored_complete(&rig, job_id).await;
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::Paused);
+    assert_eq!(row.view.have_bytes, size);
+    assert!(handle.stats().finished);
+    assert!(handle.live().is_none(), "its completion resumed it");
+    // What it lacked as it was paused.
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("stopped".to_owned(), size, size)
+    );
+
+    rig.service.resume(job_id).await.unwrap();
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("started".to_owned(), 0, 0)
+    );
+    announces_answered(&rig.service, job_id).await;
+    for event in ["completed", ""] {
+        rig.service.reannounce(job_id).await.unwrap();
+        assert_eq!(announces.recv().await.unwrap(), (event.to_owned(), 0, 0));
+        announces_answered(&rig.service, job_id).await;
+    }
+    settled_since(&rig.service, job_id).await;
+    rig.service.publish().await;
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::Seeding);
+    rig.service.stop().await;
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("stopped".to_owned(), 0, 0)
+    );
+    assert_eq!(uploaded(&seeding), size, "the piece was asked for again");
+    seeding.stop().await;
+}
+
+// A torrent that leaves its session before the session counted its last
+// piece is told nothing more by it: it completes by what its store has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_out_of_its_session_completes_by_its_store() {
+    let rig = rig(set_clock());
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    store_pieces(&rig.service, job_id, &[1; 3000], None, |_| {}).await;
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    rig.routes.set_down(Some("down"));
+    rig.service.tick().await;
+    assert!(
+        rig.service.inner.live.lock().await[&job_id]
+            .attached
+            .is_none()
+    );
+    stored_complete(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
 // What `job_id` holds, as its rows say.
 fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<PathBuf> {
     rig.db
@@ -3050,12 +3303,14 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
         completed,
         "outputs=[\"small.txt\"] over=true end=Some((Whole, None, None)) ends=1 \
          completed=true history=false state=Seeding work=false placed=Some(290) held=3 \
-         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"URL_COMPLETED\"]"
+         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \
+         \"URL_COMPLETED\"]"
     );
     assert_eq!(
         removed,
         "status=\"complete\" torrent=false small=false events=[\"TORRENT_DOWNLOADED\", \
-         \"JOB_DOWNLOADED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \"URL_COMPLETED\"]"
+         \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \
+         \"URL_COMPLETED\"]"
     );
     rig.service.stop().await;
 }

@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 184);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 186);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5165,6 +5165,55 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stamped, 1);
+    }
+
+    // Migration 185 keeps every queued event and every result as a script's.
+    #[tokio::test]
+    async fn sqlite_migration_185_keeps_queued_events_and_results_as_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-queue-handlers.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, created_at, occurrence)
+             VALUES ('script-event-1', 5, 'NZB_ADDED', 3, 1, 'queued', '{}', 7, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO script_outputs (id, job_id, event, script, seq, raw_bytes, truncated, output, stored_bytes, result_json, status, created_at)
+             VALUES ('script-output-1', 5, 'queue:NZB_ADDED', 'a.sh', 2, 0, 0, x'', 0, '{}', 'succeeded', 7)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let queued: (String, String, Option<i64>, i64, i64) = sqlx::query_as(
+            "SELECT run_id, handler, handler_id, attempts, due_at FROM script_event_queue",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            queued,
+            ("script-event-1".into(), "script".into(), None, 0, 0)
+        );
+        let result: (String, String, Option<i64>) =
+            sqlx::query_as("SELECT id, handler, handler_id FROM script_outputs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(result, ("script-output-1".into(), "script".into(), None));
+        pool.close().await;
     }
 
     // Migration 184 drops what was on disk before a torrent, and keeps the

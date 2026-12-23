@@ -190,6 +190,14 @@ pub(crate) async fn run(
     })
     .await??;
     proxies.set_allow_private_network(security.rss_allow_private_network);
+    // Before anything raises an event, so that none goes by unsent.
+    let webhooks = {
+        let (db, proxies) = (db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::webhooks::WebhookService::start(db, proxies)
+        })
+        .await??
+    };
     let route_events = proxies.network.route_health().map(|health| {
         weaver_server_core::post_processing::route_events::spawn_route_events(
             &health,
@@ -555,6 +563,8 @@ pub(crate) async fn run(
         db.clone(),
         shared_config.clone(),
     );
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account
@@ -645,6 +655,7 @@ pub(crate) async fn run(
             rss: rss.clone(),
             watch_folder: watch_folder.clone(),
             update_check: update_check.clone(),
+            starter_lists: starter_lists.clone(),
             application_upgrade: application_upgrade.clone(),
             schedules: shared_schedules.clone(),
             log_buffer: log_ring_buffer.clone(),
@@ -661,6 +672,7 @@ pub(crate) async fn run(
             vpn_accounts: Some(vpn_accounts.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
+            webhooks: Some(Arc::new(webhooks)),
         },
         backup.clone(),
     );
@@ -689,6 +701,14 @@ pub(crate) async fn run(
         Err(error) => error!(%error, "schedule evaluator stopped before initial replay"),
     }
     let rss_task = rss.start_background_loop();
+    // The signed I2P starter list is fetched on the update check's schedule,
+    // while a saved route uses the built-in I2P router.
+    let starter_lists_task = {
+        let proxies = proxies.clone();
+        starter_lists.start_background_loop(update_check.ticks(), move || {
+            proxies.network.i2p_route_key().is_ok()
+        })
+    };
     let update_check_task = update_check.start_background_loop();
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
@@ -870,6 +890,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -920,6 +941,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -952,6 +974,7 @@ pub(crate) async fn run(
         }
     }
     update_check_task.abort();
+    starter_lists_task.abort();
     vpn_accounts_task.abort();
     auto_backup_scheduler.abort();
     bounded_shutdown_step("automatic backup scheduler", auto_backup_scheduler).await;

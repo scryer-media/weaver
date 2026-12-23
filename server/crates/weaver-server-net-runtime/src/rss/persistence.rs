@@ -4,7 +4,7 @@
 use crate::database::NetDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, max_rows_for_tx};
 use weaver_server_rss::rss::queries::RssInternalQueries;
 use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow, RssSeenItemRow};
 
@@ -16,6 +16,22 @@ use weaver_server_torrent_store::torrents::model::CrossSeedOrigin;
 use weaver_server_torrent_store::torrents::sealed::SEAL_PAGE;
 
 pub use weaver_server_rss::rss::persistence::*;
+
+// The first webhook sent on a feed's route.
+const FEED_WEBHOOK_SQL: &str =
+    "SELECT name FROM webhooks WHERE route_feed = {} ORDER BY id LIMIT 1";
+
+// A webhook has no other route to fall back to, so the feed whose route it
+// takes stays.
+fn refuse_used_feed(webhook: Option<&SqlRow>) -> Result<(), StateError> {
+    match webhook {
+        Some(webhook) => Err(crate::proxies::NetworkRefusal::FeedRouteInUse {
+            webhook: webhook.text("name")?,
+        }
+        .into()),
+        None => Ok(()),
+    }
+}
 
 pub trait RssPersistenceInternalQueries {
     fn seal_rss_links(&self, key: &EncryptionKey) -> Result<(), StateError>;
@@ -378,6 +394,13 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
     fn delete_rss_feed(&self, id: u32) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
         let result = self.borrow().run_sql_blocking(async move {
+            let webhook = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                FEED_WEBHOOK_SQL,
+                &[SqlArg::I64(i64::from(id))],
+            )
+            .await?;
+            refuse_used_feed(webhook.as_ref())?;
             weaver_server_torrent_store::torrents::snatches::forget_origin(
                 &datastore,
                 CrossSeedOrigin::Feed,
@@ -391,6 +414,11 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                         &[],
                     )
                     .await?;
+                    // Asked again under the lock a webhook is saved under.
+                    let webhook = tx
+                        .fetch_optional(FEED_WEBHOOK_SQL, &[SqlArg::I64(i64::from(id))])
+                        .await?;
+                    refuse_used_feed(webhook.as_ref())?;
                     tx.execute(
                         "DELETE FROM script_outputs WHERE job_id IS NULL AND event = {}",
                         &[SqlArg::Text(format!("feed:{id}"))],

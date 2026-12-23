@@ -5,11 +5,16 @@
 // instances that each run one script on one trigger.
 
 pub mod callbacks;
+pub use weaver_server_postproc::post_processing::deliveries;
 pub use weaver_server_postproc::post_processing::directives;
 pub mod effects;
 pub mod events;
 pub mod executor;
+pub use weaver_server_postproc::post_processing::facts;
 pub mod feed;
+#[cfg(any(test, feature = "test-support"))]
+pub use weaver_server_postproc::post_processing::handler_fixture;
+pub use weaver_server_postproc::post_processing::handlers;
 pub mod hooks;
 pub mod instances;
 pub use weaver_server_postproc::post_processing::listing;
@@ -29,5 +34,7 @@ pub mod test_run;
 
 #[cfg(test)]
 mod executor_tests;
+#[cfg(test)]
+mod handler_tests;
 #[cfg(test)]
 mod settings_tests;

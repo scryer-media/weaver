@@ -54,6 +54,22 @@ pub enum RouteKind {
     Pool,
 }
 impl RouteKind {
+    pub const ALL: [Self; 9] = [
+        Self::Interface,
+        Self::SourceAddress,
+        Self::HttpConnect,
+        Self::Http3Connect,
+        Self::Socks5,
+        Self::Ssh,
+        Self::WireGuard,
+        Self::I2p,
+        Self::Pool,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Interface => "interface",

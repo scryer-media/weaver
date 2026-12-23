@@ -856,7 +856,7 @@ impl TorrentService {
                 torrent
                     .route
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
-                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+                self.raise_script_event(&torrent, QueueEvent::TorrentAdded);
                 self.enqueue(torrent).await;
                 self.resolve_link(job_id, Some(MagnetLink { listed, uri, tiers }))
                     .await;
@@ -882,7 +882,7 @@ impl TorrentService {
         let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
         // Raised for an add, never for a restore (qBittorrent emits
         // `torrentAdded` from `addTorrent_impl` alone).
-        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        self.raise_script_event(&torrent, QueueEvent::TorrentAdded);
         self.enqueue(torrent).await;
         // Answered without waiting on its route: it reads as opening
         // until its route's session is open, then goes on by itself.

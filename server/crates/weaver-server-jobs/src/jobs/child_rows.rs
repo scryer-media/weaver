@@ -84,6 +84,19 @@ pub async fn delete_script_state_tx(tx: &mut SqlTx<'_>, job_id: i64) -> Result<(
     delete_script_state_rows_tx(tx, &[job_id]).await
 }
 
+// The tables a job's scripts leave rows in, and which of its rows go with it.
+// Another handler's queued call is still owed once the job is gone, and its
+// results are kept by its own rule; only the rows that say what it was
+// already told go.
+const SCRIPT_STATE_TABLES: [(&str, &str); 3] = [
+    ("script_outputs", " AND handler = 'script'"),
+    (
+        "script_event_queue",
+        " AND (handler = 'script' OR state = 'done')",
+    ),
+    ("script_job_state", ""),
+];
+
 // The rows half of `delete_script_state_tx`, for a caller that already holds
 // the `script_output_state` lock and deletes many jobs under it.
 pub async fn delete_script_state_rows_tx(
@@ -93,9 +106,9 @@ pub async fn delete_script_state_rows_tx(
     for chunk in job_ids.chunks(max_rows_for_tx(tx, 1)) {
         let placeholders = vec!["{}"; chunk.len()].join(", ");
         let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
-        for table in ["script_outputs", "script_event_queue", "script_job_state"] {
+        for (table, of_the_job) in SCRIPT_STATE_TABLES {
             tx.execute(
-                &format!("DELETE FROM {table} WHERE job_id IN ({placeholders})"),
+                &format!("DELETE FROM {table} WHERE job_id IN ({placeholders}){of_the_job}"),
                 &args,
             )
             .await?;

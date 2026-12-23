@@ -272,6 +272,7 @@ pub(super) struct StoredNames {
     pub(super) dns_lists: Vec<DnsServerList>,
     pub(super) dns_profiles: Vec<DnsProfile>,
     pub(super) feeds: Vec<RssFeedRow>,
+    pub(super) webhooks: Vec<weaver_server_core::webhooks::WebhookIdentity>,
     pub(super) script_dirs: Vec<String>,
     // Every script file in the scripts directory, every script an instance
     // runs, and every instance's own name.
@@ -1472,6 +1473,20 @@ impl StandIns {
             }
             if let Some(host) = feed
                 .url
+                .split_once("://")
+                .and_then(|(_, rest)| url_host(rest.as_bytes()))
+            {
+                table.name(&host, &format!("{stand_in}-host"));
+            }
+        }
+        for webhook in &stored.webhooks {
+            let stand_in = format!("webhook-{}", webhook.id.0);
+            table.name(&webhook.name, &stand_in);
+            if let Some(username) = &webhook.username {
+                table.identity(username, &format!("{stand_in}/account"));
+            }
+            if let Some(host) = webhook
+                .destination
                 .split_once("://")
                 .and_then(|(_, rest)| url_host(rest.as_bytes()))
             {
@@ -3495,6 +3510,27 @@ mod json_log_spellings {
         let text = table.sanitize_str(&failed_handshake(&own_key));
         assert!(!text.contains(&own_key), "{text}");
         assert!(text.contains("public key proxy-1/key."), "{text}");
+    }
+
+    // A webhook is told from the others by its number: not by its name, the
+    // host it is sent to or the user it is sent as.
+    #[test]
+    fn a_webhook_is_named_by_its_number() {
+        let stored = StoredNames {
+            webhooks: vec![weaver_server_core::webhooks::WebhookIdentity {
+                id: weaver_server_core::webhooks::WebhookId(3),
+                name: "Household chat".into(),
+                destination: "https://chat.household.example:8443".into(),
+                username: Some("household-user".into()),
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let text = table.sanitize_str(
+            "webhook Household chat as household-user to https://chat.household.example:8443",
+        );
+        assert!(!text.to_lowercase().contains("household"), "{text}");
+        assert!(text.contains("webhook-3"), "{text}");
     }
 
     // A volume's label names the disk it is mounted from. Wherever the

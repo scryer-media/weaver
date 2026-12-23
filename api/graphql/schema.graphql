@@ -2759,6 +2759,20 @@ input I2pBootstrapInput {
 	signers: [I2pSignerInput!]!
 }
 
+"""
+A signed starter list whose signature holds. Nothing in it is trusted yet.
+"""
+type I2pFetchedList {
+	"""
+	The number of the release the list was signed for.
+	"""
+	release: Int!
+	"""
+	The exact text to preview and accept.
+	"""
+	json: String!
+}
+
 type I2pListNameChange {
 	name: String!
 	change: I2pListNameChangeKind!
@@ -3819,6 +3833,12 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	"""
+	Download and authenticate the signed starter list through the outbound
+	route. Nothing is accepted until the operator previews and confirms
+	these exact bytes. A list older than one verified before is refused.
+	"""
+	fetchI2pList: I2pFetchedList!
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
 	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
 	"""
@@ -4489,6 +4509,8 @@ type MutationRoot {
 	setTorrentForced(id: Int!, forced: Boolean!): Torrent!
 	"""
 	Move the torrent's directory under `path`; it goes on from there.
+	One still downloading in its incomplete folder goes on there, and
+	moves under `path` once complete.
 	A key that only controls may name only a path under the default
 	save folder or a category's folder.
 	"""
@@ -4657,6 +4679,30 @@ type MutationRoot {
 	that asked not to be asked anything for now is not asked.
 	"""
 	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
+	"""
+	Add a webhook: at most 100 are kept.
+	"""
+	addWebhook(input: WebhookInput!): WebhookRow!
+	"""
+	Save a webhook. What it is still owed is sent as it now is, and
+	dropped when it is turned off.
+	"""
+	updateWebhook(id: Int!, input: WebhookInput!): WebhookRow!
+	"""
+	Turn a webhook on or off. One that is turned off is no longer owed
+	what it was not sent yet.
+	"""
+	setWebhookEnabled(id: Int!, enabled: Boolean!): WebhookRow!
+	"""
+	Remove a webhook, with what it is owed and the record of what it was
+	sent.
+	"""
+	removeWebhook(id: Int!): Boolean!
+	"""
+	Send a webhook a sample of `event` now, whether or not it is on, and
+	say how that went. It is tried once and not recorded.
+	"""
+	testWebhook(id: Int!, event: ScriptQueueEvent!): WebhookTestResult!
 }
 
 type NamedId {
@@ -5779,6 +5825,12 @@ type QueryRoot {
 	"""
 	proposedI2pList: String!
 	"""
+	The newest signed starter list downloaded and authenticated since
+	Weaver started, if any. No host is contacted and nothing is trusted
+	until the operator previews and accepts these exact bytes.
+	"""
+	i2pSignedList: I2pFetchedList
+	"""
 	Inspect a locally supplied JSON list. No host is contacted and no
 	changes are saved. The operator must verify the source of the list.
 	"""
@@ -6216,6 +6268,36 @@ type QueryRoot {
 	Every indexer searched for cross-seeds: at most 100.
 	"""
 	crossSeedIndexers: [CrossSeedIndexer!]!
+	"""
+	The webhooks, in the order they were added; at most 100 a page.
+	"""
+	webhooks(limit: Int! = 50, after: Int): WebhookPage!
+	"""
+	One webhook, as it is edited; null when it is gone.
+	"""
+	webhook(id: Int!): Webhook
+	"""
+	The name of every webhook: at most 100.
+	"""
+	webhookNames: [WebhookName!]!
+	"""
+	What a webhook is owed and was sent, latest first; at most 100 a
+	page. The latest 200 that ended are kept.
+	"""
+	webhookDeliveries(webhookId: Int!, limit: Int! = 25, before: Int): WebhookDeliveryPage!
+	"""
+	The events a webhook may be sent for, and what each says.
+	"""
+	webhookEventFacts: [WebhookEventFacts!]!
+	"""
+	The saved routes a webhook may be sent on.
+	"""
+	webhookRoutes: [WebhookRouteChoice!]!
+	"""
+	Fill a template from an event's sample, the one a test sends. A fact
+	none of `events` has is unknown.
+	"""
+	previewWebhookTemplate(field: WebhookTemplateField!, template: String!, contentType: WebhookContentType!, events: [ScriptQueueEvent!]!, sample: ScriptQueueEvent!): WebhookPreview!
 	"""
 	A fresh archive password: 32 letters and digits from the system's
 	randomness. Nothing is kept.
@@ -7501,6 +7583,7 @@ enum ScriptQueueEvent {
 	JOB_DOWNLOADED
 	JOB_DELETED
 	ROUTE_UP
+	JOB_FINISHED
 }
 
 type ScriptResultGql {
@@ -9170,7 +9253,8 @@ type Torrent {
 	"""
 	rootFolder: String
 	"""
-	The folder that holds the torrent's output.
+	The folder that holds the torrent's output, or the one it moves under
+	once complete while it is elsewhere.
 	"""
 	savePath: String
 	"""
@@ -12160,6 +12244,419 @@ enum WebProgressStage {
 	EXTRACTING
 	COMPLETED
 	FAILED
+}
+
+"""
+A webhook, as it is edited.
+"""
+type Webhook {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	Where it is sent: a template. Null when what is stored does not open
+	with this instance's key.
+	"""
+	address: String
+	route: WebhookRoute!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	headers: [WebhookHeader!]!
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	hasPassword: Boolean!
+	"""
+	Whether each message is signed.
+	"""
+	hasSigningSecret: Boolean!
+}
+
+"""
+What a webhook's body template writes.
+"""
+enum WebhookContentType {
+	JSON
+	FORM
+	TEXT
+}
+
+"""
+One event a webhook is owed or was sent.
+"""
+type WebhookDelivery {
+	"""
+	Changes once when the delivery ends.
+	"""
+	id: Int!
+	"""
+	When it was raised, and once it ended when that was, in milliseconds
+	since 1970.
+	"""
+	at: Int!
+	event: ScriptQueueEvent!
+	outcome: WebhookOutcome!
+	cause: WebhookFailure
+	httpStatus: Int
+	attempts: Int!
+	"""
+	How long the last try took; null where nothing was tried.
+	"""
+	durationMs: Int
+}
+
+"""
+A page of what a webhook is owed and was sent, latest first.
+"""
+type WebhookDeliveryPage {
+	deliveries: [WebhookDelivery!]!
+	"""
+	What to pass as `before` for the next page; null on the last.
+	"""
+	nextBefore: Int
+}
+
+"""
+An event a webhook may be sent for, and what it says.
+"""
+type WebhookEventFacts {
+	event: ScriptQueueEvent!
+	facts: [WebhookFact!]!
+}
+
+"""
+Something an event says, by the name a template asks for it with.
+"""
+type WebhookFact {
+	name: String!
+	kind: WebhookFactKind!
+}
+
+enum WebhookFactKind {
+	TEXT
+	LIST
+}
+
+"""
+Why a webhook was not delivered.
+"""
+enum WebhookFailure {
+	"""
+	The receiver answered with a status other than a 2xx.
+	"""
+	HTTP_STATUS
+	"""
+	The webhook's route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	NAME_UNRESOLVED
+	"""
+	The address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	The address, with the event's facts in it, is not one.
+	"""
+	BAD_ADDRESS
+	"""
+	The address or the body, with the event's facts in it, is too long.
+	"""
+	MESSAGE_TOO_LONG
+	"""
+	A stored secret does not open with this instance's key.
+	"""
+	SECRET_SEALED
+	"""
+	Too much was owed to the webhook already.
+	"""
+	QUEUE_FULL
+	"""
+	It was owed for longer than a delivery is kept trying.
+	"""
+	EXPIRED
+	"""
+	The message could not be written.
+	"""
+	INTERNAL
+}
+
+"""
+A header a webhook adds.
+"""
+type WebhookHeader {
+	name: String!
+	hasValue: Boolean!
+}
+
+"""
+A header a webhook is to add.
+"""
+input WebhookHeaderInput {
+	name: String!
+	"""
+	Plain text. Left out, the value stored under that name is kept.
+	"""
+	value: String
+}
+
+"""
+A webhook as it is saved.
+"""
+input WebhookInput {
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	An http or https address: a template past its host and port.
+	"""
+	address: String!
+	route: WebhookRouteInput!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	"""
+	All of them: a stored one that is not here is removed.
+	"""
+	headers: [WebhookHeaderInput!]! = []
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	"""
+	The HTTP Basic password. Left out, the stored one is kept; null
+	removes it.
+	"""
+	password: String
+	"""
+	What each message is signed with. Left out, the stored one is kept;
+	null removes it.
+	"""
+	signingSecret: String
+}
+
+"""
+What a webhook was last sent, and how that went.
+"""
+type WebhookLastDelivery {
+	outcome: WebhookOutcome!
+	httpStatus: Int
+	"""
+	In milliseconds since 1970.
+	"""
+	at: Int!
+}
+
+"""
+How a webhook's request is made. A GET sends no body.
+"""
+enum WebhookMethod {
+	POST
+	PUT
+	GET
+}
+
+type WebhookName {
+	id: Int!
+	name: String!
+}
+
+"""
+Where a delivery stands.
+"""
+enum WebhookOutcome {
+	"""
+	Not sent yet.
+	"""
+	WAITING
+	"""
+	Its route could not carry it; it is sent once the route can.
+	"""
+	WAITING_FOR_ROUTE
+	"""
+	A try failed and another is due.
+	"""
+	RETRYING
+	DELIVERED
+	FAILED
+	"""
+	Too much was owed to the webhook already, so it was not sent.
+	"""
+	DROPPED
+}
+
+"""
+A page of webhooks, in the order they were added.
+"""
+type WebhookPage {
+	webhooks: [WebhookRow!]!
+	"""
+	What to pass as `after` for the next page; null on the last.
+	"""
+	nextAfter: Int
+}
+
+"""
+A template with an event's sample in it, or what is wrong with it: one
+of the two.
+"""
+type WebhookPreview {
+	text: String
+	problem: WebhookTemplateProblem
+}
+
+"""
+The saved route a webhook is sent on. While it is down nothing is sent,
+and no other route is taken.
+"""
+type WebhookRoute {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+A route a webhook may be sent on.
+"""
+type WebhookRouteChoice {
+	kind: WebhookRouteKind!
+	feedId: Int
+	"""
+	The feed's name, for the route of one.
+	"""
+	feedName: String
+}
+
+"""
+The saved route a webhook is to be sent on.
+"""
+input WebhookRouteInput {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+The saved route a webhook is sent on.
+"""
+enum WebhookRouteKind {
+	"""
+	The one Weaver's own requests take.
+	"""
+	OUTBOUND
+	"""
+	The one searches for cross-seeds take.
+	"""
+	CROSS_SEED_SEARCH
+	"""
+	One RSS feed's.
+	"""
+	RSS_FEED
+}
+
+"""
+A webhook, as a list shows it.
+"""
+type WebhookRow {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	"""
+	The scheme, host and port it is sent to.
+	"""
+	destination: String!
+	events: [ScriptQueueEvent!]!
+	"""
+	Null for one that was sent nothing yet.
+	"""
+	lastDelivery: WebhookLastDelivery
+}
+
+"""
+The two parts of a webhook that are templates.
+"""
+enum WebhookTemplateField {
+	ADDRESS
+	BODY
+}
+
+"""
+What is wrong with a template.
+"""
+type WebhookTemplateProblem {
+	code: WebhookTemplateProblemCode!
+	"""
+	Where, in bytes of its UTF-8; null for the template as a whole.
+	"""
+	offset: Int
+	limit: Int
+	filter: String
+	name: String
+}
+
+enum WebhookTemplateProblemCode {
+	TOO_LONG
+	TOO_MANY_TOKENS
+	TOO_MANY_FILTERS
+	UNMATCHED_OPEN
+	UNMATCHED_CLOSE
+	EMPTY_NAME
+	BAD_PADDING
+	PADDING_TOO_WIDE
+	UNKNOWN_FILTER
+	BAD_FILTER_ARGUMENT
+	FILTER_ARGUMENT_TOO_LARGE
+	JSON_LIST_NOT_LAST
+	BAD_GUARD
+	NESTED_GROUP
+	GROUP_ALTERNATIVE
+	UNKNOWN_NAME
+	PADDING_ON_LIST
+	LIST_FILTER_ON_TEXT
+	JSON_LIST_OUTSIDE_JSON
+}
+
+enum WebhookTestOutcome {
+	DELIVERED
+	FAILED
+}
+
+"""
+How a test went.
+"""
+type WebhookTestResult {
+	outcome: WebhookTestOutcome!
+	"""
+	Null when it was delivered.
+	"""
+	cause: WebhookFailure
+	httpStatus: Int
+	durationMs: Int!
 }
 
 """

@@ -1277,6 +1277,7 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.issue.limit": "Archive exceeds size or record limit",
   "next.i2p.issue.empty": "No usable router records",
   "next.i2p.issue.duplicate": "No new router records",
+  "next.i2p.fetchList": "Fetch signed list from GitHub",
   "next.i2p.proposedList": "Use the built-in starter list",
   "next.i2p.editSources": "Edit HTTPS sources or use a local SU3 file",
   "next.i2p.httpsLines": "HTTPS sources, one URL per line",
@@ -2285,6 +2286,15 @@ export const nextEn: LocaleDictionary = {
     "Only a torrent route can use an I2P proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
+  "next.i2p.fetch.unreachable":
+    "The outbound route could not reach the I2P starter list.",
+  "next.i2p.fetch.notPublished": "The I2P starter list is not published.",
+  "next.i2p.fetch.status":
+    "The I2P starter list host returned an unexpected HTTP status.",
+  "next.i2p.fetch.signature":
+    "The I2P starter list failed its signature check.",
+  "next.i2p.fetch.older":
+    "The I2P starter list offered is older than one this Weaver has already seen.",
   "next.i2p.conflict.changeInProgress":
     "Another I2P router change is still applying. Try again when it finishes.",
   "next.i2p.conflict.stopping":
@@ -2390,6 +2400,7 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.PROXY_NOT_FOUND": "This proxy no longer exists.",
   "next.refusal.PROXY_IN_POOL":
     "This proxy is in a pool. Remove it from the pool first.",
+  "next.refusal.FEED_ROUTE_IN_USE": "A webhook uses this feed's route.",
   "next.refusal.PROXY_IN_USE": "A route still uses this proxy.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Only SSH proxies have a host key.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":

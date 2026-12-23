@@ -11,6 +11,7 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCategory`, `UpdateCategory`: empty name, or a name that is not one safe folder name and no `destDir` | Ask for the name, or set `destDir` (`categories.md`). |
 | `NAME_TAKEN` | `AddCategory`, `UpdateCategory`: the name exists, ignoring letter case | Pick another, or update the existing one. |
 | `INVALID_INPUT` | `AddCrossSeedIndexer`, `UpdateCrossSeedIndexer`: empty or long name, a URL that is not http or https or holds a login or a query, a long API key, over 200 categories | Fix what the message names. A key in the URL goes in `apiKey` instead. |
+| `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |
 | `NOT_FOUND` | A server, category or indexer id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedIndexers`. |
 | `SERVER_TEST_FAILED` | `AddServer`, `UpdateServer` on an active server, `TestServerConnection`: the provider refused or could not be reached, or the route has no legs | Nothing saved. Show the reason (login, host, port, TLS). Change only with a new yes. |
 | `TLS_NAME_MISMATCH` | `AddServer`, `UpdateServer`: the provider's certificate names another host | Nothing saved. Report it; trusting a certificate is the operator's call in the web UI (`servers.md`). |
@@ -59,3 +60,43 @@ names the cause alone, never the URL or the key.
 | `NOT_TORZNAB`, `TOO_LARGE` | What answered is no Torznab indexer | Check the path of the URL. |
 | `REFUSED` | It refused the request | Report it. |
 | `NO_SEARCH` | It offers no search | It cannot be used. |
+
+## Webhooks
+
+Nothing is saved on any of these. No refusal repeats an address, a header's
+value or a secret.
+
+| `extensions.code` | Meaning | Do |
+|---|---|---|
+| `WEBHOOK_NOT_FOUND` | It is gone | Re-read `Webhooks`. |
+| `WEBHOOK_LIMIT_REACHED` | `limit` webhooks are kept already | The operator removes one. |
+| `WEBHOOK_NAME_REQUIRED`, `WEBHOOK_NAME_LENGTH` | No name, or one over `limit` characters | Ask for a name. |
+| `WEBHOOK_NO_EVENTS` | No event was chosen | Ask which; `WebhookOptions` lists them. |
+| `WEBHOOK_EVENT_NOT_OFFERED` | Weaver never raises `event` | Pick one `WebhookOptions` lists. |
+| `WEBHOOK_ROUTE_UNKNOWN` | The feed whose route was named is gone, or `feedId` does not go with `kind` | Pick one `WebhookOptions` lists. |
+| `WEBHOOK_ADDRESS_INVALID` | Not an http or https address, or a template stands in its host | Fix the address. Facts go past the host only. |
+| `WEBHOOK_TEMPLATE_INVALID` | `field` has `code` at byte `offset`, with `limit`, `filter` or `name` where one goes with it | Fix it, and check with `PreviewWebhookTemplate`. |
+| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: none is stored under that name, so give one. Else fix the name or value. |
+| `WEBHOOK_USERNAME_INVALID` | The user name holds a colon or a control character | Ask for another. |
+| `WEBHOOK_BASIC_LENGTH` | `field` is over `limit` bytes | Ask for a shorter one. |
+| `WEBHOOK_SECRET_LENGTH` | The signing secret is not `minimum` to `maximum` bytes | Ask for another. |
+| `WEBHOOK_KEY_NOT_KEPT` | Weaver holds its encryption key in memory only | The operator configures a key store or sets `WEAVER_ENCRYPTION_KEY`. |
+
+`FEED_ROUTE_IN_USE` refuses to delete an RSS feed while `webhook` is sent on
+its route: give the webhook another route first.
+
+`TestWebhook` and `WebhookDeliveries` give a `cause` as data, with exit 0:
+
+| `cause` | Meaning | Do |
+|---|---|---|
+| `HTTP_STATUS` | The receiver answered `httpStatus` | 401 or 403: check the credentials. 404: check the address. A redirect is not followed: use the address it leads to. |
+| `NO_ROUTE` | The route is closed or down | The operator repairs it under **Settings → Networking → Routes**. |
+| `ROUTES_CHANGING` | The routes are being saved | Test again. |
+| `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
+| `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
+| `BAD_ADDRESS` | With the event's facts in it, the address is not one | Check with `PreviewWebhookTemplate`. |
+| `MESSAGE_TOO_LONG` | With the facts in it, the address or body is too long | Shorten the template. |
+| `SECRET_SEALED` | A stored secret does not open with this instance's key | Set the address and secrets again. |
+| `QUEUE_FULL` | 1,000 deliveries were owed already | Repair what holds the others up. |
+| `EXPIRED` | It was owed for over 24 hours | Repair what held it up. |
+| `INTERNAL` | The message could not be written | Report it. |

@@ -13,7 +13,8 @@ use crate::jobs::handle::JobInfo;
 use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
-use crate::post_processing::events::EventContext;
+use crate::post_processing::facts::DeletionReason;
+use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
 use crate::torrents::model::{HistoryEnd, current_name};
@@ -86,7 +87,11 @@ impl TorrentService {
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
         }
-        let stopped = self.seeding_stopped(&torrent, StoppedSeeding::Failed);
+        let ended = self
+            .seeding_stopped(&torrent, StoppedSeeding::Failed)
+            .into_iter()
+            .chain(self.failed_event(&torrent, &error))
+            .collect();
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
         self.inner.counters.event(TorrentEvent::Failed);
@@ -101,7 +106,7 @@ impl TorrentService {
                 written,
                 false,
                 Shown::Now,
-                stopped,
+                ended,
             )
             .await;
         self.to_history(vec![retired]).await;
@@ -152,7 +157,7 @@ impl TorrentService {
     // A torrent that left the live ones, readied for history: its row, to
     // go out of the torrents and into the finished jobs (`to_history`), listing
     // of what it `written` what is still there once its removal is done
-    // with it, and the script event its end raises, `ended`. A complete
+    // with it, and the script events its end raises, `ended`. A complete
     // one lists the files it held whole, from its own file list, or none
     // once its files were `deleted`.
     #[allow(clippy::too_many_arguments)]
@@ -165,7 +170,7 @@ impl TorrentService {
         written: Wrote,
         deleted: bool,
         shown: Shown,
-        ended: Option<EventContext>,
+        ended: Vec<RaisedEvent>,
     ) -> Retired {
         let job_id = torrent.record.job_id;
         let completed = (status == HistoryEnd::Complete)
@@ -243,12 +248,14 @@ impl TorrentService {
     // What follows a retired torrent's history row: one that left short of
     // complete ended its download here, out of its session, and what it
     // held for that goes back, as a cancelled or failed NZB job's does (a
-    // seed's download ended as it completed); then its script event.
-    fn after_history(&self, short: bool, ended: Option<EventContext>) {
+    // seed's download ended as it completed); then its script events.
+    fn after_history(&self, short: bool, ended: Vec<RaisedEvent>) {
         if short {
             self.release_memory(MemoryRelease::Ended);
         }
-        self.queue_script_event(ended);
+        for raised in ended {
+            self.queue_script_event(Some(raised));
+        }
     }
 
     // `write_history` of each of a batch's retired torrents, their rows
@@ -696,16 +703,16 @@ impl TorrentService {
         // What its scripts hear of a removal asked for: a seed stops
         // seeding; a download is cancelled, as an NZB job's is.
         let ended = match ending {
-            Ending::Goal => None,
+            Ending::Goal => Vec::new(),
             Ending::Asked if torrent.seeding() && torrent.resumed() => {
-                self.seeding_stopped(&torrent, StoppedSeeding::Removed)
+                Vec::from_iter(self.seeding_stopped(&torrent, StoppedSeeding::Removed))
             }
-            Ending::Asked if !torrent.complete() => self.script_event(
-                &torrent,
-                QueueEvent::TorrentDeleted,
-                &[("NZBNA_DELETESTATUS", "MANUAL")],
-            ),
-            Ending::Asked => None,
+            Ending::Asked if !torrent.complete() => self
+                .script_event(&torrent, QueueEvent::TorrentDeleted)
+                .map(|raised| raised.deleted(DeletionReason::Manual))
+                .into_iter()
+                .collect(),
+            Ending::Asked => Vec::new(),
         };
         // Its slot and rank go to the torrents after it, by a pass asked for
         // now, or by the one its batch asks for once its last is out.
@@ -907,7 +914,7 @@ pub(super) struct Taken {
     written: Wrote,
     delete_files: bool,
     shown: Shown,
-    ended: Option<EventContext>,
+    ended: Vec<RaisedEvent>,
 }
 
 // A torrent that left the live ones, its history row not yet written
@@ -925,8 +932,8 @@ pub(super) struct Retired {
     shown: Shown,
     // Whether it left short of complete, its download cut short.
     short: bool,
-    // The script event its end raises, queued once its row is.
-    ended: Option<EventContext>,
+    // The events its end raises, queued once its row is.
+    ended: Vec<RaisedEvent>,
 }
 
 // When a torrent that ended shows its end: at once, by a publish of the
@@ -1018,23 +1025,29 @@ fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> Complete
             files: Vec::new(),
         };
     }
-    let mut files = Vec::new();
-    if let Some(layout) = torrent.layout.as_deref() {
-        let count = layout.file_count();
-        files.extend(
-            torrent
-                .whole_wanted(0..count)
-                .into_iter()
-                .filter_map(|index| {
-                    let file = layout.file(index)?;
-                    Some(current_name(&torrent.renamed, index, &file.name).to_owned())
-                }),
-        );
-    }
+    let mut files: Vec<String> = whole_files(torrent).collect();
     if torrent.record.unpack_end.is_some() {
         files.extend(outputs.iter().cloned());
     }
     CompletedList { root, files }
+}
+
+// The files `torrent` wants and holds whole, in its own order, by the names
+// they go by.
+pub(super) fn whole_files(torrent: &Live) -> impl Iterator<Item = String> + '_ {
+    torrent
+        .layout
+        .as_deref()
+        .into_iter()
+        .flat_map(move |layout| {
+            torrent
+                .whole_wanted(0..layout.file_count())
+                .into_iter()
+                .filter_map(move |index| {
+                    let file = layout.file(index)?;
+                    Some(current_name(&torrent.renamed, index, &file.name).to_owned())
+                })
+        })
 }
 
 // What a history row lists of a deletion: the torrent's own files and what

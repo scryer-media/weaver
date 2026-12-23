@@ -19,7 +19,7 @@ use crate::{
 
 use super::peer::LivePeerState;
 
-use super::{FLUSH_BITV_EVERY_BYTES, TorrentStateLive, files_in_piece};
+use super::{FLUSH_BITV_EVERY_BYTES, TorrentStateLive};
 
 impl TorrentStateLive {
     pub(super) fn transmit_haves(&self, index: ValidPieceIndex) {
@@ -286,15 +286,32 @@ impl TorrentStateLive {
         Ok(())
     }
 
+    /// A piece put in the storage by hand is had, as one fetched and stored
+    /// is; nothing for one had already.
+    #[cfg(feature = "test-support")]
+    pub fn stored_by_hand(&self, piece: u32) -> anyhow::Result<()> {
+        let Some(id) = self.lengths.validate_piece_index(piece) else {
+            anyhow::bail!("the torrent has no piece {piece}");
+        };
+        if self
+            .lock_read("stored_by_hand")
+            .get_chunks()?
+            .is_piece_have(id)
+        {
+            return Ok(());
+        }
+        self.on_piece_completed(id)
+    }
+
     /// The piece marked had and counted, under the write lock, and what
     /// follows from it. Returns the files it made whole, padding left out;
     /// empty, and unallocated, when it made none.
     fn count_piece_had(&self, id: ValidPieceIndex) -> anyhow::Result<Vec<usize>> {
-        let mut whole = Vec::new();
         let mut g = self.lock_write("on_piece_completed");
         let locked = &mut **g;
-        let pieces = locked.get_pieces_mut()?;
-        pieces.mark_piece_hash_ok(id);
+        let whole = locked
+            .get_pieces_mut()?
+            .piece_had(id, &self.metadata.file_infos);
         let piece_len = u64::from(self.lengths.piece_length(id));
         self.stats
             .downloaded_and_checked_bytes
@@ -305,14 +322,6 @@ impl TorrentStateLive {
         self.stats
             .have_bytes
             .fetch_add(piece_len, Ordering::Relaxed);
-        for (idx, file_info) in files_in_piece(&self.metadata.file_infos, &self.lengths, id) {
-            if pieces.update_file_have_on_piece_completed(id, idx, file_info)
-                && !file_info.attrs.padding
-            {
-                whole.push(idx);
-            }
-        }
-
         self.streams
             .wake_streams_on_piece_completed(id, self.metadata.lengths());
 

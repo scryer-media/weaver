@@ -1,0 +1,29 @@
+# Read. One webhook as it is edited: the input of UpdateWebhook.
+# address is whole and may hold a token: keep it in a file, never print it.
+# The other secrets are never returned: hasValue, hasPassword and
+# hasSigningSecret say whether one is stored. Null once it is gone.
+# Scope: ADMIN.
+# Variables: {"id": 1}
+query WebhookSettings($id: Int!) {
+  webhook(id: $id) {
+    id
+    name
+    enabled
+    events
+    method
+    address
+    route {
+      kind
+      feedId
+    }
+    contentType
+    bodyTemplate
+    headers {
+      name
+      hasValue
+    }
+    username
+    hasPassword
+    hasSigningSecret
+  }
+}

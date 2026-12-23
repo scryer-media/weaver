@@ -815,6 +815,13 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         let ending = torrent
             .as_ref()
             .and_then(|t| t.shared().ending_run.lock().clone());
+        // What it lacked as it ended: a piece whose write lands while its
+        // tasks end is had after it, and its `stopped` does not say so.
+        let lacked = ending
+            .as_ref()
+            .and(torrent.as_ref())
+            .and_then(|t| *t.shared().last_run.lock())
+            .map(|run| run.left_bytes);
         async move {
             let (Some(torrent), Some(from)) = (torrent, from) else {
                 return Default::default();
@@ -831,7 +838,9 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
                     *ending = None;
                 }
             }
-            tracker_stats(&session, &torrent, &from)
+            let mut stats = tracker_stats(&session, &torrent, &from);
+            stats.left_bytes = lacked.or(stats.left_bytes);
+            stats
         }
         .boxed()
     }

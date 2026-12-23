@@ -36,3 +36,4 @@ mod torrents;
 mod typed_errors;
 mod usage_history;
 mod vpn_providers;
+mod webhooks;

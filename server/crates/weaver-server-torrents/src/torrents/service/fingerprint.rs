@@ -92,6 +92,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
             seeding_override,
             seeding_policy,
@@ -175,6 +176,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
         )
             .hash(hasher);

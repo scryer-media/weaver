@@ -640,6 +640,8 @@ impl TorrentService {
         let env = &self.inner.env;
         let store = store.shared();
         let signal = Arc::clone(&self.inner.signal);
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         // With disks to read, the pieces book on the disk the torrent's
         // folder lies on. A store handed again over the same folder keeps
         // the disk found for it; any other is looked up now, when the
@@ -663,7 +665,18 @@ impl TorrentService {
         let intake = Arc::new(Intake::new(
             Arc::clone(&store) as Arc<dyn Pieces>,
             room,
-            Box::new(move |heard| signal.heard(job_id, heard)),
+            Box::new(move |heard| {
+                #[cfg(any(test, feature = "test-support"))]
+                let counted = matches!(heard, crate::torrents::intake::Heard::Changed);
+                signal.heard(job_id, heard);
+                #[cfg(any(test, feature = "test-support"))]
+                if counted {
+                    let meets = super::locked(&seams.piece_counted_meets).take();
+                    if let Some(meets) = meets {
+                        meets();
+                    }
+                }
+            }),
         ));
         if env.capacity.is_some() && !torrent.complete() && intake.room().place().is_none() {
             self.look_for_place_in(torrent.record.job_id, &intake, dir, batch);
@@ -2135,6 +2148,7 @@ impl TorrentService {
         if let Some(attached) = torrent.attached.take() {
             let moving = moving.then(|| torrent.identity.leaving());
             attached.leave(moving).await;
+            self.look_once_left(torrent);
         }
         // One out of its session while its route is down is no longer going
         // on: its next run is a start.
