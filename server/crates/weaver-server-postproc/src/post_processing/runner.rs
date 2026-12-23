@@ -49,8 +49,9 @@ const REDACTED: &[u8] = b"[REDACTED]";
 const SUPERVISOR_ARG: &str = "__post-processing-supervisor";
 const MAX_SUPERVISOR_REQUEST_BYTES: u64 = 2 * 1024 * 1024;
 
-// The first line the supervisor writes: the script was launched, and how it
-// is confined, or it was withheld because it could not be. Both are one length.
+// The first line the supervisor writes: the script is being launched, and how
+// it is confined, or it was withheld because it could not be. Both are one
+// length.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum Preamble {
     Launched(Confinement),
@@ -62,6 +63,9 @@ impl Preamble {
     const WITHHELD: &[u8; 26] = b"weaver-script-withheld-v2 ";
     // The word, the wire code and the line end.
     const LEN: usize = Self::LAUNCHED.len() + 2;
+    // All that follows a launch line when the first process could not be
+    // started after all.
+    const NOT_STARTED: &[u8] = b"weaver-script-not-started-v2\n";
 
     fn encode(self) -> [u8; Self::LEN] {
         let (word, code) = match self {
@@ -1965,7 +1969,23 @@ async fn capture_supervised_stdout<R: AsyncRead + Unpin>(
         Err(error) => return Err(error),
     };
     match preamble {
-        Some(Preamble::Launched(_)) => capture_stream(reader, output, policy).await?,
+        Some(Preamble::Launched(_)) => {
+            // Read only as far as it matches: output is handed on as it comes.
+            let mut head = [0; Preamble::NOT_STARTED.len()];
+            let mut read = 0;
+            while read < head.len() && Preamble::NOT_STARTED.starts_with(&head[..read]) {
+                match reader.read(&mut head[read..]).await? {
+                    0 => break,
+                    count => read += count,
+                }
+            }
+            if head[..read] == *Preamble::NOT_STARTED {
+                tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
+                return Ok(None);
+            }
+            let reader = AsyncReadExt::chain(&head[..read], reader);
+            capture_stream(reader, output, policy).await?;
+        }
         // Always drain the pipe, even when the script was never launched. The
         // supervisor's exit status must not masquerade as a script exit.
         Some(Preamble::Withheld(_)) | None => {
@@ -2284,13 +2304,8 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            RunnerError::SupervisorProtocol("child stdout was unavailable".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            RunnerError::SupervisorProtocol("child stderr was unavailable".into())
-        })?;
+        // Said before anything runs: a script whose launch the parent was
+        // never told of must not have run.
         if index == 0 {
             let mut output = io::stdout().lock();
             if output
@@ -2298,10 +2313,26 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
                 .and_then(|()| output.flush())
                 .is_err()
             {
-                terminate_on_parent_pipe_loss(&mut child);
                 return Ok(125);
             }
         }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                if index == 0 {
+                    let mut output = io::stdout().lock();
+                    output.write_all(Preamble::NOT_STARTED)?;
+                    output.flush()?;
+                }
+                return Err(error.into());
+            }
+        };
+        let stdout = child.stdout.take().ok_or_else(|| {
+            RunnerError::SupervisorProtocol("child stdout was unavailable".into())
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            RunnerError::SupervisorProtocol("child stderr was unavailable".into())
+        })?;
         let stdout_thread = relay_thread(stdout, io::stdout(), parent_pipe_lost.clone());
         let stderr_thread = relay_thread(stderr, io::stderr(), parent_pipe_lost.clone());
         let status = loop {
@@ -2560,6 +2591,36 @@ mod confinement_tests {
         let mut enforced = Preamble::Withheld(UnconfinedCause::Refused).encode();
         enforced[Preamble::LEN - 2] = Confinement::Enforced.wire();
         assert_eq!(Preamble::decode(&enforced), None);
+    }
+
+    // The line that says so is told from output that only begins like it.
+    #[tokio::test]
+    async fn a_launch_that_failed_is_not_reported_as_one() {
+        let launched = Preamble::Launched(Confinement::Enforced);
+        let captured = async |after: &[u8]| {
+            let mut stream = launched.encode().to_vec();
+            stream.extend(after);
+            let output = Arc::new(Mutex::new(BoundedOutput::default()));
+            let preamble = capture_supervised_stdout(
+                stream.as_slice(),
+                output.clone(),
+                CapturePolicy::default(),
+            )
+            .await
+            .unwrap();
+            let output = std::mem::take(&mut *output.lock().unwrap());
+            (preamble, output.into_bytes())
+        };
+        assert_eq!(captured(Preamble::NOT_STARTED).await, (None, Vec::new()));
+        for printed in [
+            &b""[..],
+            b"w",
+            b"hello\n",
+            &Preamble::NOT_STARTED[..Preamble::NOT_STARTED.len() - 1],
+            b"weaver-script-not-started-v3\nmore\n",
+        ] {
+            assert_eq!(captured(printed).await, (Some(launched), printed.to_vec()));
+        }
     }
 
     #[test]
