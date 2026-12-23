@@ -7636,6 +7636,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-webhook-message"
+version = "0.18.2"
+dependencies = [
+ "aws-lc-rs",
+ "hex",
+ "hmac",
+ "percent-encoding",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "weaver-torrent"
 version = "0.18.2"
 dependencies = [
