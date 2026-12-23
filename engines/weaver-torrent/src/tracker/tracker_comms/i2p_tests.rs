@@ -32,6 +32,7 @@ use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{DestHash, I2pLeg};
 use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_handle::PeerHandle;
+use crate::tracker::AnnounceTiers;
 use crate::tracker::tracker_comms_http::{I2pPeers, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
@@ -92,7 +93,7 @@ impl HttpClients for I2pRoute {
 
 /// A resolver that counts the names it is asked, and finds none.
 #[derive(Default)]
-struct Counting(AtomicUsize);
+pub(super) struct Counting(AtomicUsize);
 
 impl Resolver for Counting {
     fn resolve<'a>(&'a self, _: &'a str, _: u16) -> BoxFuture<'a, std::io::Result<Resolved>> {
@@ -102,7 +103,7 @@ impl Resolver for Counting {
 }
 
 /// The session's I2P transport over `endpoint`.
-fn transport(endpoint: &Arc<FakeEndpoint>) -> Arc<I2pTransport> {
+pub(super) fn transport(endpoint: &Arc<FakeEndpoint>) -> Arc<I2pTransport> {
     Arc::new(I2pTransport::new(
         Arc::clone(endpoint) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
@@ -125,9 +126,22 @@ async fn start(
     start_tiers(tiers, clients, i2p, resolver, stats, stopped, token).await
 }
 
-/// [`start`], announcing to `tiers`.
+/// [`start`], announcing to one of each of `tiers`.
 async fn start_tiers(
     tiers: Vec<Vec<Url>>,
+    clients: Arc<dyn HttpClients>,
+    i2p: Option<&Arc<I2pTransport>>,
+    resolver: Arc<dyn Resolver>,
+    stats: &Arc<ManualStats>,
+    stopped: &StoppedAnnounces,
+    token: &CancellationToken,
+) -> (Driven, TrackerStatus) {
+    start_ruled(op(tiers), clients, i2p, resolver, stats, stopped, token).await
+}
+
+/// [`start`], announcing to `tiers` by their rule.
+pub(super) async fn start_ruled(
+    tiers: AnnounceTiers,
     clients: Arc<dyn HttpClients>,
     i2p: Option<&Arc<I2pTransport>>,
     resolver: Arc<dyn Resolver>,
@@ -145,7 +159,7 @@ async fn start_tiers(
     let task = TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers: op(tiers),
+        tiers,
         stats: Box::new(stats.clone()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -168,7 +182,7 @@ async fn start_tiers(
 
 /// A task's peers, taken as the torrent takes them: the stream is what runs
 /// the task.
-struct Driven {
+pub(super) struct Driven {
     got: tokio::sync::mpsc::UnboundedReceiver<PeerHandle>,
     run: tokio::task::JoinHandle<()>,
 }
@@ -184,12 +198,12 @@ impl Driven {
         Self { got, run }
     }
 
-    async fn next(&mut self) -> PeerHandle {
+    pub(super) async fn next(&mut self) -> PeerHandle {
         self.got.recv().await.unwrap()
     }
 
     /// Ends the run, as dropping the torrent's stream does.
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.run.abort();
         let _ = self.run.await;
     }
@@ -212,12 +226,12 @@ async fn listener() -> tokio::net::TcpListener {
 const HEAD: &str = "info_hash=%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01%01\
                     &peer_id=%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02%02";
 
-fn hash(n: u8) -> DestHash {
+pub(super) fn hash(n: u8) -> DestHash {
     DestHash::new([n; 32])
 }
 
 /// An answer naming `hashes` compactly, with `extra` bytes after them.
-fn compact(hashes: &[DestHash], extra: usize) -> Vec<u8> {
+pub(super) fn compact(hashes: &[DestHash], extra: usize) -> Vec<u8> {
     let mut peers = Vec::new();
     for h in hashes {
         peers.extend_from_slice(h.as_bytes());
@@ -1391,7 +1405,7 @@ async fn a_udp_tracker_on_i2p_is_announced_to_no_sooner_than_15_minutes() {
 
 /// A route whose I2P is `endpoint`: a tracker's stream opens on the fake
 /// network, in memory.
-struct OnFakeI2p(Arc<FakeEndpoint>);
+pub(super) struct OnFakeI2p(pub(super) Arc<FakeEndpoint>);
 
 impl HttpClients for OnFakeI2p {
     fn client(
@@ -1409,7 +1423,7 @@ impl HttpClients for OnFakeI2p {
 
 /// The next announce a tracker on the fake network hears, unanswered: its
 /// stream and query string.
-async fn heard_on_i2p(
+pub(super) async fn heard_on_i2p(
     listener: &dyn weaver_tunnel::pipe::InboundListener,
 ) -> (weaver_tunnel::pipe::DialedStream, String) {
     use tokio::io::AsyncReadExt;

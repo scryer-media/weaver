@@ -653,7 +653,7 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         live.reserve_rtc(crate::rtc::OfferedBy::Us).unwrap()
     };
     let _reserved = reserve();
-    handle.add_trackers(op(vec![vec![url]]));
+    handle.add_trackers(op(vec![vec![url]]).tiers);
     let (conn, request) = super::super::tests::read_request(&listener).await;
     // The announce already entered the socket queue with one slot free.
     let _last = fill_during_upgrade.then(reserve);
