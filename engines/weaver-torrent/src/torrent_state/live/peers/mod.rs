@@ -700,6 +700,8 @@ pub(crate) enum NextCandidate {
 pub(crate) enum Have {
     /// The peer already had the piece.
     Known,
+    /// The peer already had the piece, and had refused it to us.
+    Reoffered,
     /// The peer has a piece it did not have.
     Gained,
     /// The peer has a piece it did not have, and now has them all.
@@ -2781,17 +2783,23 @@ impl PeerStates {
             self.availability.remove(&live.bitfield);
             self.availability.add(&bitfield);
             live.bitfield = bitfield;
+            live.announced_all();
             self.update_seeder_flag(live);
         })
     }
 
     /// The peer sent HAVE for `piece`. A peer that sent no bitfield had
     /// nothing until now. A HAVE for a piece the peer already has changes
-    /// nothing.
+    /// nothing, unless the peer had refused it to us.
     pub(crate) fn peer_has(&self, handle: PeerHandle, piece: ValidPieceIndex) -> Option<Have> {
         self.with_live_mut(handle, "peer_has", |live| {
+            let refused = live.announced(piece);
             if live.bitfield.replace(piece.get_usize(), true) {
-                return Have::Known;
+                return if refused {
+                    Have::Reoffered
+                } else {
+                    Have::Known
+                };
             }
             let seeder = live.seeder;
             self.update_seeder_flag(live);

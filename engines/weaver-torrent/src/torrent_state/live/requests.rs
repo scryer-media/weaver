@@ -25,7 +25,7 @@ use crate::{
     type_aliases::PeerHandle,
 };
 
-use super::peer::{InflightRequest, RemoveInflightRequestResult};
+use super::peer::{InflightRequest, RejectedRequest};
 
 use crate::torrent_state::utils::{TimedExistence, timeit};
 
@@ -112,6 +112,7 @@ impl PeerHandler {
                                 && self.state.metadata.can_verify(p)
                                 && (!choked || allowed_fast.contains(&p))
                                 && !asked_whole.contains(&p)
+                                && !live.refuses(p)
                         },
                         availability: |p| self.state.peers.availability.ranked(p),
                         moved: self.state.peers.availability.take_moved(),
@@ -591,46 +592,53 @@ impl PeerHandler {
         Ok(())
     }
 
-    /// The peer will not send the block `request` names (BEP 6). The peer
-    /// gives back every piece it owns and every request, as when its
-    /// requests time out: a piece has one owner, which must be able to
-    /// deliver all of it (libtorrent `peer_connection::incoming_reject_request`
-    /// gives back only the block). A Reject for a request we never sent ends
+    /// The peer will not send the block `request` names (BEP 6). It gives
+    /// back the block's piece, with every request for it: a piece has one
+    /// owner, which must be able to deliver all of it (libtorrent
+    /// `peer_connection::incoming_reject_request` gives back only the
+    /// block). Its other pieces stay its own. A Reject for a request we had
+    /// taken back changes nothing, and one for a request we never sent ends
     /// the connection (BEP 6: the peer should close it).
+    ///
+    /// One step under this peer's lock, as [`Self::return_requests`].
     pub(super) fn on_rejected(&self, request: Request) -> anyhow::Result<()> {
         let Some(chunk) = self.requested_chunk(&request) else {
             anyhow::bail!("peer rejected {request:?}, which names no block of the torrent");
         };
-        // A piece the peer rejects is no longer one it lets us fetch while
-        // it chokes us, or, unchoked, one it suggests (libtorrent
-        // `incoming_reject_request`).
-        let choked = self.choked_by_peer();
-        let Some(answer) = self.live_mut("reject_inflight_request", |live| {
-            let offered = if choked {
-                &mut live.allowed_fast_from_peer
-            } else {
-                &mut live.suggested
-            };
-            offered.retain(|p| *p != chunk.piece_index);
-            live.reject_inflight_request(&chunk)
-        }) else {
+        let rejected = self
+            .live_mut("on_rejected", |live| {
+                let rejected = live.request_rejected(&chunk);
+                let released = match rejected {
+                    RejectedRequest::Outstanding => self
+                        .state
+                        .lock_write("on_rejected")
+                        .get_pieces_mut()?
+                        .release_piece_asked_of(self.addr, chunk.piece_index),
+                    RejectedRequest::Withdrawn | RejectedRequest::NeverSent => false,
+                };
+                Ok::<_, Error>((rejected, released))
+            })
+            .transpose()?;
+        let Some((rejected, released)) = rejected else {
             return Ok(());
         };
-        match answer {
-            RemoveInflightRequestResult::Expected => {
-                self.return_requests()?;
-            }
-            RemoveInflightRequestResult::LateCanceled => {
+        if released {
+            self.state.spill_requeued();
+            self.state.new_pieces_notify.notify_waiters();
+        }
+        match rejected {
+            RejectedRequest::Outstanding => Ok(()),
+            RejectedRequest::Withdrawn => {
                 trace!(
                     ?request,
                     "peer rejected a request we had stopped waiting for"
                 );
+                Ok(())
             }
-            RemoveInflightRequestResult::Unexpected => {
+            RejectedRequest::NeverSent => {
                 anyhow::bail!("peer rejected {request:?}, which we never asked it for")
             }
         }
-        Ok(())
     }
 
     /// Every request outstanding to this peer stops being in flight, and every

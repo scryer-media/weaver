@@ -7,6 +7,7 @@
 
 pub mod info;
 pub mod stats;
+mod withdrawn;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +46,7 @@ use super::peers::connect_order::{
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
 use stats::atomic::PeerCountersAtomic;
+use withdrawn::Withdrawn;
 
 pub(crate) type InflightRequest = ChunkInfo;
 pub(crate) type PeerRx = UnboundedReceiver<WriterRequest>;
@@ -1597,10 +1599,14 @@ pub(crate) struct LivePeerState {
     // `requests_changed` after each change to the set.
     requests_outstanding: Arc<std::sync::atomic::AtomicBool>,
 
-    // Bounded tolerance for chunks that arrive after we cancel requests.
-    // This is intentionally approximate: we track a count instead of storing every
-    // canceled chunk, so a peer is not disconnected for racing our cancel messages.
-    late_cancelled_request_tolerance: u32,
+    // The requests we stopped waiting for and the peer has not answered, so
+    // a peer is not disconnected for answering one late, and its Reject is
+    // not taken for the answer to a newer request for the block.
+    withdrawn: Withdrawn,
+
+    // The pieces the peer has and rejected a request for while it did not
+    // choke us: it is not asked for them until it announces them again.
+    refused: HashSet<ValidPieceIndex>,
 
     // When we began waiting for the peer's next block: the request that found
     // none outstanding, or the last requested block to arrive. Read only while
@@ -1804,7 +1810,8 @@ impl LivePeerState {
             pieces_stamp: next_pieces_stamp(),
             inflight_requests: Default::default(),
             requests_outstanding: Arc::default(),
-            late_cancelled_request_tolerance: 0,
+            withdrawn: Withdrawn::default(),
+            refused: HashSet::new(),
             waiting_since: Instant::now(),
             last_piece: Instant::now(),
             waiting_for_download_quota: false,
@@ -2265,7 +2272,7 @@ impl LivePeerState {
             self.base_round_trip.add(now, now - sent);
             RemoveInflightRequestResult::Expected
         } else {
-            self.answer_to_no_request()
+            self.answer_to_no_request(chunk)
         };
         if matches!(answer, RemoveInflightRequestResult::Unexpected) {
             return answer;
@@ -2283,25 +2290,68 @@ impl LivePeerState {
         answer
     }
 
-    /// The peer rejected our request for `chunk` (BEP 6). That answers the
-    /// request as a block would, but says nothing of how fast the peer
-    /// delivers.
-    pub fn reject_inflight_request(&mut self, chunk: &ChunkInfo) -> RemoveInflightRequestResult {
-        if self.inflight_requests.remove(chunk).is_some() {
-            self.requests_changed();
-            self.request_slots_changed.notify_waiters();
-            return RemoveInflightRequestResult::Expected;
+    /// The peer rejected a request for `chunk` (BEP 6). That answers the
+    /// oldest request for the block it has not answered, so the outstanding
+    /// one only when every one before it is. It says nothing of how fast the
+    /// peer delivers.
+    ///
+    /// The peer will not serve the rejected piece now: the other requests
+    /// for it are taken back too, and the piece is no longer one the peer
+    /// lets us fetch while it chokes us, or, unchoked, one it suggests
+    /// (libtorrent `peer_connection::incoming_reject_request`). A piece it
+    /// rejects unchoked, and did not let us fetch choked, is not asked of it
+    /// again until it announces it ([`Self::announced`]). Choking us, it
+    /// rejects whatever is pending, which says nothing of the piece.
+    pub(crate) fn request_rejected(&mut self, chunk: &ChunkInfo) -> RejectedRequest {
+        if self.withdrawn.answer_block(*chunk) {
+            return RejectedRequest::Withdrawn;
         }
-        self.answer_to_no_request()
+        if self.inflight_requests.remove(chunk).is_none() {
+            return if self.withdrawn.answer_any() {
+                RejectedRequest::Withdrawn
+            } else {
+                RejectedRequest::NeverSent
+            };
+        }
+        let piece = chunk.piece_index;
+        let allowed = self.allowed_fast_from_peer.len();
+        self.allowed_fast_from_peer.retain(|p| *p != piece);
+        let was_allowed = self.allowed_fast_from_peer.len() != allowed;
+        if !self.choked_by_peer {
+            self.suggested.retain(|p| *p != piece);
+            if !was_allowed {
+                self.refused.insert(piece);
+            }
+        }
+        self.take_inflight_requests_for_piece(piece);
+        self.requests_changed();
+        self.request_slots_changed.notify_waiters();
+        RejectedRequest::Outstanding
     }
 
-    /// The peer answered a request that is not outstanding: late when we had
-    /// stopped waiting for it, unexpected when we never sent it.
-    fn answer_to_no_request(&mut self) -> RemoveInflightRequestResult {
-        if self.late_cancelled_request_tolerance > 0 {
-            // This may be any unexpected chunk, not necessarily the exact canceled
-            // one, but the tolerance is bounded by cancels we sent.
-            self.late_cancelled_request_tolerance -= 1;
+    /// Whether the peer rejected `piece` and has not announced it since.
+    pub(crate) fn refuses(&self, piece: ValidPieceIndex) -> bool {
+        self.refused.contains(&piece)
+    }
+
+    /// The peer announced `piece`: it may be asked for it again. Whether it
+    /// had refused it.
+    pub(crate) fn announced(&mut self, piece: ValidPieceIndex) -> bool {
+        self.refused.remove(&piece)
+    }
+
+    /// The peer announced all its pieces anew.
+    pub(crate) fn announced_all(&mut self) {
+        self.refused = HashSet::new();
+    }
+
+    /// The peer answered with `chunk`, for which no request is outstanding:
+    /// late when we had stopped waiting for one, unexpected when we never
+    /// sent it.
+    fn answer_to_no_request(&mut self, chunk: &ChunkInfo) -> RemoveInflightRequestResult {
+        // This may be any block, not only one taken back, but no more of
+        // them than we took back.
+        if self.withdrawn.answer(*chunk) {
             RemoveInflightRequestResult::LateCanceled
         } else {
             RemoveInflightRequestResult::Unexpected
@@ -2316,44 +2366,52 @@ impl LivePeerState {
             let _ = self
                 .tx
                 .send(WriterRequest::Message(Message::Cancel(wire_request(chunk))));
-            self.late_cancelled_request_tolerance += 1;
+            self.withdrawn.add(*chunk, self.fast);
             self.requests_changed();
             self.request_slots_changed.notify_waiters();
         }
     }
 
     pub fn cancel_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) {
-        let tx = &self.tx;
-        let late_cancelled_request_tolerance = &mut self.late_cancelled_request_tolerance;
-        let before = self.inflight_requests.len();
-        self.inflight_requests.retain(|req, _| {
-            if req.piece_index == piece {
-                let _ = tx.send(WriterRequest::Message(Message::Cancel(wire_request(req))));
-                *late_cancelled_request_tolerance += 1;
-                false
-            } else {
-                true
-            }
-        });
-
-        if self.inflight_requests.len() != before {
-            self.requests_changed();
-            self.request_slots_changed.notify_waiters();
+        for request in self.take_inflight_requests_for_piece(piece) {
+            let _ = self
+                .tx
+                .send(WriterRequest::Message(Message::Cancel(wire_request(
+                    &request,
+                ))));
         }
+    }
+
+    /// Stops waiting for the requests for blocks of `piece` outstanding to
+    /// the peer and returns them, as [`Self::take_inflight_requests`].
+    fn take_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) -> Vec<InflightRequest> {
+        let taken: Vec<_> = self
+            .inflight_requests
+            .extract_if(|request, _| request.piece_index == piece)
+            .map(|(request, _)| request)
+            .collect();
+        self.withdrew(&taken);
+        taken
     }
 
     /// Stops waiting for every request outstanding to the peer and returns
     /// them. A block the peer already had on its way is let through as late.
     pub fn take_inflight_requests(&mut self) -> Vec<InflightRequest> {
         let taken: Vec<_> = self.inflight_requests.drain().map(|(req, _)| req).collect();
-        self.late_cancelled_request_tolerance = self
-            .late_cancelled_request_tolerance
-            .saturating_add(u32::try_from(taken.len()).unwrap_or(u32::MAX));
-        if !taken.is_empty() {
-            self.requests_changed();
-            self.request_slots_changed.notify_waiters();
-        }
+        self.withdrew(&taken);
         taken
+    }
+
+    /// `taken` are outstanding no longer, and not answered.
+    fn withdrew(&mut self, taken: &[InflightRequest]) {
+        if taken.is_empty() {
+            return;
+        }
+        for request in taken {
+            self.withdrawn.add(*request, self.fast);
+        }
+        self.requests_changed();
+        self.request_slots_changed.notify_waiters();
     }
 
     /// `inflight_requests` changed: the flag the connection's reader reads
@@ -2795,6 +2853,17 @@ fn wire_request(chunk: &ChunkInfo) -> Request {
         begin: chunk.offset,
         length: chunk.size,
     }
+}
+
+/// The request a Reject answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RejectedRequest {
+    /// The one outstanding for the block.
+    Outstanding,
+    /// One we had stopped waiting for.
+    Withdrawn,
+    /// None: we never asked for the block.
+    NeverSent,
 }
 
 pub(crate) enum RemoveInflightRequestResult {

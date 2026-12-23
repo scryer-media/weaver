@@ -236,17 +236,18 @@ async fn a_fast_peer_that_chokes_us_keeps_our_requests_until_it_rejects_one() {
     h.deliver(&peer, (taken, CHUNK_SIZE)).await;
     assert_eq!(h.missing_chunks(taken), vec![2, 3]);
 
-    // One Reject gives back both pieces and every request, the delivered
-    // chunks kept.
+    // One Reject gives back its piece and every request for it, the
+    // delivered chunks kept.
     (&peer)
         .on_received_message(Message::Reject(request(taken, 2)))
         .await
         .unwrap();
-    assert_eq!(h.inflight_count(&peer), 0);
-    assert_eq!(h.queued_pieces(), vec![0, 1]);
+    assert_eq!(h.inflight_count(&peer), CHUNKS_PER_PIECE as usize);
+    assert_eq!(h.queued_pieces(), vec![taken]);
     assert_eq!(h.missing_chunks(taken), vec![2, 3]);
 
-    // The Rejects for the rest answer requests we no longer wait for.
+    // Of the rest, the first for the other piece gives that back, and the
+    // others answer requests we no longer wait for.
     let mut rest = chunks(other, 0..CHUNKS_PER_PIECE);
     rest.insert((taken, 3 * CHUNK_SIZE));
     for (index, begin) in rest {
@@ -255,6 +256,8 @@ async fn a_fast_peer_that_chokes_us_keeps_our_requests_until_it_rejects_one() {
             .await
             .unwrap();
     }
+    assert_eq!(h.inflight_count(&peer), 0);
+    assert_eq!(h.queued_pieces(), vec![0, 1]);
     // One more answers nothing we asked for.
     assert!(
         (&peer)
