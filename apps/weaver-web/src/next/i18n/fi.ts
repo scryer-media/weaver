@@ -4092,4 +4092,154 @@ export const nextFi: LocaleDictionary = {
   "next.menu.nameCopied": "Nimi kopioitu",
   "next.menu.copyFailed": "Kopiointi epäonnistui",
   "next.menu.actionsFor": "Toiminnot: {{name}}",
+  "next.oidc.reason.unknown": "Kirjautuminen epäonnistui.",
+  "next.oidc.title": "Kertakirjautuminen",
+  "next.oidc.on": "Päällä",
+  "next.oidc.off": "Pois",
+  "next.oidc.provider": "Palveluntarjoaja",
+  "next.oidc.setUp": "Määritä palveluntarjoaja",
+  "next.oidc.edit": "Muokkaa palveluntarjoajaa",
+  "next.oidc.remove": "Poista palveluntarjoaja",
+  "next.oidc.removeBody":
+    "Poistetaanko {{name}}? Kaikki sen kautta kirjautuneet kirjataan ulos.",
+  "next.oidc.account": "Sallittu tili",
+  "next.oidc.useMyAccount": "Käytä omaa tiliäni",
+  "next.oidc.callbackAddress": "Paluuosoite",
+  "next.oidc.logoutAddress": "Palveluntarjoajan uloskirjausosoite",
+  "next.oidc.copyAddress": "Kopioi osoite",
+  "next.oidc.enabled": "Salli kirjautuminen tällä palveluntarjoajalla",
+  "next.oidc.displayName": "Nimi",
+  "next.oidc.issuer": "Myöntäjä",
+  "next.oidc.clientId": "Asiakastunnus",
+  "next.oidc.clientSecret": "Asiakassalaisuus",
+  "next.oidc.saved": "Tallennettu",
+  "next.oidc.caCertificate": "CA-varmenne",
+  "next.oidc.caRemove": "Poista tallennettu varmenne",
+  "next.oidc.extraScopes": "Lisälaajuudet",
+  "next.oidc.access": "Kuka saa kirjautua",
+  "next.oidc.requiredGroup": "Vaadittu ryhmä",
+  "next.oidc.groupsClaim": "Ryhmien claim",
+  "next.oidc.providerOnly": "Poista salasanakirjautuminen käytöstä",
+  "next.oidc.test": "Testaa palveluntarjoaja",
+  "next.oidc.testing": "Testataan…",
+  "next.oidc.testOk": "Palveluntarjoaja toimii.",
+  "next.login.withProvider": "Kirjaudu: {{name}}",
+  "next.login.passwordOff": "Salasanakirjautuminen on poissa käytöstä.",
+  "next.networking.signInProvider": "Kirjautumisen palveluntarjoaja",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Kertakirjautuminen on poissa käytöstä.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Kirjautuminen aloitettiin toiselta sivustolta.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Kirjautuminen vanheni. Yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Palveluntarjoajan asetukset muuttuivat kirjautumisen aikana. Yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED": "Tämä tili ei saa kirjautua.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Tämä tili ei kuulu vaadittuun ryhmään.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Palveluntarjoaja ei lähettänyt ryhmiä tälle tilille.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Palveluntarjoaja lähetti ryhmät muodossa, jota Weaver ei osaa lukea.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Palveluntarjoaja lähetti liian monta ryhmää.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Vahvista salasanasi ja yritä uudelleen.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Istuntosi päättyi ennen kuin tili liitettiin.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Liian monta yritystä. Yritä myöhemmin uudelleen.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver ei voinut viimeistellä kirjautumista.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Anna enintään 64 merkin nimi.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Jokin asetus on liian pitkä.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Anna vaadittu ryhmä tai sallittu tili.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Kirjaudu palveluntarjoajalla ennen kuin poistat salasanan käytöstä.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Myöntäjä ei ole kelvollinen HTTPS-osoite.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Asiakastunnus ei kelpaa.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Asiakassalaisuus puuttuu tai ei kelpaa.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID": "Paluuosoite ei kelpaa.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Jokin laajuus ei kelpaa.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID": "Ryhmien claim ei kelpaa.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA-varmennetta ei voi lukea.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Palveluntarjoajaan ei saada yhteyttä.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Palveluntarjoaja ei vastannut ajoissa.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Palveluntarjoajan varmenteeseen ei luoteta.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Palveluntarjoajan osoite ei ole sallittu.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Palveluntarjoaja ei ole käytettävissä.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Palveluntarjoaja vastasi virheellä.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Palveluntarjoajan vastaus on liian suuri.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Palveluntarjoajan vastausta ei voi lukea.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Palveluntarjoajan discovery-dokumentti ei kelpaa.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Palveluntarjoaja ilmoittaa eri myöntäjän.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Palveluntarjoajalta puuttuu Weaverin tarvitsema ominaisuus.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Palveluntarjoajan allekirjoitusavaimet eivät kelpaa.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Palveluntarjoaja allekirjoitti tuntemattomalla avaimella.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Palveluntarjoajan paluukutsu ei kelpaa.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Kirjautuminen ei kuulu tälle selaimelle. Yritä uudelleen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Palveluntarjoajan paluukutsu ei nimeä myöntäjää.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Paluukutsu tuli eri myöntäjältä.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Palveluntarjoaja hylkäsi kirjautumisen.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Palveluntarjoaja hylkäsi asiakkaan. Tarkista asiakastunnus ja asiakassalaisuus.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Palveluntarjoajan token-vastaus ei kelpaa.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Palveluntarjoajan tokenia ei voi lukea.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Palveluntarjoajan tokenin otsaketta ei tueta.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Palveluntarjoaja lähetti väärän tyyppisen tokenin.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Palveluntarjoajan token käyttää algoritmia, jota ei sallita.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Palveluntarjoajan tokenin allekirjoitus ei kelpaa.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Palveluntarjoajan token nimeää eri myöntäjän.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Palveluntarjoajan token on tarkoitettu toiselle sovellukselle.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Palveluntarjoajan token myönnettiin toiselle sovellukselle.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Palveluntarjoajan token on vanhentunut. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Palveluntarjoajan token ei ole vielä voimassa. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Palveluntarjoajan token on liian vanha. Tarkista molemmat kellot.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Palveluntarjoajan tokenista puuttuu vaadittu claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Palveluntarjoajan tokenissa on virheellinen claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Palveluntarjoajan token kuuluu toiseen kirjautumiseen. Yritä uudelleen.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Palveluntarjoajan tokenit eivät vastaa toisiaan.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Palveluntarjoajan käyttäjätiedot kuuluvat toiselle tilille.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Palveluntarjoajan käyttäjätietojen muotoa ei tueta.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver ei voinut luoda turvallista kirjautumista.",
 };

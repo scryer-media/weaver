@@ -22,12 +22,12 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
 use crate::torrents::protected::{Protected, emptied_by};
-use crate::torrents::shared::spare_shared;
+use crate::torrents::shared::{Kept, spare_shared};
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use weaver_server_disk::store::Location;
@@ -660,7 +660,9 @@ impl TorrentService {
         let taken = self
             .take_out(job_id, delete_files, ending, shown, made)
             .await?;
-        let retired = self.delete_taken(vec![taken]).await;
+        let retired = self
+            .delete_taken(vec![taken], &Arc::new(Kept::default()))
+            .await;
         self.to_history(retired).await;
         Ok(())
     }
@@ -730,11 +732,53 @@ impl TorrentService {
         })
     }
 
+    // Of the files of `going`, torrents still live that a request removes
+    // with their files, those that `keepers`, which it removes without
+    // theirs, list. `made` is what each unpacked, where it was read.
+    pub(super) async fn kept_of(
+        &self,
+        going: Vec<JobId>,
+        keepers: BTreeSet<JobId>,
+        made: &HashMap<JobId, MadeRead>,
+    ) -> Kept {
+        let of: Vec<WrittenOf> = {
+            let live = self.inner.live.lock().await;
+            going
+                .iter()
+                .filter_map(|job_id| live.get(job_id))
+                .map(|torrent| {
+                    let mut of = self.written_of(torrent);
+                    // One that did not read takes none of them.
+                    of.made = made
+                        .get(&of.job_id)
+                        .map(|made| Ok(made.as_ref().cloned().unwrap_or_default()));
+                    of
+                })
+                .collect()
+        };
+        let db = self.inner.db.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let of = of
+                .into_iter()
+                .map(|of| (of.job_id, written_paths(of).deletion));
+            Kept::read(&db, &keepers, of)
+        });
+        read.await.unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "could not read which files the torrents removed keep; those they may share stay");
+            Kept::unread(going, &error.to_string())
+        })
+    }
+
     // The files of those of `taken` whose files go, deleted, then each
     // readied for history (`to_history`). Who else lists the files, and
     // which folders stay, is asked once for all of them, once nothing of
-    // them runs, so it is read as late as it can be.
-    pub(super) async fn delete_taken(&self, mut taken: Vec<Taken>) -> Vec<Retired> {
+    // them runs, so it is read as late as it can be. What `kept` has of them
+    // stays, though its keeper may be in history by now.
+    pub(super) async fn delete_taken(
+        &self,
+        mut taken: Vec<Taken>,
+        kept: &Arc<Kept>,
+    ) -> Vec<Retired> {
         let mut going: Vec<(JobId, Wrote)> = taken
             .iter_mut()
             .filter(|one| one.delete_files)
@@ -747,12 +791,13 @@ impl TorrentService {
             #[cfg(any(test, feature = "test-support"))]
             self.inner.holds.deleting.wait().await;
             let (db, roots) = (self.inner.db.clone(), self.roots());
+            let kept = Arc::clone(kept);
             let deleted = tokio::task::spawn_blocking(move || {
                 let mut deletions: Vec<_> = going
                     .iter_mut()
                     .map(|(job_id, written)| (*job_id, &mut written.deletion))
                     .collect();
-                spare_shared(&db, &mut deletions);
+                spare_shared(&db, &mut deletions, &kept);
                 let ids: Vec<JobId> = deletions.iter().map(|(job_id, _)| *job_id).collect();
                 let emptied = deletions
                     .iter()

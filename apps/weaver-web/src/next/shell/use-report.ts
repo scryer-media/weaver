@@ -6,15 +6,13 @@ import { useCallback, useState } from "react";
 /**
  * A screen's last report, with a number that grows on every report, so the
  * same words reported twice are two reports. The number goes to the shell
- * as `statusNoteId`.
+ * as `statusNoteId`. `first` is a report the screen opens with.
  */
-export function useReport(): [
-  string | null,
-  (report: string | null) => void,
-  number,
-] {
+export function useReport(
+  first: string | null = null,
+): [string | null, (report: string | null) => void, number] {
   const [state, setState] = useState<{ text: string | null; id: number }>({
-    text: null,
+    text: first,
     id: 0,
   });
   const setReport = useCallback(

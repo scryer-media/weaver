@@ -555,6 +555,7 @@ impl RoutingPolicy {
                 | Consumer::Post(_)
                 | Consumer::Rss(_)
                 | Consumer::Outbound
+                | Consumer::SignIn
                 | Consumer::Torrent(_) => true,
             },
             ..Self::default()
@@ -600,6 +601,9 @@ pub enum Consumer {
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
     Outbound,
+    // The sign-in provider: its discovery, keys, token and account requests.
+    // It always exists and has cap 1.
+    SignIn,
     // Everything asked of the indexers searched for cross-seeds. It always
     // exists and has cap 1. Without a route saved it has none: what is
     // searched for names the torrents held here, so nothing of it leaves
@@ -615,6 +619,7 @@ impl Consumer {
             Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
+            Self::SignIn => "sign-in".into(),
             Self::CrossSeedSearch => "cross_seed_search".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
@@ -793,6 +798,9 @@ impl Consumer {
         let id = |rest: &str| rest.parse().ok();
         if key == "outbound" {
             return Some(Self::Outbound);
+        }
+        if key == "sign-in" {
+            return Some(Self::SignIn);
         }
         if key == "cross_seed_search" {
             return Some(Self::CrossSeedSearch);

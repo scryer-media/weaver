@@ -38,12 +38,15 @@ pub(crate) enum RouteLabel {
     Login,
     Logout,
     AuthStatus,
+    OidcStart,
+    OidcCallback,
+    OidcBackChannelLogout,
     Static,
     Other,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -56,6 +59,9 @@ impl RouteLabel {
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
+        Self::OidcStart,
+        Self::OidcCallback,
+        Self::OidcBackChannelLogout,
         Self::Static,
         Self::Other,
     ];
@@ -74,6 +80,9 @@ impl RouteLabel {
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
+            Self::OidcStart => "/auth/oidc/start",
+            Self::OidcCallback => "/auth/oidc/callback",
+            Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
             Self::Static => "static",
             Self::Other => "other",
         }
@@ -93,8 +102,11 @@ impl RouteLabel {
             Self::Login => 9,
             Self::Logout => 10,
             Self::AuthStatus => 11,
-            Self::Static => 12,
-            Self::Other => 13,
+            Self::OidcStart => 12,
+            Self::OidcCallback => 13,
+            Self::OidcBackChannelLogout => 14,
+            Self::Static => 15,
+            Self::Other => 16,
         }
     }
 
@@ -121,6 +133,9 @@ impl RouteLabel {
             "/api/login" => return Self::Login,
             "/api/logout" => return Self::Logout,
             "/api/auth/status" => return Self::AuthStatus,
+            "/auth/oidc/start" => return Self::OidcStart,
+            "/auth/oidc/callback" => return Self::OidcCallback,
+            "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
             "/healthz" | "/readyz" => return Self::Other,
             _ => {}
         }

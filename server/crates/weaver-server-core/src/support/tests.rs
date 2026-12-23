@@ -706,6 +706,7 @@ fn held_torrent(
         completed_at_ms: None,
         storage_dir: Some(format!("/srv/{SENTINEL}")),
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),

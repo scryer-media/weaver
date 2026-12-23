@@ -4,8 +4,21 @@
 import { useState } from "react";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { LOGIN_RESET_COMMANDS, useSignInForm } from "@/lib/login-required";
-import { PrimaryButton, TextField } from "../components/controls";
+import {
+  LOGIN_RESET_COMMANDS,
+  useSignInForm,
+  useSignInWays,
+} from "@/lib/login-required";
+import {
+  oidcReasonText,
+  oidcStartUrl,
+  takeOidcReasonFromPage,
+} from "@/lib/oidc";
+import {
+  PrimaryButton,
+  SecondaryButton,
+  TextField,
+} from "../components/controls";
 import { settingsIds } from "../testids";
 
 /**
@@ -17,66 +30,102 @@ import { settingsIds } from "../testids";
 export default function LoginPage() {
   const t = useTranslate();
   const form = useSignInForm(t);
+  const ways = useSignInWays();
   const [showReset, setShowReset] = useState(false);
+  // Why a sign-in with the provider came back here, until the next try.
+  const [providerError] = useState(takeOidcReasonFromPage);
+  const error =
+    form.error ??
+    (providerError === null || form.busy
+      ? null
+      : oidcReasonText(t, providerError));
+
+  const problem = error ? (
+    <div
+      id="error"
+      role="alert"
+      className="text-[12.5px] leading-[1.45] text-wv-error-text"
+    >
+      {error}
+    </div>
+  ) : null;
+
+  const signInWithProvider = () => {
+    window.location.assign(
+      oidcStartUrl(document.baseURI, window.location.href),
+    );
+  };
+  // Alone it is the page's one action; beside the password form it is the second.
+  const ProviderButton = ways.password ? SecondaryButton : PrimaryButton;
+  const providerButton =
+    ways.provider === null ? null : (
+      <ProviderButton
+        onClick={signInWithProvider}
+        className="w-full justify-center"
+        testId={settingsIds.loginProvider}
+      >
+        {t("next.login.withProvider", { name: ways.provider })}
+      </ProviderButton>
+    );
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg">
       <div className="flex w-full max-w-[340px] flex-col items-stretch gap-8">
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
 
-        <form
-          onSubmit={form.submit}
-          className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
-        >
-          <Field label={t("next.login.username")} htmlFor="username">
-            <TextField
-              id="username"
-              label={t("next.login.username")}
-              value={form.username}
-              onChange={form.setUsername}
-              autoComplete="username"
-              autoFocus
-              className="w-full"
-            />
-          </Field>
-          <Field label={t("next.login.password")} htmlFor="password">
-            <TextField
-              id="password"
-              type="password"
-              label={t("next.login.password")}
-              value={form.password}
-              onChange={form.setPassword}
-              autoComplete="current-password"
-              className="w-full"
-            />
-          </Field>
-          <label className="flex items-center gap-2 text-[12px] text-wv-muted wv-touch:min-h-11 wv-touch:gap-3 wv-touch:text-[13px]">
-            <input
-              type="checkbox"
-              className="wv-touch:size-5"
-              checked={form.remember}
-              onChange={(event) => form.setRemember(event.target.checked)}
-            />{" "}
-            Remember this browser for 30 days
-          </label>
-          {form.error ? (
-            <div
-              id="error"
-              role="alert"
-              className="text-[12.5px] leading-[1.45] text-wv-error-text"
-            >
-              {form.error}
-            </div>
-          ) : null}
-          <PrimaryButton
-            type="submit"
-            disabled={!form.canSubmit}
-            className="mt-1 w-full justify-center"
-            testId={settingsIds.loginSubmit}
+        {ways.password ? (
+          <form
+            onSubmit={form.submit}
+            className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
           >
-            {form.busy ? t("next.login.signingIn") : t("next.login.submit")}
-          </PrimaryButton>
-        </form>
+            <Field label={t("next.login.username")} htmlFor="username">
+              <TextField
+                id="username"
+                label={t("next.login.username")}
+                value={form.username}
+                onChange={form.setUsername}
+                autoComplete="username"
+                autoFocus
+                className="w-full"
+              />
+            </Field>
+            <Field label={t("next.login.password")} htmlFor="password">
+              <TextField
+                id="password"
+                type="password"
+                label={t("next.login.password")}
+                value={form.password}
+                onChange={form.setPassword}
+                autoComplete="current-password"
+                className="w-full"
+              />
+            </Field>
+            <label className="flex items-center gap-2 text-[12px] text-wv-muted wv-touch:min-h-11 wv-touch:gap-3 wv-touch:text-[13px]">
+              <input
+                type="checkbox"
+                className="wv-touch:size-5"
+                checked={form.remember}
+                onChange={(event) => form.setRemember(event.target.checked)}
+              />{" "}
+              Remember this browser for 30 days
+            </label>
+            {problem}
+            <PrimaryButton
+              type="submit"
+              disabled={!form.canSubmit}
+              className="mt-1 w-full justify-center"
+              testId={settingsIds.loginSubmit}
+            >
+              {form.busy ? t("next.login.signingIn") : t("next.login.submit")}
+            </PrimaryButton>
+            {providerButton}
+          </form>
+        ) : (
+          <div className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
+            {problem}
+            {providerButton}
+          </div>
+        )}
 
         <div className="flex flex-col items-center gap-3">
           <button

@@ -19,8 +19,9 @@ use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
-    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LoginAuthCache,
-    derive_browser_csrf_token, generate_browser_session_secret, hash_api_key, verify_password,
+    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LoginAuthCache, OidcProviderQueries,
+    OidcSignInPage, SignInMethod, derive_browser_csrf_token, generate_browser_session_secret,
+    hash_api_key, verify_password,
 };
 use weaver_server_core::security::RuntimeSecurityConfig;
 
@@ -144,7 +145,7 @@ pub(super) fn login_client_id(
     "unknown".to_string()
 }
 
-fn canonical_browser_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
+pub(super) fn canonical_browser_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
     let mut values = headers
         .get_all(header::ORIGIN)
         .iter()
@@ -243,14 +244,14 @@ fn origin_host_matches(origin: &str, host: &weaver_server_core::security::HttpAu
         && host.port().or(origin_port) == origin_port
 }
 
-fn epoch_seconds() -> i64 {
+pub(super) fn epoch_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
 }
 
-fn hash_to_hex(hash: [u8; 32]) -> String {
+pub(super) fn hash_to_hex(hash: [u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(64);
     for byte in hash {
@@ -269,7 +270,7 @@ pub(super) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     extract_cookie(headers, SESSION_COOKIE_NAME)
 }
 
-fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let prefix = format!("{name}=");
     headers
         .get_all(header::COOKIE)
@@ -554,7 +555,10 @@ pub(super) async fn enforce_browser_csrf(
 ) -> Response {
     let path = request.uri().path().trim_prefix(base_url.0.as_str());
     if !request.method().is_safe()
-        && !matches!(path, "/api/login" | "/api/auth/setup")
+        && !matches!(
+            path,
+            "/api/login" | "/api/auth/setup" | "/auth/oidc/backchannel-logout"
+        )
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
     {
@@ -615,6 +619,128 @@ pub(super) struct LoginRequest {
     remember: bool,
 }
 
+// A browser session to open, whichever way the person signed in.
+pub(super) struct NewSession {
+    pub(super) origin: String,
+    pub(super) client_ip: Option<std::net::IpAddr>,
+    pub(super) secure: bool,
+    pub(super) remembered: bool,
+    pub(super) sign_in: SignInMethod,
+}
+
+pub(super) struct OpenedSession {
+    // The `Set-Cookie` value that signs the browser in.
+    pub(super) cookie: String,
+    // Its proof for state-changing requests.
+    pub(super) csrf: String,
+}
+
+// Stores a new browser session. `None` when it could not be stored, or when
+// the provider that signed the person in was removed or turned off meanwhile.
+pub(super) async fn open_browser_session(
+    db: &Database,
+    signing_secret: &[u8; 32],
+    base_url: &str,
+    new: NewSession,
+) -> Option<OpenedSession> {
+    let token = generate_browser_session_secret();
+    let csrf = derive_browser_csrf_token(&token, signing_secret);
+    let cookie = browser_session_cookie(&token, base_url, new.secure, new.remembered);
+    let now = epoch_seconds();
+    let session = BrowserSession {
+        token_hash: hash_to_hex(hash_api_key(&token)),
+        csrf_verifier: hash_to_hex(hash_api_key(&csrf)),
+        origin: new.origin,
+        client_ip: new.client_ip.map(|ip| ip.to_string()),
+        remembered: new.remembered,
+        created_at: now,
+        expires_at: now + JWT_TTL_SECS as i64,
+        revoked_at: None,
+        sign_in: new.sign_in,
+    };
+    let db = db.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        db.create_browser_session(&session)?;
+        match session.sign_in {
+            SignInMethod::Password => Ok(true),
+            // Read after the session is stored: removing the provider either
+            // ends this session itself, or is seen here.
+            SignInMethod::Oidc { .. } => {
+                let kept = db.oidc_sign_in_page()?.provider.is_some();
+                if !kept {
+                    db.revoke_browser_session(&session.token_hash, now)?;
+                }
+                Ok::<_, weaver_server_core::StateError>(kept)
+            }
+        }
+    })
+    .await;
+    match stored {
+        Ok(Ok(true)) => Some(OpenedSession { cookie, csrf }),
+        Ok(Ok(false)) => None,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "browser session could not be stored");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "browser session task failed");
+            None
+        }
+    }
+}
+
+// What the sign-in page offers. Reads the saved provider off the runtime.
+async fn sign_in_page(db: &Database) -> Option<OidcSignInPage> {
+    let db = db.clone();
+    match tokio::task::spawn_blocking(move || db.oidc_sign_in_page()).await {
+        Ok(Ok(page)) => Some(page),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "sign-in provider could not be read");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "sign-in provider task failed");
+            None
+        }
+    }
+}
+
+// Why `/api/login` turned a sign-in away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginRefusal {
+    BrowserRequest,
+    ProxyProtocol,
+    NotEnabled,
+    PasswordLoginDisabled,
+    InvalidPassword,
+}
+
+impl LoginRefusal {
+    fn code(self) -> &'static str {
+        match self {
+            Self::BrowserRequest => "INVALID_BROWSER_REQUEST",
+            Self::ProxyProtocol => "INVALID_PROXY_PROTOCOL",
+            Self::NotEnabled => "LOGIN_NOT_ENABLED",
+            Self::PasswordLoginDisabled => "PASSWORD_LOGIN_DISABLED",
+            Self::InvalidPassword => "INVALID_PASSWORD",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::BrowserRequest => "a single valid Origin is required",
+            Self::ProxyProtocol => "invalid proxy protocol header",
+            Self::NotEnabled => "login is not enabled",
+            Self::PasswordLoginDisabled => "password sign-in is turned off",
+            Self::InvalidPassword => "invalid credentials",
+        }
+    }
+
+    fn answer(self, status: StatusCode) -> Response {
+        super::coded_error_response(status, self.code(), self.message())
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Axum extracts independent request and application state"
@@ -633,21 +759,13 @@ pub(super) async fn login_handler(
         let origin = match canonical_browser_origin(&headers) {
             Ok(origin) => origin,
             Err(status) => {
-                return super::coded_error_response(
-                    status,
-                    "INVALID_BROWSER_REQUEST",
-                    "a single valid Origin is required",
-                );
+                return LoginRefusal::BrowserRequest.answer(status);
             }
         };
         let secure = match browser_cookie_secure(&security, peer_addr, &headers, &origin) {
             Ok(secure) => secure,
             Err(status) => {
-                return super::coded_error_response(
-                    status,
-                    "INVALID_PROXY_PROTOCOL",
-                    "invalid proxy protocol header",
-                );
+                return LoginRefusal::ProxyProtocol.answer(status);
             }
         };
         Some((origin, secure))
@@ -657,13 +775,23 @@ pub(super) async fn login_handler(
     let creds = match auth_cache.snapshot() {
         Some(creds) => creds,
         None => {
-            return super::coded_error_response(
-                StatusCode::BAD_REQUEST,
-                "LOGIN_NOT_ENABLED",
-                "login is not enabled",
-            );
+            return LoginRefusal::NotEnabled.answer(StatusCode::BAD_REQUEST);
         }
     };
+    if browser_binding.is_some() {
+        match sign_in_page(&db).await {
+            Some(page) if page.password_login => {}
+            Some(_) => {
+                return LoginRefusal::PasswordLoginDisabled.answer(StatusCode::FORBIDDEN);
+            }
+            None => {
+                return super::status_error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "sign-in settings could not be read",
+                );
+            }
+        }
+    }
     let client_id = login_client_id(&security, &headers, Some(peer_addr));
 
     if login_limiter.too_many_failures(&body.username, &client_id) {
@@ -688,45 +816,32 @@ pub(super) async fn login_handler(
 
     if !username_matches || !password_valid {
         login_limiter.record_failure(&body.username, &client_id);
-        return super::coded_error_response(
-            StatusCode::UNAUTHORIZED,
-            "INVALID_PASSWORD",
-            "invalid credentials",
-        );
+        return LoginRefusal::InvalidPassword.answer(StatusCode::UNAUTHORIZED);
     }
 
     login_limiter.record_success(&body.username, &client_id);
     if let Some((origin, secure)) = browser_binding {
-        let token = generate_browser_session_secret();
-        let csrf = derive_browser_csrf_token(&token, &creds.jwt_secret);
-        let now = epoch_seconds();
         let remembered =
             body.remember && security.remembered_client_allowed(Some(peer_addr), &headers);
-        let session = BrowserSession {
-            token_hash: hash_to_hex(hash_api_key(&token)),
-            csrf_verifier: hash_to_hex(hash_api_key(&csrf)),
-            origin,
-            client_ip: security
-                .resolve_client_ip(Some(peer_addr), &headers)
-                .map(|ip| ip.to_string()),
-            remembered,
-            created_at: now,
-            expires_at: now + JWT_TTL_SECS as i64,
-            revoked_at: None,
-        };
-        let write = db.clone();
-        if tokio::task::spawn_blocking(move || write.create_browser_session(&session))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .is_none()
-        {
+        let Some(OpenedSession { cookie, csrf }) = open_browser_session(
+            &db,
+            &creds.jwt_secret,
+            &base_url.0,
+            NewSession {
+                origin,
+                client_ip: security.resolve_client_ip(Some(peer_addr), &headers),
+                secure,
+                remembered,
+                sign_in: SignInMethod::Password,
+            },
+        )
+        .await
+        else {
             return super::status_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "could not create browser session",
             );
-        }
-        let cookie = browser_session_cookie(&token, &base_url.0, secure, remembered);
+        };
         return (
             StatusCode::OK,
             [(header::SET_COOKIE, cookie)],
@@ -1014,6 +1129,7 @@ pub(super) async fn setup_handler(
                 created_at: now,
                 expires_at: now + JWT_TTL_SECS as i64,
                 revoked_at: None,
+                sign_in: weaver_server_core::auth::SignInMethod::Password,
             },
         };
         let write = db.clone();
@@ -1355,6 +1471,7 @@ pub(super) async fn setup_handler(
                 created_at: now,
                 expires_at: now + JWT_TTL_SECS as i64,
                 revoked_at: None,
+                sign_in: weaver_server_core::auth::SignInMethod::Password,
             };
             let db = db.clone();
             if tokio::task::spawn_blocking(move || db.create_browser_session(&session))
@@ -1733,7 +1850,7 @@ fn secure_cookie_suffix(security: &RuntimeSecurityConfig) -> &'static str {
     }
 }
 
-fn browser_cookie_secure(
+pub(super) fn browser_cookie_secure(
     security: &RuntimeSecurityConfig,
     peer: SocketAddr,
     headers: &HeaderMap,
@@ -1756,7 +1873,7 @@ fn browser_cookie_secure(
     Ok(security.secure_cookies || forwarded_https || origin.starts_with("https://"))
 }
 
-fn browser_cookie_path(base_url: &str) -> &str {
+pub(super) fn browser_cookie_path(base_url: &str) -> &str {
     if base_url.is_empty() { "/" } else { base_url }
 }
 
@@ -1810,6 +1927,7 @@ mod tests {
             created_at: now - FRESH_ADMIN_TTL_SECS,
             expires_at: now + 3_600,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
         let request_auth = authenticated_request_context(db.clone(), security.clone());
@@ -1869,6 +1987,7 @@ mod tests {
             created_at: now,
             expires_at: now + 3_600,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
         let peer: SocketAddr = "127.0.0.1:54321".parse().unwrap();
@@ -2131,6 +2250,7 @@ mod tests {
                 created_at: now,
                 expires_at: now + 600,
                 revoked_at: None,
+                sign_in: weaver_server_core::auth::SignInMethod::Password,
             })
             .unwrap();
         }
@@ -2410,12 +2530,23 @@ pub(super) async fn auth_status_handler(
                     .is_some_and(weaver_server_core::security::ip_is_loopback)
         };
 
+    // The provider signs in only where there is a login to stand in for.
+    let sign_in = if security.authenticated_access_mode() && creds.is_some() {
+        sign_in_page(&db).await
+    } else {
+        None
+    };
+    let password_login = sign_in.as_ref().is_none_or(|page| page.password_login);
+    let provider = sign_in.and_then(|page| page.provider);
+
     let mut status = serde_json::json!({
         "enabled": creds.is_some(),
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
         "setupRequired": setup_required,
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
+        "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),
+        "passwordLogin": password_login,
     });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a

@@ -1067,6 +1067,8 @@ pub enum NetworkConsumerKind {
     TorrentTracker,
     // A server's posting route; the id is the server's.
     ServerPosting,
+    // The sign-in provider's requests. There is one, so its id is ignored.
+    SignIn,
 }
 impl NetworkConsumerKind {
     pub(crate) fn consumer(self, id: u32) -> core::Consumer {
@@ -1075,6 +1077,7 @@ impl NetworkConsumerKind {
             Self::ServerPosting => core::Consumer::Post(id),
             Self::Rss => core::Consumer::Rss(id),
             Self::Outbound => core::Consumer::Outbound,
+            Self::SignIn => core::Consumer::SignIn,
             Self::CrossSeedSearch => core::Consumer::CrossSeedSearch,
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
@@ -1543,6 +1546,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 core::Consumer::Post(id) => (NetworkConsumerKind::ServerPosting, id),
                 core::Consumer::Rss(id) => (NetworkConsumerKind::Rss, id),
                 core::Consumer::Outbound => (NetworkConsumerKind::Outbound, 0),
+                core::Consumer::SignIn => (NetworkConsumerKind::SignIn, 0),
                 core::Consumer::CrossSeedSearch => (NetworkConsumerKind::CrossSeedSearch, 0),
                 core::Consumer::Torrent(core::TorrentScope::Default) => {
                     (NetworkConsumerKind::TorrentDefault, 0)
@@ -1951,6 +1955,7 @@ impl NetworkingMutation {
                 }
                 core::Consumer::Rss(id) => db.get_rss_feed(id)?.is_some(),
                 core::Consumer::Outbound
+                | core::Consumer::SignIn
                 | core::Consumer::CrossSeedSearch
                 | core::Consumer::Torrent(core::TorrentScope::Default) => true,
                 core::Consumer::Torrent(core::TorrentScope::Category(id)) => db

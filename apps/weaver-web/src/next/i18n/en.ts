@@ -3984,4 +3984,156 @@ export const nextEn: LocaleDictionary = {
   "next.menu.nameCopied": "Name copied",
   "next.menu.copyFailed": "Could not copy",
   "next.menu.actionsFor": "Actions for {{name}}",
+  "next.oidc.reason.unknown": "The sign-in failed.",
+  "next.oidc.title": "Single sign-on",
+  "next.oidc.on": "On",
+  "next.oidc.off": "Off",
+  "next.oidc.provider": "Provider",
+  "next.oidc.setUp": "Set up provider",
+  "next.oidc.edit": "Edit provider",
+  "next.oidc.remove": "Remove provider",
+  "next.oidc.removeBody":
+    "Remove {{name}}? Everyone signed in with it is signed out.",
+  "next.oidc.account": "Allowed account",
+  "next.oidc.useMyAccount": "Use my account",
+  "next.oidc.callbackAddress": "Callback address",
+  "next.oidc.logoutAddress": "Back-channel logout address",
+  "next.oidc.copyAddress": "Copy address",
+  "next.oidc.enabled": "Allow sign-in with this provider",
+  "next.oidc.displayName": "Name",
+  "next.oidc.issuer": "Issuer",
+  "next.oidc.clientId": "Client ID",
+  "next.oidc.clientSecret": "Client secret",
+  "next.oidc.saved": "Saved",
+  "next.oidc.caCertificate": "CA certificate",
+  "next.oidc.caRemove": "Remove saved certificate",
+  "next.oidc.extraScopes": "Extra scopes",
+  "next.oidc.access": "Who may sign in",
+  "next.oidc.requiredGroup": "Required group",
+  "next.oidc.groupsClaim": "Groups claim",
+  "next.oidc.providerOnly": "Turn off password sign-in",
+  "next.oidc.test": "Test provider",
+  "next.oidc.testing": "Testing…",
+  "next.oidc.testOk": "The provider works.",
+  "next.login.withProvider": "Sign in with {{name}}",
+  "next.login.passwordOff": "Password sign-in is turned off.",
+  "next.networking.signInProvider": "Sign-in provider",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Single sign-on is turned off.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "The sign-in was started from another site.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "The sign-in expired. Try again.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "The provider settings changed during the sign-in. Try again.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "This account may not sign in.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "This account is not in the required group.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "The provider sent no groups for this account.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "The provider sent the groups in a form Weaver cannot read.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "The provider sent too many groups.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirm your password, then try again.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Your session ended before the account was linked.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Too many attempts. Try again later.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver could not finish the sign-in.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Enter a name of at most 64 characters.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "A setting is too long.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Enter a required group or an allowed account.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Sign in with the provider before turning off the password.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "The issuer is not a valid HTTPS address.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "The client ID is not valid.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "The client secret is missing or not valid.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "The callback address is not valid.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "A scope is not valid.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "The groups claim is not valid.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "The CA certificate cannot be read.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "The provider cannot be reached.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "The provider did not answer in time.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "The provider's certificate is not trusted.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "The provider's address is not allowed.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "The provider is not available.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "The provider answered with an error.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "The provider's answer is too large.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "The provider's answer cannot be read.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "The provider's discovery document is not valid.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "The provider reports a different issuer.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "The provider lacks a feature Weaver needs.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "The provider's signing keys are not valid.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "The provider signed with an unknown key.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "The provider's callback is not valid.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "The sign-in does not belong to this browser. Try again.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "The provider's callback does not name the issuer.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "The callback came from a different issuer.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "The provider refused the sign-in.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "The provider refused the client. Check the client ID and secret.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "The provider's token answer is not valid.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "The provider's token cannot be read.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "The provider's token has an unsupported header.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "The provider sent the wrong type of token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "The provider's token uses an algorithm that is not allowed.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "The provider's token has an invalid signature.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "The provider's token names a different issuer.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "The provider's token is for another application.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "The provider's token was issued to another application.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "The provider's token has expired. Check both clocks.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "The provider's token is not valid yet. Check both clocks.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "The provider's token is too old. Check both clocks.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "The provider's token lacks a required claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "The provider's token has a claim that is not valid.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "The provider's token is for another sign-in. Try again.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "The provider's tokens do not match each other.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "The provider's user details are for another account.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "The provider's user details are in an unsupported format.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver could not create a secure sign-in.",
 };

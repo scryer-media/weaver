@@ -942,6 +942,7 @@ mod tests {
             created_at: epoch_seconds(),
             expires_at,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         }
     }
 

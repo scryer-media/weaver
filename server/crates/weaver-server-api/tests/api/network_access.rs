@@ -271,6 +271,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
             created_at: now,
             expires_at: now + 3600,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
     let document = r#"mutation {

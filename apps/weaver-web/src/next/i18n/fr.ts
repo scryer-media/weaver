@@ -4145,4 +4145,157 @@ export const nextFr: LocaleDictionary = {
   "next.menu.nameCopied": "Nom copié",
   "next.menu.copyFailed": "Impossible de copier",
   "next.menu.actionsFor": "Actions pour {{name}}",
+  "next.oidc.reason.unknown": "La connexion a échoué.",
+  "next.oidc.title": "Authentification unique",
+  "next.oidc.on": "Oui",
+  "next.oidc.off": "Non",
+  "next.oidc.provider": "Fournisseur",
+  "next.oidc.setUp": "Configurer le fournisseur",
+  "next.oidc.edit": "Modifier le fournisseur",
+  "next.oidc.remove": "Supprimer le fournisseur",
+  "next.oidc.removeBody":
+    "Supprimer {{name}} ? Toutes les personnes connectées par ce biais seront déconnectées.",
+  "next.oidc.account": "Compte autorisé",
+  "next.oidc.useMyAccount": "Utiliser mon compte",
+  "next.oidc.callbackAddress": "Adresse de retour",
+  "next.oidc.logoutAddress": "Adresse de déconnexion par le fournisseur",
+  "next.oidc.copyAddress": "Copier l'adresse",
+  "next.oidc.enabled": "Autoriser la connexion avec ce fournisseur",
+  "next.oidc.displayName": "Nom",
+  "next.oidc.issuer": "Émetteur",
+  "next.oidc.clientId": "ID client",
+  "next.oidc.clientSecret": "Secret client",
+  "next.oidc.saved": "Enregistré",
+  "next.oidc.caCertificate": "Certificat CA",
+  "next.oidc.caRemove": "Supprimer le certificat enregistré",
+  "next.oidc.extraScopes": "Scopes supplémentaires",
+  "next.oidc.access": "Qui peut se connecter",
+  "next.oidc.requiredGroup": "Groupe requis",
+  "next.oidc.groupsClaim": "Claim des groupes",
+  "next.oidc.providerOnly": "Désactiver la connexion par mot de passe",
+  "next.oidc.test": "Tester le fournisseur",
+  "next.oidc.testing": "Test en cours…",
+  "next.oidc.testOk": "Le fournisseur fonctionne.",
+  "next.login.withProvider": "Se connecter avec {{name}}",
+  "next.login.passwordOff": "La connexion par mot de passe est désactivée.",
+  "next.networking.signInProvider": "Fournisseur de connexion",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "L'authentification unique est désactivée.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "La connexion a été lancée depuis un autre site.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "La connexion a expiré. Réessayez.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Les paramètres du fournisseur ont changé pendant la connexion. Réessayez.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Ce compte n'est pas autorisé à se connecter.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Ce compte ne fait pas partie du groupe requis.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Le fournisseur n'a envoyé aucun groupe pour ce compte.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Le fournisseur a envoyé les groupes sous une forme que Weaver ne peut pas lire.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Le fournisseur a envoyé trop de groupes.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirmez votre mot de passe, puis réessayez.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Votre session a pris fin avant que le compte soit lié.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Trop de tentatives. Réessayez plus tard.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver n'a pas pu terminer la connexion.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Saisissez un nom de 64 caractères au maximum.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Un paramètre est trop long.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Saisissez un groupe requis ou un compte autorisé.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Connectez-vous avec le fournisseur avant de désactiver le mot de passe.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "L'émetteur n'est pas une adresse HTTPS valide.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "L'ID client n'est pas valide.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Le secret client est absent ou non valide.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "L'adresse de retour n'est pas valide.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Un scope n'est pas valide.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Le claim des groupes n'est pas valide.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Le certificat CA est illisible.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Le fournisseur est injoignable.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Le fournisseur n'a pas répondu à temps.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Le certificat du fournisseur n'est pas approuvé.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "L'adresse du fournisseur n'est pas autorisée.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Le fournisseur n'est pas disponible.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Le fournisseur a répondu par une erreur.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "La réponse du fournisseur est trop volumineuse.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "La réponse du fournisseur est illisible.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Le document de découverte du fournisseur n'est pas valide.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Le fournisseur indique un autre émetteur.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Il manque au fournisseur une fonction dont Weaver a besoin.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Les clés de signature du fournisseur ne sont pas valides.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Le fournisseur a signé avec une clé inconnue.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Le retour du fournisseur n'est pas valide.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "La connexion n'appartient pas à ce navigateur. Réessayez.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Le retour du fournisseur n'indique pas l'émetteur.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Le retour provient d'un autre émetteur.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Le fournisseur a refusé la connexion.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Le fournisseur a refusé le client. Vérifiez l'ID et le secret client.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "La réponse de jeton du fournisseur n'est pas valide.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Le jeton du fournisseur est illisible.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Le jeton du fournisseur a un en-tête non pris en charge.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Le fournisseur a envoyé un jeton du mauvais type.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Le jeton du fournisseur utilise un algorithme non autorisé.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Le jeton du fournisseur a une signature non valide.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Le jeton du fournisseur indique un autre émetteur.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Le jeton du fournisseur est destiné à une autre application.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Le jeton du fournisseur a été émis pour une autre application.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Le jeton du fournisseur a expiré. Vérifiez les deux horloges.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Le jeton du fournisseur n'est pas encore valide. Vérifiez les deux horloges.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Le jeton du fournisseur est trop ancien. Vérifiez les deux horloges.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Il manque un claim requis au jeton du fournisseur.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Le jeton du fournisseur contient un claim non valide.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Le jeton du fournisseur correspond à une autre connexion. Réessayez.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Les jetons du fournisseur ne correspondent pas entre eux.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Les informations utilisateur du fournisseur concernent un autre compte.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Les informations utilisateur du fournisseur sont dans un format non pris en charge.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver n'a pas pu créer une connexion sécurisée.",
 };

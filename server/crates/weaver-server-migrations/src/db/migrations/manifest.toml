@@ -2887,3 +2887,37 @@ kind = "sql"
 file = "migrations/0184_torrent_adopted_dropped/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 185
+description = "History entries are not looked up by a file's path"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_history_file_lookup_dropped/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_history_file_lookup_dropped/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 186
+description = "OpenID Connect provider and browser session sign-in method"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_oidc_provider/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_oidc_provider/postgres.sql"
+engine = "postgres"
+scope = "all"

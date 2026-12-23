@@ -56,6 +56,7 @@ weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }
 weaver-server-orchestration = { path = "../weaver-server-orchestration" }
 weaver-server-posting = { path = "../weaver-server-posting" }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
 weaver-server-settings = { path = "../weaver-server-settings" }
@@ -67,7 +68,10 @@ zstd = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
 axum = { workspace = true }
+base64 = { workspace = true }
 sha1 = { workspace = true }
 criterion = "0.8"
 flate2 = { workspace = true }

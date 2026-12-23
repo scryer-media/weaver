@@ -369,6 +369,7 @@ async fn authenticated_browser_socket_keeps_origin_binding_and_closes_after_logo
             created_at: now,
             expires_at: now + 60,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
     let headers = [

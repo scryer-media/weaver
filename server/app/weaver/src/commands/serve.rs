@@ -665,6 +665,9 @@ pub(crate) async fn run(
             vpn_accounts: Some(vpn_accounts.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
+            oidc_sign_in: Some(weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(
+                proxies.clone(),
+            )),
         },
         backup.clone(),
     );

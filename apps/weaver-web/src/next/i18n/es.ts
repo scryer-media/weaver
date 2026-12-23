@@ -4119,4 +4119,160 @@ export const nextEs: LocaleDictionary = {
   "next.menu.nameCopied": "Nombre copiado",
   "next.menu.copyFailed": "No se pudo copiar",
   "next.menu.actionsFor": "Acciones para {{name}}",
+  "next.oidc.reason.unknown": "No se pudo iniciar sesión.",
+  "next.oidc.title": "Inicio de sesión único",
+  "next.oidc.on": "Sí",
+  "next.oidc.off": "No",
+  "next.oidc.provider": "Proveedor",
+  "next.oidc.setUp": "Configurar proveedor",
+  "next.oidc.edit": "Editar proveedor",
+  "next.oidc.remove": "Eliminar proveedor",
+  "next.oidc.removeBody":
+    "¿Eliminar {{name}}? Se cerrará la sesión de todos los que entraron con él.",
+  "next.oidc.account": "Cuenta permitida",
+  "next.oidc.useMyAccount": "Usar mi cuenta",
+  "next.oidc.callbackAddress": "Dirección de retorno",
+  "next.oidc.logoutAddress": "Dirección de cierre de sesión del proveedor",
+  "next.oidc.copyAddress": "Copiar dirección",
+  "next.oidc.enabled": "Permitir iniciar sesión con este proveedor",
+  "next.oidc.displayName": "Nombre",
+  "next.oidc.issuer": "Emisor",
+  "next.oidc.clientId": "ID de cliente",
+  "next.oidc.clientSecret": "Secreto de cliente",
+  "next.oidc.saved": "Guardado",
+  "next.oidc.caCertificate": "Certificado de CA",
+  "next.oidc.caRemove": "Eliminar certificado guardado",
+  "next.oidc.extraScopes": "Ámbitos adicionales",
+  "next.oidc.access": "Quién puede iniciar sesión",
+  "next.oidc.requiredGroup": "Grupo obligatorio",
+  "next.oidc.groupsClaim": "Claim de grupos",
+  "next.oidc.providerOnly": "Desactivar el inicio de sesión con contraseña",
+  "next.oidc.test": "Probar proveedor",
+  "next.oidc.testing": "Probando…",
+  "next.oidc.testOk": "El proveedor funciona.",
+  "next.login.withProvider": "Iniciar sesión con {{name}}",
+  "next.login.passwordOff":
+    "El inicio de sesión con contraseña está desactivado.",
+  "next.networking.signInProvider": "Proveedor de inicio de sesión",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "El inicio de sesión único está desactivado.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "El inicio de sesión se inició desde otro sitio.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "El inicio de sesión caducó. Vuelve a intentarlo.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Los ajustes del proveedor cambiaron durante el inicio de sesión. Vuelve a intentarlo.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Esta cuenta no puede iniciar sesión.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Esta cuenta no está en el grupo obligatorio.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "El proveedor no envió grupos para esta cuenta.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "El proveedor envió los grupos en una forma que Weaver no puede leer.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "El proveedor envió demasiados grupos.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirma tu contraseña y vuelve a intentarlo.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Tu sesión terminó antes de vincular la cuenta.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Demasiados intentos. Vuelve a intentarlo más tarde.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver no pudo completar el inicio de sesión.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Introduce un nombre de 64 caracteres como máximo.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Un ajuste es demasiado largo.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Introduce un grupo obligatorio o una cuenta permitida.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Inicia sesión con el proveedor antes de desactivar la contraseña.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "El emisor no es una dirección HTTPS válida.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "El ID de cliente no es válido.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Falta el secreto de cliente o no es válido.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "La dirección de retorno no es válida.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Un ámbito no es válido.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "El claim de grupos no es válido.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "No se puede leer el certificado de CA.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "No se puede acceder al proveedor.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "El proveedor no respondió a tiempo.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "El certificado del proveedor no es de confianza.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "La dirección del proveedor no está permitida.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "El proveedor no está disponible.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "El proveedor respondió con un error.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "La respuesta del proveedor es demasiado grande.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "No se puede leer la respuesta del proveedor.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "El documento de descubrimiento del proveedor no es válido.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "El proveedor indica un emisor distinto.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Al proveedor le falta una función que Weaver necesita.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Las claves de firma del proveedor no son válidas.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "El proveedor firmó con una clave desconocida.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "El retorno del proveedor no es válido.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "El inicio de sesión no pertenece a este navegador. Vuelve a intentarlo.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "El retorno del proveedor no indica el emisor.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "El retorno llegó de un emisor distinto.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "El proveedor rechazó el inicio de sesión.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "El proveedor rechazó el cliente. Comprueba el ID y el secreto de cliente.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "La respuesta de token del proveedor no es válida.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "No se puede leer el token del proveedor.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "El token del proveedor tiene una cabecera no compatible.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "El proveedor envió un tipo de token incorrecto.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "El token del proveedor usa un algoritmo no permitido.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "El token del proveedor tiene una firma no válida.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "El token del proveedor indica un emisor distinto.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "El token del proveedor es para otra aplicación.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "El token del proveedor se emitió para otra aplicación.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "El token del proveedor caducó. Comprueba ambos relojes.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "El token del proveedor aún no es válido. Comprueba ambos relojes.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "El token del proveedor es demasiado antiguo. Comprueba ambos relojes.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Al token del proveedor le falta un claim obligatorio.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "El token del proveedor tiene un claim no válido.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "El token del proveedor es de otro inicio de sesión. Vuelve a intentarlo.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Los tokens del proveedor no coinciden entre sí.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Los datos de usuario del proveedor son de otra cuenta.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Los datos de usuario del proveedor tienen un formato no compatible.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver no pudo crear un inicio de sesión seguro.",
 };

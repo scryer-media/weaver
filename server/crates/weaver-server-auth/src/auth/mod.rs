@@ -3,6 +3,7 @@
 
 pub mod api_keys;
 pub mod model;
+pub mod oidc;
 pub mod password;
 pub mod repository;
 pub mod service;
@@ -10,8 +11,11 @@ pub mod signing;
 
 pub use api_keys::{ApiKeyAuthRow, ApiKeyRow};
 pub use model::{ApiKeyCache, CachedLoginAuth, CallerScope, LoginAuthCache};
+pub use oidc::{
+    MAX_CA_PEM_BYTES, OidcProviderNames, OidcProviderQueries, OidcSignInPage, StoredOidcProvider,
+};
 pub use password::{MIN_PASSWORD_CHARS, check_password_length, hash_password, verify_password};
-pub use repository::{AuthCredentials, BrowserSession};
+pub use repository::{AuthCredentials, BrowserSession, SignInMethod};
 pub use service::{
     Claims, JWT_TTL_SECS, JwtError, SETUP_CODE_ALPHABET, SETUP_CODE_LENGTH, SETUP_CODE_MARKER,
     create_jwt, derive_browser_csrf_token, find_setup_code, generate_api_key,
