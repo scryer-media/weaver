@@ -7,8 +7,14 @@ import {
   DELETE_OIDC_PROVIDER_MUTATION,
   OIDC_SETTINGS_QUERY,
 } from "@/graphql/queries";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
-import { oidcReasonText, oidcRefusalText } from "@/lib/oidc";
+import {
+  oidcReasonText,
+  oidcRefusalText,
+  singleSignOnParts,
+  type SingleSignOnParts,
+} from "@/lib/oidc";
 import { oidcFormOf } from "@/lib/oidc-provider";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { RecordEditor } from "../../../components/RecordEditor";
@@ -38,11 +44,13 @@ import type { SettingsBlock } from "../framework";
 
 export function useSingleSignOn(
   runChecked: (attempt: () => Promise<CheckedOutcome>) => Promise<void>,
-): { block: SettingsBlock; problem: string | null; dialogs: ReactNode } {
+): SingleSignOnParts<SettingsBlock, ReactNode> {
+  const app = androidApp();
   const t = useTranslate();
   const [{ data }, refetch] = useQuery<{ oidcSettings: OidcSettings }>({
     query: OIDC_SETTINGS_QUERY,
     requestPolicy: "network-only",
+    pause: app !== null,
   });
   const [, deleteProvider] = useMutation(DELETE_OIDC_PROVIDER_MUTATION);
   const editor = useOidcProviderEditor();
@@ -287,5 +295,5 @@ export function useSingleSignOn(
     </>
   );
 
-  return { block, problem, dialogs };
+  return singleSignOnParts(app, { block, problem, dialogs });
 }

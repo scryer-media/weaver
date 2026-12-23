@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { AndroidForm } from "@/lib/android-bridge";
 import type { OidcProvider, OidcProviderForm } from "@/lib/oidc-provider";
 
 /**
@@ -32,6 +33,17 @@ export function carrySetupSignIn(
   } catch {
     // Storage is turned off in this browser.
   }
+}
+
+/**
+ * Offers the step after setup. The Android app opens no other site in its
+ * page, so an account cannot be linked from there.
+ */
+export function offerSetupSignIn(
+  app: AndroidForm | null,
+  storage?: () => EntryStorage,
+): void {
+  if (app === null) carrySetupSignIn("offer", storage);
 }
 
 /** Takes out what the page before this one carried over. */

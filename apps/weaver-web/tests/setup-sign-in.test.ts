@@ -11,6 +11,7 @@ import {
 import {
   beforeLinking,
   carrySetupSignIn,
+  offerSetupSignIn,
   setupSignInReturn,
   takeSetupSignIn,
 } from "../src/lib/setup-sign-in.ts";
@@ -118,4 +119,20 @@ test("turning a linked provider on keeps its account and its saved secret", () =
   assert.deepEqual(input.extraScopes, ["groups", "offline"]);
   assert.equal("clientSecret" in input, false);
   assert.equal("caCertificate" in input, false);
+});
+
+test("setup offers the step in a browser and not in the Android app", () => {
+  const storage = memoryStorage();
+  for (const app of ["phone", "tv"] as const) {
+    offerSetupSignIn(app, () => storage);
+    assert.equal(
+      takeSetupSignIn(() => storage),
+      null,
+    );
+  }
+  offerSetupSignIn(null, () => storage);
+  assert.equal(
+    takeSetupSignIn(() => storage),
+    "offer",
+  );
 });

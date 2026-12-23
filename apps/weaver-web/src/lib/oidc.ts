@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { AndroidForm } from "@/lib/android-bridge";
 import type { Translate } from "@/lib/context/translate-context";
 
 /**
@@ -131,6 +132,21 @@ export function takeOidcReasonFromPage(): string | null {
     );
   }
   return code;
+}
+
+/** What single sign-on adds to the security settings. */
+export interface SingleSignOnParts<Block, Dialogs> {
+  block: Block | null;
+  problem: string | null;
+  dialogs: Dialogs | null;
+}
+
+/** The parts that show: none of them in the Android app. */
+export function singleSignOnParts<Block, Dialogs>(
+  app: AndroidForm | null,
+  parts: SingleSignOnParts<Block, Dialogs>,
+): SingleSignOnParts<Block, Dialogs> {
+  return app === null ? parts : { block: null, problem: null, dialogs: null };
 }
 
 /** Where a sign-in with the provider starts, coming back to `returnTo` in the app. */

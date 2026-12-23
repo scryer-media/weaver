@@ -11,6 +11,7 @@ import {
   oidcReasonText,
   oidcRefusalText,
   oidcStartUrl,
+  singleSignOnParts,
   takeOidcReason,
 } from "../src/lib/oidc.ts";
 import { nextEn as english } from "../src/next/i18n/en.ts";
@@ -113,5 +114,17 @@ test("every language says the sign-in texts in its own words", () => {
       assert.ok(!seen.has(value), `${name} ${key} repeats another reason`);
       seen.add(value);
     }
+  }
+});
+
+test("the Android app has no single sign-on settings", () => {
+  const parts = { block: "block", problem: "problem", dialogs: "dialogs" };
+  assert.deepEqual(singleSignOnParts(null, parts), parts);
+  for (const app of ["phone", "tv"] as const) {
+    assert.deepEqual(singleSignOnParts(app, parts), {
+      block: null,
+      problem: null,
+      dialogs: null,
+    });
   }
 });
