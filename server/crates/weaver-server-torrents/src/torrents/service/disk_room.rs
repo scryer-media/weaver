@@ -6,7 +6,7 @@ use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, StorageRoot};
@@ -664,7 +664,7 @@ impl TorrentService {
     // The disk of `dir`, the folder the torrent's pieces go to, is looked
     // up now, unless a look is out, which takes the latest folder, or the
     // last one failed, which the next reading looks again for.
-    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf) {
+    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location) {
         self.look_for_place_in(job_id, intake, dir, None);
     }
 
@@ -673,7 +673,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         batch: Option<&Arc<PlaceBatch>>,
     ) {
         if locked(&self.inner.relook).jobs.contains(&job_id) {
@@ -694,7 +694,7 @@ impl TorrentService {
     // leaves the torrent unplaced, never placed off the roots', and it is
     // looked up again at the next reading. The caller began the look on
     // the torrent's room, and counted it as out when a reading began it.
-    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf, again: bool) {
+    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location, again: bool) {
         self.spawn_place_in(job_id, intake, dir, again, None);
     }
 
@@ -704,7 +704,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         again: bool,
         batch: Option<&Arc<PlaceBatch>>,
     ) {
@@ -725,7 +725,7 @@ impl TorrentService {
         self.keep(tokio::spawn(async move {
             let mut dir = dir;
             loop {
-                let found = Disk::look_up(&capacity, &Location::local(&dir)).await;
+                let found = Disk::look_up(&capacity, &dir).await;
                 let room = placing.intake.room();
                 if let Some(disk) = &found {
                     let reader = disk.reader(&capacity);
@@ -873,7 +873,6 @@ impl TorrentService {
             }
             let how = match no_room {
                 NoRoom::Disk(wants) => {
-                    let dir = Location::local(dir);
                     let disk =
                         place.map_or_else(|| Disk::of_path(capacity, &dir), |place| place.disk);
                     Waiting::Room(RoomWait::begin(capacity, disk, dir, wants, reserve))

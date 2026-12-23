@@ -41,7 +41,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_disk::store::{Disk, DiskError, Location};
+use weaver_server_disk::store::{Disk, DiskError, Location, LocationRefused};
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
@@ -157,29 +157,70 @@ pub struct Placement {
 // moves to the default save path once complete. A relative download path is
 // under the default download path, which weaver has none of, so under the
 // save path.
-pub fn absolute_placement(placement: &Placement, default_save: &Path) -> Placement {
-    let under = |base: &Path, path: &str| {
-        if Path::new(path).is_absolute() {
+pub fn absolute_placement(placement: &Placement, default_save: &Location) -> Placement {
+    let under = |base: &Location, path: &str| {
+        if is_whole(path) {
             path.to_owned()
         } else {
-            base.join(path).to_string_lossy().into_owned()
+            base.join(path).to_string()
         }
     };
     let save_path = match (&placement.save_path, &placement.download_path) {
         (Some(path), _) => Some(under(default_save, path)),
-        (None, Some(_)) => Some(default_save.to_string_lossy().into_owned()),
+        (None, Some(_)) => Some(default_save.to_string()),
         (None, None) => None,
     };
-    let download_base = save_path.as_deref().map_or(default_save, Path::new);
+    let download_base = save_path
+        .as_deref()
+        .map_or_else(|| default_save.clone(), Location::from_text);
     let download_path = placement
         .download_path
         .as_deref()
-        .map(|path| under(download_base, path));
+        .map(|path| under(&download_base, path));
     Placement {
         save_path,
         download_path,
         ..placement.clone()
     }
+}
+
+// Whether `path` names a place whole: a location on a share, or an absolute
+// path on this machine.
+pub(super) fn is_whole(path: &str) -> bool {
+    Location::from_text(path).share_key().is_some() || Path::new(path).is_absolute()
+}
+
+// The place an operator or a client names as `text`. One that names a share
+// may end in a separator, as a folder's name often does. A name on the share
+// that no server can hold is refused; a text that names no share is the path
+// on this machine it always was.
+pub fn named_place(text: &str) -> Result<Location, LocationRefused> {
+    let named = Location::parse(text).or_else(|refused| match text.trim_end_matches('/') {
+        bare if bare.len() < text.len() => Location::parse(bare),
+        _ => Err(refused),
+    });
+    named.or_else(|refused| match refused {
+        LocationRefused::NameInvalid(_) => Err(refused),
+        LocationRefused::HostMissing
+        | LocationRefused::HostInvalid
+        | LocationRefused::PortInvalid
+        | LocationRefused::ShareMissing
+        | LocationRefused::ShareInvalid(_) => Ok(Location::local(text)),
+    })
+}
+
+// `path` as a torrent keeps it: a place on a share in its one spelling, and
+// a path on this machine exactly as it was given.
+fn kept_place(path: Option<String>) -> Result<Option<String>, AddError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let place =
+        named_place(path.trim()).map_err(|refused| AddError::Invalid(refused.to_string()))?;
+    Ok(Some(match place.share_key() {
+        Some(_) => place.to_string(),
+        None => path,
+    }))
 }
 
 // The category an add settled on before its source is read.
@@ -201,21 +242,17 @@ impl Admitted {
     }
 }
 
-// The folder `category`'s torrents go under. A torrent's files stay on this
-// machine: a folder on a network share is refused, never taken for a local
-// name.
+// The folder `category`'s torrents go under.
 fn category_folder(
     settings: &TorrentSettings,
     category: Option<&CategoryConfig>,
-) -> Result<PathBuf, AddError> {
+) -> Result<Location, AddError> {
     completion_parent(
-        &Location::from_text(&settings.complete_dir.to_string_lossy()),
+        &settings.complete_root(),
         &settings.categories,
         category.map(|category| category.name.as_str()),
     )
-    .map_err(AddError::Invalid)?
-    .into_local()
-    .map_err(|error| AddError::State(error.to_string()))
+    .map_err(AddError::Invalid)
 }
 
 // Where `placement` puts a torrent of `category` added by `caller`: a path
@@ -229,10 +266,7 @@ fn placement_as(
     category: Option<&CategoryConfig>,
     placement: &Placement,
 ) -> Result<Placement, AddError> {
-    let relative = |path: &Option<String>| {
-        path.as_deref()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-    };
+    let relative = |path: &Option<String>| path.as_deref().is_some_and(|path| !is_whole(path));
     let placement = if relative(&placement.save_path)
         || relative(&placement.download_path)
         || (placement.download_path.is_some() && placement.save_path.is_none())
@@ -241,6 +275,11 @@ fn placement_as(
         absolute_placement(placement, &parent)
     } else {
         placement.clone()
+    };
+    let placement = Placement {
+        save_path: kept_place(placement.save_path)?,
+        download_path: kept_place(placement.download_path)?,
+        ..placement
     };
     if [&placement.save_path, &placement.download_path]
         .into_iter()
@@ -1139,8 +1178,9 @@ impl TorrentService {
         let Some(incomplete) = incomplete else {
             return Ok(None);
         };
+        let incomplete = Location::from_text(&incomplete.to_string_lossy());
         let (save_path, layout) = match (&placement.save_path, placement.layout) {
-            (Some(save_path), layout) => (PathBuf::from(save_path), layout),
+            (Some(save_path), layout) => (Location::from_text(save_path), layout),
             (None, layout) => (
                 category_folder(settings, category)?,
                 layout.or(Some(ContentLayout::Subfolder)),
@@ -1168,7 +1208,7 @@ impl TorrentService {
             }
         }
         let dir = claim_complete_destination_path(
-            &Location::local(&incomplete),
+            &incomplete,
             &job_id.0.to_string(),
             job_id,
             &HashSet::new(),
@@ -1185,7 +1225,7 @@ impl TorrentService {
             .await
             .map_err(|error| AddError::State(error.to_string()))?;
         Ok(Some(Placement {
-            save_path: Some(save_path.to_string_lossy().into_owned()),
+            save_path: Some(save_path.to_string()),
             layout,
             download_path: Some(dir.to_string()),
             ..placement.clone()
@@ -1203,7 +1243,7 @@ impl TorrentService {
     ) -> Result<String, AddError> {
         let parent = category_folder(settings, category)?;
         let dir = claim_complete_destination_path(
-            &Location::local(&parent),
+            &parent,
             &admission::output_name(manifest),
             job_id,
             &HashSet::new(),
@@ -1239,7 +1279,7 @@ impl TorrentService {
         manifest: &Manifest,
         job_id: JobId,
     ) -> Result<(String, Option<String>, Adopted), AddError> {
-        let found = |dir: PathBuf| {
+        let found = |dir: Location| {
             let names = manifest.paths.clone();
             async move {
                 tokio::task::spawn_blocking(move || files::adopted(&dir, &names))
@@ -1249,7 +1289,7 @@ impl TorrentService {
         };
         let layout = record.content_layout;
         // Absolute: `add` resolved a relative one.
-        let parent = record.save_path.as_deref().map(PathBuf::from);
+        let parent = record.save_path.as_deref().map(Location::from_text);
         let foldered = layout
             .unwrap_or(ContentLayout::Original)
             .foldered(manifest.single_file);
@@ -1263,9 +1303,9 @@ impl TorrentService {
                 let dir = parent.join(admission::output_name(manifest));
                 let adopted = found(dir.clone()).await?;
                 let db = self.inner.db.clone();
-                let marked = dir.clone();
+                let at = dir.clone();
                 tokio::task::spawn_blocking(move || {
-                    let (disk, at) = (Disk::local(), Location::local(&marked));
+                    let disk = Disk::local();
                     let existed = disk.stat_entry_blocking(&at).is_ok();
                     disk.create_dir_all_blocking(&at).map_err(unmade)?;
                     mark_storage(&db, &at, job_id, existed);
@@ -1273,16 +1313,16 @@ impl TorrentService {
                 })
                 .await
                 .map_err(|error| AddError::State(error.to_string()))??;
-                Ok((dir.to_string_lossy().into_owned(), None, adopted))
+                Ok((dir.to_string(), None, adopted))
             }
             Some(parent) => {
                 let adopted = found(parent.clone()).await?;
                 Disk::local()
-                    .create_dir_all(Location::local(&parent))
+                    .create_dir_all(parent.clone())
                     .await
                     .map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
+                Ok((dir, Some(parent.to_string()), adopted))
             }
             None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => Ok((
                 self.claim_dir(settings, category, manifest, job_id).await?,
@@ -1293,11 +1333,11 @@ impl TorrentService {
                 let parent = category_folder(settings, category)?;
                 let adopted = found(parent.clone()).await?;
                 Disk::local()
-                    .create_dir_all(Location::local(&parent))
+                    .create_dir_all(parent.clone())
                     .await
                     .map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
+                Ok((dir, Some(parent.to_string()), adopted))
             }
         }
     }

@@ -225,7 +225,7 @@ pub struct Tee {
     layout: Arc<PieceLayout>,
     plan: Plan,
     // Where the job writes: its own directory, apart from the torrent's.
-    work: PathBuf,
+    work: Location,
     job_id: JobId,
     repairs: Arc<Mutex<RepairSlots>>,
     signal: Arc<Signal>,
@@ -525,7 +525,7 @@ pub(super) struct Parts {
     pub(super) job_id: JobId,
     pub(super) layout: Arc<PieceLayout>,
     pub(super) plan: Plan,
-    pub(super) work: PathBuf,
+    pub(super) work: Location,
     pub(super) repairs: Arc<Mutex<RepairSlots>>,
     pub(super) signal: Arc<Signal>,
     pub(super) outside: Arc<Outside>,
@@ -548,8 +548,7 @@ impl Tee {
         let files = parts.plan.root_files(&parts.layout);
         let mut snapshot = checkpoint::snapshot(&rows)?;
         retry_from_top(&mut snapshot.passwords);
-        let work = Location::local(&parts.work);
-        crate::pipeline::graph::restore::sweep_unnamed(&work, &snapshot, &[])?;
+        crate::pipeline::graph::restore::sweep_unnamed(&parts.work, &snapshot, &[])?;
         let job = GraphJob::restore(&snapshot, &files, parts.job_id.0, storage, 0)?.job;
         // The next checkpoint writes only what it changes of these.
         job.pending().written(rows);
@@ -823,7 +822,7 @@ impl Tee {
         self.plan.reads_back()
     }
 
-    pub(crate) fn work(&self) -> &Path {
+    pub(crate) fn work(&self) -> &Location {
         &self.work
     }
 
@@ -1496,15 +1495,9 @@ impl Tee {
     // The files the job spends rather than hands over: the archive volumes
     // it consumed and its recovery data. Every handle the job holds is
     // closed first, so what unpacking made can move and its directory go.
-    pub(crate) fn spent(&self) -> Result<Vec<PathBuf>, &'static str> {
+    pub(crate) fn spent(&self) -> Result<Vec<Location>, &'static str> {
         let _job = JobScope::enter(self.job_id);
-        // A torrent's job works in a folder on this machine.
-        Ok(self
-            .locked()
-            .release_delivery_files()?
-            .into_iter()
-            .filter_map(|spent| spent.into_local().ok())
-            .collect())
+        self.locked().release_delivery_files()
     }
 
     // The job's runs and repairs stopped, and waited on until each has said
@@ -1694,7 +1687,7 @@ async fn hear(tee: std::sync::Weak<Tee>, mut words: tokio::sync::mpsc::Unbounded
 pub(crate) struct Placed {
     // Each output this placing moved: where it was under the job's folder,
     // and where it is. In the order of `names`.
-    moved: Vec<(PathBuf, PathBuf)>,
+    moved: Vec<(Location, Location)>,
     // The place of each, relative to the torrent's folder, as the row keeps
     // it and as the disk holds it.
     pub(crate) names: Vec<String>,
@@ -1715,7 +1708,7 @@ pub(crate) const GOES: usize = 8;
 // The files unpacking made under the job's folder `work`, relative to it:
 // none of the job's own, of the torrent's files (`listed`), or of the
 // inputs unpacking spent.
-fn unpacked(work: &Path, listed: &HashSet<PathBuf>, spent: &HashSet<PathBuf>) -> Vec<PathBuf> {
+fn unpacked(work: &Location, listed: &HashSet<PathBuf>, spent: &HashSet<Location>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     walk(work, Path::new(""), &mut found);
     found
@@ -1733,9 +1726,9 @@ fn unpacked(work: &Path, listed: &HashSet<PathBuf>, spent: &HashSet<PathBuf>) ->
 // for its unwanted extension, before the rest are placed: the names of the
 // ones it deleted, `/`-separated, or why one could not be.
 pub(crate) fn remove_unwanted_outputs(
-    work: &Path,
+    work: &Location,
     listed: &HashSet<PathBuf>,
-    spent: &HashSet<PathBuf>,
+    spent: &HashSet<Location>,
     policy: &crate::post_processing::model::PostProcessingSettings,
 ) -> Result<Vec<String>, String> {
     let mut removed = Vec::new();
@@ -1745,7 +1738,7 @@ pub(crate) fn remove_unwanted_outputs(
             continue;
         }
         Disk::local()
-            .remove_file_blocking(&Location::local(work.join(&relative)))
+            .remove_file_blocking(&work.join(&relative))
             .map_err(|error| {
                 format!("could not remove {name}, which has an unwanted extension: {error}")
             })?;
@@ -1755,12 +1748,12 @@ pub(crate) fn remove_unwanted_outputs(
 }
 
 pub(crate) fn place_outputs(
-    work: &Path,
-    dir: &Path,
+    work: &Location,
+    dir: &Location,
     listed: &HashSet<PathBuf>,
-    spent: &HashSet<PathBuf>,
+    spent: &HashSet<Location>,
     kept: &[String],
-    moved: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
 ) -> Placed {
     let found = unpacked(work, listed, spent);
     let mut placed = Placed {
@@ -1820,12 +1813,12 @@ pub(crate) fn place_outputs(
 // torrent's files takes the ones in the way of its own files first and the
 // rest after them. Every output's own name is kept for it in either part.
 pub(crate) fn move_outputs(
-    from: &Path,
-    to: &Path,
+    from: &Location,
+    to: &Location,
     listed: &HashSet<PathBuf>,
     outputs: &[String],
-    only: impl Fn(&Path) -> bool,
-    moved: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    only: impl Fn(&Location) -> bool,
+    moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
 ) -> Placed {
     let found: Vec<PathBuf> = outputs.iter().map(PathBuf::from).collect();
     let mut placed = Placed {
@@ -1864,13 +1857,13 @@ pub(crate) fn move_outputs(
 
 impl Placed {
     // Where each output moved from.
-    pub(crate) fn sources(&self) -> impl Iterator<Item = &Path> {
-        self.moved.iter().map(|(from, _)| from.as_path())
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &Location> {
+        self.moved.iter().map(|(from, _)| from)
     }
 
     // Where each output moved to.
-    pub(crate) fn targets(&self) -> impl Iterator<Item = &Path> {
-        self.moved.iter().map(|(_, to)| to.as_path())
+    pub(crate) fn targets(&self) -> impl Iterator<Item = &Location> {
+        self.moved.iter().map(|(_, to)| to)
     }
 
     // Every output goes back where it was, each by `moved`, the same
@@ -1880,12 +1873,12 @@ impl Placed {
     // What is where it was is not this placing's.
     pub(crate) fn put_back(
         self,
-        moved: impl Fn(&Path, &Path) -> std::io::Result<()>,
-    ) -> Vec<(PathBuf, String)> {
+        moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
+    ) -> Vec<(Location, String)> {
         let mut there = Vec::new();
         for ((from, to), name) in self.moved.into_iter().zip(self.names).rev() {
             if let Err(error) = moved(&to, &from) {
-                tracing::warn!(path = %to.display(), error = %error, "an unpacked file placed beside its torrent could not be put back; it stays there, on no row");
+                tracing::warn!(path = %to, error = %error, "an unpacked file placed beside its torrent could not be put back; it stays there, on no row");
                 there.push((from, name));
             }
         }
@@ -1895,9 +1888,9 @@ impl Placed {
 
 // The names one torrent's outputs go to under `dir`, as they are placed.
 struct Names {
-    dir: PathBuf,
+    dir: Location,
     // `dir` with every link in it followed, once it is there.
-    root: Option<PathBuf>,
+    root: Option<Location>,
     // The files the torrent lists as its own, there yet or not, by the key
     // of each one's path under `dir`.
     listed: HashSet<String>,
@@ -1917,7 +1910,7 @@ struct Names {
     there: Vec<PathBuf>,
 }
 
-pub(in crate::torrents) use super::relocate::key_of;
+use super::relocate::key_of;
 
 // What holds a folder's name.
 enum Holder {
@@ -1929,7 +1922,7 @@ enum Holder {
 }
 
 impl Names {
-    fn of(dir: &Path, listed: &HashSet<PathBuf>, found: &[PathBuf]) -> Self {
+    fn of(dir: &Location, listed: &HashSet<PathBuf>, found: &[PathBuf]) -> Self {
         let mut planned = HashSet::with_capacity(found.len());
         for relative in found {
             // A folder that is in has every folder above it in.
@@ -1940,7 +1933,7 @@ impl Names {
             }
         }
         Self {
-            dir: dir.to_path_buf(),
+            dir: dir.clone(),
             root: None,
             listed: listed.iter().map(|path| key_of(path)).collect(),
             planned,
@@ -1971,10 +1964,10 @@ impl Names {
     // from the job's folder, which places nothing.
     fn place(
         &mut self,
-        from: &Path,
+        from: &Location,
         relative: &Path,
-        moved: &impl Fn(&Path, &Path) -> std::io::Result<()>,
-    ) -> Result<Option<(PathBuf, String)>, MoveError> {
+        moved: &impl Fn(&Location, &Location) -> std::io::Result<()>,
+    ) -> Result<Option<(Location, String)>, MoveError> {
         if entry(from).is_err() {
             return Ok(None);
         }
@@ -2005,7 +1998,7 @@ impl Names {
                         met += 1;
                         if met == GOES {
                             return Err(MoveError {
-                                path: from.to_path_buf(),
+                                path: from.clone(),
                                 source,
                             });
                         }
@@ -2013,7 +2006,7 @@ impl Names {
                     Err(_) if entry(from).is_err() => return Ok(None),
                     Err(source) => {
                         return Err(MoveError {
-                            path: from.to_path_buf(),
+                            path: from.clone(),
                             source,
                         });
                     }
@@ -2036,15 +2029,13 @@ impl Names {
             }
             let (Some(above), Some(part)) = (known.parent(), known.file_name()) else {
                 // The torrent's own folder.
-                let (disk, at) = (Disk::local(), Location::local(&self.dir));
+                let disk = Disk::local();
                 let made = disk
-                    .create_dir_all_blocking(&at)
-                    .and_then(|()| disk.canonicalize_blocking(&at))
-                    .map_err(std::io::Error::from)
-                    .and_then(Location::into_local);
-                self.root = Some(made.map_err(|source| MoveError {
+                    .create_dir_all_blocking(&self.dir)
+                    .and_then(|()| disk.canonicalize_blocking(&self.dir));
+                self.root = Some(made.map_err(|error| MoveError {
                     path: self.dir.clone(),
-                    source,
+                    source: error.into(),
                 })?);
                 self.folders.insert(known.to_path_buf(), PathBuf::new());
                 break PathBuf::new();
@@ -2079,25 +2070,23 @@ impl Names {
                 match self.held(&path) {
                     Holder::Folder => return Ok(self.found_there(placed)),
                     Holder::Other => {}
-                    Holder::Nothing => {
-                        match Disk::local().create_dir_blocking(&Location::local(&path)) {
-                            Ok(()) => {
-                                self.made.insert(placed.clone());
-                                return Ok(placed);
-                            }
-                            Err(error) if error.cause() == Cause::Exists => {
-                                if matches!(self.held(&path), Holder::Folder) {
-                                    return Ok(self.found_there(placed));
-                                }
-                            }
-                            Err(error) => {
-                                return Err(MoveError {
-                                    path,
-                                    source: error.into(),
-                                });
+                    Holder::Nothing => match Disk::local().create_dir_blocking(&path) {
+                        Ok(()) => {
+                            self.made.insert(placed.clone());
+                            return Ok(placed);
+                        }
+                        Err(error) if error.cause() == Cause::Exists => {
+                            if matches!(self.held(&path), Holder::Folder) {
+                                return Ok(self.found_there(placed));
                             }
                         }
-                    }
+                        Err(error) => {
+                            return Err(MoveError {
+                                path,
+                                source: error.into(),
+                            });
+                        }
+                    },
                 }
             }
             n += 1;
@@ -2122,7 +2111,7 @@ impl Names {
     // So a link is a folder only when what it leads to is one inside the
     // torrent's folder. Any other link holds the name as a file does, and
     // the outputs go under the next form of it.
-    fn held(&self, path: &Path) -> Holder {
+    fn held(&self, path: &Location) -> Holder {
         let Ok(found) = entry(path) else {
             return Holder::Nothing;
         };
@@ -2131,15 +2120,11 @@ impl Names {
         }
         let disk = Disk::local();
         let inside = found.is_link()
-            && disk
-                .canonicalize_blocking(&Location::local(path))
-                .is_ok_and(|target| {
-                    disk.stat_blocking(&target)
-                        .is_ok_and(|target| target.is_folder())
-                        && self.root.as_deref().is_some_and(|root| {
-                            target.local_path().is_some_and(|at| at.starts_with(root))
-                        })
-                });
+            && disk.canonicalize_blocking(path).is_ok_and(|target| {
+                disk.stat_blocking(&target)
+                    .is_ok_and(|target| target.is_folder())
+                    && self.root.as_ref().is_some_and(|root| target.lies_in(root))
+            });
         if inside {
             Holder::Folder
         } else {
@@ -2149,13 +2134,13 @@ impl Names {
 }
 
 // What is at `path` itself, a link not followed.
-fn entry(path: &Path) -> DiskResult<Stat> {
-    Disk::local().stat_entry_blocking(&Location::local(path))
+fn entry(path: &Location) -> DiskResult<Stat> {
+    Disk::local().stat_entry_blocking(path)
 }
 
 // Every file under `root`, relative to it.
-fn walk(root: &Path, under: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = Disk::local().list_blocking(&Location::local(root.join(under))) else {
+fn walk(root: &Location, under: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = Disk::local().list_blocking(&root.join(under)) else {
         return;
     };
     for entry in entries.flatten() {

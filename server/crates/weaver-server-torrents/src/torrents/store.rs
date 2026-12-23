@@ -15,7 +15,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use bitvec::boxed::BitBox;
@@ -29,6 +28,7 @@ use super::storage::Pieces;
 use super::tee::{ReadsBack, Tee};
 use super::writes::{Done, Paid, Paying, Place, VolumeRoom, Writes};
 use tokio::sync::Notify;
+use weaver_server_disk::store::Location;
 use weaver_torrent::Checkpoint;
 use weaver_torrent::core::lengths::Lengths;
 use weaver_torrent::storage::HeldRoom;
@@ -253,7 +253,7 @@ impl TorrentStore {
     // and `ignored` does not: their shares of the pieces kept are copied
     // out to them. Nothing reads or writes the store before it is made, so
     // that copy comes before all else, as a change of levels's does.
-    pub(crate) fn with_side(mut self, side: PathBuf, ignored: &[bool]) -> io::Result<Self> {
+    pub(crate) fn with_side(mut self, side: Location, ignored: &[bool]) -> io::Result<Self> {
         let aside: Vec<bool> = self
             .layout
             .files()
@@ -337,8 +337,8 @@ impl TorrentStore {
     }
 
     // Where its side store is, when it has one.
-    pub fn side_path(&self) -> Option<PathBuf> {
-        self.side().path().map(Path::to_path_buf)
+    pub fn side_path(&self) -> Option<Location> {
+        self.side().path().cloned()
     }
 
     // The pieces its side store keeps.
@@ -891,14 +891,14 @@ impl TorrentStore {
     // (`Files::relocate`).
     pub(crate) fn relocate<T, E>(
         &self,
-        relocate: impl FnOnce(&Path) -> Result<(PathBuf, T), E>,
+        relocate: impl FnOnce(&Location) -> Result<(Location, T), E>,
         shut: impl FnOnce(Result<&T, &E>) -> bool,
     ) -> Result<T, E> {
         self.begin_move();
         let moved = self.files.relocate(
             |dir| {
                 if !self.writes.drain() {
-                    tracing::warn!(dir = %dir.display(), "a torrent's files moved with pieces queued for them unwritten");
+                    tracing::warn!(dir = %dir, "a torrent's files moved with pieces queued for them unwritten");
                 }
                 let (to, outcome) = relocate(dir)?;
                 self.writes.moved(&to);
@@ -940,7 +940,7 @@ impl TorrentStore {
         &self,
         changes: &[(usize, String)],
         outputs: &[String],
-        kept_dirs: &std::collections::HashSet<PathBuf>,
+        kept_dirs: &std::collections::HashSet<Location>,
         record: impl FnOnce(&crate::torrents::rename::Done<'_>) -> Result<(), String>,
     ) -> Result<(), crate::torrents::rename::RenameRefusal> {
         self.begin_move();
@@ -977,7 +977,7 @@ impl TorrentStore {
     // The files are under `to` from now on, moved by no one: a torrent held
     // for its files, which writes nothing. Its writes go there when it
     // does.
-    pub(crate) fn place(&self, to: PathBuf) {
+    pub(crate) fn place(&self, to: Location) {
         self.begin_move();
         self.files
             .relocate(
@@ -1121,8 +1121,8 @@ impl TorrentStore {
                     held.slice(at..at + len),
                     || {
                         placed.place(span.file).unwrap_or_else(|_| Place {
-                            path: PathBuf::new(),
-                            within: PathBuf::new(),
+                            path: Location::local(""),
+                            within: Location::local(""),
                         })
                     },
                 );
@@ -1188,8 +1188,8 @@ impl TorrentStore {
                 placed.count_write(block.file, block.offset, held.len());
                 batch.write(block.file, block.offset, held.clone(), || {
                     placed.place(block.file).unwrap_or_else(|_| Place {
-                        path: PathBuf::new(),
-                        within: PathBuf::new(),
+                        path: Location::local(""),
+                        within: Location::local(""),
                     })
                 });
             }

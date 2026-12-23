@@ -60,13 +60,20 @@ impl TestShare {
         &self.memory
     }
 
+    // A link at `at` that leads to `to`, each a path from the share's root.
+    // `false` when the name is taken or nothing is at `to`.
+    pub fn add_link(&self, at: &str, to: &str) -> bool {
+        self.memory.add_link(&place(at), &place(to))
+    }
+
     // Everything on the share, by its path from the share's root: a file's
-    // bytes, or nothing for a folder.
+    // bytes, or nothing for a folder or a link.
     pub fn everything(&self) -> BTreeMap<String, Option<Vec<u8>>> {
         let mut found = BTreeMap::new();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
-            for name in self.memory.names(&place(&folder)).unwrap() {
+            // A link has neither bytes nor names of its own.
+            for name in self.memory.names(&place(&folder)).unwrap_or_default() {
                 let at = match folder.is_empty() {
                     true => name.as_str().to_owned(),
                     false => format!("{folder}/{}", name.as_str()),

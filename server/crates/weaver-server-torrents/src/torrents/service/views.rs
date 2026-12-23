@@ -506,7 +506,7 @@ impl TorrentView {
         let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
             return (String::new(), String::new());
         };
-        let dir = PathBuf::from(dir);
+        let dir = Location::from_text(dir);
         // One file's content path is where the file is, whatever folders
         // a rename put it under (qBittorrent `TorrentImpl::contentPath`
         // joins the storage location and the file's whole path). A name
@@ -530,14 +530,9 @@ impl TorrentView {
         // is the save path for files with no root folder).
         let save = match (&self.files_dir, &single) {
             (Some(_), _) | (None, Some(_)) => dir,
-            (None, None) => content
-                .parent()
-                .map_or_else(|| content.clone(), Path::to_path_buf),
+            (None, None) => content.parent().unwrap_or_else(|| content.clone()),
         };
-        (
-            save.to_string_lossy().into_owned(),
-            content.to_string_lossy().into_owned(),
-        )
+        (save.to_string(), content.to_string())
     }
 
     /// The tracker it goes by (qBittorrent `TorrentImpl::currentTracker`:
@@ -628,7 +623,7 @@ pub struct FilesPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedPage {
     /// The directory its files are in.
-    pub root: std::path::PathBuf,
+    pub root: PathBuf,
     /// Each file's place in the list, its path under `root`, and its length.
     pub files: Vec<(u64, String, u64)>,
     /// The place the next page follows, when files may follow this one.
@@ -1237,7 +1232,7 @@ impl TorrentService {
             let root = super::files_dir(torrent);
             let Some(layout) = torrent.layout.as_deref() else {
                 return Ok(Some(CompletedPage {
-                    root,
+                    root: PathBuf::from(root.to_string()),
                     files: Vec::new(),
                     next: None,
                 }));
@@ -1284,7 +1279,7 @@ impl TorrentService {
                 let more = names.len() == want;
                 let mut found = Vec::with_capacity(names.len());
                 for (at, name) in names.into_iter().enumerate() {
-                    let at_disk = Location::local(dir.join(&name));
+                    let at_disk = dir.join(&name);
                     let Ok(stat) = Disk::local().stat_blocking(&at_disk) else {
                         continue;
                     };
@@ -1308,7 +1303,11 @@ impl TorrentService {
             files.truncate(limit);
             next = files.last().map(|file| file.0);
         }
-        Ok(Some(CompletedPage { root, files, next }))
+        Ok(Some(CompletedPage {
+            root: PathBuf::from(root.to_string()),
+            files,
+            next,
+        }))
     }
 
     /// One page of the files the torrent's unpacking placed beside its own,
@@ -1341,7 +1340,7 @@ impl TorrentService {
             let files = names
                 .into_iter()
                 .filter_map(|name| {
-                    let at = Location::local(dir.join(&name));
+                    let at = dir.join(&name);
                     let stat = Disk::local().stat_blocking(&at).ok()?;
                     stat.is_plain_file().then_some(UnpackedFile {
                         name,
@@ -1379,7 +1378,7 @@ impl TorrentService {
             Ok(names
                 .into_iter()
                 .filter_map(|name| {
-                    let at = Location::local(dir.join(&name));
+                    let at = dir.join(&name);
                     let stat = Disk::local().stat_blocking(&at).ok()?;
                     stat.is_plain_file().then_some(UnpackedFile {
                         name,

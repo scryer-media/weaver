@@ -21,7 +21,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
@@ -32,7 +31,7 @@ const TAG: u64 = 8;
 
 pub struct Side {
     // None: no side store, and no file is set aside.
-    path: Option<PathBuf>,
+    path: Option<Location>,
     slot_len: u64,
     // Where the first slot starts, after the head.
     base: u64,
@@ -96,22 +95,22 @@ fn untag(tag: [u8; TAG as usize]) -> Option<u32> {
     (magic == MAGIC && piece > 0).then(|| piece - 1)
 }
 
-fn open_for_write(path: &Path) -> io::Result<DiskFile> {
-    let (disk, at) = (Disk::local(), Location::local(path));
-    match disk.open_blocking(&at, OpenMode::ReadWrite) {
+fn open_for_write(at: &Location) -> io::Result<DiskFile> {
+    let disk = Disk::local();
+    match disk.open_blocking(at, OpenMode::ReadWrite) {
         Err(error) if error.cause() == Cause::NotFound => {
             if let Some(parent) = at.parent() {
                 disk.create_dir_all_blocking(&parent)?;
             }
-            Ok(disk.open_blocking(&at, OpenMode::ReadWrite)?)
+            Ok(disk.open_blocking(at, OpenMode::ReadWrite)?)
         }
         opened => Ok(opened?),
     }
 }
 
 // The store's file, which is there: never made.
-fn open_existing(path: &Path) -> io::Result<DiskFile> {
-    Ok(Disk::local().open_blocking(&Location::local(path), OpenMode::Existing)?)
+fn open_existing(at: &Location) -> io::Result<DiskFile> {
+    Ok(Disk::local().open_blocking(at, OpenMode::Existing)?)
 }
 
 impl Side {
@@ -152,9 +151,9 @@ impl Side {
     // (libtorrent takes such a part file as empty and writes over it,
     // `part_file::part_file`, part_file.cpp:87-118 at v2.0.15). A file
     // that cannot be opened or read is an error.
-    pub fn open(path: PathBuf, piece_length: u64, files: usize) -> io::Result<Self> {
+    pub fn open(path: Location, piece_length: u64, files: usize) -> io::Result<Self> {
         let mut side = Self::empty(piece_length, files);
-        match Disk::local().open_blocking(&Location::local(&path), OpenMode::Read) {
+        match Disk::local().open_blocking(&path, OpenMode::Read) {
             Ok(file) => {
                 if let Some(reason) = side.load(&file)? {
                     drop(file);
@@ -219,8 +218,8 @@ impl Side {
         self.reset
     }
 
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    pub fn path(&self) -> Option<&Location> {
+        self.path.as_ref()
     }
 
     // Whether the piece's bytes of the files set aside are here: kept, or
@@ -240,8 +239,8 @@ impl Side {
         pieces
     }
 
-    fn file_path(&self) -> io::Result<&Path> {
-        self.path.as_deref().ok_or_else(|| {
+    fn file_path(&self) -> io::Result<&Location> {
+        self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "the torrent has no side store")
         })
     }
@@ -392,8 +391,7 @@ impl Side {
                     "the piece is not in the side store",
                 )
             })?;
-        let file =
-            Disk::local().open_blocking(&Location::local(self.file_path()?), OpenMode::Read)?;
+        let file = Disk::local().open_blocking(self.file_path()?, OpenMode::Read)?;
         Ok(file.read_exact_at(self.base + u64::from(*slot) * self.slot_len + TAG + at, out)?)
     }
 
@@ -416,8 +414,8 @@ impl Side {
     }
 
     // The side store gone with its torrent; none there is nothing to do.
-    pub fn remove(path: &Path) -> io::Result<()> {
-        match Disk::local().remove_file_blocking(&Location::local(path)) {
+    pub fn remove(at: &Location) -> io::Result<()> {
+        match Disk::local().remove_file_blocking(at) {
             Err(error) if error.cause() != Cause::NotFound => Err(error.into()),
             _ => Ok(()),
         }
@@ -455,7 +453,7 @@ mod tests {
         ];
         let run = |name: &str, fresh: bool| {
             let path = dir.path().join(name);
-            let mut side = Side::open(path.clone(), 4, FILES).unwrap();
+            let mut side = Side::open(Location::local(path.clone()), 4, FILES).unwrap();
             for (aside, pieces) in &steps {
                 let Some(aside) = aside else {
                     side.record(&fewer).unwrap();
@@ -498,7 +496,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work").join("t.side");
         let aside = sel(&[false, true]);
-        let mut side = Side::open(path.clone(), 4, 2).unwrap();
+        let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         side.keep_block(5, 2, b"cd", &aside).unwrap();
         side.keep_block(5, 0, b"ab", &aside).unwrap();
         assert!(side.holds(5));
@@ -506,10 +504,15 @@ mod tests {
         let mut out = [0; 4];
         side.read(5, 0, &mut out).unwrap();
         assert_eq!(&out, b"abcd");
-        assert!(Side::open(path.clone(), 4, 2).unwrap().pieces().is_empty());
+        assert!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces()
+                .is_empty()
+        );
 
         side.seal(5).unwrap();
-        let again = Side::open(path.clone(), 4, 2).unwrap();
+        let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert_eq!(again.pieces(), [5]);
         again.read(5, 0, &mut out).unwrap();
         assert_eq!(&out, b"abcd");
@@ -520,14 +523,24 @@ mod tests {
         assert!(!side.holds(6));
         side.keep_block(7, 0, b"ijkl", &aside).unwrap();
         side.seal(7).unwrap();
-        assert_eq!(Side::open(path.clone(), 4, 2).unwrap().pieces(), [5, 7]);
+        assert_eq!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces(),
+            [5, 7]
+        );
         assert_eq!(side.count, 2);
 
         // Piece 5 dropped, its slot taken by 8 arriving: a restart before 8
         // verifies finds neither.
         side.drop_piece(5).unwrap();
         side.keep_block(8, 0, b"mn", &aside).unwrap();
-        assert_eq!(Side::open(path.clone(), 4, 2).unwrap().pieces(), [7]);
+        assert_eq!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces(),
+            [7]
+        );
         assert_eq!(side.count, 2);
     }
 
@@ -538,14 +551,14 @@ mod tests {
     fn pieces_kept_are_found_again_by_their_tags() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work").join("t.side");
-        let mut side = Side::open(path.clone(), 4, 2).unwrap();
+        let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert!(!path.exists());
         side.keep(7, b"abcd", &sel(&[false, true])).unwrap();
         side.keep(2, b"efgh", &sel(&[false, true])).unwrap();
         side.drop_piece(7).unwrap();
         // A file no longer set aside stays named until it is recorded so.
         side.keep(9, b"ijkl", &sel(&[true, false])).unwrap();
-        let mut again = Side::open(path.clone(), 4, 2).unwrap();
+        let mut again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert_eq!(again.pieces(), [2, 9]);
         assert!(again.recorded(0) && again.recorded(1));
         let mut out = [0; 2];
@@ -556,11 +569,11 @@ mod tests {
             head_len(2) + 2 * (TAG + 4)
         );
         again.record(&[true, false]).unwrap();
-        let again = Side::open(path.clone(), 4, 2).unwrap();
+        let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert!(again.recorded(0) && !again.recorded(1));
         assert!(again.reset().is_none());
-        Side::remove(&path).unwrap();
-        Side::remove(&path).unwrap();
+        Side::remove(&Location::local(&path)).unwrap();
+        Side::remove(&Location::local(&path)).unwrap();
         assert!(!path.exists());
     }
 
@@ -573,7 +586,7 @@ mod tests {
     fn a_file_that_is_not_this_side_store_opens_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.side");
-        let mut other = Side::open(path.clone(), 4, 3).unwrap();
+        let mut other = Side::open(Location::local(path.clone()), 4, 3).unwrap();
         other.keep(5, b"abcd", &sel(&[false, true, false])).unwrap();
         other.keep(6, b"efgh", &sel(&[false, true, false])).unwrap();
         let three = std::fs::read(&path).unwrap();
@@ -588,7 +601,7 @@ mod tests {
         ];
         for (reason, bytes) in cases {
             std::fs::write(&path, &bytes).unwrap();
-            let mut side = Side::open(path.clone(), 4, 2).unwrap();
+            let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
             assert_eq!(side.reset(), Some(reason));
             assert!(side.is_empty());
             assert!(!side.recorded(0) && !side.recorded(1));
@@ -597,7 +610,7 @@ mod tests {
             let mut out = [0; 4];
             side.read(6, 0, &mut out).unwrap();
             assert_eq!(&out, b"ijkl");
-            let again = Side::open(path.clone(), 4, 2).unwrap();
+            let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
             assert!(again.reset().is_none());
             assert_eq!(again.pieces(), [6]);
             assert!(again.recorded(1));
@@ -615,7 +628,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.side");
         std::fs::create_dir(&path).unwrap();
-        assert!(Side::open(path.clone(), 4, 2).is_err());
+        assert!(Side::open(Location::local(path.clone()), 4, 2).is_err());
         assert!(path.is_dir());
     }
 }

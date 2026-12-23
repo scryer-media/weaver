@@ -66,6 +66,19 @@ pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
     let Some(name) = at.strip_prefix(root) else {
         return Ok(false);
     };
+    // A share resolves no link by path: the walk of the name tells of one,
+    // and none on a share is followed.
+    if root.share_key().is_some() {
+        if name.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        return match look(root, &name) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) if is_outside(&error) => Ok(false),
+            Err(error) => Err(error),
+        };
+    }
     // A folder not there yet holds no link.
     if Disk::local()
         .stat_entry_blocking(root)
@@ -344,5 +357,45 @@ mod tests {
             )
             .unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+    use crate::store::test_shares::TestShare;
+
+    // On a share a link met on the way, or at the name itself, leads out;
+    // what is there, and what is not there yet, stays in.
+    #[test]
+    fn a_place_on_a_share_is_inside_unless_a_link_is_met() {
+        let share = TestShare::installed(1 << 20);
+        let root = share.root().join("ours");
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&root.join("sub")).unwrap();
+        disk.create_dir_all_blocking(&share.root().join("theirs"))
+            .unwrap();
+        disk.write_blocking(&root.join("sub/a.bin"), b"ours")
+            .unwrap();
+        assert!(share.add_link("ours/link", "theirs"));
+
+        for (at, inside) in [
+            ("sub", true),
+            ("sub/a.bin", true),
+            ("sub/none", true),
+            ("none/none", true),
+            ("link", false),
+            ("link/a.bin", false),
+        ] {
+            assert_eq!(
+                resolves_inside(&root, &root.join(at)).unwrap(),
+                inside,
+                "{at}"
+            );
+        }
+        assert!(!resolves_inside(&root, &root).unwrap());
+        assert!(!resolves_inside(&root, &share.root().join("theirs")).unwrap());
+        let gone = share.root().join("gone");
+        assert!(resolves_inside(&gone, &gone.join("a.bin")).unwrap());
     }
 }

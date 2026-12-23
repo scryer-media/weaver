@@ -27,9 +27,9 @@ use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use weaver_server_disk::store::Location;
 pub use weaver_server_pipeline::torrents::service::resolved;
 pub(in crate::torrents) use weaver_server_pipeline::torrents::service::{
     Deletion, delete_written, deletion, listed_files,
@@ -769,7 +769,7 @@ impl TorrentService {
                 .files_dir
                 .as_ref()
                 .and(torrent.record.storage_dir.as_deref())
-                .map(PathBuf::from),
+                .map(Location::from_text),
             work: self.inner.env.work.clone(),
             made: None,
         }
@@ -883,8 +883,8 @@ pub(in crate::torrents) struct WrittenOf {
     db: Database,
     job_id: JobId,
     store: Option<Arc<TorrentStore>>,
-    claimed: Option<PathBuf>,
-    work: PathBuf,
+    claimed: Option<Location>,
+    work: Location,
     // What its row says it made, when its batch read that for all of them
     // at once (`Database::torrents_made`); read here otherwise.
     made: Option<MadeRead>,
@@ -950,7 +950,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     let mut deletion = match &adopted {
         Some(adopted) => deletion(store.files(), adopted, &outputs, of.claimed.clone()),
         None => Deletion {
-            dir: store.files().dir(),
+            dir: Some(store.files().dir()),
             claimed: of.claimed.clone(),
             ..Deletion::default()
         },
@@ -968,7 +968,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
 // them once its files were `deleted`. Its unpacking's names are listed as
 // its row keeps them; a reader looks at each on disk.
 fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> CompletedList {
-    let root = super::files_dir(torrent).to_string_lossy().into_owned();
+    let root = super::files_dir(torrent).to_string();
     if deleted {
         return CompletedList {
             root,

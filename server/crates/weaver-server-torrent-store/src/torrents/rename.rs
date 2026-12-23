@@ -69,9 +69,9 @@ pub struct Done<'a> {
 #[derive(Default)]
 struct Undo {
     // Each file renamed, from and to.
-    renamed: Vec<(PathBuf, PathBuf)>,
+    renamed: Vec<(Location, Location)>,
     // Each folder made, in the order made.
-    made: Vec<PathBuf>,
+    made: Vec<Location>,
 }
 
 impl Undo {
@@ -82,24 +82,34 @@ impl Undo {
             }
         }
         for folder in self.made.into_iter().rev() {
-            let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
+            let _ = Disk::local().remove_dir_blocking(&folder);
         }
     }
 }
 
-fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    Ok(Disk::local().rename_blocking(&Location::local(from), &Location::local(to))?)
+fn rename_replacing(from: &Location, to: &Location) -> io::Result<()> {
+    Ok(Disk::local().rename_blocking(from, to)?)
 }
 
-// Whether anything holds the name `path`, a link there not followed.
-fn held(path: &Path) -> bool {
-    Disk::local()
-        .stat_entry_blocking(&Location::local(path))
-        .is_ok()
+// Whether anything holds the name `at`, a link there not followed.
+fn held(at: &Location) -> bool {
+    Disk::local().stat_entry_blocking(at).is_ok()
 }
 
-fn canonical(path: &Path) -> DiskResult<Location> {
-    Disk::local().canonicalize_blocking(&Location::local(path))
+fn canonical(at: &Location) -> DiskResult<Location> {
+    Disk::local().canonicalize_blocking(at)
+}
+
+// Whether two names are one entry on disk: by the path the filesystem spells
+// each as, and on a share, which spells none, by the file each is.
+fn one_entry(name: &Location, other: &Location) -> bool {
+    match name.share_key() {
+        None => canonical(name).ok() == canonical(other).ok(),
+        Some(_) => {
+            let identity = |at| Disk::local().identity_blocking(at).ok();
+            identity(name).is_some_and(|id| id.file != 0 && identity(other) == Some(id))
+        }
+    }
 }
 
 fn shown(path: &Path) -> String {
@@ -114,11 +124,11 @@ fn shown(path: &Path) -> String {
 // see `Files::rename`. Nothing moves unless every name passes, and nothing
 // stays moved unless `record` keeps the new names.
 pub(crate) fn rename(
-    dir: &Path,
+    dir: &Location,
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
-    kept_dirs: &HashSet<PathBuf>,
+    kept_dirs: &HashSet<Location>,
     record: impl FnOnce(&Done<'_>) -> Result<(), String>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
     // Every name is checked before anything is done (libtorrent refuses a
@@ -176,9 +186,7 @@ pub(crate) fn rename(
         let present = held(&source);
         // A rename that changes only the case of a name, on a volume that
         // folds case, finds the file itself at its new name.
-        let itself = present
-            && key_of(from) == key_of(to)
-            && canonical(&source).ok() == canonical(&target).ok();
+        let itself = present && key_of(from) == key_of(to) && one_entry(&source, &target);
         if !itself && held(&target) {
             return Err(RenameRefusal::new(
                 RenameCode::NameTaken,
@@ -219,7 +227,7 @@ pub(crate) fn rename(
                 // A file not on disk yet makes no folder: the rest of the
                 // way is made, as Weaver's, when its pieces come.
                 false if !present => break,
-                false => match Disk::local().create_dir_blocking(&Location::local(&at)) {
+                false => match Disk::local().create_dir_blocking(&at) {
                     Ok(()) => {
                         undo.made.push(at);
                         made.insert(folder);
@@ -242,10 +250,7 @@ pub(crate) fn rename(
         let renamed = if *itself {
             rename_replacing(source, target)
         } else {
-            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(
-                &Location::local(source),
-                &Location::local(target),
-            )
+            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
         };
         if let Err(error) = renamed {
             undo.undo();
@@ -262,12 +267,12 @@ pub(crate) fn rename(
         undo.undo();
         return Err(RenameRefusal::new(RenameCode::RenameFailed, message));
     }
-    let sources: Vec<&Path> = plan
+    let sources: Vec<&Location> = plan
         .iter()
         .filter(|(.., present, itself)| *present && !*itself)
-        .map(|(_, _, source, ..)| source.as_path())
+        .map(|(_, _, source, ..)| source)
         .collect();
-    let mut kept: HashSet<PathBuf> = kept_dirs.clone();
+    let mut kept: HashSet<Location> = kept_dirs.clone();
     kept.extend(found.iter().map(|folder| dir.join(folder)));
     super::relocate::remove_emptied_but(dir, sources.into_iter(), &kept);
     Ok(next)
@@ -391,7 +396,7 @@ mod tests {
             .collect();
         let mut found = Vec::new();
         rename(
-            dir.path(),
+            &Location::local(dir.path()),
             &current,
             &changes,
             &[],
@@ -493,7 +498,7 @@ mod tests {
             Some(PathBuf::from("two.bin")),
         ];
         let refused = rename(
-            dir.path(),
+            &Location::local(dir.path()),
             &current,
             &[(1, "ONE.bin".to_owned())],
             &[],

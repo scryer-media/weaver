@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -25,6 +25,7 @@ use crate::torrents::model::Adopted;
 use crate::torrents::relocate::Existing;
 use crate::torrents::service::{Listed, delete_written, deletion, move_listed};
 use crate::torrents::store::{Kept, TorrentStore};
+use weaver_server_disk::store::Location;
 use weaver_torrent::storage::{
     BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage,
 };
@@ -78,7 +79,12 @@ fn noise(length: usize, seed: u8) -> Vec<u8> {
 
 // The store of a torrent of plain files under `dir`, with what it kept.
 fn store_in(layout: &Arc<PieceLayout>, dir: &Path, kept: Option<&Kept>) -> Arc<TorrentStore> {
-    let files = Files::new(layout, &Default::default(), dir.to_path_buf()).unwrap();
+    let files = Files::new(
+        layout,
+        &Default::default(),
+        Location::local(dir.to_path_buf()),
+    )
+    .unwrap();
     Arc::new(TorrentStore::new(
         Arc::clone(layout),
         files,
@@ -179,12 +185,17 @@ fn shim_aside(
     let store = Arc::new(
         TorrentStore::new(
             Arc::clone(&layout),
-            Files::new(&layout, &Default::default(), dir.path().to_path_buf()).unwrap(),
+            Files::new(
+                &layout,
+                &Default::default(),
+                Location::local(dir.path().to_path_buf()),
+            )
+            .unwrap(),
             kept,
             None,
             crate::torrents::writes::Writes::for_test(),
         )
-        .with_side(work.join("torrent-1.side"), ignored)
+        .with_side(Location::local(work.join("torrent-1.side")), ignored)
         .unwrap(),
     );
     let storage = PieceStorage::new(
@@ -746,7 +757,7 @@ fn deleting_a_torrents_files_leaves_what_was_there_before_it() {
         "made/c.bin".to_owned(),
         "empty/d.bin".to_owned(),
     ];
-    let adopted = files::adopted(dir.path(), &names);
+    let adopted = files::adopted(&Location::local(dir.path()), &names);
     assert_eq!(adopted.files, ["kept/a.bin"]);
     assert!(!adopted.all_files);
 
@@ -1018,7 +1029,7 @@ fn files_move_part_written_and_the_torrent_goes_on_from_there() {
     shim.complete(1, &torrent);
     let placed = shim.dir.path().to_path_buf();
     let moved_dir = tempfile::tempdir().unwrap();
-    let moved = moved_dir.path().join("moved");
+    let moved = Location::local(moved_dir.path().join("moved"));
     assert!(placed.join("sub/b.bin").exists());
     assert!(!placed.join("c.bin").exists());
     std::fs::create_dir_all(&moved).unwrap();
@@ -1045,7 +1056,7 @@ fn files_move_part_written_and_the_torrent_goes_on_from_there() {
 
 // A move of the torrent's placed files that keeps a file already there, for
 // a torrent with nothing unpacked beside them, its row written by no one.
-fn move_plain(store: &TorrentStore, to: PathBuf) -> crate::torrents::service::Moved {
+fn move_plain(store: &TorrentStore, to: Location) -> crate::torrents::service::Moved {
     let moving = Listed {
         job_id: JobId(1),
         storage: None,
@@ -1069,7 +1080,7 @@ fn a_file_already_where_the_files_go_is_kept() {
     shim.complete(1, &torrent);
     let placed = shim.dir.path().to_path_buf();
     let moved_dir = tempfile::tempdir().unwrap();
-    let moved = moved_dir.path().to_path_buf();
+    let moved = Location::local(moved_dir.path());
     std::fs::write(moved.join("b.bin"), b"theirs").unwrap();
 
     let went = move_plain(&shim.store, moved.clone());
@@ -1109,7 +1120,7 @@ fn move_with(
         forgot: false,
     };
     std::fs::create_dir_all(to).unwrap();
-    move_listed(store, moving, to.to_path_buf(), record)
+    move_listed(store, moving, Location::local(to.to_path_buf()), record)
 }
 
 // A move into a folder of the torrent's own where an unpacked file sits at
@@ -1241,7 +1252,10 @@ fn a_move_that_kept_a_file_unseen_shuts_the_files_until_the_pieces_are_forgotten
             to_made: false,
             forgot,
         };
-        let went = move_listed(&shim.store, moving, moved.clone(), |_| Ok(())).unwrap();
+        let went = move_listed(&shim.store, moving, Location::local(moved.clone()), |_| {
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(went.kept, ["b.bin"]);
         assert_eq!(shim.store.files().dir(), moved);
         assert_eq!(shim.store.files().is_shut(), !forgot);
@@ -1286,7 +1300,7 @@ fn files_left_shut_join_a_session_with_every_piece_to_check() {
         to_made: false,
         forgot: false,
     };
-    move_listed(&shim.store, moving, moved, |_| Ok(())).unwrap();
+    move_listed(&shim.store, moving, Location::local(moved), |_| Ok(())).unwrap();
     assert!(shim.store.files().is_shut());
     assert_eq!(shim.store.count(), 2);
 
@@ -1382,7 +1396,7 @@ fn a_file_is_read_through_one_handle_that_does_not_follow_a_move() {
 
     let moved_dir = tempfile::tempdir().unwrap();
     let moved = moved_dir.path().to_path_buf();
-    move_plain(&shim.store, moved.clone());
+    move_plain(&shim.store, Location::local(moved.clone()));
     // Another file now stands where a.bin went: a handle kept from before
     // the move would still read the old one.
     std::fs::remove_file(moved.join("a.bin")).unwrap();
@@ -1660,13 +1674,18 @@ fn store_on(
     layout: &Arc<PieceLayout>,
     dir: &Path,
 ) -> Arc<TorrentStore> {
-    let files = Files::new(layout, &Default::default(), dir.to_path_buf()).unwrap();
+    let files = Files::new(
+        layout,
+        &Default::default(),
+        Location::local(dir.to_path_buf()),
+    )
+    .unwrap();
     Arc::new(TorrentStore::new(
         Arc::clone(layout),
         files,
         None,
         None,
-        disk.writes(key, dir),
+        disk.writes(key, &Location::local(dir)),
     ))
 }
 
@@ -1904,7 +1923,7 @@ async fn a_torrent_moving_holds_up_no_other_torrent_of_its_session() {
     let (end, ended) = std::sync::mpsc::channel::<()>();
     let moving = {
         let store = Arc::clone(&stores[0]);
-        let moved = moved.clone();
+        let moved = Location::local(&moved);
         std::thread::spawn(move || {
             let names: Vec<std::path::PathBuf> =
                 store.files().names().iter().flatten().cloned().collect();
@@ -2855,7 +2874,7 @@ fn a_move_keeps_the_side_store() {
     let moved_dir = tempfile::tempdir().unwrap();
     let moved = moved_dir.path().join("moved");
     std::fs::create_dir_all(&moved).unwrap();
-    move_plain(&shim.store, moved.clone());
+    move_plain(&shim.store, Location::local(moved.clone()));
     assert_eq!(std::fs::read(moved.join("a.bin")).unwrap(), torrent[..1536]);
     assert!(!moved.join("sub").exists());
     assert_eq!(shim.read(1), torrent[1024..2048]);

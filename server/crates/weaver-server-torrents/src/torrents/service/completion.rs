@@ -24,7 +24,7 @@ use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::{Placed, Tee, place_outputs, remove_unwanted_outputs};
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_server_base::runtime::panic_trap::JobScope;
 use weaver_server_disk::runtime::fs::JobMoves;
@@ -167,7 +167,7 @@ impl TorrentService {
                 .await;
         }
         let removes = removes_of(tee);
-        let work = tee.work().to_path_buf();
+        let work = tee.work().clone();
         let (placing, tee, db) = (Arc::clone(store), Arc::clone(tee), self.inner.db.clone());
         #[cfg(any(test, feature = "test-support"))]
         let seams = Arc::clone(&self.inner.holds.seams);
@@ -175,7 +175,7 @@ impl TorrentService {
             let _job = JobScope::enter(job_id);
             let files = placing.files();
             let listed: HashSet<PathBuf> = files.names().iter().flatten().cloned().collect();
-            let spent: HashSet<PathBuf> = spent.into_iter().collect();
+            let spent: HashSet<Location> = spent.into_iter().collect();
             let dir = files.dir();
             // The names an earlier placing of this torrent's kept on its row.
             let kept = db.torrent_outputs(job_id).unwrap_or_else(|error| {
@@ -299,7 +299,7 @@ impl TorrentService {
         // Its folder stays while anything in it is short: a file that did
         // not move is there.
         if end.why.is_none() {
-            let (root, work) = (Location::local(&self.inner.env.work), Location::local(work));
+            let (root, work) = (self.inner.env.work.clone(), work);
             let removed = tokio::task::spawn_blocking(move || {
                 crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
             })
@@ -320,7 +320,7 @@ impl TorrentService {
     fn not_placed(
         &self,
         job_id: JobId,
-        work: &Path,
+        work: &Location,
         error: &str,
         Left { dropped, there }: Left,
         complete: bool,
@@ -368,7 +368,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         (store, tee): (&Arc<TorrentStore>, &Arc<Tee>),
-        spent: Vec<PathBuf>,
+        spent: Vec<Location>,
         why: String,
         complete: bool,
         to: &Landings,
@@ -379,7 +379,7 @@ impl TorrentService {
                 let _job = JobScope::enter(job_id);
                 let files = store.files();
                 let listed: HashSet<PathBuf> = files.names().iter().flatten().cloned().collect();
-                let spent: HashSet<PathBuf> = spent.into_iter().collect();
+                let spent: HashSet<Location> = spent.into_iter().collect();
                 remove_unwanted_outputs(tee.work(), &listed, &spent, &policy)
             })
             .await;
@@ -511,7 +511,7 @@ impl TorrentService {
     // The directory a torrent's unpacking works in, marked the torrent's
     // job's as an NZB job's working directory is: `torrent-<id>`, or the
     // job's own suffixed name when an NZB job's marker holds that one.
-    pub fn unpacking_dir(&self, job_id: JobId) -> PathBuf {
+    pub fn unpacking_dir(&self, job_id: JobId) -> Location {
         unpacking_dir(&self.inner.env.work, job_id)
     }
 
@@ -519,7 +519,7 @@ impl TorrentService {
     // its unpacking directory and never in it, so it stays where it is
     // whatever moves or clears the torrent's files or its unpacking, and
     // goes only with the torrent.
-    pub(super) fn side_store(&self, job_id: JobId) -> PathBuf {
+    pub(super) fn side_store(&self, job_id: JobId) -> Location {
         self.inner
             .env
             .work
@@ -880,7 +880,7 @@ fn removes_of(tee: &Tee) -> Option<crate::post_processing::model::PostProcessing
 // and how the unpacking came out.
 pub(super) struct Placement {
     placed: Placed,
-    work: PathBuf,
+    work: Location,
     end: UnpackEnd,
 }
 
@@ -912,22 +912,18 @@ pub(super) enum Stage {
 }
 
 // The move every output is placed by: never over what is there.
-pub(super) fn move_output(moves: &JobMoves, from: &Path, to: &Path) -> std::io::Result<()> {
-    moves.move_file(&Location::local(from), &Location::local(to))
+pub(super) fn move_output(moves: &JobMoves, from: &Location, to: &Location) -> std::io::Result<()> {
+    moves.move_file(from, to)
 }
 
 // What a torrent holds for the outputs `names` under `dir`: each one's top
 // part there, or the folder itself when one of them has no part of its own.
 // It reads the disk, so it runs off the runtime.
-fn held_of(dir: &Path, names: &[String]) -> Vec<String> {
+fn held_of(dir: &Location, names: &[String]) -> Vec<String> {
     let base = resolved(dir);
     held_tops(names.iter().map(String::as_str)).map_or_else(
-        || vec![base.to_string_lossy().into_owned()],
-        |tops| {
-            tops.iter()
-                .map(|top| base.join(top).to_string_lossy().into_owned())
-                .collect()
-        },
+        || vec![base.to_string()],
+        |tops| tops.iter().map(|top| base.join(top).to_string()).collect(),
     )
 }
 
