@@ -6,22 +6,26 @@ import { useClient, useMutation, useQuery } from "urql";
 import {
   I2P_ACCEPT_MUTATION,
   I2P_BOOTSTRAP_QUERY,
+  I2P_FETCH_MUTATION,
   I2P_NAMES_QUERY,
   I2P_PREVIEW_QUERY,
   I2P_PROPOSED_QUERY,
   I2P_REMOVE_NAME_MUTATION,
   I2P_REVOKE_MUTATION,
   I2P_SAVE_NAME_MUTATION,
+  I2P_SIGNED_QUERY,
 } from "@/graphql/i2p";
 import {
   editI2pSources,
   i2pChangeFailure,
+  i2pFetchFailure,
   i2pNameChangeKey,
   listConfirmation,
   readI2pList,
   reviewedList,
   type I2pBootstrap,
   type I2pChangeOutcome,
+  type I2pFetchedList,
   type I2pName,
   type I2pPreview,
 } from "@/lib/i2p";
@@ -133,6 +137,10 @@ export function I2pStarterList({
     query: I2P_BOOTSTRAP_QUERY,
     requestPolicy: "network-only",
   });
+  const [signed] = useQuery<{ i2pSignedList: I2pFetchedList | null }>({
+    query: I2P_SIGNED_QUERY,
+    requestPolicy: "network-only",
+  });
   const [{ fetching: accepting }, accept] = useMutation(I2P_ACCEPT_MUTATION);
   const [{ fetching: clearing }, revoke] = useMutation(I2P_REVOKE_MUTATION);
   const [confirm, setConfirm] = useState(false);
@@ -148,7 +156,23 @@ export function I2pStarterList({
   const input =
     draft === null ? listConfirmation(review, trusted, dnsProfileId) : null;
 
-  const inspect = async (proposal?: () => Promise<string>) => {
+  // The list the daemon already holds, or else one it fetches now. Null when
+  // the fetch failed, once its reason is shown.
+  const signedList = async (): Promise<string | null> => {
+    const held = signed.data?.i2pSignedList;
+    if (held) return held.json;
+    const fetched = await client
+      .mutation<{ fetchI2pList: I2pFetchedList }>(I2P_FETCH_MUTATION, {})
+      .toPromise();
+    if (fetched.error || !fetched.data) {
+      setError(
+        i2pFetchFailure(t, fetched.error, t("next.networking.loadFailed")),
+      );
+      return null;
+    }
+    return fetched.data.fetchI2pList.json;
+  };
+  const inspect = async (proposal?: () => Promise<string | null>) => {
     if (busy) return;
     setReading(true);
     setSaved(false);
@@ -158,7 +182,9 @@ export function I2pStarterList({
     try {
       let json: string;
       if (proposal) {
-        json = await proposal();
+        const proposed = await proposal();
+        if (proposed === null) return;
+        json = proposed;
       } else {
         const proposed = await client
           .query<{ proposedI2pList: string }>(
@@ -246,6 +272,13 @@ export function I2pStarterList({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-3">
+        <SecondaryButton
+          testId={testIds.tableAction("i2p-fetch-list")}
+          disabled={busy || signed.fetching}
+          onClick={() => void inspect(signedList)}
+        >
+          {t("next.i2p.fetchList")}
+        </SecondaryButton>
         <SecondaryButton
           testId={testIds.tableAction("i2p-proposed-list")}
           disabled={busy}

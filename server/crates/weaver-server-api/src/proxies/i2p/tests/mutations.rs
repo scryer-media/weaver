@@ -30,6 +30,10 @@ fn admin() -> Admin {
         EmptySubscription,
     )
     .data(handle)
+    .data(weaver_server_core::i2p_starter::StarterListService::new(
+        db.clone(),
+        runtime.clone(),
+    ))
     .data(CallerScope::Admin)
     .finish();
     Admin {
@@ -62,6 +66,17 @@ async fn pending(
         .await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
     read.data.into_json().unwrap()["i2pRouterStatus"].clone()
+}
+
+#[tokio::test]
+async fn no_signed_list_is_held_before_one_is_fetched() {
+    let Admin { schema, .. } = admin();
+    let read = schema.execute("{i2pSignedList {release json}}").await;
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(
+        read.data.into_json().unwrap()["i2pSignedList"],
+        serde_json::Value::Null
+    );
 }
 
 #[tokio::test]

@@ -13,6 +13,8 @@ import {
   i2pChangeFailure,
   i2pChangeOutcome,
   i2pConflictKey,
+  i2pFetchFailure,
+  i2pFetchKey,
   i2pIssueKey,
   i2pRouteKey,
   i2pModeChoices,
@@ -358,6 +360,35 @@ test("editing a reviewed list replaces only the sources and bounds SU3 before re
   await assert.rejects(editI2pSources(review, "", huge), RangeError);
   await assert.rejects(editI2pSources(review, "a\n".repeat(33)), RangeError);
   assert.equal(review.json, JSON.stringify(original));
+});
+
+test("a list that was not fetched is named by its code, never the daemon's wording", () => {
+  const fail = (code?: string) =>
+    i2pFetchFailure(
+      englishTranslate,
+      {
+        message: "request words",
+        graphQLErrors: [{ message: "daemon words", extensions: { code } }],
+      },
+      "fallback",
+    );
+  for (const [code, key] of [
+    ["I2P_LIST_FETCH", "next.i2p.fetch.unreachable"],
+    ["I2P_LIST_NOT_PUBLISHED", "next.i2p.fetch.notPublished"],
+    ["I2P_LIST_STATUS", "next.i2p.fetch.status"],
+    ["I2P_LIST_SIGNATURE", "next.i2p.fetch.signature"],
+    ["I2P_LIST_OLDER", "next.i2p.fetch.older"],
+  ] as const) {
+    assert.equal(fail(code), nextEn[key], code);
+  }
+  const keys = Object.values(i2pFetchKey);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(fail("I2P_STORAGE"), "fallback");
+  assert.equal(fail(), "fallback");
+  assert.equal(
+    i2pFetchFailure(englishTranslate, undefined, "fallback"),
+    "fallback",
+  );
 });
 
 test("a busy router is named by its reason, never the daemon's wording", () => {
