@@ -436,6 +436,7 @@ fn confinement_inputs(
         job_dirs: job_dirs
             .into_iter()
             .chain(facts.final_directory_override.clone())
+            .map(|directory| std::path::absolute(&directory).unwrap_or(directory))
             .collect(),
         download_roots: facts
             .complete_dir
@@ -720,13 +721,13 @@ pub async fn execute_spec_tapped(
     let (cwd, confinement) = {
         let (facts, program) = (spec.facts.clone(), program.clone());
         tokio::task::spawn_blocking(move || {
-            let cwd = fs::canonicalize(spec.cwd)?;
+            let cwd = fs::canonicalize(&spec.cwd)?;
             let inputs = confinement_inputs(
                 &spec.confinement,
                 &facts,
                 root,
                 &program,
-                vec![cwd.clone()],
+                vec![spec.cwd],
                 go_run,
             )?;
             Ok::<_, RunnerError>((cwd, inputs))
@@ -894,7 +895,7 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
         &program,
         vec![
             request.context.working_directory.clone(),
-            final_directory.clone(),
+            request.context.final_directory.clone(),
         ],
         go_run,
     )?;
@@ -2271,7 +2272,8 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     let confinement = match request.confinement_mode {
         ConfinementMode::Off => Confinement::Unconfined(UnconfinedCause::TurnedOff),
         ConfinementMode::WhereSupported | ConfinementMode::Required => {
-            let rules = confinement::path_rules(&inputs, &confinement::on_disk);
+            let rules =
+                confinement::path_rules(&inputs, &confinement::on_disk, &confinement::in_place);
             let confinement = confinement::apply(&rules);
             if confinement == Confinement::Enforced
                 && let Some(temp_dir) = &temp_dir
@@ -2705,8 +2707,8 @@ mod confinement_tests {
         assert_eq!(
             plain.job_dirs,
             [
-                PathBuf::from("/downloads/job"),
-                PathBuf::from("/media/moved")
+                std::path::absolute("/downloads/job").unwrap(),
+                std::path::absolute("/media/moved").unwrap(),
             ]
         );
         assert_eq!(

@@ -166,8 +166,8 @@ pub struct ConfinementInputs {
     pub script_root: PathBuf,
     // What is executed: an interpreter, or the script itself.
     pub program: PathBuf,
-    // Where the run works and what it delivers. One is granted only inside
-    // `download_roots`: a job's files can put a link in its place.
+    // Where the run works and what it delivers, with no link followed: a job's
+    // files can put one in the folder's place, and then it is not granted.
     pub job_dirs: Vec<PathBuf>,
     // Every folder downloads are kept in or delivered to.
     pub download_roots: Vec<PathBuf>,
@@ -248,11 +248,16 @@ impl Grants<'_> {
 }
 
 // The paths a run is granted. `resolve` turns each path into the one the
-// kernel will judge: absolute, with its links followed.
+// kernel will judge: absolute, with its links followed. `in_place` says
+// whether a file or directory is there under that very name, and no link.
 //
 // A directory that holds the data or config directory is left out whole,
 // whoever named it: granting it would grant the database and its key.
-pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf) -> PathRules {
+pub fn path_rules(
+    inputs: &ConfinementInputs,
+    resolve: &dyn Fn(&Path) -> PathBuf,
+    in_place: &dyn Fn(&Path) -> bool,
+) -> PathRules {
     let grants = Grants {
         state: [&inputs.data_dir, &inputs.config_dir]
             .into_iter()
@@ -264,14 +269,27 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
 
     let mut read_write = Vec::new();
     grants.add(&mut read_write, &inputs.script_root);
+    // The download folders kept in the data directory.
+    let data_dir = inputs.data_dir.as_deref().map(resolve);
     let roots: Vec<PathBuf> = inputs
         .download_roots
         .iter()
         .map(|root| resolve(root))
+        .filter(|root| {
+            data_dir
+                .as_ref()
+                .is_some_and(|data_dir| root != data_dir && covers(data_dir, root))
+        })
         .collect();
     let job_dirs = inputs.job_dirs.iter().filter(|path| {
-        let path = resolve(path);
-        roots.iter().any(|root| covers(root, &path))
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        let resolved = resolve(path);
+        in_place(path)
+            && resolved == resolve(parent).join(name)
+            && (!grants.state.iter().any(|state| covers(state, &resolved))
+                || roots.iter().any(|root| covers(root, &resolved)))
     });
     let intermediate = inputs.intermediate_dir.as_deref().map(resolve);
     for path in job_dirs.chain(&inputs.complete_dir) {
@@ -337,6 +355,11 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
 // The path the kernel will judge, or the path as given when it is not there.
 pub fn on_disk(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+// Whether a file or directory is at `path` itself, and not a link to one.
+pub fn in_place(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|held| held.is_dir() || held.is_file())
 }
 
 // The file a bare command name runs, looked up as the spawn will look it up.
@@ -637,6 +660,11 @@ mod tests {
         }
     }
 
+    // Of a disk where nothing is missing or was replaced by a link.
+    fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf) -> PathRules {
+        super::path_rules(inputs, resolve, &|_| true)
+    }
+
     fn grants(rules: &PathRules, path: &str) -> bool {
         rules
             .read_exec
@@ -794,38 +822,73 @@ mod tests {
         assert!(!grants(&rules, "/config/weaver.db"));
     }
 
+    // Wherever a download is kept, its own folder is written. The data
+    // directory's other folders are not a download's, and a job's files can
+    // put a link in the folder's place.
     #[test]
-    fn a_job_folder_is_granted_only_where_downloads_are_kept() {
+    fn a_job_folder_is_granted_unless_it_is_a_link_or_among_the_state() {
         let resolve = |path: &Path| match path.to_str() {
-            Some("/downloads/complete/swapped") => PathBuf::from("/config/keys"),
-            Some("/linked") => PathBuf::from("/media"),
+            Some("/downloads/complete/swapped" | "/torrents/swapped") => "/config/keys".into(),
+            Some("/torrents/to-home") => "/home/user/.ssh".into(),
+            Some("/linked") => "/media".into(),
+            Some("/linked/show") => "/media/show".into(),
             _ => path.to_path_buf(),
         };
+        // What was put there since it was resolved, and what is gone.
+        let in_place = |path: &Path| {
+            ![Path::new("/torrents/raced"), Path::new("/torrents/gone")].contains(&path)
+        };
         let granted = |job: &str| {
-            let rules = path_rules(
+            let rules = super::path_rules(
                 &ConfinementInputs {
                     job_dirs: vec![job.into()],
                     complete_dir: None,
                     download_roots: vec![
                         "/downloads/complete".into(),
                         "/config/intermediate".into(),
-                        "/linked".into(),
+                        "/config".into(),
                     ],
                     ..inputs()
                 },
                 &resolve,
+                &in_place,
             );
             rules.read_write.contains(&resolve(Path::new(job)))
         };
         assert!(granted("/downloads/complete/job-7"));
-        assert!(granted("/config/intermediate/job-7"));
-        // A root is judged by where it leads, as the job folder is.
-        assert!(granted("/media/show"));
-        // The job folder was replaced by a link into the data directory.
+        // A torrent saved outside every folder Weaver was given.
+        assert!(granted("/torrents/show"));
+        // A link further up is the operator's.
+        assert!(granted("/linked/show"));
+        assert!(!granted("/torrents/swapped"));
         assert!(!granted("/downloads/complete/swapped"));
+        assert!(!granted("/torrents/to-home"));
+        assert!(!granted("/torrents/raced"));
+        assert!(!granted("/torrents/gone"));
+        // In the data directory only what is in a download folder of its own.
+        assert!(granted("/config/intermediate/job-7"));
         assert!(!granted("/config/keys"));
-        assert!(!granted("/elsewhere/show"));
-        assert!(!granted("/downloads/complete-too"));
+        assert!(!granted("/config"));
+        assert!(!granted("/state/weaver/show"));
+        assert!(!granted("/state"));
+    }
+
+    #[test]
+    fn a_folder_is_in_place_when_it_is_there_and_no_link() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("job");
+        std::fs::create_dir(&folder).unwrap();
+        let file = root.path().join("one.iso");
+        std::fs::write(&file, "").unwrap();
+        assert!(in_place(&folder));
+        assert!(in_place(&file));
+        assert!(!in_place(&root.path().join("gone")));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            assert!(!in_place(&link));
+        }
     }
 
     // Granting it would grant every other download's working folder.
