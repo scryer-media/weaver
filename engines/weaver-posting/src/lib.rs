@@ -23,6 +23,7 @@ pub mod identity;
 pub mod job;
 pub mod lanes;
 pub mod names;
+pub mod par2_layout;
 pub mod par2_sizing;
 pub mod par3_sizing;
 pub mod recovery;
@@ -50,7 +51,7 @@ pub use driver::{
     WholeFileHashes, article_reservation_bytes, post_files, post_files_resumable, reply_text,
 };
 pub use geometry::{
-    DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
+    CutStyle, DEFAULT_ARTICLE_BYTES, FileParts, GeometryError, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES,
 };
 pub use holds::{LaneHolds, PostHold, PostHoldCode};
 pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation};

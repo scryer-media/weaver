@@ -3316,15 +3316,15 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
 }
 
 // A job saved with a plan of format 3, before plans saved read paths, is
-// still run: each file is read from its name, to the NZB the same job
-// made now gives.
+// still run: each file is read from its name, to the NZB the same job gives
+// when it is saved now with its PAR2 files cut at the fixed article size, as
+// every job then was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_saved_with_a_format_3_plan_posts() {
-    use weaver_posting::{JobSeed, encode_plan, plan_job};
+    use weaver_posting::{CutStyle, JobSeed, PLAN_FORMAT_VERSION, encode_plan, plan_job};
 
     let root = temp();
     let files = inputs(root.path());
-    let reference = reference_nzb(root.path(), &files).await;
 
     let server = Server::start();
     let instance = Instance::new(memory_db(), Some(server.client()));
@@ -3346,7 +3346,7 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
         .iter()
         .map(|file| PathBuf::from(file.file_name().unwrap()))
         .collect();
-    let plan = plan_job(
+    let mut plan = plan_job(
         "show",
         &show,
         &names,
@@ -3355,12 +3355,25 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
             .job_settings(JobSeed([7; 32]), DATE.as_secs()),
     )
     .unwrap();
+    // Formats before 8 save no PAR2 cut: its byte is found as the one that
+    // changes with it.
+    let without_cut = |plan: &weaver_posting::JobPlan| {
+        let mut other = plan.clone();
+        other.settings.par2_cut = CutStyle::Par2PacketAligned;
+        let mut bytes = encode_plan(plan).unwrap();
+        let changed = encode_plan(&other).unwrap();
+        let at = bytes.iter().zip(&changed).position(|(a, b)| a != b);
+        bytes.remove(at.unwrap());
+        bytes
+    };
+    plan.settings.par2_cut = CutStyle::Fixed;
+    let current = encode_plan(&plan).unwrap();
     // Formats before 6 save no recovery percentage: its four bytes are
     // found as the first that change with it.
-    let mut saved = encode_plan(&plan).unwrap();
+    let mut saved = without_cut(&plan);
     let mut other = plan.clone();
     other.settings.recovery_percent = plan.settings.recovery_percent % 100 + 1;
-    let changed = encode_plan(&other).unwrap();
+    let changed = without_cut(&other);
     let percent_at = saved
         .iter()
         .zip(&changed)
@@ -3389,33 +3402,42 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
         at += 20;
     }
     bytes.extend_from_slice(&saved[at..saved.len() - 4]);
-    let db = instance.db.clone();
-    let (size, root_dir) = (preview.size, base.to_owned());
-    let id = blocking(move || {
-        PostingStore::new(db)
-            .create(NewUploadJob {
-                kind: UploadKind::Usenet,
-                name: "show".to_owned(),
-                created_at: 0,
-                profile_name: None,
-                base_dir: root_dir,
-                total_bytes: size.bytes(),
-                total_articles: size.articles(),
-                staging_bytes: size.staging_bytes(),
-                plan_format: 3,
-                plan: bytes,
-                tags: Vec::new(),
-                servers: Vec::new(),
-                password: None,
-            })
-            .unwrap()
-    })
-    .await;
-    let service = instance.start(true).await;
-    let row = wait_status(&service, id, UploadStatus::Posted).await;
-    assert_eq!(read_nzb(&row), reference);
-    no_repeats(&server.posted());
-    service.shutdown().await;
+    let mut posted = Vec::new();
+    let size = preview.size;
+    for (plan_format, plan) in [(PLAN_FORMAT_VERSION, current), (3, bytes)] {
+        let server = Server::start();
+        let instance = Instance::new(memory_db(), Some(server.client()));
+        // The first start saves the defaults; the job waits for the next.
+        instance.start(true).await.shutdown().await;
+        let db = instance.db.clone();
+        let root_dir = base.to_owned();
+        let id = blocking(move || {
+            PostingStore::new(db)
+                .create(NewUploadJob {
+                    kind: UploadKind::Usenet,
+                    name: "show".to_owned(),
+                    created_at: 0,
+                    profile_name: None,
+                    base_dir: root_dir,
+                    total_bytes: size.bytes(),
+                    total_articles: size.articles(),
+                    staging_bytes: size.staging_bytes(),
+                    plan_format,
+                    plan,
+                    tags: Vec::new(),
+                    servers: Vec::new(),
+                    password: None,
+                })
+                .unwrap()
+        })
+        .await;
+        let service = instance.start(true).await;
+        let row = wait_status(&service, id, UploadStatus::Posted).await;
+        posted.push(read_nzb(&row));
+        no_repeats(&server.posted());
+        service.shutdown().await;
+    }
+    assert_eq!(posted[1], posted[0]);
 }
 
 // The news client in force, which a test swaps as a server edit rebuilds
