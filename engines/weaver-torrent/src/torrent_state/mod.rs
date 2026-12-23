@@ -1127,6 +1127,39 @@ impl ManagedTorrent {
         }
     }
 
+    /// A piece put in the storage by hand is had, in a running torrent or a
+    /// paused one, as one fetched and stored is; nothing for one had
+    /// already, or for a torrent that counts none, as while its files are
+    /// checked.
+    #[cfg(feature = "test-support")]
+    pub fn stored_by_hand(&self, piece: u32) -> anyhow::Result<()> {
+        let mut g = self.locked.write();
+        let paused = match &mut g.state {
+            ManagedTorrentState::Live(live) => {
+                let live = Arc::clone(live);
+                drop(g);
+                return live.stored_by_hand(piece);
+            }
+            ManagedTorrentState::Paused(paused) => paused,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => return Ok(()),
+        };
+        let Some(id) = paused.metadata.lengths().validate_piece_index(piece) else {
+            bail!("the torrent has no piece {piece}");
+        };
+        if paused.chunk_tracker.is_piece_have(id) {
+            return Ok(());
+        }
+        let whole = paused.piece_written(id, &Default::default(), false);
+        let files = paused.files.clone();
+        drop(g);
+        for file in whole {
+            files.on_file_completed(file);
+        }
+        Ok(())
+    }
+
     fn stop_with_error(&self, error: anyhow::Error) {
         let mut g = self.locked.write();
 

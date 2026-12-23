@@ -495,7 +495,8 @@ pub trait TorrentStorage: Send + Sync {
     /// check: write it whole, and say how that ended through
     /// [`StoredPiece::stored`], from any thread, once it did. The piece is
     /// had only then; until then it is still read from the storage's
-    /// memory. The call must not wait for the write. A `stored` dropped
+    /// memory. A pause does not take it back: a torrent paused, or paused
+    /// and resumed, has the piece all the same once its write landed. The call must not wait for the write. A `stored` dropped
     /// unsaid means the piece was not written: it is fetched again. Only a
     /// storage that holds pieces in memory is handed pieces this way.
     /// Default implementation writes it here and now through

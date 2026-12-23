@@ -1209,6 +1209,11 @@ impl Peer {
         self.trust
     }
 
+    /// [`Self::piece_passed`] for a peer on the list of no run.
+    pub(crate) fn credited(&mut self) {
+        self.trust.piece_passed();
+    }
+
     /// A piece the peer sent a block of passed its hash check.
     pub(crate) fn piece_passed(&mut self, peers: &PeerStates) {
         self.trust.piece_passed();

@@ -449,16 +449,12 @@ async fn fetch_pieces(
     .await;
 }
 
-// The torrent's running session counts `pieces`, which its store has, as it
-// counts those it fetches itself once they are stored.
+// The torrent's session, running or paused, counts `pieces`, which its store
+// has, as it counts those it fetches itself once they are stored.
 fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {
-    if let Some(run) = torrent
-        .attached
-        .as_ref()
-        .and_then(|attached| attached.handle.live())
-    {
+    if let Some(attached) = &torrent.attached {
         for piece in pieces {
-            run.stored_by_hand(piece).unwrap();
+            attached.handle.stored_by_hand(piece).unwrap();
         }
     }
 }
