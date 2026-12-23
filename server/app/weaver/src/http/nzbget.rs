@@ -37,6 +37,7 @@ use weaver_server_core::{
     Database, FieldUpdate, HistoryFilter, JobId, JobStatus, JobUpdate, RssSeenDecision,
     SchedulerError, SchedulerHandle,
 };
+use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::store::Location;
 
 #[derive(Clone)]
@@ -4204,16 +4205,22 @@ async fn resume_post_processing(ctx: &NzbgetFacadeContext) -> Result<Value, RpcE
 
 // Return the live NZBGet extension declarations, including every supported kind.
 async fn loadextensions(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
+    fn failed(error: impl std::fmt::Display) -> RpcError {
+        RpcError::invalid_parameter(format!("loadextensions failed: {error}"))
+    }
     let db = ctx.db.clone();
-    let listing = tokio::task::spawn_blocking(move || {
-        let script_directory = db
-            .post_processing_script_directory()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        weaver_server_core::post_processing::listing::list_scripts(&script_directory)
+    let directory = tokio::task::spawn_blocking(move || db.post_processing_script_directory())
+        .await
+        .map_err(failed)?
+        .map_err(failed)?;
+    let storage = ctx.queue.storage_capacity();
+    let at = Location::local(&directory);
+    let listing = StorageCapacity::request_read(storage.as_deref(), at, move || {
+        weaver_server_core::post_processing::listing::list_scripts(&directory)
     })
     .await
-    .map_err(|error| RpcError::invalid_parameter(format!("loadextensions failed: {error}")))?
-    .map_err(|error| RpcError::invalid_parameter(format!("loadextensions failed: {error}")))?;
+    .map_err(failed)?
+    .map_err(failed)?;
     tracing::info!(
         count = listing.scripts.len(),
         problems = listing.problems.len(),

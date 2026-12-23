@@ -249,7 +249,7 @@ impl TorrentService {
             match asked {
                 // A rename changes what was read of its files: asked again.
                 Asked::Moves(..) if !named => {
-                    self.name_for(job_id, &parent).await;
+                    self.name_for(job_id, &parent).await?;
                     named = true;
                 }
                 Asked::Moves(at, download_dir) => break (at, download_dir),
@@ -275,8 +275,8 @@ impl TorrentService {
     // keeps, where they are and in the record of its renamed files, when it
     // refuses names the folder they are in takes: one added before, or for
     // another place. A rename that is refused, as of a file another torrent
-    // has too, leaves every name, and the move goes on with them.
-    async fn name_for(&self, job_id: JobId, parent: &Location) {
+    // has too, leaves every name and refuses the move by its cause.
+    async fn name_for(&self, job_id: JobId, parent: &Location) -> Result<(), ActionError> {
         let found = self
             .with_torrent(job_id, |torrent| {
                 Ok((
@@ -285,9 +285,9 @@ impl TorrentService {
                     torrent.record.metainfo.clone(),
                 ))
             })
-            .await;
-        let Ok((Some(store), Some(layout), Some(metainfo))) = found else {
-            return;
+            .await?;
+        let (Some(store), Some(layout), Some(metainfo)) = found else {
+            return Ok(());
         };
         let to = parent.clone();
         let changes = tokio::task::spawn_blocking(move || {
@@ -303,21 +303,28 @@ impl TorrentService {
         })
         .await
         .map_err(|error| error.to_string())
-        .and_then(|changes| changes);
-        let changes = match changes {
-            Ok(changes) if changes.is_empty() => return,
-            Ok(changes) => changes,
-            Err(error) => {
-                tracing::warn!(job_id = job_id.0, %error, "a torrent's names for where it moves could not be read");
-                return;
-            }
-        };
-        if let Err(error) = self
-            .rename_files_now(job_id, None, move |_| Ok(changes))
-            .await
-        {
-            tracing::warn!(job_id = job_id.0, %error, "a torrent moves with names its new place may refuse");
+        .and_then(|changes| changes)
+        .map_err(|error| {
+            ActionError::State(format!(
+                "the torrent's names for its new folder could not be read: {error}"
+            ))
+        })?;
+        if changes.is_empty() {
+            return Ok(());
         }
+        self.rename_files_now(job_id, None, move |_| Ok(changes))
+            .await
+            .map_err(|error| match error {
+                ActionError::Rename(refusal) => ActionError::Rename(RenameRefusal::new(
+                    refusal.code,
+                    format!(
+                        "the torrent was not moved: its new folder does not keep all of its \
+                         files' names, and they could not be renamed for it ({})",
+                        refusal.message
+                    ),
+                )),
+                other => other,
+            })
     }
 
     // What a move made for `made_for` comes to, by how the torrent stands.

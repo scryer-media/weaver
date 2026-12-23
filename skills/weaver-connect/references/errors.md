@@ -35,7 +35,7 @@ useful; never parse it.
 | `CONFLICT` | The item already exists, changed underneath, or a batch selection no longer matches the confirmed count (`matched`) | Re-read, show the new state or count, get a new yes. |
 | `DUPLICATE` | An add that takes an NZB or a torrent matched a torrent Weaver already has. `submitTorrent` answers `status` `DUPLICATE` instead | Report; the operator decides. |
 | `NAME_TAKEN` | A name already exists | Pick another name. |
-| `SHARED_FILE` | A rename would take a file on disk from another torrent that has it too, or may have | Report; nothing was renamed. The file keeps its name while both torrents have it. |
+| `SHARED_FILE` | A rename would take a file on disk from another torrent that has it too, or may have. A move answers it when the new folder does not keep the file's name | Report; nothing was renamed or moved. The file keeps its name while both torrents have it. |
 | `ENV_PINNED` | An environment variable on the host sets this value, so it cannot be saved | Host setting; report and stop. |
 | `SECRET_IN_USE` | A stored secret is still used | Report what uses it. |
 | `BATCH_TOO_LARGE` | Too many items in one call | Split the call. |

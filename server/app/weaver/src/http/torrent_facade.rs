@@ -78,6 +78,7 @@ use weaver_server_core::torrents::{
 };
 use weaver_server_core::watch_folder::WatchFolderService;
 use weaver_server_core::{Database, RssFeedRow, SchedulerHandle};
+use weaver_server_disk::operations::disk::Unanswered;
 use weaver_server_disk::store::{Disk, Location};
 // The tests build peers of each kind; the facade reads a kind's names only.
 #[cfg(test)]
@@ -664,6 +665,12 @@ fn internal(error: impl std::fmt::Display) -> Response {
     text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
 }
 
+// A read of storage that did not answer: 503, which says nothing of what is
+// there, never an empty listing or a missing folder.
+fn not_answered(why: Unanswered) -> Response {
+    text(StatusCode::SERVICE_UNAVAILABLE, why.to_string())
+}
+
 // An answer or an action over every torrent, asked for while the stored
 // torrents are still being read at start: 503, never some of them as all.
 // Why a read of them failed is in the log, not in the answer.
@@ -1178,7 +1185,7 @@ async fn app(
         "setPreferences" => set_preferences(ctx, params, scope).await,
         "defaultSavePath" => text(StatusCode::OK, ctx.inner.config.read().await.complete_dir()),
         "getFreeSpaceAtPath" => free_space(ctx, params).await,
-        "getDirectoryContent" => directory_content(params).await,
+        "getDirectoryContent" => directory_content(ctx, params).await,
         // Weaver keeps no cookies: a url is fetched with the cookie its add
         // names.
         "cookies" => axum::Json(json!([])).into_response(),
@@ -2527,6 +2534,7 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         Some(torrents) => match torrents.unpacked_files(view.job_id).await {
             Ok(unpacked) => unpacked,
             Err(ActionError::NotFound(_)) => return not_found(),
+            Err(ActionError::Unanswered(why)) => return not_answered(why),
             Err(error) => return internal(error),
         },
         None => Vec::new(),
@@ -3881,7 +3889,9 @@ fn answered(views: &[TorrentView], outcome: BTreeMap<JobId, Result<(), ActionErr
     for view in views {
         match outcome.get(&view.job_id) {
             None | Some(Ok(()) | Err(ActionError::NotFound(_))) => {}
-            Some(Err(error @ (ActionError::Invalid(_) | ActionError::Moving))) => {
+            Some(Err(
+                error @ (ActionError::Invalid(_) | ActionError::Rename(_) | ActionError::Moving),
+            )) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Some(Err(ActionError::Forbidden(_))) => return forbidden(),
@@ -3903,7 +3913,9 @@ where
     for view in views {
         match action(torrents.clone(), view).await {
             Ok(()) | Err(ActionError::NotFound(_)) => {}
-            Err(error @ (ActionError::Invalid(_) | ActionError::Moving)) => {
+            Err(
+                error @ (ActionError::Invalid(_) | ActionError::Rename(_) | ActionError::Moving),
+            ) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Err(ActionError::Forbidden(_)) => return forbidden(),
@@ -5347,7 +5359,7 @@ async fn free_space(ctx: &TorrentFacadeContext, params: &Params) -> Response {
 // qBittorrent `getDirectoryContentAction`: what an absolute directory
 // holds, hidden entries left out, as paths or, with `withMetadata`, as
 // entries.
-async fn directory_content(params: &Params) -> Response {
+async fn directory_content(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     if let Err(response) = require(params, &["dirPath"]) {
         return *response;
     }
@@ -5360,9 +5372,12 @@ async fn directory_content(params: &Params) -> Response {
     let dir = at;
     let mode = params.get("mode").unwrap_or("all").to_owned();
     let with_metadata = params.flag("withMetadata").unwrap_or(false);
-    tokio::task::spawn_blocking(move || list_directory(&dir, &mode, with_metadata))
-        .await
-        .unwrap_or_else(internal)
+    let storage = ctx.inner.disk_space.as_deref();
+    StorageCapacity::request_read(storage, dir.clone(), move || {
+        list_directory(&dir, &mode, with_metadata)
+    })
+    .await
+    .unwrap_or_else(not_answered)
 }
 
 fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {

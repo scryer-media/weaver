@@ -53,7 +53,7 @@ use crate::torrents::{
     TorrentState, TrackerEntry,
 };
 use weaver_server_base::clock::{Clock, SystemClock};
-use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity};
+use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, Unanswered};
 use weaver_server_disk::scratch::ScratchLedger;
 use weaver_server_disk::store::Location;
 
@@ -452,6 +452,9 @@ pub enum ActionError {
     // A move, a rename or a placing of its files is under way.
     #[error("the torrent is already moving")]
     Moving,
+    // The torrent's storage did not answer a read made for a request.
+    #[error("{0}")]
+    Unanswered(Unanswered),
     // The service stops: it begins nothing more.
     #[error("the torrent service is stopping")]
     Stopping,

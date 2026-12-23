@@ -1404,29 +1404,24 @@ fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
 // chooses what it becomes.
 async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
     let db = ctx.data::<Database>()?.clone();
-    spawn_blocking_with(
-        move || {
-            let settings = db.post_processing_settings()?;
-            Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
-                    && weaver_server_core::post_processing::listing::list_scripts(
-                        &db.post_processing_script_directory()?,
-                    )
-                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
-                    .scripts
-                    .iter()
-                    .any(|script| {
-                        script
-                            .manifest
-                            .kinds()
-                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
-                    }),
-            )
-        },
-        state_error,
+    let settings = spawn_blocking_with(move || db.post_processing_settings(), state_error).await?;
+    if !settings.execution_enabled
+        || weaver_server_core::post_processing::executor::strict_security_enabled()
+    {
+        return Ok(false);
+    }
+    let listing = crate::post_processing::query::read_scripts(
+        ctx,
+        weaver_server_core::post_processing::listing::list_scripts,
     )
-    .await
+    .await?
+    .map_err(|error| state_error(weaver_server_core::StateError::Database(error.to_string())))?;
+    Ok(listing.scripts.iter().any(|script| {
+        script
+            .manifest
+            .kinds()
+            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
+    }))
 }
 
 // Stages each NZB a zip, tar or 7z upload holds on its own, read under the

@@ -238,7 +238,7 @@ pub(crate) async fn request_read<R: Send + 'static>(
         .map_err(unanswered_error)
 }
 
-fn unanswered_error(unanswered: Unanswered) -> Error {
+pub(crate) fn unanswered_error(unanswered: Unanswered) -> Error {
     graphql_error(unanswered.code(), unanswered.to_string())
 }
 

@@ -720,6 +720,49 @@ async fn a_torrent_moved_to_a_share_takes_the_names_it_keeps() {
     rig.service.stop().await;
 }
 
+// One whose files another torrent lists too cannot take the names the share
+// keeps: the move is refused, typed, and both stay as they were.
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_whose_files_cannot_be_renamed_for_a_share_is_not_moved() {
+    let (here, share) = (Place::here(), Place::share());
+    let rig = rig_in(&here).await;
+    let (job_id, whole) = completed_of_refused_names(&rig).await;
+    let (a, b) = two_files();
+    let files: &[(&str, &[u8])] = &[("a:b?.mkv", &a), ("sub./b.dat", &b)];
+    rig.service
+        .add_opened(AddRequest {
+            placement: Placement {
+                save_path: Some(here.at("complete").join("tv").to_string()),
+                layout: Some(ContentLayout::Original),
+                seed_mode: true,
+                ..Placement::default()
+            },
+            ..in_tv(AddSource::Metainfo(metainfo("show", files, PIECE, false)))
+        })
+        .await
+        .unwrap();
+    let (before, names) = (here.files(), names_shown(&rig.service, job_id).await);
+
+    let end = share.at("moved").to_string();
+    let refused = rig.service.set_location(job_id, end).await.unwrap_err();
+    let ActionError::Rename(refusal) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refusal.code, RenameCode::SharedFile);
+    assert_eq!(here.files(), before);
+    assert_eq!(share.files(), BTreeMap::new());
+    assert_eq!(names_shown(&rig.service, job_id).await, names);
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    let at = here.at("complete").join("tv").join("show").to_string();
+    assert_eq!(stored.storage_dir.as_deref(), Some(at.as_str()));
+    assert_eq!(
+        upload_read(&rig.service, job_id).await.unwrap(),
+        whole[..PIECE]
+    );
+    rig.service.stop().await;
+}
+
 // A link on a share where one of the torrent's files was goes as a link, and
 // one where a folder of it was is not entered by a removal with its files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

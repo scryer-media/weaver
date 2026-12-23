@@ -167,7 +167,8 @@ file is then refused (`LINKS_NOT_SUPPORTED`).
 
 Weaver writes to no file of one in place. Either of the two torrents removed
 with its files leaves those the other lists; the last one takes them. One
-moved gets copies. A file both list is not renamed (`SHARED_FILE`).
+moved gets copies. A file both list is not renamed, and neither torrent moves
+to a folder that does not keep that file's name (`SHARED_FILE`).
 
 ## Search indexers for cross-seeds
 

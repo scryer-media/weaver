@@ -4,7 +4,8 @@
 use super::post_processing_mutation::listing_error;
 use super::*;
 use crate::auth::invalid_input;
-use crate::observability::{spawn_blocking_with, state_error};
+use crate::observability::{request_read, spawn_blocking_with, state_error};
+use std::path::Path;
 use weaver_server_core::post_processing::executor::strict_security_enabled;
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_core::post_processing::listing::list_scripts;
@@ -13,16 +14,28 @@ use weaver_server_core::post_processing::output::ScriptRunFilter;
 use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
+use weaver_server_disk::store::Location;
 
-// The scripts directory as it is now. A directory that cannot be read is not
-// an error here: it is the reason every script job reports for being unable to
-// run.
-pub(crate) fn directory_view(db: &Database) -> ScriptDirectoryView {
-    ScriptDirectoryView::new(
-        db.post_processing_script_directory()
-            .map_err(|error| error.to_string())
-            .and_then(|directory| list_scripts(&directory).map_err(|error| error.to_string())),
-    )
+// `read` of the scripts directory to answer a request, waited for as any
+// request's read is. One given up may still run to its end: it saves nothing.
+pub(crate) async fn read_scripts<R: Send + 'static>(
+    ctx: &Context<'_>,
+    read: impl FnOnce(&Path) -> R + Send + 'static,
+) -> Result<R> {
+    let db = ctx.data::<Database>()?.clone();
+    let directory =
+        spawn_blocking_with(move || db.post_processing_script_directory(), state_error).await?;
+    request_read(ctx, Location::local(&directory), move || read(&directory)).await
+}
+
+// The scripts directory as it is now. A directory that cannot be read, or
+// does not answer, is not an error here: it is the reason every script job
+// reports for being unable to run.
+pub(crate) async fn directory_view(ctx: &Context<'_>) -> ScriptDirectoryView {
+    ScriptDirectoryView::new(match read_scripts(ctx, list_scripts).await {
+        Ok(listed) => listed.map_err(|error| error.to_string()),
+        Err(error) => Err(error.message),
+    })
 }
 
 const SCRIPT_RUNS_PAGE: i32 = 50;
@@ -60,19 +73,12 @@ impl PostProcessingQuery {
     #[graphql(guard = "AdminGuard")]
     async fn script_instances(&self, ctx: &Context<'_>) -> Result<Vec<ScriptInstanceGql>> {
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_with(
-            move || {
-                let directory = directory_view(&db);
-                Ok::<_, weaver_server_core::StateError>(
-                    db.script_instances()?
-                        .into_iter()
-                        .map(|instance| directory.instance(instance))
-                        .collect(),
-                )
-            },
-            state_error,
-        )
-        .await
+        let instances = spawn_blocking_with(move || db.script_instances(), state_error).await?;
+        let directory = directory_view(ctx).await;
+        Ok(instances
+            .into_iter()
+            .map(|instance| directory.instance(instance))
+            .collect())
     }
 
     /// One saved script job, or null when there is none by that id.
@@ -83,16 +89,11 @@ impl PostProcessingQuery {
         id: String,
     ) -> Result<Option<ScriptInstanceGql>> {
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_with(
-            move || {
-                Ok::<_, weaver_server_core::StateError>(
-                    db.script_instance(&id)?
-                        .map(|instance| directory_view(&db).instance(instance)),
-                )
-            },
-            state_error,
-        )
-        .await
+        let found = spawn_blocking_with(move || db.script_instance(&id), state_error).await?;
+        Ok(match found {
+            Some(instance) => Some(directory_view(ctx).await.instance(instance)),
+            None => None,
+        })
     }
 
     /// Every named secret, by name, with the script jobs that link it. Values
@@ -112,20 +113,13 @@ impl PostProcessingQuery {
     /// added a second ago is listed and one deleted a second ago is not.
     #[graphql(guard = "AdminGuard")]
     async fn discovered_scripts(&self, ctx: &Context<'_>) -> Result<ScriptListingGql> {
-        let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_with(
-            move || {
-                let script_directory =
-                    db.post_processing_script_directory().map_err(state_error)?;
-                let listing = list_scripts(&script_directory).map_err(listing_error)?;
-                Ok(ScriptListingGql {
-                    scripts: listing.scripts.iter().map(ScriptGql::new).collect(),
-                    problems: listing.problems.into_iter().map(Into::into).collect(),
-                })
-            },
-            |error| error,
-        )
-        .await
+        let listing = read_scripts(ctx, list_scripts)
+            .await?
+            .map_err(listing_error)?;
+        Ok(ScriptListingGql {
+            scripts: listing.scripts.iter().map(ScriptGql::new).collect(),
+            problems: listing.problems.into_iter().map(Into::into).collect(),
+        })
     }
 
     /// Script results recorded for a job, from the live row or from history.

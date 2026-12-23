@@ -10,6 +10,7 @@ use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
 
+use super::post_processing_query::{directory_view, read_scripts};
 use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
@@ -48,11 +49,13 @@ where
 
 // A script job can only be pointed at a script that is there to run. One whose
 // script has since gone can still be edited, so long as it keeps naming it.
-fn require_script(db: &Database, script: &ScriptName) -> Result<()> {
-    let directory = db.post_processing_script_directory().map_err(state_error)?;
-    resolve_script(&directory, script)
-        .map(|_| ())
-        .map_err(listing_error)
+async fn require_script(ctx: &Context<'_>, script: &ScriptName) -> Result<()> {
+    let script = script.clone();
+    read_scripts(ctx, move |directory| {
+        resolve_script(directory, &script).map(drop)
+    })
+    .await?
+    .map_err(listing_error)
 }
 
 // A named script that is not there to run, or a manifest the script
@@ -122,8 +125,8 @@ fn secret_error(error: SecretError) -> async_graphql::Error {
     }
 }
 
-fn view(db: &Database, instance: ScriptInstance) -> ScriptInstanceGql {
-    crate::post_processing::query::directory_view(db).instance(instance)
+async fn view(ctx: &Context<'_>, instance: ScriptInstance) -> ScriptInstanceGql {
+    directory_view(ctx).await.instance(instance)
 }
 
 #[derive(Default)]
@@ -329,12 +332,10 @@ impl PostProcessingMutation {
     ) -> Result<ScriptInstanceGql> {
         let draft = input.into_draft().map_err(invalid_input)?;
         let db = ctx.data::<Database>()?.clone();
-        blocking(move || {
-            require_script(&db, &draft.script)?;
-            let instance = db.create_script_instance(draft).map_err(instance_error)?;
-            Ok(view(&db, instance))
-        })
-        .await
+        require_script(ctx, &draft.script).await?;
+        let instance =
+            blocking(move || db.create_script_instance(draft).map_err(instance_error)).await?;
+        Ok(view(ctx, instance).await)
     }
 
     /// Keep a value encrypted under a name, for script inputs to link. The
@@ -397,23 +398,24 @@ impl PostProcessingMutation {
         let keep_schedule = input.schedule.is_none();
         let mut draft = input.into_draft().map_err(invalid_input)?;
         let db = ctx.data::<Database>()?.clone();
-        blocking(move || {
-            let existing = db
-                .script_instance(&id)
-                .map_err(state_error)?
-                .ok_or_else(|| not_found("script job does not exist"))?;
-            if keep_schedule {
-                draft.schedule = existing.schedule.clone();
-            }
-            if existing.script != draft.script {
-                require_script(&db, &draft.script)?;
-            }
-            let instance = db
-                .update_script_instance(&id, draft)
-                .map_err(instance_error)?;
-            Ok(view(&db, instance))
+        let existing = blocking({
+            let (db, id) = (db.clone(), id.clone());
+            move || db.script_instance(&id).map_err(state_error)
         })
-        .await
+        .await?
+        .ok_or_else(|| not_found("script job does not exist"))?;
+        if keep_schedule {
+            draft.schedule = existing.schedule;
+        }
+        if existing.script != draft.script {
+            require_script(ctx, &draft.script).await?;
+        }
+        let instance = blocking(move || {
+            db.update_script_instance(&id, draft)
+                .map_err(instance_error)
+        })
+        .await?;
+        Ok(view(ctx, instance).await)
     }
 
     /// Remove a script job. False when there was no such script job.
@@ -434,7 +436,7 @@ impl PostProcessingMutation {
         ids: Vec<String>,
     ) -> Result<Vec<ScriptInstanceGql>> {
         let db = ctx.data::<Database>()?.clone();
-        blocking(move || {
+        let instances = blocking(move || {
             let all = db.script_instances().map_err(state_error)?;
             let in_group =
                 |instance: &ScriptInstance| ScriptKindGql::from(instance.trigger.kind()) == trigger;
@@ -468,15 +470,14 @@ impl PostProcessingMutation {
                 })
                 .collect::<Vec<_>>();
             db.reorder_script_instances(&order).map_err(state_error)?;
-            let directory = crate::post_processing::query::directory_view(&db);
-            Ok(db
-                .script_instances()
-                .map_err(state_error)?
-                .into_iter()
-                .map(|instance| directory.instance(instance))
-                .collect())
+            db.script_instances().map_err(state_error)
         })
-        .await
+        .await?;
+        let directory = directory_view(ctx).await;
+        Ok(instances
+            .into_iter()
+            .map(|instance| directory.instance(instance))
+            .collect())
     }
 
     /// Create every script job a script's header asks for and does not have
@@ -491,18 +492,14 @@ impl PostProcessingMutation {
     ) -> Result<Vec<ScriptInstanceGql>> {
         let script = parse_script_name(script)?;
         let db = ctx.data::<Database>()?.clone();
-        blocking(move || {
-            let setup = db
-                .set_up_script_from_header(&script)
-                .map_err(header_error)?;
-            let directory = crate::post_processing::query::directory_view(&db);
-            Ok(setup
-                .instances
-                .into_iter()
-                .map(|instance| directory.instance(instance))
-                .collect::<Vec<_>>())
-        })
-        .await
+        let setup =
+            blocking(move || db.set_up_script_from_header(&script).map_err(header_error)).await?;
+        let directory = directory_view(ctx).await;
+        Ok(setup
+            .instances
+            .into_iter()
+            .map(|instance| directory.instance(instance))
+            .collect())
     }
 
     /// Bring one script job's inputs back in line with its script's header:
@@ -515,11 +512,9 @@ impl PostProcessingMutation {
         id: String,
     ) -> Result<ScriptInstanceGql> {
         let db = ctx.data::<Database>()?.clone();
-        blocking(move || {
-            let instance = db.reapply_script_header(&id).map_err(header_error)?;
-            Ok(view(&db, instance))
-        })
-        .await
+        let instance =
+            blocking(move || db.reapply_script_header(&id).map_err(header_error)).await?;
+        Ok(view(ctx, instance).await)
     }
 
     /// Run a script job once against made-up inputs: a download that does not

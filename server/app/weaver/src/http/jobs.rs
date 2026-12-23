@@ -194,6 +194,7 @@ pub(super) async fn upload_nzb_download_handler(
 // is gone.
 pub(super) async fn upload_torrent_download_handler(
     Path(job_id): Path<u64>,
+    state: Option<Extension<SharedPipelineState>>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -217,7 +218,7 @@ pub(super) async fn upload_torrent_download_handler(
     };
     let db = request_auth.db.clone();
     let admin = scope.is_admin();
-    let read = tokio::task::spawn_blocking(move || {
+    let recorded = tokio::task::spawn_blocking(move || {
         let store = weaver_server_core::posting::store::PostingStore::new(db);
         let Some(row) = store
             .job(job_id)
@@ -230,6 +231,17 @@ pub(super) async fn upload_torrent_download_handler(
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .and_then(|torrent| torrent.made)
             .ok_or(StatusCode::NOT_FOUND)?;
+        Ok((row.name, made, store))
+    })
+    .await;
+    let (name, made, store) = match recorded {
+        Ok(Ok(recorded)) => recorded,
+        Ok(Err(status)) => return super::coded_status_response(status),
+        Err(_) => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let storage = state.and_then(|Extension(state)| state.storage_capacity());
+    let at = Location::local(&made.path);
+    let read = StorageCapacity::request_read(storage.as_deref(), at, move || {
         let bytes = weaver_server_core::torrent_create::read_made_torrent(store.database(), &made)
             .map_err(|error| match error {
                 weaver_server_core::torrent_create::MadeUnreadable::Io(error) => io_status(error),
@@ -237,19 +249,15 @@ pub(super) async fn upload_torrent_download_handler(
                     StatusCode::CONFLICT
                 }
             })?;
-        let bytes = if admin {
-            bytes
-        } else {
-            weaver_server_core::torrents::without_web_seed_secrets(&bytes)
-                .ok_or(StatusCode::CONFLICT)?
-        };
-        Ok((row.name, bytes))
-    })
-    .await;
-    let (name, bytes) = match read {
-        Ok(Ok(read)) => read,
+        if admin {
+            return Ok(bytes);
+        }
+        weaver_server_core::torrents::without_web_seed_secrets(&bytes).ok_or(StatusCode::CONFLICT)
+    });
+    let bytes = match read.await {
+        Ok(Ok(bytes)) => bytes,
         Ok(Err(status)) => return super::coded_status_response(status),
-        Err(_) => return super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(unanswered) => return Unsent::Unanswered(unanswered).into_response(),
     };
     (
         [

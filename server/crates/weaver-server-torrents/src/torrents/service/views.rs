@@ -31,6 +31,7 @@ use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
@@ -1343,33 +1344,15 @@ impl TorrentService {
         if files.len() <= limit && unpacked {
             let offset = from.saturating_sub(count);
             let want = limit + 1 - files.len();
-            let db = self.inner.db.clone();
-            let dir = root.clone();
-            let outputs = tokio::task::spawn_blocking(move || {
-                let names = db
-                    .torrent_outputs_page(
-                        job_id,
-                        usize::try_from(offset).unwrap_or(usize::MAX),
-                        want,
-                    )
-                    .map_err(|error| ActionError::State(error.to_string()))?;
-                let more = names.len() == want;
-                let mut found = Vec::with_capacity(names.len());
-                for (at, name) in names.into_iter().enumerate() {
-                    let at_disk = dir.join(&name);
-                    let Ok(stat) = Disk::local().stat_blocking(&at_disk) else {
-                        continue;
-                    };
-                    if stat.is_plain_file() {
-                        found.push((count + offset + at as u64, name, stat.len));
-                    }
-                }
-                Ok::<_, ActionError>((found, more))
-            })
-            .await
-            .map_err(|error| ActionError::State(error.to_string()))??;
-            let (found, full) = outputs;
-            files.extend(found);
+            let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+            let names = self.outputs_page(job_id, skip, want).await?;
+            let full = names.len() == want;
+            let found = self.still_there(&root, names).await?;
+            files.extend(
+                found
+                    .into_iter()
+                    .map(|(at, file)| (count + offset + at as u64, file.name, file.length)),
+            );
             // A name gone from the disk leaves the page short of one past
             // it: a full read says more may follow its last name.
             if full {
@@ -1407,28 +1390,51 @@ impl TorrentService {
             }
             super::files_dir(torrent)
         };
+        let mut names = self.outputs_page(job_id, offset, limit + 1).await?;
+        let more = names.len() > limit;
+        names.truncate(limit);
+        let found = self.still_there(&dir, names).await?;
+        Ok((found.into_iter().map(|(_, file)| file).collect(), more))
+    }
+
+    // The names its unpacking placed, at most `limit` after the first
+    // `offset`, as its row keeps them.
+    async fn outputs_page(
+        &self,
+        job_id: JobId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, ActionError> {
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut names = db
-                .torrent_outputs_page(job_id, offset, limit + 1)
-                .map_err(|error| ActionError::State(error.to_string()))?;
-            let more = names.len() > limit;
-            names.truncate(limit);
-            let files = names
-                .into_iter()
-                .filter_map(|name| {
-                    let at = dir.join(&name);
-                    let stat = Disk::local().stat_blocking(&at).ok()?;
-                    stat.is_plain_file().then_some(UnpackedFile {
-                        name,
-                        length: stat.len,
-                    })
-                })
-                .collect();
-            Ok((files, more))
-        })
-        .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        tokio::task::spawn_blocking(move || db.torrent_outputs_page(job_id, offset, limit))
+            .await
+            .map_err(|error| ActionError::State(error.to_string()))?
+            .map_err(|error| ActionError::State(error.to_string()))
+    }
+
+    // Those of `names` that are files under `dir`, each with its place among
+    // them: one look at each, waited for as a request's read is.
+    async fn still_there(
+        &self,
+        dir: &Location,
+        names: Vec<String>,
+    ) -> Result<Vec<(usize, UnpackedFile)>, ActionError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = dir.clone();
+        let look = move || {
+            let looked = names.into_iter().enumerate().filter_map(|(place, name)| {
+                let stat = Disk::local().stat_blocking(&at.join(&name)).ok()?;
+                let length = stat.len;
+                stat.is_plain_file()
+                    .then_some((place, UnpackedFile { name, length }))
+            });
+            looked.collect()
+        };
+        StorageCapacity::request_read(self.inner.env.capacity.as_deref(), dir.clone(), look)
+            .await
+            .map_err(ActionError::Unanswered)
     }
 
     /// The files the torrent's unpacking placed beside its own, which its
@@ -1448,24 +1454,12 @@ impl TorrentService {
             super::files_dir(torrent)
         };
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let names = db
-                .torrent_outputs(job_id)
-                .map_err(|error| ActionError::State(error.to_string()))?;
-            Ok(names
-                .into_iter()
-                .filter_map(|name| {
-                    let at = dir.join(&name);
-                    let stat = Disk::local().stat_blocking(&at).ok()?;
-                    stat.is_plain_file().then_some(UnpackedFile {
-                        name,
-                        length: stat.len,
-                    })
-                })
-                .collect())
-        })
-        .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        let names = tokio::task::spawn_blocking(move || db.torrent_outputs(job_id))
+            .await
+            .map_err(|error| ActionError::State(error.to_string()))?
+            .map_err(|error| ActionError::State(error.to_string()))?;
+        let found = self.still_there(&dir, names).await?;
+        Ok(found.into_iter().map(|(_, file)| file).collect())
     }
 
     /// What a support report reads of one torrent: its view, its metainfo,

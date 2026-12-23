@@ -77,6 +77,213 @@ fn path(at: &Location) -> Result<&Path> {
     Ok(at.on_this_machine()?)
 }
 
+// What of a removed entry is cleared of the read-only attribute: the entry
+// itself, or all in it too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Entry,
+    Tree,
+}
+
+// Windows refuses to remove an entry that has the read-only attribute.
+// `remove` is tried first, and only a refusal has `clear` clear it, which
+// says of which entries, for one more try. When that fails too, `set` sets it
+// again on those: a folder that is not empty keeps it.
+fn removing(
+    remove: impl Fn() -> io::Result<()>,
+    clear: impl FnOnce() -> Vec<PathBuf>,
+    set: impl FnOnce(&[PathBuf]),
+) -> io::Result<()> {
+    let refused = match remove() {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => error,
+        done => return done,
+    };
+    let cleared = clear();
+    if cleared.is_empty() {
+        return Err(refused);
+    }
+    remove().inspect_err(|_| set(&cleared))
+}
+
+// `at` removed by `remove`, read-only or not.
+fn remove_at<'a>(
+    at: &'a Path,
+    reach: Reach,
+    remove: impl Fn(&'a Path) -> io::Result<()>,
+) -> Result<()> {
+    Ok(removing(
+        || remove(at),
+        || read_only::clear_at(at, reach),
+        |cleared| read_only::set_at(at, cleared),
+    )?)
+}
+
+// The same of `name` in `folder`.
+fn remove_in<'a>(
+    folder: &'a Dir,
+    name: &'a Path,
+    reach: Reach,
+    remove: impl Fn(&'a Dir, &'a Path) -> io::Result<()>,
+) -> Result<()> {
+    Ok(removing(
+        || remove(folder, name),
+        || read_only::clear(folder, name, reach),
+        |cleared| read_only::set(folder, cleared),
+    )?)
+}
+
+// The read-only attribute of entries, each by its path under a folder.
+#[cfg(windows)]
+mod read_only {
+    use std::os::windows::io::AsRawHandle;
+
+    use cap_std::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+        FileBasicInfo, SetFileInformationByHandle,
+    };
+
+    use super::*;
+
+    // Clears it of `name` in `folder`, and of all under it for a tree; those
+    // that had it. One it cannot be cleared of is left out: the removal is
+    // refused for it again.
+    pub(super) fn clear(folder: &Dir, name: &Path, reach: Reach) -> Vec<PathBuf> {
+        let mut cleared = Vec::new();
+        let mut pending = vec![name.to_path_buf()];
+        while let Some(at) = pending.pop() {
+            let Ok(found) = change(folder, &at, false) else {
+                continue;
+            };
+            if reach == Reach::Tree
+                && found.is_folder
+                && let Ok(entries) = folder
+                    .open_dir_nofollow(&at)
+                    .and_then(|inside| inside.entries())
+            {
+                pending.extend(entries.flatten().map(|entry| at.join(entry.file_name())));
+            }
+            if found.changed {
+                cleared.push(at);
+            }
+        }
+        cleared
+    }
+
+    // Sets it on each of `cleared` that is still there.
+    pub(super) fn set(folder: &Dir, cleared: &[PathBuf]) {
+        for at in cleared {
+            match change(folder, at, true) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    tracing::warn!(%error, "an entry that was not removed is no longer read-only");
+                }
+                Ok(_) | Err(_) => {}
+            }
+        }
+    }
+
+    // `clear` of the entry at `at`, by its path under the folder it is in.
+    pub(super) fn clear_at(at: &Path, reach: Reach) -> Vec<PathBuf> {
+        match placed(at) {
+            Ok((folder, name)) => clear(&folder, name, reach),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub(super) fn set_at(at: &Path, cleared: &[PathBuf]) {
+        match placed(at) {
+            Ok((folder, _)) => set(&folder, cleared),
+            Err(error) => {
+                tracing::warn!(%error, "an entry that was not removed is no longer read-only");
+            }
+        }
+    }
+
+    // The folder `at` is in, and its name there.
+    fn placed(at: &Path) -> io::Result<(Dir, &Path)> {
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let parent = match parent.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => parent,
+        };
+        let folder = Dir::open_ambient_dir(parent, ambient_authority())?;
+        Ok((folder, Path::new(name)))
+    }
+
+    struct Found {
+        is_folder: bool,
+        changed: bool,
+    }
+
+    // Sets or clears it on the entry itself, by one handle: a link is opened
+    // as the link it is, and left alone.
+    fn change(folder: &Dir, at: &Path, read_only: bool) -> io::Result<Found> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .follow(FollowSymlinks::No);
+        let entry = folder.open_with(at, &options)?.into_std();
+        let held = handle_information(&entry)?.dwFileAttributes;
+        let is_link = held & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let is_folder = held & FILE_ATTRIBUTE_DIRECTORY != 0 && !is_link;
+        if is_link || (held & FILE_ATTRIBUTE_READONLY != 0) == read_only {
+            return Ok(Found {
+                is_folder,
+                changed: false,
+            });
+        }
+        let info = FILE_BASIC_INFO {
+            // A time of zero is left as it is, and so are attributes of zero:
+            // an entry with none has the one that says so.
+            FileAttributes: match held ^ FILE_ATTRIBUTE_READONLY {
+                0 => FILE_ATTRIBUTE_NORMAL,
+                attributes => attributes,
+            },
+            ..Default::default()
+        };
+        // SAFETY: the handle is open for as long as `entry` lives, and `info`
+        // is what the call reads for `FileBasicInfo`, of the size given.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                entry.as_raw_handle(),
+                FileBasicInfo,
+                std::ptr::from_ref(&info).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if done == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Found {
+            is_folder,
+            changed: true,
+        })
+    }
+}
+
+// Elsewhere what may be removed is told by the folder it is in, and nothing
+// is changed for a removal that was refused.
+#[cfg(not(windows))]
+mod read_only {
+    use super::*;
+
+    pub(super) fn clear(_folder: &Dir, _name: &Path, _reach: Reach) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub(super) fn set(_folder: &Dir, _cleared: &[PathBuf]) {}
+
+    pub(super) fn clear_at(_at: &Path, _reach: Reach) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub(super) fn set_at(_at: &Path, _cleared: &[PathBuf]) {}
+}
+
 pub(super) fn kind_of(kind: fs::FileType) -> EntryKind {
     if kind.is_file() {
         EntryKind::File
@@ -217,15 +424,15 @@ impl Backend for LocalBackend {
     }
 
     fn remove_dir(&self, at: &Location) -> Result<()> {
-        Ok(fs::remove_dir(path(at)?)?)
+        remove_at(path(at)?, Reach::Entry, fs::remove_dir)
     }
 
     fn remove_dir_all(&self, at: &Location) -> Result<()> {
-        Ok(fs::remove_dir_all(path(at)?)?)
+        remove_at(path(at)?, Reach::Tree, fs::remove_dir_all)
     }
 
     fn remove_file(&self, at: &Location) -> Result<()> {
-        Ok(fs::remove_file(path(at)?)?)
+        remove_at(path(at)?, Reach::Entry, fs::remove_file)
     }
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
@@ -948,15 +1155,15 @@ impl Folder for LocalFolder {
     }
 
     fn remove_file(&self, name: &Path) -> Result<()> {
-        Ok(self.0.remove_file(name)?)
+        remove_in(&self.0, name, Reach::Entry, Dir::remove_file)
     }
 
     fn remove_dir(&self, name: &Path) -> Result<()> {
-        Ok(self.0.remove_dir(name)?)
+        remove_in(&self.0, name, Reach::Entry, Dir::remove_dir)
     }
 
     fn remove_dir_all(&self, name: &Path) -> Result<()> {
-        Ok(self.0.remove_dir_all(name)?)
+        remove_in(&self.0, name, Reach::Tree, Dir::remove_dir_all)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
@@ -989,6 +1196,89 @@ mod tests {
 
     use super::*;
     use crate::store::Cause;
+
+    // A removal refused for want of permission is made once more with the
+    // read-only attribute cleared, and one refused again has it back.
+    #[test]
+    fn a_refused_removal_is_made_once_more_without_the_read_only_attribute() {
+        let denied = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let not_empty = || Err(io::Error::from(io::ErrorKind::DirectoryNotEmpty));
+        // Each try's answer in turn and what clearing cleared; how it ended,
+        // the tries made, and what was cleared and set again.
+        type Try<'a> = &'a dyn Fn() -> io::Result<()>;
+        let run = |tries: &[Try<'_>], marked: &[&str]| {
+            let marked: Vec<PathBuf> = marked.iter().map(PathBuf::from).collect();
+            let (made, cleared, restored) = (Cell::new(0), Cell::new(false), Cell::new(Vec::new()));
+            let ended = removing(
+                || {
+                    made.set(made.get() + 1);
+                    tries[made.get() - 1]()
+                },
+                || {
+                    cleared.set(true);
+                    marked.clone()
+                },
+                |entries| restored.set(entries.to_vec()),
+            );
+            let restored: Vec<PathBuf> = restored.take();
+            (
+                ended.map_err(|error| error.kind()),
+                made.get(),
+                cleared.get(),
+                restored == marked && !restored.is_empty(),
+            )
+        };
+        let (refused, full) = (
+            Err(io::ErrorKind::PermissionDenied),
+            Err(io::ErrorKind::DirectoryNotEmpty),
+        );
+
+        assert_eq!(run(&[&|| Ok(())], &["a"]), (Ok(()), 1, false, false));
+        assert_eq!(run(&[&not_empty], &["a"]), (full, 1, false, false));
+        assert_eq!(run(&[&denied], &[]), (refused, 1, true, false));
+        assert_eq!(
+            run(&[&denied, &|| Ok(())], &["a", "a/b"]),
+            (Ok(()), 2, true, false)
+        );
+        assert_eq!(
+            run(&[&denied, &not_empty], &["a", "a/b"]),
+            (full, 2, true, true)
+        );
+        assert_eq!(run(&[&denied, &denied], &["a"]), (refused, 2, true, true));
+    }
+
+    // A removal the folder's mode refuses stays refused here: no mode is
+    // changed for it, and nothing goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_refused_by_its_folder_changes_no_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("held");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("a.bin");
+        fs::write(&file, b"a").unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o400)).unwrap();
+        let mode = |at: &Path| fs::symlink_metadata(at).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
+        // An owner no mode binds is refused nothing here.
+        let bound = fs::write(folder.join("b.bin"), b"b").is_err();
+        if bound {
+            for removed in [
+                LocalBackend.remove_file(&Location::local(&file)),
+                LocalBackend.remove_dir_all(&Location::local(&folder)),
+            ] {
+                assert_eq!(removed.unwrap_err().cause(), Cause::Permission);
+            }
+            assert_eq!((mode(&folder), mode(&file)), (0o500, 0o400));
+        }
+        fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+        LocalBackend
+            .remove_dir_all(&Location::local(&folder))
+            .unwrap();
+        assert!(!folder.exists());
+    }
 
     // A sync the filesystem does not have goes to the next one, and with
     // none left what was written is unconfirmed. One that failed is an error.

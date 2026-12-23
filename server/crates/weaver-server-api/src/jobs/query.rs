@@ -15,7 +15,7 @@ use crate::jobs::types::{
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::observability::{
-    request_read, spawn_blocking_with, state_error, with_timed_config_read,
+    request_read, spawn_blocking_with, state_error, unanswered_error, with_timed_config_read,
 };
 use weaver_server_disk::store::{Cause, Disk, Location};
 
@@ -570,6 +570,9 @@ async fn live_torrent_completed_files(
         Ok(Some(page)) => page,
         Ok(None) | Err(weaver_server_core::torrents::service::ActionError::NotFound(_)) => {
             return Ok(None);
+        }
+        Err(weaver_server_core::torrents::service::ActionError::Unanswered(unanswered)) => {
+            return Err(unanswered_error(unanswered));
         }
         Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
     };
