@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useRef, useState } from "react";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { refusalMessage, type FailedRequest } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
 import { SecondaryButton } from "../../components/controls";
@@ -11,7 +11,9 @@ import {
   type EditorSection,
 } from "../../components/RecordEditor";
 import { StoredSecret } from "../../components/StoredSecret";
+import { isOneOf } from "../../data/named";
 import { useTorrentsAvailable } from "../../data/use-torrents-shown";
+import { unknownLabel } from "../../i18n/labels";
 import type { FieldSpec } from "../../pages/settings/framework";
 import { useWebhookApi } from "./data";
 import { EventChecks } from "./EventChecks";
@@ -34,10 +36,12 @@ import { TemplateField } from "./TemplateField";
 import {
   WEBHOOK_CONTENT_TYPES,
   WEBHOOK_METHODS,
+  WEBHOOK_ROUTE_KINDS,
   type WebhookDetail,
   type WebhookEventFacts,
   type WebhookRoute,
   type WebhookRouteChoice,
+  type WebhookRouteKind,
   type WebhookRow,
   type WebhookTemplateField,
   type WebhookTemplateProblem,
@@ -227,10 +231,7 @@ export function WebhookEditor({
     );
     const routes = loaded.routes.map((route) => ({
       value: routeKey(route),
-      label:
-        route.kind === "RSS_FEED"
-          ? route.feedName
-          : t(ROUTE_LABELS[route.kind]),
+      label: routeLabel(t, route),
     }));
     return [
       {
@@ -487,17 +488,22 @@ export function WebhookEditor({
   );
 }
 
-/** What a route that is no feed's is shown as: its translation key. */
-const ROUTE_LABELS: Record<
-  Exclude<WebhookRouteChoice["kind"], "RSS_FEED">,
-  string
-> = {
+/** What each kind of route is shown as, where it is no feed's: its translation key. */
+const ROUTE_LABELS: Record<Exclude<WebhookRouteKind, "RSS_FEED">, string> = {
   OUTBOUND: "next.networking.defaultOutbound",
   CROSS_SEED_SEARCH: "next.crossSeed.route",
 };
 
+/** A feed's route goes by the feed's name. */
+const routeLabel = (t: Translate, { kind, feedName }: WebhookRouteChoice) => {
+  if (feedName !== null) return feedName;
+  return isOneOf(WEBHOOK_ROUTE_KINDS, kind) && kind !== "RSS_FEED"
+    ? t(ROUTE_LABELS[kind])
+    : unknownLabel(t, kind);
+};
+
 /** A choice of route without the name it is shown by. */
-const savedRoute = (choice: WebhookRouteChoice): WebhookRoute =>
-  choice.kind === "RSS_FEED"
-    ? { kind: choice.kind, feedId: choice.feedId }
-    : { kind: choice.kind, feedId: null };
+const savedRoute = ({ kind, feedId }: WebhookRouteChoice): WebhookRoute => ({
+  kind,
+  feedId,
+});

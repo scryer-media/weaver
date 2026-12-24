@@ -28,12 +28,17 @@ import { WV } from "../../../data/palette";
 import {
   formatTimeout,
   type ScriptInstance,
-  type ScriptKind,
 } from "../../../data/script-instances";
 import {
   formatRunDuration,
+  adapterLabel,
+  readAdapter,
+  readOutcome,
   readTrigger,
+  type ScriptAdapter,
+  type ScriptTrigger,
   triggerLabel,
+  type ScriptOutcome,
 } from "../../../data/script-runs";
 import { FieldRows, type FieldSpec } from "../framework";
 
@@ -52,14 +57,14 @@ interface ScriptTestRun {
   instanceName: string;
   script: string;
   event: string;
-  kind: ScriptKind;
-  adapter: "SABNZBD" | "NZBGET";
+  trigger: ScriptTrigger;
+  adapter: ScriptAdapter;
   startedAtEpochMs: number;
   /** The run is ended after this long. */
   timeoutSeconds: number;
   running: boolean;
   /** Set once the script has ended. */
-  status: string | null;
+  outcome: ScriptOutcome | null;
   exitCode: number | null;
   durationMs: number | null;
   errorMessage: string | null;
@@ -72,6 +77,22 @@ interface ScriptTestRun {
   /** What the script asked for. None of it is applied. */
   commands: string[];
   commandsTruncated: boolean;
+}
+
+/** A test as the API answers it, its names not read yet. */
+type AnsweredTest = Omit<ScriptTestRun, "outcome" | "trigger" | "adapter"> & {
+  status: string | null;
+  kind: string;
+  adapter: string;
+};
+
+function readTest({ status, kind, ...run }: AnsweredTest): ScriptTestRun {
+  return {
+    ...run,
+    outcome: status === null ? null : readOutcome(status),
+    trigger: readTrigger({ kind, event: run.event }),
+    adapter: readAdapter(run.adapter),
+  };
 }
 
 /** How long a running test is left before it is read again. */
@@ -119,12 +140,12 @@ export function ScriptTestDialog({
     setError(null);
     setRun(null);
     const result = await client
-      .mutation<{ testScriptInstance: ScriptTestRun }>(
+      .mutation<{ testScriptInstance: AnsweredTest }>(
         TEST_SCRIPT_INSTANCE_MUTATION,
         { id: instance.id },
       )
       .toPromise();
-    const begun = result.data?.testScriptInstance ?? null;
+    const begun = result.data ? readTest(result.data.testScriptInstance) : null;
     if (closed.current) {
       // The dialog went away while the run was being started; nobody is left to watch it.
       if (begun?.running) {
@@ -163,7 +184,7 @@ export function ScriptTestDialog({
     let live = true;
     const timer = window.setTimeout(() => {
       void client
-        .query<{ scriptTestRun: ScriptTestRun | null }>(
+        .query<{ scriptTestRun: AnsweredTest | null }>(
           SCRIPT_TEST_RUN_QUERY,
           { id: run.id },
           { requestPolicy: "network-only" },
@@ -180,7 +201,8 @@ export function ScriptTestDialog({
             setMissed((count) => count + 1);
             return;
           }
-          const next = result.data?.scriptTestRun ?? null;
+          const answered = result.data?.scriptTestRun ?? null;
+          const next = answered === null ? null : readTest(answered);
           if (next === null) {
             // The daemon no longer keeps the run, so there is nothing more to read.
             setRun({ ...run, running: false });
@@ -224,20 +246,20 @@ export function ScriptTestDialog({
                   {t("next.postProcessing.testRunning")}
                 </span>
               </span>
-            ) : run.status === null ? (
+            ) : run.outcome === null ? (
               // A run the daemon stopped keeping has no outcome to show.
               <span className="font-wv-mono text-[12px] text-wv-muted">
                 {EM_DASH}
               </span>
             ) : (
-              <ScriptStatusMark status={run.status} />
+              <ScriptStatusMark outcome={run.outcome} />
             ),
           },
         },
         {
           id: "trigger",
           label: t("next.scriptRuns.trigger"),
-          control: { kind: "static", value: triggerLabel(t, readTrigger(run)) },
+          control: { kind: "static", value: triggerLabel(t, run.trigger) },
         },
         {
           id: "timeout",
@@ -265,7 +287,7 @@ export function ScriptTestDialog({
           label: t("next.postProcessing.adapter"),
           control: {
             kind: "static",
-            value: run.adapter === "SABNZBD" ? "SABnzbd" : "NZBGet",
+            value: adapterLabel(t, run.adapter),
           },
         },
       ]
