@@ -61,10 +61,18 @@ macro_rules! choices {
         }
 
         impl $kind {
-            pub const ALL: [Self; Self::NAMES.len()] = [$(Self::$variant,)+];
+            pub const ALL: [Self; [$($text),+].len()] = [$(Self::$variant,)+];
 
             /// The text of each, in the order of [`Self::ALL`].
-            pub const NAMES: &'static [&'static str] = &[$($text,)+];
+            pub const NAMES: &'static [&'static str] = &{
+                let mut names = [""; Self::ALL.len()];
+                let mut at = 0;
+                while at < names.len() {
+                    names[at] = Self::ALL[at].as_str();
+                    at += 1;
+                }
+                names
+            };
 
             pub const fn as_str(self) -> &'static str {
                 match self {
@@ -203,5 +211,45 @@ choices! {
         Posted "posted",
         Cancelled "cancelled",
         Created "created",
+    }
+}
+
+choices! {
+    /// What `input.facts.source` holds: what a torrent was added from.
+    JobSource {
+        Magnet "magnet",
+        Metainfo "metainfo",
+    }
+}
+
+choices! {
+    /// What `input.facts.version` holds: which hashes verify a torrent.
+    JobTorrentVersion {
+        V1 "v1",
+        V2 "v2",
+        Hybrid "hybrid",
+    }
+}
+
+choices! {
+    /// What `input.facts.paused_by` holds: who paused a job.
+    JobPauser {
+        Manual "manual",
+        Scheduled "scheduled",
+        SpeedTest "speed_test",
+        Wifi "wifi",
+    }
+}
+
+choices! {
+    /// What `input.facts.tracker_statuses` holds, one for each tracker.
+    JobTrackerStatus {
+        NotContacted "not_contacted",
+        Working "working",
+        NotWorking "not_working",
+        TrackerError "tracker_error",
+        Unreachable "unreachable",
+        Disabled "disabled",
+        Unsupported "unsupported",
     }
 }

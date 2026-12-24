@@ -8,7 +8,10 @@
 
 use std::sync::Arc;
 
-use weaver_rules::job::{Job, JobFact, JobField, JobKind, JobState, Unmeasured};
+use weaver_rules::job::{
+    Job, JobFact, JobField, JobKind, JobPauser, JobSource, JobState, JobTorrentVersion,
+    JobTrackerStatus, Unmeasured,
+};
 use weaver_rules::{Family, Observation, Scalar};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{HoldOrigin, HoldOwner};
@@ -196,39 +199,39 @@ fn upload_kind(kind: UploadKind) -> JobKind {
     }
 }
 
-pub(crate) fn pauser(origin: HoldOrigin) -> &'static str {
+pub(crate) fn pauser(origin: HoldOrigin) -> JobPauser {
     match origin {
-        HoldOrigin::Manual => "manual",
-        HoldOrigin::Scheduled => "scheduled",
-        HoldOrigin::SpeedTest => "speed_test",
-        HoldOrigin::Wifi => "wifi",
+        HoldOrigin::Manual => JobPauser::Manual,
+        HoldOrigin::Scheduled => JobPauser::Scheduled,
+        HoldOrigin::SpeedTest => JobPauser::SpeedTest,
+        HoldOrigin::Wifi => JobPauser::Wifi,
     }
 }
 
-pub(crate) fn source(source: TorrentSource) -> &'static str {
+pub(crate) fn source(source: TorrentSource) -> JobSource {
     match source {
-        TorrentSource::Magnet => "magnet",
-        TorrentSource::Metainfo => "metainfo",
+        TorrentSource::Magnet => JobSource::Magnet,
+        TorrentSource::Metainfo => JobSource::Metainfo,
     }
 }
 
-pub(crate) fn version(version: TorrentVersion) -> &'static str {
+pub(crate) fn version(version: TorrentVersion) -> JobTorrentVersion {
     match version {
-        TorrentVersion::V1 => "v1",
-        TorrentVersion::V2 => "v2",
-        TorrentVersion::Hybrid => "hybrid",
+        TorrentVersion::V1 => JobTorrentVersion::V1,
+        TorrentVersion::V2 => JobTorrentVersion::V2,
+        TorrentVersion::Hybrid => JobTorrentVersion::Hybrid,
     }
 }
 
-pub(crate) fn tracker_status(status: TrackerStatus) -> &'static str {
+pub(crate) fn tracker_status(status: TrackerStatus) -> JobTrackerStatus {
     match status {
-        TrackerStatus::NotContacted => "not_contacted",
-        TrackerStatus::Working => "working",
-        TrackerStatus::NotWorking => "not_working",
-        TrackerStatus::TrackerError => "tracker_error",
-        TrackerStatus::Unreachable => "unreachable",
-        TrackerStatus::Disabled => "disabled",
-        TrackerStatus::Unsupported => "unsupported",
+        TrackerStatus::NotContacted => JobTrackerStatus::NotContacted,
+        TrackerStatus::Working => JobTrackerStatus::Working,
+        TrackerStatus::NotWorking => JobTrackerStatus::NotWorking,
+        TrackerStatus::TrackerError => JobTrackerStatus::TrackerError,
+        TrackerStatus::Unreachable => JobTrackerStatus::Unreachable,
+        TrackerStatus::Disabled => JobTrackerStatus::Disabled,
+        TrackerStatus::Unsupported => JobTrackerStatus::Unsupported,
     }
 }
 
@@ -350,12 +353,12 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
             flag(row.view.cross_seed.is_some())
         }),
         (JobFact::Source, |row, _| {
-            known(text(source(row.view.source)))
+            known(text(source(row.view.source).as_str()))
         }),
         (JobFact::Version, |row, _| {
             row.view
                 .version
-                .map_or(NOT_READ, |held| known(text(version(held))))
+                .map_or(NOT_READ, |held| known(text(version(held).as_str())))
         }),
         (JobFact::Infohash, |row, _| known(text(&row.view.infohash))),
         (JobFact::OriginalName, |row, _| {
@@ -371,7 +374,12 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
             known(tracker_hosts(&row.trackers.hosts))
         }),
         (JobFact::TrackerStatuses, |row, _| {
-            known(texts(row.trackers.statuses.iter().map(tracker_status)))
+            known(texts(
+                row.trackers
+                    .statuses
+                    .iter()
+                    .map(|status| tracker_status(status).as_str()),
+            ))
         }),
         (JobFact::TrackerRule, |row, _| {
             text_or(row.view.tracker_rule.as_deref(), ABSENT)
@@ -380,7 +388,10 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
             uint_or(row.view.queue_position.map(u64::from), ABSENT)
         }),
         (JobFact::PausedBy, |row, _| {
-            text_or(row.view.paused_by.map(pauser), ABSENT)
+            text_or(
+                row.view.paused_by.map(|origin| pauser(origin).as_str()),
+                ABSENT,
+            )
         }),
         (JobFact::StorageDir, |row, _| {
             text_or(row.view.storage_dir.as_deref(), ABSENT)
@@ -631,7 +642,7 @@ pub(crate) const QUEUE: Table<QueueJob> = Table {
         (JobFact::TrackerRule, |_, _| ABSENT),
         (JobFact::QueuePosition, |_, _| ABSENT),
         (JobFact::PausedBy, |job, _| {
-            text_or(job.paused_by.map(pauser), ABSENT)
+            text_or(job.paused_by.map(|origin| pauser(origin).as_str()), ABSENT)
         }),
         (JobFact::StorageDir, |job, _| {
             text_or(job.storage_dir.as_deref(), ABSENT)

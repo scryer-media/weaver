@@ -352,3 +352,29 @@ fn the_catalog_names_the_uploads() {
         assert_eq!(spec.kind, kind, "{fact:?}");
     }
 }
+
+#[test]
+fn the_catalog_offers_the_texts_a_stored_rule_holds() {
+    let choices = |fact: JobFact| {
+        let spec = Job::FACTS.iter().find(|spec| spec.field == fact);
+        spec.unwrap().choices
+    };
+    assert_eq!(choices(JobFact::Source), ["magnet", "metainfo"]);
+    assert_eq!(choices(JobFact::Version), ["v1", "v2", "hybrid"]);
+    assert_eq!(
+        choices(JobFact::PausedBy),
+        ["manual", "scheduled", "speed_test", "wifi"]
+    );
+    assert_eq!(
+        choices(JobFact::TrackerStatuses),
+        [
+            "not_contacted",
+            "working",
+            "not_working",
+            "tracker_error",
+            "unreachable",
+            "disabled",
+            "unsupported",
+        ]
+    );
+}

@@ -124,17 +124,17 @@ fn every_origin_source_version_and_tracker_state_is_one_the_catalog_names() {
         HoldOrigin::SpeedTest,
         HoldOrigin::Wifi,
     ] {
-        assert!(choices(JobFact::PausedBy).contains(&pauser(origin)));
+        assert!(choices(JobFact::PausedBy).contains(&pauser(origin).as_str()));
     }
     for from in [TorrentSource::Magnet, TorrentSource::Metainfo] {
-        assert!(choices(JobFact::Source).contains(&source(from)));
+        assert!(choices(JobFact::Source).contains(&source(from).as_str()));
     }
     for held in [
         TorrentVersion::V1,
         TorrentVersion::V2,
         TorrentVersion::Hybrid,
     ] {
-        assert!(choices(JobFact::Version).contains(&version(held)));
+        assert!(choices(JobFact::Version).contains(&version(held).as_str()));
     }
     let statuses = [
         TrackerStatus::NotContacted,
@@ -146,7 +146,10 @@ fn every_origin_source_version_and_tracker_state_is_one_the_catalog_names() {
         TrackerStatus::Unsupported,
     ];
     let named = choices(JobFact::TrackerStatuses);
-    assert_eq!(statuses.map(tracker_status), named);
+    assert_eq!(
+        statuses.map(|status| tracker_status(status).as_str()),
+        named
+    );
 }
 
 #[test]

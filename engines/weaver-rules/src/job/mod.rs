@@ -17,7 +17,10 @@ use crate::value::{Scalar, ScalarKind};
 mod names;
 mod templates;
 
-pub use names::{JobFact, JobField, JobHead, JobKind, JobState};
+pub use names::{
+    JobFact, JobField, JobHead, JobKind, JobPauser, JobSource, JobState, JobTorrentVersion,
+    JobTrackerStatus,
+};
 pub use templates::{Template, TemplateId, templates};
 
 /// Most tags one rule may add, and most it may remove.
@@ -28,20 +31,6 @@ pub const MAX_TAG_BYTES: usize = 64;
 pub const MAX_RATE: u64 = 1 << 40;
 /// Bytes in the name of a script.
 pub const MAX_SCRIPT_BYTES: usize = 120;
-
-const SOURCES: &[&str] = &["magnet", "metainfo"];
-const VERSIONS: &[&str] = &["v1", "v2", "hybrid"];
-/// Who paused it.
-const PAUSERS: &[&str] = &["manual", "scheduled", "speed_test", "wifi"];
-const TRACKER_STATUSES: &[&str] = &[
-    "not_contacted",
-    "working",
-    "not_working",
-    "tracker_error",
-    "unreachable",
-    "disabled",
-    "unsupported",
-];
 
 /// The family of rules about jobs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,11 +202,11 @@ impl Family for Job {
         fact(JobFact::Forced, ScalarKind::Bool),
         fact(JobFact::CrossSeed, ScalarKind::Bool),
         FieldSpec {
-            choices: SOURCES,
+            choices: JobSource::NAMES,
             ..fact(JobFact::Source, ScalarKind::Text)
         },
         FieldSpec {
-            choices: VERSIONS,
+            choices: JobTorrentVersion::NAMES,
             ..fact(JobFact::Version, ScalarKind::Text)
         },
         fact(JobFact::Infohash, ScalarKind::Text),
@@ -226,14 +215,14 @@ impl Family for Job {
         fact(JobFact::CreatedBy, ScalarKind::Text),
         fact(JobFact::TrackerHosts, ScalarKind::TextList),
         FieldSpec {
-            choices: TRACKER_STATUSES,
+            choices: JobTrackerStatus::NAMES,
             ..fact(JobFact::TrackerStatuses, ScalarKind::TextList)
         },
         fact(JobFact::TrackerRule, ScalarKind::Text),
         fact(JobFact::QueuePosition, ScalarKind::Uint),
         // What holds it, and where it is.
         FieldSpec {
-            choices: PAUSERS,
+            choices: JobPauser::NAMES,
             ..fact(JobFact::PausedBy, ScalarKind::Text)
         },
         fact(JobFact::StorageDir, ScalarKind::Text),
