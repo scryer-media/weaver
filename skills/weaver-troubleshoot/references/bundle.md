@@ -75,10 +75,10 @@ Always on; cannot be turned off.
    `key`, `token` or `username`.
 2. **Stand-ins.** Every member but `nzb-reports.json`, the logs included,
    replaces names with stable stand-ins: news servers, proxies, network
-   routes, schedules, jobs and their files, categories, metadata, folders and
-   the host. Sizes, counts, timings, ports, states, error kinds and versions
-   are kept. Names come from the 2,000 newest history jobs and the live
-   state.
+   routes, schedules, scripts, rules, feeds, webhooks, jobs and their files,
+   categories, metadata, folders and the host. Sizes, counts, timings, ports,
+   states, error kinds and versions are kept. Names come from the 2,000 newest
+   history jobs and the live state.
 
 The same stand-in means the same thing across members, so a job can be
 followed from `queue.json` to the logs. For real names, ask the operator or
