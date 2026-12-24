@@ -94,13 +94,12 @@ func appendComposeOverride(path, addition string) error {
 // run: a client that is not Weaver, built at one fixed revision.
 const torrentPeerImageRepository = "weaver-e2e-torrent-peer"
 
-// The rqbit the peers are built from: the fork and revision Weaver's own
-// engine was imported from (THIRD_PARTY_NOTICES.md). Weaver no longer builds
-// against rqbit, so no lockfile names it; the pin lives here, and changing
-// the peers' client is one edit.
+// The rqbit the peers are built from: upstream's 9.1.0 release. Weaver does
+// not build against rqbit, so no lockfile names it; the pin lives here, and
+// changing the peers' client is one edit.
 const (
-	torrentPeerRqbitGit = "https://github.com/scryer-media/rqbit.git"
-	torrentPeerRqbitRev = "78baa6ebee97ca088a729da647aa42d166741460"
+	torrentPeerRqbitGit = "https://github.com/ikatson/rqbit.git"
+	torrentPeerRqbitRev = "4309d38769ef93f6ee4f01a1ab147009a197fa8f"
 )
 
 func ensureTorrentPeerImage() error {

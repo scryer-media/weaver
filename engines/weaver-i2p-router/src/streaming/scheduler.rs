@@ -103,10 +103,19 @@ impl Streams {
     }
 }
 
+/// The far half of a destination's paths.
+pub(crate) enum Remote<'a> {
+    Leases(&'a [Lease]),
+    /// Its garlic session is being opened. Paced data waits, with no lookup,
+    /// until `leases_changed`.
+    Opening,
+}
+
 pub(super) struct Routes<'a> {
     pub local: &'a [TunnelId],
-    pub grants: &'a [(TunnelId, u64)],
     pub remote: &'a [Lease],
+    /// The leases are withheld while the peer's session is being opened.
+    pub opening: bool,
     pub wall: u32,
 }
 
@@ -180,15 +189,16 @@ impl Scheduler {
         ready.pop()
     }
 
-    /// Wait for an outbound tunnel, or for the destination's leases. A
-    /// lookup the budget refuses is not made, and the stream stays open.
+    /// Wait for an outbound tunnel, or for the destination's session or
+    /// leases. A lookup the budget refuses is not made, and the stream
+    /// stays open.
     fn park(
         &mut self,
         flow: &Flow,
-        local: &[TunnelId],
+        routes: &Routes<'_>,
         now: Instant,
     ) -> std::result::Result<Option<Instant>, crate::budget::Error> {
-        if local.is_empty() {
+        if routes.local.is_empty() {
             self.remove(flow.id, flow.peer);
             self.local.insert(flow.id);
             return Ok(None);
@@ -204,6 +214,9 @@ impl Scheduler {
             }),
         };
         lookup.streams.insert(flow.id);
+        if routes.opening {
+            return Ok(None);
+        }
         if now >= lookup.retry {
             self.requests.insert(flow.peer);
             lookup.retry = now + LOOKUP_RETRY;
@@ -241,7 +254,7 @@ impl Scheduler {
         }
         let Some(path) = flow.lane.path else {
             hold(&mut self.held, flow.limit(limits::Limit::Path, now));
-            return Err(match self.park(flow, routes.local, now) {
+            return Err(match self.park(flow, &routes, now) {
                 Ok(wake) => wake,
                 // The stream asks again once memory may have returned.
                 Err(crate::budget::Error::Exhausted(_) | crate::budget::Error::InvalidLimit) => {
@@ -265,13 +278,6 @@ impl Scheduler {
                 };
                 flow.moved = Some((half, cause));
             }
-        }
-        // A temporary pause releases the active meter, even when the
-        // replacement has the same identity and keeps its loss evidence.
-        if (active.is_none() || local)
-            && let Some(&(_, rate)) = routes.grants.iter().find(|(id, _)| *id == path.via)
-        {
-            pacing.limit(path.via, rate);
         }
         // An ACK can wake a flow ahead of its existing booking.
         if flow.lane.reserved.is_some_and(|at| at > now) {
@@ -402,7 +408,7 @@ impl Scheduler {
             repair = None;
         }
         // A standalone ACK or opening SYN takes precedence over fresh
-        // data. Leave any existing booking intact and spend no new grant.
+        // data. Leave any existing booking intact and make no new one.
         if retry.is_none()
             && repair.is_none()
             && (flow.tx.next == 0 || flow.standalone_ack(now))

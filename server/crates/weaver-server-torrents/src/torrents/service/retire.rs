@@ -16,17 +16,18 @@ use crate::persistence::Database;
 use crate::post_processing::events::EventContext;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
-use crate::torrents::model::Adopted;
 use crate::torrents::model::{HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
+use crate::torrents::protected::{Protected, emptied_by};
+use crate::torrents::shared::{Kept, spare_shared};
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
@@ -495,8 +496,9 @@ impl TorrentService {
     // archives as a removal's row is, shown retiring while it waits for
     // room.
     pub(super) async fn retry_retiring(&self) {
-        let (db, work) = (self.inner.db.clone(), self.inner.env.work.clone());
-        let rows = match tokio::task::spawn_blocking(move || finish_retiring(&db, &work)).await {
+        let (db, roots) = (self.inner.db.clone(), self.roots());
+        let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, roots.as_ref()));
+        let rows = match finished.await {
             Ok(Ok(rows)) => rows,
             Ok(Err(error)) => {
                 tracing::warn!(error = %error, "could not read the torrents a removal left retiring");
@@ -548,8 +550,9 @@ impl TorrentService {
         // The rest runs on its own task: a request dropped part way, as a
         // client that goes away drops it, cannot leave the torrent marked
         // or flagged half removed. Once begun, the removal ends here.
+        let work = self.inner.file_work.begin()?;
         let service = self.clone();
-        tokio::spawn(async move {
+        work.run(async move {
             let _gated = gated;
             service
                 .remove_gated(job_id, delete_files, confirm_unmet_goal, ending)
@@ -654,15 +657,18 @@ impl TorrentService {
         shown: Shown,
         made: Option<MadeRead>,
     ) -> Result<(), ActionError> {
-        let retired = self
+        let taken = self
             .take_out(job_id, delete_files, ending, shown, made)
             .await?;
-        self.to_history(vec![retired]).await;
+        let retired = self
+            .delete_taken(vec![taken], &Arc::new(Kept::default()))
+            .await;
+        self.to_history(retired).await;
         Ok(())
     }
 
-    // `remove_marked` up to its history row: out of the live torrents, its
-    // files gone when they go, and readied for history (`to_history`).
+    // The first part of `remove_marked`: out of the live torrents, with
+    // nothing of it running, its files still there (`delete_taken`).
     pub(super) async fn take_out(
         &self,
         job_id: JobId,
@@ -670,19 +676,18 @@ impl TorrentService {
         ending: Ending,
         shown: Shown,
         made: Option<MadeRead>,
-    ) -> Result<Retired, ActionError> {
+    ) -> Result<Taken, ActionError> {
         let (mut torrent, leaving) = self
             .unlive(&mut *self.inner.live.lock().await, job_id)
             .ok_or(ActionError::NotFound(job_id))?;
         let mut of = self.written_of(&torrent);
         of.made = made;
-        let written = read_written(of).await;
+        let mut written = read_written(of).await;
         // Where it downloads before it moves under its save path.
-        let download_dir = torrent
-            .record
-            .move_to
-            .as_ref()
-            .and(torrent.record.save_path.clone());
+        let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
+        written.deletion.download_dir = moves
+            .and(torrent.record.save_path.as_deref())
+            .map(PathBuf::from);
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -716,42 +721,131 @@ impl TorrentService {
         // Nothing of its unpacking writes, and nothing holds its files
         // open, as they go.
         self.leave_for_good(&mut torrent).await;
-        let written = if delete_files {
-            let deleted = tokio::task::spawn_blocking(move || {
-                delete_written(&written.deletion);
-                written
-            });
-            let written = deleted.await.unwrap_or_else(|error| {
-                tracing::warn!(job_id = job_id.0, error = %error, "could not delete a torrent's files");
-                Wrote::default()
-            });
-            if let Some(dir) = download_dir {
-                super::drop_download_dir(dir, job_id).await;
-            }
-            written
-        } else {
-            written
+        Ok(Taken {
+            torrent: Box::new(torrent),
+            leaving,
+            status,
+            written,
+            delete_files,
+            shown,
+            ended,
+        })
+    }
+
+    // Of the files of `going`, torrents still live that a request removes
+    // with their files, those that `keepers`, which it removes without
+    // theirs, list. `made` is what each unpacked, where it was read.
+    pub(super) async fn kept_of(
+        &self,
+        going: Vec<JobId>,
+        keepers: BTreeSet<JobId>,
+        made: &HashMap<JobId, MadeRead>,
+    ) -> Kept {
+        let of: Vec<WrittenOf> = {
+            let live = self.inner.live.lock().await;
+            going
+                .iter()
+                .filter_map(|job_id| live.get(job_id))
+                .map(|torrent| {
+                    let mut of = self.written_of(torrent);
+                    // One that did not read takes none of them.
+                    of.made = made
+                        .get(&of.job_id)
+                        .map(|made| Ok(made.as_ref().cloned().unwrap_or_default()));
+                    of
+                })
+                .collect()
         };
-        self.inner.counters.event(TorrentEvent::Removed);
-        Ok(self
-            .ready_history(
-                torrent,
-                leaving,
-                status,
-                None,
-                written,
-                delete_files,
-                shown,
-                ended,
-            )
-            .await)
+        let db = self.inner.db.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let of = of
+                .into_iter()
+                .map(|of| (of.job_id, written_paths(of).deletion));
+            Kept::read(&db, &keepers, of)
+        });
+        read.await.unwrap_or_else(|error| {
+            tracing::warn!(error = %error, "could not read which files the torrents removed keep; those they may share stay");
+            Kept::unread(going, &error.to_string())
+        })
+    }
+
+    // The files of those of `taken` whose files go, deleted, then each
+    // readied for history (`to_history`). Who else lists the files, and
+    // which folders stay, is asked once for all of them, once nothing of
+    // them runs, so it is read as late as it can be. What `kept` has of them
+    // stays, though its keeper may be in history by now.
+    pub(super) async fn delete_taken(
+        &self,
+        mut taken: Vec<Taken>,
+        kept: &Arc<Kept>,
+    ) -> Vec<Retired> {
+        let mut going: Vec<(JobId, Wrote)> = taken
+            .iter_mut()
+            .filter(|one| one.delete_files)
+            .map(|one| {
+                let job_id = one.torrent.record.job_id;
+                (job_id, std::mem::take(&mut one.written))
+            })
+            .collect();
+        if !going.is_empty() {
+            #[cfg(any(test, feature = "test-support"))]
+            self.inner.holds.deleting.wait().await;
+            let (db, roots) = (self.inner.db.clone(), self.roots());
+            let kept = Arc::clone(kept);
+            let deleted = tokio::task::spawn_blocking(move || {
+                let mut deletions: Vec<_> = going
+                    .iter_mut()
+                    .map(|(job_id, written)| (*job_id, &mut written.deletion))
+                    .collect();
+                spare_shared(&db, &mut deletions, &kept);
+                let ids: Vec<JobId> = deletions.iter().map(|(job_id, _)| *job_id).collect();
+                let emptied = deletions
+                    .iter()
+                    .flat_map(|(_, deletion)| emptied_by(deletion));
+                let protected = Protected::read(&db, roots.as_ref(), &ids, emptied);
+                for (_, deletion) in &deletions {
+                    delete_written(deletion, &protected);
+                }
+                going
+            });
+            let deleted = deleted.await.unwrap_or_else(|error| {
+                tracing::warn!(error = %error, "could not delete the files of the torrents removed");
+                Vec::new()
+            });
+            let went = taken.iter_mut().filter(|one| one.delete_files);
+            for (one, (_, written)) in went.zip(deleted) {
+                one.written = written;
+            }
+        }
+        let mut retired = Vec::with_capacity(taken.len());
+        for one in taken {
+            self.inner.counters.event(TorrentEvent::Removed);
+            retired.push(
+                self.ready_history(
+                    *one.torrent,
+                    one.leaving,
+                    one.status,
+                    None,
+                    one.written,
+                    one.delete_files,
+                    one.shown,
+                    one.ended,
+                )
+                .await,
+            );
+        }
+        retired
     }
 
     // A removal's mark on the torrent's row, written off the runtime.
     async fn mark_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
         self.mark_hold().await;
-        self.db(move |db| db.mark_torrent_retiring(job_id, delete_files))
-            .await
+        let marked = self
+            .db(move |db| db.mark_torrent_retiring(job_id, delete_files))
+            .await;
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.marked.wait().await;
+        marked
     }
 
     // What reading the torrent's written files takes, cloned under the
@@ -849,6 +943,18 @@ impl TorrentService {
     }
 }
 
+// A torrent removed that left the live ones, its files not yet deleted
+// (`TorrentService::take_out`, `TorrentService::delete_taken`).
+pub(super) struct Taken {
+    torrent: Box<Live>,
+    leaving: Leaving,
+    status: HistoryEnd,
+    written: Wrote,
+    delete_files: bool,
+    shown: Shown,
+    ended: Option<EventContext>,
+}
+
 // A torrent that left the live ones, its history row not yet written
 // (`TorrentService::ready_history`, `TorrentService::to_history`).
 pub(super) struct Retired {
@@ -885,8 +991,8 @@ pub(in crate::torrents) struct WrittenOf {
     store: Option<Arc<TorrentStore>>,
     claimed: Option<PathBuf>,
     work: PathBuf,
-    // What its row says it made, when its batch read that for all of them
-    // at once (`Database::torrents_made`); read here otherwise.
+    // What its row says its unpacking placed, when its batch read that for
+    // all of them at once (`Database::torrents_made`); read here otherwise.
     made: Option<MadeRead>,
 }
 
@@ -900,7 +1006,7 @@ pub(in crate::torrents) struct Wrote {
     pub(in crate::torrents) outputs: Vec<String>,
 }
 
-// `written_paths`, off the runtime: its two database reads and the marker
+// `written_paths`, off the runtime: its database read and the marker
 // read of its unpacking directory block.
 pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
@@ -913,17 +1019,14 @@ pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
 }
 
 // What a deletion of the torrent's files removes (libtorrent
-// `storage_utils::delete_files`): its listed files Weaver made, what
-// unpacking placed beside them, and its tee's directory, nothing else.
-// A file that was there before the torrent stays; so does a folder
-// that was. On a failed read of what was there, every listed file is; when
-// what was there was never written (a row from before it was kept), it is
-// not known, and no file goes, as at a start (`retiring_deletion`).
+// `storage_utils::delete_files`): its listed files, whoever made them, what
+// unpacking placed beside them, and its tee's directory, nothing else. What
+// another torrent lists is left out as they go (`spare_shared`).
 fn written_paths(mut of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
     let Some(store) = &of.store else {
         let outputs = match of.made.take() {
-            Some((_, outputs)) => outputs,
+            Some(outputs) => outputs,
             None => of.db.torrent_outputs(job_id),
         };
         return Wrote {
@@ -931,30 +1034,15 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
             ..Wrote::default()
         };
     };
-    let (adopted, outputs) = match of.made.take() {
-        Some(made) => made,
-        None => (of.db.torrent_adopted(job_id), of.db.torrent_outputs(job_id)),
+    let outputs = match of.made.take() {
+        Some(outputs) => outputs,
+        None => of.db.torrent_outputs(job_id),
     };
-    let adopted = adopted.unwrap_or_else(|error| {
-        tracing::warn!(job_id = job_id.0, error = %error, "could not read what was on disk before a torrent");
-        Some(Adopted {
-            all_files: true,
-            dirs: vec![String::new()],
-            ..Adopted::default()
-        })
-    });
     let outputs = outputs.unwrap_or_else(|error| {
         tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");
         Vec::new()
     });
-    let mut deletion = match &adopted {
-        Some(adopted) => deletion(store.files(), adopted, &outputs, of.claimed.clone()),
-        None => Deletion {
-            dir: store.files().dir(),
-            claimed: of.claimed.clone(),
-            ..Deletion::default()
-        },
-    };
+    let mut deletion = deletion(store.files(), &outputs, of.claimed.clone());
     deletion.owner = Some(job_id);
     // With or without a tee: one whose unpacked files were not placed
     // keeps its directory past it. It goes only as the torrent's job's.
@@ -998,15 +1086,19 @@ fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> Complete
 // its job made, each to go only as a file, and its unpacking directory, to
 // go whole, while it carries the job's marker, as an NZB job's row records
 // the working directory it kept. Only what is on disk as the row is written:
-// never a path a removal of the torrent with its files just took. Read off
+// never a path a removal of the torrent with its files just took. Its
+// folders are finished with what they hold (`Deletion::finish_dirs`). Off
 // the runtime.
 async fn history_files(deletion: Deletion) -> Vec<HistoryFile> {
-    tokio::task::spawn_blocking(move || listed_files(&deletion))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(error = %error, "could not list what a torrent wrote");
-            Vec::new()
-        })
+    tokio::task::spawn_blocking(move || {
+        deletion.finish_dirs();
+        listed_files(&deletion)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "could not list what a torrent wrote");
+        Vec::new()
+    })
 }
 
 // [`held_of`] for `record` as placed, off the runtime; its whole folder, as

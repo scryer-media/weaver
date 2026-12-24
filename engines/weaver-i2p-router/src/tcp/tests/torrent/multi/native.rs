@@ -19,6 +19,7 @@ struct Pinned {
     gate: Option<Arc<recovery::Gate>>,
 }
 
+#[expect(clippy::disallowed_methods, reason = "the lab's pinned source address")]
 fn egress() -> Egress {
     Egress::new(
         0,

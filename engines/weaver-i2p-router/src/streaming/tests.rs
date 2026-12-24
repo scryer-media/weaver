@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -88,6 +89,11 @@ impl Pair {
     }
 
     async fn connect(&mut self) -> (Stream, Stream) {
+        self.connect_over(Duration::ZERO).await
+    }
+
+    /// Connects with `rtt` between the open and its answer.
+    async fn connect_over(&mut self, rtt: Duration) -> (Stream, Stream) {
         self.b.listen(8080).unwrap();
         let (id, left) = self
             .a
@@ -101,6 +107,7 @@ impl Pair {
         let (peer, right) = self.b.accept().unwrap();
         let right = right.stream;
         assert_eq!(peer, self.a.local.hash());
+        self.sim.advance(rtt);
         assert!(forward(&mut self.env, &mut self.b, &mut self.a).await);
         assert!(self.a.is_established(id).unwrap());
         assert_eq!(self.a.completed(), Some(id));
@@ -231,9 +238,8 @@ async fn in_order_data_gets_one_delayed_ack_and_a_gap_is_reported_at_once() {
 }
 
 #[tokio::test]
-async fn standalone_ack_does_not_spend_the_next_streams_grant() {
+async fn standalone_ack_does_not_spend_the_next_streams_turn() {
     let via = [crate::tunnels::TunnelId::fixture(1)];
-    let grants = [(via[0], 8192)];
     let leases = [weaver_i2p_proto::lease::Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 9,
@@ -241,9 +247,11 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
     }];
     for resume in [false, true] {
         let mut pair = Pair::new();
-        let (mut first, _right) = pair.connect().await;
+        // A measured round trip long enough for the pacer to space packets.
+        let rtt = Duration::from_millis(500);
+        let (mut first, _right) = pair.connect_over(rtt).await;
         let id = *pair.a.flows.keys().next().unwrap();
-        let (mut second, _other) = pair.connect().await;
+        let (mut second, _other) = pair.connect_over(rtt).await;
         let now = pair.env.now();
         let flow = pair.a.flows.get_mut(&id).unwrap();
         if resume {
@@ -264,7 +272,7 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         second.write_all(&[2; MTU]).await.unwrap();
         let (ack, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -281,16 +289,25 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         }
 
         // The first stream has not sent its data. The second must have
-        // the entire grant available without advancing the clock.
+        // the path's next turn without advancing the clock.
         let (data, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
         token.unwrap().sent(now);
         assert_ne!(wire::decode(&data.data).unwrap().receive_id(), id);
         assert_eq!(pair.a.flows[&id].mail.lock().outgoing.len(), 1);
+        // That packet did spend the turn: the first stream now waits.
+        assert!(
+            pair.a
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(pair.a.flows[&id].lane.reserved.unwrap() > now);
     }
 }
 
@@ -408,7 +425,6 @@ impl Pair {
                 &self.env,
                 |_| {},
                 if local { &via } else { &[] },
-                &[],
                 1,
                 |_| &leases,
             )
@@ -575,7 +591,6 @@ async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
         .advance(pair.a.next_deadline().unwrap() - pair.env.now());
 
     let via = [2, 3].map(TunnelId::fixture);
-    let grants = [(via[0], 4000)];
     let leases = [Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 10,
@@ -587,7 +602,7 @@ async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
         let local = if n == 1 { &via[..1] } else { &via[..] };
         let (packet, token) = pair
             .a
-            .output_routed(&pair.env, |_| {}, local, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, local, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -730,7 +745,7 @@ async fn measured_choices_count_live_gateway_tunnel_pairs_on_fresh_sends() {
     for choices in [&leases[..1], &leases[..]] {
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| choices)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| choices)
             .await
             .unwrap()
             .unwrap();
@@ -754,34 +769,30 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
             tunnel: 9,
             expires: 600,
         }];
-        let limit = [(via[0], 8192)];
-        let grants = if retire_local { &limit[..] } else { &[] };
         pair.a.attached(&via);
         measure_paths();
         left.write_all(&[1; MTU]).await.unwrap();
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
         token.unwrap().sent(pair.env.now());
         assert!(
             pair.a
-                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
                 .await
                 .unwrap()
                 .is_none()
         );
-        if !retire_local {
-            // Model a reservation held only by the old remote lease.
-            let flow = pair.a.flows.values_mut().next().unwrap();
-            flow.lane.reserved = Some(pair.env.now() + Duration::from_secs(1));
-        }
+        // Model a reservation held only by the hop about to go.
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        flow.lane.reserved = Some(pair.env.now() + Duration::from_secs(1));
         left.write_all(&[2; MTU]).await.unwrap();
         assert!(
             pair.a
-                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
                 .await
                 .unwrap()
                 .is_none()
@@ -799,7 +810,7 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
         }
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -827,7 +838,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for _ in 0..3 {
         let (_, dispatch) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -840,7 +851,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for expected in [true, false] {
         let item = pair
             .a
-            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
             .await
             .unwrap();
         assert_eq!(item.is_some(), expected);
@@ -857,7 +868,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     assert!(pair.env.now() < retry);
     let (ack, _) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -869,7 +880,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     pair.sim.advance(retry - pair.env.now());
     assert!(
         pair.a
-            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
             .await
             .unwrap()
             .is_some()
@@ -1294,7 +1305,7 @@ async fn fill_until_choked(pair: &mut Pair, left: &mut Stream) -> usize {
 // Not 61000: i2pd caps a sender at 64 packets for the whole routing
 // session on that value (i2pd Streaming.cpp:507-513, 1063-1064).
 #[tokio::test]
-async fn a_choke_weaver_sends_carries_60001() {
+async fn a_full_reader_choke_carries_60001() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;
     let mut delays = Vec::new();
@@ -1315,10 +1326,305 @@ async fn a_choke_weaver_sends_carries_60001() {
     assert_eq!(delays, [60_001]);
 }
 
-// Reads that leave the receiver holding no more than half its bound.
+// Packets `seqs` arrive at the one stream of `pair.a`, all at once; returns
+// the packets the peer receives in answer.
+async fn answers(pair: &mut Pair, seqs: impl IntoIterator<Item = u32>) -> Vec<Packet> {
+    answers_to(pair, seqs.into_iter().map(|seq| (seq, 0))).await
+}
+
+// As `answers`, for packets of the payload sizes given.
+async fn answers_to(
+    pair: &mut Pair,
+    packets: impl IntoIterator<Item = (u32, usize)>,
+) -> Vec<Packet> {
+    let now = pair.env.now();
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    for (seq, size) in packets {
+        let packet = Packet {
+            seq,
+            payload: vec![0; size].into(),
+            ..Packet::default()
+        };
+        flow.input(packet, now, &pair.budget).unwrap();
+    }
+    let due = flow.ack.unwrap();
+    pair.sim.advance(due.saturating_duration_since(now));
+    pair.a.ready.push(pair.a.flows.values().next().unwrap().id);
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let mut sent = Vec::new();
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let decoded = Decoded::standalone(&out.data, a, b, 1).unwrap();
+        sent.push(decoded.received.packet);
+    }
+    assert!(!sent.is_empty());
+    sent
+}
+
+fn missing(packet: &Packet) -> Vec<u32> {
+    packet.nacks.iter().collect()
+}
+
+const TAKEN: u32 = window::RECEIVE_SPAN as u32;
+
+// A pool whose share for one destination is above a stream's own ceiling,
+// so that alone bounds it.
+fn roomy() -> Pair {
+    Pair::with_budget(Budget::new(256).unwrap())
+}
+
+// An i2pd sender met on the network ran 600 to 1,400 packets past a hole
+// that had not closed: selective ACKs give it back its window, which counts
+// packets (Streaming.cpp:777-835). Every arrival is kept and reported, so
+// it repairs what was lost and nothing else.
+#[tokio::test]
+async fn a_sender_three_windows_past_its_hole_has_every_arrival_kept() {
+    // The hole alone, then one packet lost in every ten.
+    for every in [u32::MAX, 10] {
+        let mut pair = roomy();
+        let (mut left, _right) = pair.connect().await;
+        let hole = pair.a.flows.values().next().unwrap().rx.next();
+        let lost = |seq: &u32| (seq - hole).is_multiple_of(every);
+        let mut end = hole;
+        for top in (601..=1_401).step_by(100).map(|run| hole + run + 1) {
+            let run = (end..top).filter(|seq| !lost(seq)).map(|seq| (seq, MTU));
+            for packet in answers_to(&mut pair, run).await {
+                assert_eq!((packet.ack, packet.delay), (Some(top - 1), None));
+                let named = (hole..top).filter(lost);
+                assert!(missing(&packet).into_iter().eq(named));
+            }
+            end = top;
+        }
+        let gaps: Vec<u32> = (hole..end).filter(lost).collect();
+        let kept = (end - hole) as usize - gaps.len();
+        assert_eq!(holds(&pair), (0, kept * FULL));
+        assert!(kept * FULL <= window::RECEIVE_BOUND);
+        // The repairs alone complete the run, and no choke is ever stated.
+        for packet in answers_to(&mut pair, gaps.into_iter().map(|seq| (seq, MTU))).await {
+            assert_eq!((packet.ack, packet.delay), (Some(end - 1), None));
+            assert!(packet.nacks.is_empty());
+        }
+        let mut bytes = vec![0; (end - hole) as usize * MTU];
+        left.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(holds(&pair).0, 0);
+    }
+}
+
+// i2pd's sender can run further past a packet it has not seen
+// acknowledged than the span taken. Told nothing, it resends one packet per timeout and sends a
+// new one after each, so the missing run never shrinks (Streaming.cpp:
+// 1818-1849). Told of the drop, it sends nothing new and repairs from its
+// oldest packet at its paced rate (Streaming.cpp:500-504, 1871-1888).
+#[tokio::test]
+async fn a_sender_that_ran_past_the_span_is_choked_until_the_gap_closes() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let hole = pair.a.flows.values().next().unwrap().rx.next();
+    let lost = hole + 436;
+    // The sender runs past the span. What lies there is
+    // dropped, and every ACK says so and still names the hole.
+    for packet in answers(&mut pair, hole + 1..lost).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    for seq in [hole + TAKEN, hole + 1_784, hole + 1_873, hole + 2] {
+        for packet in answers(&mut pair, [seq]).await {
+            assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(65_535)));
+            assert_eq!(missing(&packet), [hole]);
+        }
+    }
+    // The hole closes, and the dropped packets are within the span.
+    for packet in answers(&mut pair, [hole]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(0)));
+        assert!(packet.nacks.is_empty());
+    }
+    // The next packet shows 1,438 missing, more than one ACK lists. Each
+    // ACK lists the lowest 255 and states no choke.
+    let top = hole + 1_874;
+    for packet in answers(&mut pair, [top]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(0)));
+        assert!(missing(&packet).into_iter().eq(lost..lost + 255));
+    }
+    for seq in lost..top {
+        let left = top - seq - 1;
+        for packet in answers(&mut pair, [seq]).await {
+            if left == 0 {
+                assert_eq!(packet.ack, Some(top));
+                assert!(packet.nacks.is_empty());
+            } else if left > 255 {
+                assert_eq!(packet.ack, Some(seq + 255));
+                assert!(packet.delay.is_none_or(|delay| delay == 0));
+                assert!(missing(&packet).into_iter().eq(seq + 1..seq + 256));
+            } else {
+                assert_eq!(packet.ack, Some(top));
+                assert!(packet.delay.is_none_or(|delay| delay == 0));
+                assert!(missing(&packet).into_iter().eq(seq + 1..top));
+            }
+        }
+    }
+}
+
+// A dropped packet chokes the sender when nothing is held past the hole,
+// too, and the choke is lifted as a full reader's is.
+#[tokio::test]
+async fn a_dropped_packet_chokes_with_nothing_held_and_is_lifted_on_seven_packets() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let next = pair.a.flows.values().next().unwrap().rx.next();
+    for packet in answers(&mut pair, [next + TAKEN]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), Some(65_535)));
+        assert!(packet.nacks.is_empty());
+    }
+    let mut delays = Vec::new();
+    for seq in next..next + 9 {
+        delays.extend(answers(&mut pair, [seq]).await.iter().map(|p| p.delay));
+    }
+    assert_eq!(delays[..7], [Some(0); 7]);
+    assert!(delays[7..].iter().all(Option::is_none));
+}
+
+// A choked sender repairs from its oldest unacknowledged packet, so it is
+// told what a full reader holds past a hole. Data sent meanwhile carries no
+// ACK: a lower one without the list would take the report back.
+#[tokio::test]
+async fn a_full_reader_chokes_and_still_names_its_hole() {
+    let mut pair = roomy();
+    let (mut left, _right) = pair.connect().await;
+    let now = pair.env.now();
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    let first = flow.rx.next();
+    let hole = first + TAKEN * 3 / 2;
+    let held = hole + 1..hole + 11;
+    let split = hole - 468;
+    for seq in (first..split).chain(held.clone()).chain(split..hole) {
+        let packet = Packet {
+            seq,
+            payload: vec![0; MTU].into(),
+            ..Packet::default()
+        };
+        flow.input(packet, now, &pair.budget).unwrap();
+    }
+    assert!(flow.rx.blocked);
+    left.write_all(b"reverse").await.unwrap();
+    pair.a.ready.push(pair.a.flows.values().next().unwrap().id);
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let mut sent = Vec::new();
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let decoded = Decoded::standalone(&out.data, a, b, 1).unwrap();
+        sent.push(decoded.received.packet);
+    }
+    let [ack, data] = &sent[..] else {
+        panic!("{} packets sent", sent.len());
+    };
+    assert_eq!((ack.seq, ack.ack), (0, Some(held.end - 1)));
+    assert_eq!(missing(ack), [hole]);
+    assert_eq!(ack.delay, Some(60_001));
+    assert_eq!(&data.payload[..], b"reverse");
+    assert_eq!((data.ack, data.delay), (None, Some(60_001)));
+    assert!(data.nacks.is_empty());
+}
+
+const FULL: usize = MTU + window::RECEIVE_OVERHEAD;
+
+// The one stream of `pair.a`: charged bytes unread, and those with what is
+// held ahead of a hole.
+fn holds(pair: &Pair) -> (usize, usize) {
+    let rx = &pair.a.flows.values().next().unwrap().rx;
+    let app = pair.a.flows.values().next().unwrap().mail.lock();
+    let unread = app.queued() + app.incoming.len() * window::RECEIVE_OVERHEAD;
+    (unread, rx.peer_held().load(Relaxed))
+}
+
+// A closed hole hands the reader a window it has had no turn to read. The
+// sizes and order are those of a stream met on the network: 507 packets
+// released at once, and five more, 402 to 406 past the next hole, before
+// the reader ran.
+#[tokio::test]
+async fn a_window_released_at_once_is_no_slow_reader_and_loses_no_arrival() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let first = pair.a.flows.values().next().unwrap().rx.next();
+    let hole = first + 6;
+    let next = hole + 507;
+    let unread = (first..hole).map(|seq| (seq, if seq == first { 136 } else { MTU }));
+    let ahead = (hole + 1..next).map(|seq| (seq, MTU));
+    for packet in answers_to(&mut pair, unread.chain(ahead)).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (10_060, 10_060 + 989_736));
+    for packet in answers_to(&mut pair, [(hole, MTU)]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), None));
+        assert!(packet.nacks.is_empty());
+    }
+    assert_eq!(holds(&pair), (1_001_752, 1_001_752));
+    // The five open a hole too wide for one ACK to list. The ACK stops
+    // short of the first sequence it cannot list and the peer is not told
+    // to stop.
+    for packet in answers_to(&mut pair, (next + 402..next + 407).map(|seq| (seq, MTU))).await {
+        assert_eq!(packet.ack, Some(next + 254));
+        assert!(packet.delay.is_none_or(|delay| delay == 0));
+        assert!(missing(&packet).into_iter().eq(next..next + 255));
+    }
+    let rx = &pair.a.flows.values().next().unwrap().rx;
+    assert_eq!(rx.choke(), None);
+    assert_eq!(holds(&pair), (1_001_752, 1_001_752 + 5 * FULL));
+    // The reader's turn, then the missing run: the ACK covers the five.
+    let mut bytes = vec![0; 136 + 512 * MTU];
+    left.read_exact(&mut bytes).await.unwrap();
+    for packet in answers_to(&mut pair, (next..next + 402).map(|seq| (seq, MTU))).await {
+        assert_eq!(packet.ack, Some(next + 406));
+        assert!(packet.nacks.is_empty());
+        assert!(packet.delay.is_none_or(|delay| delay == 0));
+    }
+}
+
+// Half a span the reader left unread is its own; a span released on top of
+// it reaches the bound.
+#[tokio::test]
+async fn a_span_released_onto_half_a_span_unread_is_meant_to_choke() {
+    for (unread, delay) in [(767, None), (768, Some(60_001)), (769, Some(60_001))] {
+        let mut pair = roomy();
+        let (_left, _right) = pair.connect().await;
+        let first = pair.a.flows.values().next().unwrap().rx.next();
+        let hole = first + unread;
+        let end = hole + TAKEN;
+        let held = (first..hole).chain(hole + 1..end).map(|seq| (seq, MTU));
+        for packet in answers_to(&mut pair, held).await {
+            assert_eq!((packet.ack, packet.delay), (Some(end - 1), None));
+            assert_eq!(missing(&packet), [hole]);
+        }
+        for packet in answers_to(&mut pair, [(hole, MTU)]).await {
+            assert_eq!((packet.ack, packet.delay), (Some(end - 1), delay));
+            assert!(packet.nacks.is_empty());
+        }
+    }
+}
+
+// What waits behind a hole waits for the sender's repair. The reader has
+// nothing to read, and the stream holds the span and no more.
+#[tokio::test]
+async fn a_span_ahead_of_a_hole_is_no_slow_reader_and_ends_there() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let hole = pair.a.flows.values().next().unwrap().rx.next();
+    let end = hole + TAKEN;
+    for packet in answers_to(&mut pair, (hole + 1..end).map(|seq| (seq, MTU))).await {
+        assert_eq!((packet.ack, packet.delay), (Some(end - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (0, 1_535 * FULL));
+    // The next is past the span: dropped, and said so.
+    for packet in answers_to(&mut pair, [(end, MTU)]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(end - 1), Some(65_535)));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (0, 1_535 * FULL));
+    assert!(holds(&pair).1 <= window::RECEIVE_BOUND);
+}
+
+// Reads that leave the receiver no more than half a span unread.
 fn reads_to_reopen(sent: usize) -> usize {
-    let cost = MTU + window::RECEIVE_OVERHEAD;
-    sent - window::RECEIVE_BOUND / 2 / cost
+    sent - window::RECEIVE_BOUND / 2 / FULL
 }
 
 // A choked Java sender sends only resends (Connection.java:244-247) and
@@ -1617,13 +1923,15 @@ async fn data_is_acked_on_arrival_while_the_reader_takes_nothing() {
 }
 
 #[tokio::test]
-async fn a_full_queue_reopens_once_half_of_it_is_read() {
-    let mut pair = Pair::new();
+async fn a_full_queue_chokes_at_a_span_and_a_half_and_reopens_at_half_a_span() {
+    let mut pair = roomy();
     let (mut left, mut right) = pair.connect().await;
     let sent = fill_until_choked(&mut pair, &mut left).await;
+    assert_eq!(sent, 2_304);
     left.write_u8(99).await.unwrap();
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
     let reopen = reads_to_reopen(sent);
+    assert_eq!(sent - reopen, 768);
     for read in 1..=reopen {
         let mut packet = [0; MTU];
         right.read_exact(&mut packet).await.unwrap();
@@ -2160,7 +2468,7 @@ async fn a_missing_packet_can_unlock_the_receive_window_at_the_stream_limit() {
     // The hole closed, so its slot table went back to the budget.
     let _table = pair
         .budget
-        .charge(Class::Streams, window::TABLE_BYTES)
+        .charge(Class::Streams, window::table_bytes(window::RECEIVE_SPAN))
         .unwrap();
     assert!(matches!(once(right.read_u8()), Poll::Ready(Ok(1))));
     // A partial read cannot release the stream's reserved packet.
@@ -2213,7 +2521,10 @@ async fn piggyback_ack_releases_capacity_before_admitting_the_reverse_payload() 
         let peer = pair.b.local.hash();
         let free = pair.budget.limit(Class::Streams) - pair.budget.used(Class::Streams);
         let pressure = pair.budget.charge(Class::Streams, free).unwrap();
-        let mut table = Box::pin(pair.budget.wait(Class::Streams, window::TABLE_BYTES));
+        let mut table = Box::pin(
+            pair.budget
+                .wait(Class::Streams, window::table_bytes(window::WINDOW)),
+        );
         if writer_waiting {
             assert!(once(left.write(b"x")).is_pending());
             assert!(once(table.as_mut()).is_pending());
@@ -2432,7 +2743,6 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         tunnel: u32::from(n),
         expires: 600,
     });
-    let grants = via.map(|id| (id, 64 * 1024));
     let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
     let (mut left, mut right) = pair.connect().await;
     let peer = pair.a.local.hash();
@@ -2448,7 +2758,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
     };
     let (_, token) = pair
         .b
-        .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+        .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -2456,7 +2766,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
     // The send's receipt arms the reply's resend.
     assert!(
         pair.b
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
             .is_none()
@@ -2490,7 +2800,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         // leave first.
         while let Some((_, token)) = pair
             .b
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
         {
@@ -2637,7 +2947,6 @@ async fn walk_leases(tunnels: [u32; 3]) {
         tunnel: tunnels[n],
         expires: 600,
     });
-    let grants = via.map(|id| (id, 4000));
     left.write_all(b"lost").await.unwrap();
     // Each send of the packet, by tunnel and lease. The one tail probe
     // goes on the path in use and moves nothing.
@@ -2654,7 +2963,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
             .is_some_and(|r| r.cause == window::Cause::TailProbe);
         let next = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         let Some((packet, token)) = next else {
@@ -2682,7 +2991,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
         // Arm the timer from the completion, then let it fire.
         let idle = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         assert!(idle.is_none());
@@ -2702,7 +3011,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
     let token = loop {
         let next = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         match next {
@@ -3109,10 +3418,40 @@ async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
 }
 
 #[tokio::test]
+async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let peer = pair.a.flows.values().next().unwrap().peer;
+    left.write_all(&[1; MTU]).await.unwrap();
+    assert!(
+        pair.a
+            .output_on(&pair.env, |_| panic!(), &via, 1, |_| Remote::Opening)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(pair.a.take_lookup().is_none());
+    // The session is open: the packet goes at once.
+    pair.a.leases_changed(peer);
+    let (_, token) = pair
+        .a
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    token.unwrap().sent(pair.env.now());
+}
+
+#[tokio::test]
 async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     use crate::events::{PathChange, SendLimit};
     let via = [crate::tunnels::TunnelId::fixture(1)];
-    let grants = [(via[0], 8192)];
     let leases = [weaver_i2p_proto::lease::Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 9,
@@ -3124,7 +3463,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     left.write_all(&[1; MTU]).await.unwrap();
     let (_, token) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -3134,7 +3473,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     let lost = pair.env.now();
     assert!(
         pair.a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &[])
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &[])
             .await
             .unwrap()
             .is_none()
@@ -3146,7 +3485,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
             .advance(pair.a.next_deadline().unwrap() - pair.env.now());
         if let Some((_, Some(token))) = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
         {

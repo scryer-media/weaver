@@ -9,8 +9,10 @@ use super::{
     in_table_order, locked, once_a_tier, queued, state_error, take_turn, tidy_trackers,
     tracker_tiers,
 };
+use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -20,16 +22,21 @@ use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::{SeedingPolicy, TorrentConfig};
 use crate::tags::TagsQueries;
 use crate::torrents::admission::{Manifest, Refusal};
+use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::identity::ClientIdentity;
+use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
-use crate::torrents::model::Adopted;
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
+use crate::torrents::model::Renamed;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use crate::torrents::persistence::{
+    BeginsWith, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::sessions::{RoutePlan, SessionError};
+use crate::torrents::snatches::SnatchMade;
 use crate::torrents::{
     ContentLayout, Infohash, KeptIntent, TorrentCounters, TorrentInsert, TorrentIntent,
     TorrentRecord, TorrentSource, TrackerEntry, admission, files, status,
@@ -278,6 +285,30 @@ pub enum AddError {
     Forbidden(String),
 }
 
+// What a torrent has from its add, written with it.
+#[derive(Default)]
+pub(super) struct Begins {
+    // The peers it begins with: a magnet's `x.pe` ones, kept from its add
+    // (libtorrent `parse_magnet_uri` makes them the add's peers, and
+    // `torrent::write_resume_data` saves them).
+    pub(super) peers: ResumePeers,
+    // A magnet's web seeds until its metainfo is in.
+    pub(super) pending: Vec<PendingWebSeed>,
+    // The item it is added for.
+    pub(super) snatch: Option<SnatchMade>,
+    // The names its files have on disk, where the metainfo has others.
+    pub(super) renamed: Renamed,
+}
+
+// Why a torrent was not written.
+pub(super) enum NotInserted {
+    Refused(AddError),
+    // Another torrent of its hashes is there: this one. What an add says of
+    // that is `not_inserted`'s, which takes the live torrents: asked for once
+    // the caller holds none.
+    Duplicate(JobId),
+}
+
 // Why a caller that only controls is refused a save location.
 pub(super) const OUTSIDE_SAVE_FOLDERS: &str =
     "this key may save only under the default save folder or a category's folder";
@@ -298,7 +329,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, AddError> {
 
 // `parse` off the runtime: a large metainfo's decode and hashing are work
 // for a blocking thread, not for the task that awaits it.
-async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
+pub(super) async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
     let bytes = bytes.clone();
     tokio::task::spawn_blocking(move || parse(&bytes))
         .await
@@ -361,6 +392,14 @@ enum Prepared {
     Gone,
 }
 
+// How far one placing of a magnet's files got.
+enum Step {
+    Done(Prepared),
+    // Nothing was written: a file of it is one this job, on its way out, is
+    // about to delete.
+    FilesLeaving(JobId),
+}
+
 // What a magnet's metadata step reads of the torrent as it claims it.
 struct Taking {
     record: TorrentRecord,
@@ -369,7 +408,7 @@ struct Taking {
     // Its peers to write with the metainfo, none when they are its own.
     peers: Option<ResumePeers>,
     saved: Arc<std::sync::Mutex<crate::torrents::saved_peers::PeersSaved>>,
-    renamed: Arc<crate::torrents::model::Renamed>,
+    renamed: Arc<Renamed>,
 }
 
 // What a magnet's metadata step got to, for `took` to set on the torrent:
@@ -676,7 +715,7 @@ impl TorrentService {
                         job_id,
                     )
                     .await;
-                let (dir, files_dir, adopted) = match placed {
+                let (dir, files_dir) = match placed {
                     Ok(placed) => placed,
                     Err(error) => {
                         if let Some(download_dir) = &download_dir {
@@ -687,26 +726,21 @@ impl TorrentService {
                 };
                 record.storage_dir = Some(dir.clone());
                 record.files_dir = files_dir;
-                record.seed_mode = request.placement.seed_mode;
+                record.seed_mode =
+                    request.placement.seed_mode && whole_there(&record, &parsed.layout).await;
                 record.private = parsed.private;
                 let held = held_at(
                     &record,
                     held_tops(parsed.manifest.paths.iter().map(String::as_str)),
                 )
                 .await;
-                let mut torrent = match self
-                    .insert(
-                        record,
-                        &parsed.trackers,
-                        &adopted,
-                        Some(held),
-                        ResumePeers::default(),
-                        Vec::new(),
-                    )
+                let torrent = match self
+                    .insert(record, &parsed.trackers, Some(held), Begins::default())
                     .await
                 {
                     Ok(torrent) => torrent,
-                    Err(error) => {
+                    Err(why) => {
+                        let error = self.not_inserted(why).await;
                         give_back(&dir, job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
@@ -714,25 +748,8 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                self.tag_added(job_id, &request.tags).await;
-                let made = self.give_metainfo(&mut torrent, &parsed, &left_out).await;
-                // Raised for an add, never for a restore (qBittorrent emits
-                // `torrentAdded` from `addTorrent_impl` alone).
-                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
-                self.enqueue(torrent).await;
-                // Answered without waiting on its route: it reads as opening
-                // until its route's session is open, then goes on by itself.
-                match made {
-                    Ok(whole) => {
-                        if whole {
-                            self.inner.signal.look(job_id);
-                        }
-                        self.spawn_attach(job_id).await;
-                    }
-                    Err(error) => self.fail(job_id, error).await,
-                }
-                self.inner.counters.event(TorrentEvent::Added);
-                self.publish_added(job_id).await;
+                self.begin_added(torrent, &parsed, &left_out, &request.tags)
+                    .await;
                 Ok(job_id)
             }
             AddSource::Magnet(uri) => {
@@ -818,13 +835,16 @@ impl TorrentService {
                 // Its `ws=` seeds are kept with it until its metainfo is in,
                 // whichever fetch brings it (libtorrent keeps a magnet's
                 // `url_seeds` with the torrent from its add).
-                let pending = link_web_seeds(&magnet.web_seeds);
-                let mut torrent = match self
-                    .insert(record, &trackers, &Adopted::default(), None, peers, pending)
-                    .await
-                {
+                let begins = Begins {
+                    peers,
+                    pending: link_web_seeds(&magnet.web_seeds),
+                    snatch: None,
+                    renamed: Renamed::new(),
+                };
+                let mut torrent = match self.insert(record, &trackers, None, begins).await {
                     Ok(torrent) => torrent,
-                    Err(error) => {
+                    Err(why) => {
+                        let error = self.not_inserted(why).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
@@ -845,6 +865,38 @@ impl TorrentService {
                 Ok(job_id)
             }
         }
+    }
+
+    // A torrent just written, whose metainfo is `parsed`, begins: tagged,
+    // its metainfo given to it but for the files `left_out`, in the queue
+    // and on its way to its route's session.
+    pub(super) async fn begin_added(
+        &self,
+        mut torrent: Live,
+        parsed: &Parsed,
+        left_out: &[usize],
+        tags: &[String],
+    ) {
+        let job_id = torrent.record.job_id;
+        self.tag_added(job_id, tags).await;
+        let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
+        // Raised for an add, never for a restore (qBittorrent emits
+        // `torrentAdded` from `addTorrent_impl` alone).
+        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        self.enqueue(torrent).await;
+        // Answered without waiting on its route: it reads as opening
+        // until its route's session is open, then goes on by itself.
+        match made {
+            Ok(whole) => {
+                if whole {
+                    self.inner.signal.look(job_id);
+                }
+                self.spawn_attach(job_id).await;
+            }
+            Err(error) => self.fail(job_id, error).await,
+        }
+        self.inner.counters.event(TorrentEvent::Added);
+        self.publish_added(job_id).await;
     }
 
     // A torrent just added takes the tags it was added with. It is in the
@@ -928,7 +980,7 @@ impl TorrentService {
     }
 
     // The files of `manifest.paths`, by index, that admission leaves out.
-    async fn admit(&self, manifest: &Manifest) -> Result<Vec<usize>, AddError> {
+    pub(super) async fn admit(&self, manifest: &Manifest) -> Result<Vec<usize>, AddError> {
         let policy = self
             .db(|db| db.post_processing_settings())
             .await
@@ -936,8 +988,14 @@ impl TorrentService {
         Ok(admission::admit(&policy, manifest)?)
     }
 
-    async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
+    pub(super) async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
         let hashes = infohashes(hashes);
+        #[cfg(any(test, feature = "test-support"))]
+        if (self.inner.holds.seams.duplicate_unseen)
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
         match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
             Ok(Some(existing)) => Err(self.already(existing).await),
             Ok(None) => Ok(()),
@@ -1080,6 +1138,14 @@ impl TorrentService {
         }
     }
 
+    // What the add of a torrent that was not written says of it.
+    pub(super) async fn not_inserted(&self, why: NotInserted) -> AddError {
+        match why {
+            NotInserted::Refused(error) => error,
+            NotInserted::Duplicate(existing) => self.already(existing).await,
+        }
+    }
+
     /// The metadata the torrent of `job_id` was added with, read from its
     /// row alone: what a duplicate add compares its request with.
     pub async fn added_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, AddError> {
@@ -1088,7 +1154,7 @@ impl TorrentService {
             .map_err(|error| AddError::State(state_error(error)))
     }
 
-    async fn reserve(&self) -> Result<JobId, AddError> {
+    pub(super) async fn reserve(&self) -> Result<JobId, AddError> {
         self.db(|db| db.reserve_next_job_id())
             .await
             .map_err(|error| AddError::State(state_error(error)))
@@ -1151,11 +1217,10 @@ impl TorrentService {
             };
             if let Some(there) = there {
                 let names = manifest.paths.clone();
-                let adopted =
-                    tokio::task::spawn_blocking(move || files::adopted(&there, &names))
-                        .await
-                        .map_err(|error| AddError::State(error.to_string()))?;
-                if !adopted.files.is_empty() {
+                let any = tokio::task::spawn_blocking(move || files::any_there(&there, &names))
+                    .await
+                    .map_err(|error| AddError::State(error.to_string()))?;
+                if any {
                     return Ok(None);
                 }
             }
@@ -1168,7 +1233,9 @@ impl TorrentService {
         )
         .await
         .map_err(|error| {
-            AddError::State(format!("could not make the torrent's download folder: {error}"))
+            AddError::State(format!(
+                "could not make the torrent's download folder: {error}"
+            ))
         })?;
         let db = self.inner.db.clone();
         let marked = dir.clone();
@@ -1185,7 +1252,7 @@ impl TorrentService {
 
     // The torrent's directory under its category's parent, taken on disk
     // now: its output name, suffixed with the job's id when that is taken.
-    async fn claim_dir(
+    pub(super) async fn claim_dir(
         &self,
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
@@ -1224,9 +1291,7 @@ impl TorrentService {
     // (`SessionImpl::addTorrent_impl`), the metainfo's layout unless asked
     // otherwise, into whatever is there already. Files with no folder of
     // their own sit straight in the directory they go to, and the job
-    // writes in a folder of its own claimed as weaver claims one. With it,
-    // what was already in the directory the files go to before anything is
-    // made there: nothing in a folder Weaver claims.
+    // writes in a folder of its own claimed as weaver claims one.
     async fn place(
         &self,
         settings: &TorrentSettings,
@@ -1234,15 +1299,7 @@ impl TorrentService {
         record: &TorrentRecord,
         manifest: &Manifest,
         job_id: JobId,
-    ) -> Result<(String, Option<String>, Adopted), AddError> {
-        let found = |dir: PathBuf| {
-            let names = manifest.paths.clone();
-            async move {
-                tokio::task::spawn_blocking(move || files::adopted(&dir, &names))
-                    .await
-                    .map_err(|error| AddError::State(error.to_string()))
-            }
-        };
+    ) -> Result<(String, Option<String>), AddError> {
         let layout = record.content_layout;
         let category_parent = || {
             completion_parent(
@@ -1265,7 +1322,6 @@ impl TorrentService {
         match parent {
             Some(parent) if foldered => {
                 let dir = parent.join(admission::output_name(manifest));
-                let adopted = found(dir.clone()).await?;
                 let db = self.inner.db.clone();
                 let marked = dir.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1276,31 +1332,28 @@ impl TorrentService {
                 })
                 .await
                 .map_err(|error| AddError::State(error.to_string()))??;
-                Ok((dir.to_string_lossy().into_owned(), None, adopted))
+                Ok((dir.to_string_lossy().into_owned(), None))
             }
             Some(parent) => {
-                let adopted = found(parent.clone()).await?;
                 tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
+                Ok((dir, Some(parent.to_string_lossy().into_owned())))
             }
             None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => Ok((
                 self.claim_dir(settings, category, manifest, job_id).await?,
                 None,
-                Adopted::default(),
             )),
             None => {
                 let parent = category_parent()?;
-                let adopted = found(parent.clone()).await?;
                 tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
+                Ok((dir, Some(parent.to_string_lossy().into_owned())))
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(
+    pub(super) fn record(
         &self,
         job_id: JobId,
         request: &AddRequest,
@@ -1361,27 +1414,31 @@ impl TorrentService {
                 .fetch_add(1, Ordering::Relaxed),
             pool_member: None,
             private: false,
+            cross_seed: None,
         }
     }
 
     // Keep `record` with its trackers: a torrent new to the database, under
     // the rule its trackers match, and forced when that rule admits its
     // torrents so.
-    async fn insert(
+    pub(super) async fn insert(
         &self,
         mut record: TorrentRecord,
         trackers: &[TrackerEntry],
-        adopted: &Adopted,
         // What it holds where its files go; None for a magnet, which holds
         // its whole folder until its metainfo arrives.
         held: Option<Vec<String>>,
-        // The peers it begins with: a magnet's `x.pe` ones, kept from its
-        // add (libtorrent `parse_magnet_uri` makes them the add's peers,
-        // and `torrent::write_resume_data` saves them).
-        peers: ResumePeers,
-        // A magnet's web seeds until its metainfo is in, written with it.
-        pending: Vec<PendingWebSeed>,
-    ) -> Result<Live, AddError> {
+        begins: Begins,
+    ) -> Result<Live, NotInserted> {
+        let Begins {
+            peers,
+            pending,
+            snatch,
+            renamed,
+        } = begins;
+        let job_id = record.job_id;
+        let renamed = Arc::new(renamed);
+        let named = Arc::clone(&renamed);
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
         let trackers = once_a_tier(trackers);
@@ -1392,33 +1449,63 @@ impl TorrentService {
         let rule = rules.rule_for(trackers.iter().map(|tracker| tracker.url.as_str()));
         record.forced |= rule.is_some_and(|rule| rule.forced);
         let rule_id = rule.map(|rule| rule.id);
-        let adopted = adopted.clone();
         let saved = peers.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = self.inner.holds.seams.clone();
         let inserted = self
             .db(move |db| {
-                let peers = Some(&saved).filter(|peers| **peers != ResumePeers::default());
-                db.insert_placed_torrent(
-                    &record,
-                    &trackers,
-                    &adopted,
-                    held.as_deref(),
-                    peers,
-                    &pending,
-                )
-                .map(|inserted| (inserted, record, trackers, pending))
+                let with = BeginsWith {
+                    peers: Some(&saved).filter(|peers| **peers != ResumePeers::default()),
+                    pending: &pending,
+                    renamed: Some(&named),
+                    snatch,
+                };
+                let insert =
+                    || db.insert_placed_torrent(&record, &trackers, held.as_deref(), with);
+                #[cfg(any(test, feature = "test-support"))]
+                let insert = || seams.inserted(insert);
+                let stored = || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    seams.insert_read()?;
+                    db.torrent_job_ids_among(&[job_id])
+                };
+                let inserted = match insert()? {
+                    Commit::Confirmed(inserted) => inserted,
+                    // Told before the commit, which had nothing to write.
+                    Commit::Unknown(
+                        refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
+                        _,
+                    ) => refused,
+                    // A cross-seed's files are there already, and stay only
+                    // for a row that is: it is looked for, once.
+                    Commit::Unknown(TorrentInsert::Inserted, error)
+                        if record.cross_seed.is_some()
+                            && stored().is_ok_and(|ids| ids.contains(&job_id)) =>
+                    {
+                        tracing::warn!(job_id = job_id.0, %error, "a cross-seed was stored though its write was answered with an error");
+                        TorrentInsert::Inserted
+                    }
+                    Commit::Unknown(TorrentInsert::Inserted, error) => return Err(error),
+                };
+                Ok((inserted, record, trackers, pending))
             })
             .await;
+        let (inserted, record, trackers, pending) =
+            inserted.map_err(|error| NotInserted::Refused(AddError::State(state_error(error))))?;
         match inserted {
-            Ok((TorrentInsert::Inserted, record, trackers, pending)) => {
+            TorrentInsert::Inserted => {
                 let now = self.inner.clock.unix_ms();
                 let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
                 torrent.pending_web_seeds = pending;
+                torrent.renamed = renamed;
                 Ok(torrent)
             }
-            Ok((TorrentInsert::Duplicate(existing), ..)) => Err(self.already(existing).await),
-            Err(error) => Err(AddError::State(state_error(error))),
+            TorrentInsert::Duplicate(existing) => Err(NotInserted::Duplicate(existing)),
+            TorrentInsert::FilesLeaving(other) => Err(NotInserted::Refused(AddError::Refused(
+                Refusal::FilesLeaving(other),
+            ))),
         }
     }
 
@@ -1865,6 +1952,84 @@ impl TorrentService {
         ended: Option<InfoHashes>,
         on: Option<&Arc<Session>>,
     ) -> Result<Prepared, AddError> {
+        let mut ended = ended;
+        loop {
+            let prepared = self
+                .prepare_once(
+                    job_id,
+                    bytes.clone(),
+                    selected,
+                    peers.clone(),
+                    ended.take(),
+                    on,
+                )
+                .await?;
+            let other = match prepared {
+                Step::Done(prepared) => return Ok(prepared),
+                Step::FilesLeaving(other) => other,
+            };
+            // Its files would be ones a torrent on its way out is about to
+            // delete: it is placed anew once they are gone.
+            match self.gone_before(job_id, other).await? {
+                true => {}
+                false => return Ok(Prepared::Gone),
+            }
+        }
+    }
+
+    // Until `other`, being removed with its files, is gone: true then, and
+    // false once `job_id`, which waits on it, is itself gone or being
+    // removed. One marked that no removal of this run is on, as after a
+    // history write that was lost, is not waited for: the next start ends
+    // it.
+    async fn gone_before(&self, job_id: JobId, other: JobId) -> Result<bool, AddError> {
+        let mut retired = self.inner.retired.subscribe();
+        loop {
+            let left = self.inner.left_running.notified();
+            tokio::pin!(left);
+            left.as_mut().enable();
+            retired.borrow_and_update();
+            let leaving = {
+                let live = self.inner.live.lock().await;
+                if live.get(&job_id).is_none_or(|torrent| torrent.removing) {
+                    return Ok(false);
+                }
+                live.get(&other).is_some_and(|torrent| torrent.removing)
+                    || locked(&self.inner.leaving).contains(&other)
+            };
+            // Read after the look above: a removal that ended before it has
+            // no row by now.
+            let marked = self
+                .db(move |db| db.torrent_is_retiring(other))
+                .await
+                .map_err(|error| AddError::State(state_error(error)))?;
+            if !marked {
+                return Ok(true);
+            }
+            if !leaving {
+                return Err(AddError::Refused(Refusal::FilesLeaving(other)));
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            self.inner.holds.leaving.wait().await;
+            tokio::select! {
+                changed = retired.changed() => if changed.is_err() {
+                    return Ok(false);
+                },
+                () = &mut left => {}
+            }
+        }
+    }
+
+    // `prepare`, for the place its files would go to now.
+    async fn prepare_once(
+        &self,
+        job_id: JobId,
+        bytes: Bytes,
+        selected: &[FilePriority],
+        peers: ResumePeers,
+        ended: Option<InfoHashes>,
+        on: Option<&Arc<Session>>,
+    ) -> Result<Step, AddError> {
         let parsed = parse_off(&bytes).await?;
         if let Some(ended) = ended {
             self.ended_as_duplicate(job_id, ended).await;
@@ -1879,7 +2044,7 @@ impl TorrentService {
             .get(&job_id)
             .map(|torrent| torrent.record.clone())
         else {
-            return Ok(Prepared::Gone);
+            return Ok(Step::Done(Prepared::Gone));
         };
         let known = hashes_of(&record);
         // A hash only the metainfo names may be another torrent's: a hybrid
@@ -1895,7 +2060,7 @@ impl TorrentService {
         )
         .await?;
         let category = settings.category(record.category_id).cloned();
-        let (dir, files_dir, adopted) = self
+        let (dir, files_dir) = self
             .place(
                 &settings,
                 category.as_ref(),
@@ -1928,7 +2093,7 @@ impl TorrentService {
             let Some(torrent) = live.get_mut(&job_id).filter(|torrent| !torrent.removing) else {
                 drop(live);
                 give_back(&dir, job_id).await;
-                return Ok(Prepared::Gone);
+                return Ok(Step::Done(Prepared::Gone));
             };
             // A ban made while it fetched holds over the fetch's list.
             let peers = {
@@ -1984,7 +2149,12 @@ impl TorrentService {
         };
         let (bytes, operator) = match rewritten {
             Ok(rewritten) => rewritten,
-            Err(error) => return self.took(job_id, step, took, Err(error)).await,
+            Err(error) => {
+                return self
+                    .took(job_id, step, took, Err(error))
+                    .await
+                    .map(Step::Done);
+            }
         };
         took.record.metainfo = Some(bytes.clone());
         took.record.private = parsed.private;
@@ -2009,8 +2179,9 @@ impl TorrentService {
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
             self.queue_save(job_id, "torrent_metainfo", move |db| {
+                let mut paths = PathsWritten::NoTorrent;
                 super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
-                    db.set_torrent_metainfo(
+                    paths = db.set_torrent_metainfo(
                         job_id,
                         v1,
                         v2,
@@ -2021,20 +2192,31 @@ impl TorrentService {
                         files_dir.as_deref(),
                         &trackers,
                         &held,
-                        &adopted,
                         peers.as_ref(),
                         &operator,
-                    )
+                    )?;
+                    Ok(paths == PathsWritten::Written)
                 })
-                .map(|_| trackers)
+                .map(|_| (paths, trackers))
             })
             .await
             .map_err(|error| AddError::State(error.to_string()))
             .and_then(|written| written.map_err(|error| AddError::State(state_error(error))))
         };
         let trackers = match written {
-            Ok(trackers) => trackers,
-            Err(error) => return self.took(job_id, step, took, Err(error)).await,
+            // Nothing was written, and nothing of it is set on the torrent.
+            Ok((PathsWritten::Leaving(other), _)) => {
+                drop(step);
+                give_back(&dir, job_id).await;
+                return Ok(Step::FilesLeaving(other));
+            }
+            Ok((PathsWritten::Written | PathsWritten::NoTorrent, trackers)) => trackers,
+            Err(error) => {
+                return self
+                    .took(job_id, step, took, Err(error))
+                    .await
+                    .map(Step::Done);
+            }
         };
         // The table holds the merged list now, whatever the next write does.
         let rule_id = self.rule_id(&trackers);
@@ -2063,14 +2245,19 @@ impl TorrentService {
                 .await
             {
                 let error = AddError::State(state_error(error));
-                return self.took(job_id, step, took, Err(error)).await;
+                return self
+                    .took(job_id, step, took, Err(error))
+                    .await
+                    .map(Step::Done);
             }
         }
         took.made = Some(
             self.metainfo_made(&took.record, rule_id, &taking.renamed, &parsed, &left_out)
                 .await,
         );
-        self.took(job_id, step, took, Ok(web_seeds)).await
+        self.took(job_id, step, took, Ok(web_seeds))
+            .await
+            .map(Step::Done)
     }
 
     // What a metadata step got to is set on the torrent at once, under the
@@ -2224,27 +2411,28 @@ impl TorrentService {
         category: Option<&str>,
         url: &reqwest::Url,
         cookie: Option<&str>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, TorrentFetchError> {
         let rules = self.rules();
         let rule = rules.rule_for([url.as_str()]);
         let scope = self.scope_of(category, rule);
         let plan = self.inner.sessions.routes().plan(scope);
         if let Some(reason) = plan.down {
-            return Err(SessionError::RouteDown(reason).to_string());
+            return Err(TorrentFetchError::RouteDown(reason));
         }
         let client = client_of(rule);
-        crate::ingest::fetch_torrent_url(proxies, scope, url, cookie, client).await
+        fetch_torrent_url(proxies, scope, url, cookie, client).await
     }
 }
 
 // The marker of the folder a torrent's files go in, `dir`, naming its job:
-// the one job that may remove from it once the torrent is in history. A
+// the one job whose removal from history may take the folder itself, once
+// its files are gone. A
 // folder Weaver made for the torrent (`existed` false) takes it; one that
 // was there takes it only from a torrent's job that is in history and no
 // longer a torrent, as when a torrent removed with its files kept is added
 // again over them. An unmarked folder that was there, an NZB job's, or one
-// a live torrent's marker holds, stays as it is: nothing in the new
-// torrent's history removes from it. A read that fails takes nothing.
+// a live torrent's marker holds, stays as it is. A read that fails takes
+// nothing.
 fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
     use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let take = !existed
@@ -2260,6 +2448,26 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         };
     if take && let Err(error) = crate::jobs::working_dir::mark_weaver_owned_output_dir(dir, job_id)
     {
-        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; history leaves its files");
+        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; the folder may stay when its files go");
     }
+}
+
+// Whether every file of `layout` is there at its length or longer, where
+// `record` places them: one short or missing ends the seed mode it was added
+// in, and its files are checked instead (libtorrent
+// `aux::verify_resume_data`).
+async fn whole_there(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> bool {
+    let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
+    let Some(base) = base.map(PathBuf::from) else {
+        return false;
+    };
+    let layout = Arc::clone(layout);
+    tokio::task::spawn_blocking(move || {
+        layout.files().filter(|file| !file.padding).all(|file| {
+            std::fs::metadata(base.join(&file.name))
+                .is_ok_and(|there| there.is_file() && there.len() >= file.length)
+        })
+    })
+    .await
+    .unwrap_or(false)
 }

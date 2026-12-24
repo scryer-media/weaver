@@ -671,15 +671,15 @@ async fn a_tracker_a_torrent_names_twice_is_held_as_it_is_stored() {
 // torrent's key, then, once a page of torrents, the bytes each takes and
 // each torrent table a restore and an attach read: the torrents' rows,
 // their attributes and file names, their metainfo, the web seeds the
-// operator named, their trackers', their counters', their files' times and
-// their history's. A boot of no torrent
-// reads the key alone. From then on
-// publishing, listing, viewing and matching the tracker rules again read
-// none, whether one torrent is live or fifty.
+// operator named, their trackers', their counters', their files' times,
+// their history's and what each cross-seed was made from. A boot of no
+// torrent reads the key alone. From then on publishing, listing, viewing
+// and matching the tracker rules again read none, whether one torrent is
+// live or fifty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn torrents_list_their_trackers_from_memory_after_one_boot_read() {
     // Fewer torrents than a page holds, so one page.
-    const BOOT_READS: usize = 12;
+    const BOOT_READS: usize = 13;
     let a = "http://a.invalid/announce";
     let reads = |db: &Database| db.torrent_reads.load(std::sync::atomic::Ordering::Relaxed);
     for count in [1, 50] {
@@ -1343,11 +1343,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
             Some(Box::new(move || std::fs::write(at, theirs).unwrap()));
     }
     let held = move_held_before_its_check(&rig, job_id, &free).await;
-    let refused = rig.service.recheck(job_id).await.unwrap_err();
-    assert!(
-        matches!(&refused, ActionError::Invalid(why) if why.contains("moving")),
-        "{refused:?}"
-    );
+    assert_eq!(rig.service.recheck(job_id).await, Err(ActionError::Moving));
     held.release.send(()).unwrap();
     held.moving.await.unwrap().unwrap();
     let handle = handle_of(&rig.service, job_id).await;
@@ -1372,7 +1368,9 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
 }
 
 // The next announce heard that carries an event.
-pub(super) async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
+pub(super) async fn next_event(
+    announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>,
+) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
         if heard.event.is_some() {
@@ -1999,6 +1997,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     go_on.send(()).unwrap();
     assert!(matches!(resume.await.unwrap().get(&job), Some(Ok(()))));
     rig.service.follow_routes().await;
+    rig.service.reannounce(job).await.unwrap();
     let next = announces.recv().await.unwrap();
     assert_eq!(next.event, None);
     assert_eq!(next.identity(), started.identity());
@@ -2051,7 +2050,10 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
 
     // A move is not a start: the old session sends no `stopped`, and the
     // new one, its tracker having answered `started`, goes on with a plain
-    // announce counted on from the same start.
+    // announce counted on from the same start. The tracker's interval goes on
+    // too, so nothing is sent before it but what is asked for.
+    assert!(announces.try_recv().is_err());
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2150,6 +2152,8 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
         &first
     ));
 
+    assert!(announces.try_recv().is_err());
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2199,6 +2203,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     rig.routes.spend(0);
     rig.routes.route(TorrentScope::Default, 2);
     rig.service.follow_routes().await;
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2246,6 +2251,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
 
     save_again(&db, &network).await;
     rig.service.follow_routes().await;
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2380,7 +2386,7 @@ fn an_edit_names_trackers_as_the_search_named_them() {
             ..tracker
         })
         .collect();
-    let named = named_as_listed(&listed, edited);
+    let named = named_as_listed(&listed, edited, NamedBy::Operator);
     assert!(
         named
             .iter()

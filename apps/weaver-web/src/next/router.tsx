@@ -66,6 +66,13 @@ export const nextRouter = createBrowserRouter(
           ...lazyRoute(() => import("./pages/LogsPage"), "LogsPage"),
         },
         {
+          path: "cross-seeds",
+          ...lazyRoute(
+            () => import("./pages/CrossSeedsPage"),
+            "CrossSeedsPage",
+          ),
+        },
+        {
           path: "tools/analyzer",
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },

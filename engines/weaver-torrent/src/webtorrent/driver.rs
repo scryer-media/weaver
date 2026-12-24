@@ -14,7 +14,8 @@ use crate::{
     core::hash_id::Id20,
     listen::Accept,
     network::SocketFactory,
-    rtc::{Offer, RtcEndpoint, Unavailable},
+    peer_handle::{Candidate, TrackerPeerId},
+    rtc::{Offer, OfferedBy, RtcEndpoint, Unavailable},
     stream_connect::{ConnectionKind, Link},
     tracker::ListenPort,
 };
@@ -254,6 +255,13 @@ impl Active {
         }
     }
 }
+
+/// The kernel buffer behind the receive windows a socket's peers are given,
+/// so a burst inside those windows waits there and is not dropped.
+fn receive_buffer(session: &Session) -> usize {
+    crate::udp_options::receive_buffer_for(session.connection_slots.limit())
+}
+
 type BindRetry = SharedFuture<BoxFuture<'static, ()>>;
 
 pub(crate) struct Endpoint {
@@ -402,7 +410,7 @@ impl Endpoint {
             Some(s) => s.socket.clone(),
             None => self
                 .factory
-                .bind_udp(bind)
+                .bind_buffered_udp(bind, receive_buffer(&session))
                 .await
                 .map_err(|_| Unavailable::NoUdp)?,
         };
@@ -523,7 +531,12 @@ impl Endpoint {
         Ok(())
     }
 
-    fn work(&self, hash: Id20, peer: Id20) -> Option<(Arc<Run>, Arc<Torrent>, Slots)> {
+    fn work(
+        &self,
+        hash: Id20,
+        peer: Id20,
+        offered_by: OfferedBy,
+    ) -> Option<(Arc<Run>, Arc<Torrent>, Slots)> {
         let active = self.active.lock();
         let torrent = active.torrents.get(&hash)?.clone();
         let run = active.run.clone()?;
@@ -558,7 +571,11 @@ impl Endpoint {
             refusals.accept_limit.fetch_add(1, Relaxed);
             return None;
         };
-        let Some(reservation) = run.session.upgrade()?.reserve_rtc(hash, Some(peer)) else {
+        let Some(reservation) =
+            run.session
+                .upgrade()?
+                .reserve_rtc(hash, TrackerPeerId(peer), offered_by)
+        else {
             refusals.peer_limit.fetch_add(1, Relaxed);
             return None;
         };
@@ -661,7 +678,7 @@ impl RtcEndpoint for Endpoint {
                 .session
                 .get()
                 .and_then(Weak::upgrade)
-                .is_some_and(|s| s.rtc_permits(hash, Some(peer), None))
+                .is_some_and(|s| s.rtc_permits(hash, Candidate::Rtc(TrackerPeerId(peer))))
     }
     fn offers(&self, hash: Id20, tracker: &Url, wanted: usize) -> anyhow::Result<Vec<LocalOffer>> {
         let hashes = self
@@ -696,7 +713,7 @@ impl RtcEndpoint for Endpoint {
     ) -> BoxFuture<'a, Option<Description>> {
         Box::pin(async move {
             self.metrics.events.offers_received.fetch_add(1, Relaxed);
-            let (run, torrent, slots) = self.work(hash, offer.peer)?;
+            let (run, torrent, slots) = self.work(hash, offer.peer, OfferedBy::Peer)?;
             let (tx, rx) = oneshot::channel();
             let handle = run.handle.clone();
             handle.spawn(run.connect(hash, torrent, slots, offer, Handshake::Answer(tx)));
@@ -708,7 +725,7 @@ impl RtcEndpoint for Endpoint {
             self.metrics.events.answers_unmatched.fetch_add(1, Relaxed);
             return false;
         };
-        let Some((run, torrent, slots)) = self.work(hash, answer.peer) else {
+        let Some((run, torrent, slots)) = self.work(hash, answer.peer, OfferedBy::Us) else {
             return false;
         };
         self.metrics.answered.fetch_add(1, Relaxed);
@@ -891,7 +908,7 @@ impl Run {
     fn permitted(&self, hash: Id20, addr: SocketAddr) -> bool {
         self.session
             .upgrade()
-            .is_some_and(|s| s.rtc_permits(hash, None, Some(addr)))
+            .is_some_and(|s| s.rtc_permits(hash, Candidate::Ip(addr)))
     }
     async fn port(
         self: &Arc<Self>,
@@ -942,9 +959,10 @@ impl Run {
                 return None;
             }
         }
+        let ask = receive_buffer(self.session.upgrade()?.as_ref());
         let socket = self
             .factory
-            .bind_udp(SocketAddr::new(self.bind.ip(), 0))
+            .bind_buffered_udp(SocketAddr::new(self.bind.ip(), 0), ask)
             .await
             .ok()?;
         let sources = RouteAddresses::new(

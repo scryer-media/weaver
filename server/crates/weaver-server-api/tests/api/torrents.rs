@@ -36,6 +36,8 @@ use weaver_server_core::torrents::sessions::{
     IpRanges, OpenLeg, RouteKey, RoutePlan, Routes, SessionEnv, Sessions,
 };
 
+mod cross_seeds;
+
 // A route that is always down: nothing in these tests reaches a network.
 struct Offline;
 
@@ -107,6 +109,20 @@ async fn rig() -> Rig {
 async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>) -> Rig {
     let harness = TestHarness::new().await;
     let dir = tempfile::tempdir().unwrap();
+    let torrent = TorrentConfig {
+        enabled: true,
+        ..TorrentConfig::default()
+    };
+    rig_over(harness, dir, torrent, routes).await
+}
+
+// A rig over the database and the folder given, on the settings `torrent`.
+async fn rig_over(
+    harness: TestHarness,
+    dir: tempfile::TempDir,
+    torrent: TorrentConfig,
+    routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Routes>,
+) -> Rig {
     let db = harness.db.clone();
     let sessions = Sessions::new(
         routes(&db),
@@ -124,11 +140,7 @@ async fn rig_on(routes: impl FnOnce(&weaver_server_core::Database) -> Arc<dyn Ro
             complete_dir: complete.clone(),
             categories: Default::default(),
             seeding: None,
-            // Torrents on, as the open sessions say: a torrent is added only then.
-            torrent: TorrentConfig {
-                enabled: true,
-                ..TorrentConfig::default()
-            },
+            torrent,
         },
         JobEnv::unbounded(),
         Arc::new(SystemClock),
@@ -3656,6 +3668,56 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
     let moved = move_to(elsewhere.clone(), CallerScope::Admin).await;
     assert!(moved.errors.is_empty(), "{:?}", moved.errors);
     assert_eq!(dir().await.parent(), Some(elsewhere.as_path()));
+}
+
+// A location given to a torrent still downloading in its incomplete folder
+// is its `savePath` at once, and moves nothing: it goes on downloading where
+// it is, and its row says it moves there once complete. A refused one
+// changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing() {
+    let rig = rig().await;
+    let mut settings = rig.torrents.settings();
+    settings.torrent.incomplete_dir = Some(rig._dir.path().join("incomplete"));
+    rig.torrents.set_settings(settings).await;
+    let added = rig
+        .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
+        .await;
+    assert!(added.errors.is_empty(), "{:?}", added.errors);
+    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        .as_u64()
+        .unwrap();
+    let job_id = weaver_server_core::jobs::ids::JobId(id);
+    let before = rig.harness.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(before.move_to.is_some(), "it downloads elsewhere");
+    let rig = &rig;
+    let set = |path: String| async move {
+        let path = path.replace('\\', "\\\\");
+        rig.execute_as_key(
+            &format!(
+                r#"mutation {{ setTorrentLocation(id: {id}, path: "{path}") {{ id savePath }} }}"#
+            ),
+            CallerScope::Admin,
+        )
+        .await
+    };
+    let refused = set("elsewhere".to_owned()).await;
+    assert_eq!(code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert_eq!(
+        rig.harness.db.get_torrent(job_id).unwrap().unwrap().move_to,
+        before.move_to
+    );
+
+    let elsewhere = rig._dir.path().join("elsewhere");
+    let moved = set(elsewhere.to_string_lossy().into_owned()).await;
+    assert!(moved.errors.is_empty(), "{:?}", moved.errors);
+    assert_eq!(
+        moved.data.into_json().unwrap()["setTorrentLocation"]["savePath"].as_str(),
+        elsewhere.to_str()
+    );
+    let after = rig.harness.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(after.move_to.as_deref(), elsewhere.to_str());
+    assert_eq!(after.storage_dir, before.storage_dir);
 }
 
 // A torrent is shown by the name given it and keeps its metainfo's as

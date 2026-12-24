@@ -7,18 +7,40 @@ import {
   type Client as GraphqlWsClient,
   createClient as createWSClient,
 } from "graphql-ws";
-import { canRetrySessionRequest } from "./session-request";
+import { createVisibleInterval } from "../next/data/timers.ts";
+import { canRetrySessionRequest } from "./session-request.ts";
 
 const graphqlUrl = "graphql";
 const WS_KEEP_ALIVE_MS = 10_000;
 const WS_PONG_TIMEOUT_MS = 5_000;
 const CLIENT_RESTART_THROTTLE_MS = 2_000;
+const LIMITED_RETRY_MS = 15_000;
+
+const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_FORBIDDEN = 4403;
+/** The server refused the socket: this session already holds its limit. */
+const CLOSE_TOO_MANY = 4429;
+const CLOSE_HEARTBEAT_TIMEOUT = 4499;
+
 let browserCsrf: string | null = null;
 let csrfRequest: Promise<boolean> | null = null;
 let csrfLoaded = false;
 
+/** `limited`: the server refused the socket because too many are open. */
 export type GraphqlConnectionStatus =
-  "connecting" | "connected" | "disconnected";
+  "connecting" | "connected" | "disconnected" | "limited";
+
+/** Whether the socket is down in this status, so data is polled instead. */
+export function isSocketDown(status: GraphqlConnectionStatus): boolean {
+  switch (status) {
+    case "disconnected":
+    case "limited":
+      return true;
+    case "connecting":
+    case "connected":
+      return false;
+  }
+}
 
 interface GraphqlConnectionSnapshot {
   status: GraphqlConnectionStatus;
@@ -48,6 +70,7 @@ let connectionSnapshot: GraphqlConnectionSnapshot = {
 };
 
 let pongTimeoutId: number | null = null;
+let stopLimitedRetryTimer: (() => void) | null = null;
 let nextTransportId = 0;
 let lastClientRestartAt = 0;
 let currentResources = createGraphqlClientResources();
@@ -121,7 +144,7 @@ function schedulePongTimeout(transportId: number, wsClient: GraphqlWsClient) {
       ...current,
       status: "disconnected",
       disconnectedAt: current.disconnectedAt ?? Date.now(),
-      closeCode: 4499,
+      closeCode: CLOSE_HEARTBEAT_TIMEOUT,
       closeReason: "WebSocket heartbeat timed out",
     }));
     wsClient.terminate();
@@ -139,6 +162,32 @@ function clearPongTimeout(transportId?: number) {
 
   window.clearTimeout(pongTimeoutId);
   pongTimeoutId = null;
+}
+
+/**
+ * The socket library never retries a refused socket, so the page replaces the
+ * transport itself: on a period while it is shown, and once when it is shown
+ * again.
+ */
+function startLimitedRetry() {
+  stopLimitedRetryTimer ??= createVisibleInterval(
+    () => void requestGraphqlClientRestart(),
+    LIMITED_RETRY_MS,
+  );
+}
+
+function stopLimitedRetry() {
+  stopLimitedRetryTimer?.();
+  stopLimitedRetryTimer = null;
+}
+
+/** A refused page stays `limited` through its retries, until one connects. */
+function statusWhileConnecting(
+  current: GraphqlConnectionStatus,
+  firstConnection: boolean,
+): GraphqlConnectionStatus {
+  if (current === "limited") return "limited";
+  return firstConnection ? "connecting" : "disconnected";
 }
 
 // Resolve WebSocket URL from the document base URI (respects <base href>).
@@ -244,7 +293,7 @@ function createTrackedWsClient(transportId: number): GraphqlWsClient {
     },
     shouldRetry: (event) => {
       const { code } = getCloseEventMetadata(event);
-      return code !== 4401 && code !== 4403;
+      return code !== CLOSE_UNAUTHORIZED && code !== CLOSE_FORBIDDEN;
     },
     retryWait: async (retries) => {
       const delay =
@@ -261,10 +310,10 @@ function createTrackedWsClient(transportId: number): GraphqlWsClient {
 
         updateConnectionSnapshot((current) => ({
           ...current,
-          status:
-            current.lastConnectedAt === null && !isRetry
-              ? "connecting"
-              : "disconnected",
+          status: statusWhileConnecting(
+            current.status,
+            current.lastConnectedAt === null && !isRetry,
+          ),
           reconnectAttempt:
             current.lastConnectedAt === null && !isRetry
               ? 0
@@ -281,6 +330,7 @@ function createTrackedWsClient(transportId: number): GraphqlWsClient {
         }
 
         clearPongTimeout(transportId);
+        stopLimitedRetry();
         updateConnectionSnapshot({
           status: "connected",
           reconnectAttempt: 0,
@@ -307,9 +357,15 @@ function createTrackedWsClient(transportId: number): GraphqlWsClient {
 
         clearPongTimeout(transportId);
         const { code, reason } = getCloseEventMetadata(event);
+        const limited = code === CLOSE_TOO_MANY;
+        if (limited) {
+          startLimitedRetry();
+        } else {
+          stopLimitedRetry();
+        }
         updateConnectionSnapshot((current) => ({
           ...current,
-          status: "disconnected",
+          status: limited ? "limited" : "disconnected",
           disconnectedAt: current.disconnectedAt ?? Date.now(),
           closeCode: code,
           closeReason: reason,
@@ -418,6 +474,7 @@ export async function requestGraphqlClientRestart() {
   await refreshSessionCookie();
   const previousResources = currentResources;
   clearPongTimeout();
+  stopLimitedRetry();
   currentResources = createGraphqlClientResources();
   emitGraphqlClientSnapshot();
   void previousResources.wsClient.dispose();

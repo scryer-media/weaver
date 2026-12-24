@@ -22,6 +22,7 @@ pub mod pipe;
 pub use pipe::Skip;
 pub mod resolution;
 pub mod revocation;
+pub mod send_buffer;
 pub use proxy_tunnels::endpoint;
 mod error;
 #[path = "shared_http3.rs"]

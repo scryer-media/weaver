@@ -489,8 +489,15 @@ pub enum Discard {
     /// It belonged to another address, carried a clove for another
     /// destination, or named this destination as its sender.
     NotForUs,
-    /// Garlic whose tag no session holds, and that no new-session key opens.
+    /// Garlic for a session this address does not hold: its tag is no
+    /// session's, and no new-session key opens it.
     NoSession,
+    /// The answer to a lookup, a verification or a router's record this
+    /// address asked for, after the query ended.
+    LateAnswer,
+    /// A further reply to an opening of ours that was already answered,
+    /// under a tag that was used or whose handshake is no longer kept.
+    LaterReply,
     /// Garlic whose tag a session holds, that the session could not open.
     SessionFailed,
     /// A repeated tunnel packet or new-session message.
@@ -514,13 +521,15 @@ pub enum Discard {
 }
 
 impl Discard {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Malformed,
         Self::Expired,
         Self::UnknownTunnel,
         Self::EndedTunnel,
         Self::NotForUs,
         Self::NoSession,
+        Self::LateAnswer,
+        Self::LaterReply,
         Self::SessionFailed,
         Self::Replayed,
         Self::UnknownSender,

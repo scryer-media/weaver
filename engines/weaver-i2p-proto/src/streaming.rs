@@ -251,7 +251,8 @@ impl Frame {
         } else {
             for value in head[17..17 + count * 4].as_chunks::<4>().0 {
                 let n = integer(value);
-                if n >= ack || nacks.last().is_some_and(|last| *last >= n) {
+                // The ACK may end on a packet it names missing.
+                if n > ack || nacks.last().is_some_and(|last| *last >= n) {
                     return Err(Error::Ack);
                 }
                 nacks.push(n);
@@ -347,7 +348,7 @@ pub struct Packet {
 }
 
 /// The most sequences a [`Holes`] spans.
-pub const HOLE_SPAN: usize = 512;
+pub const HOLE_SPAN: usize = 1536;
 const HOLE_WORDS: usize = HOLE_SPAN / 64;
 
 /// The sequences a packet names missing, ascending, at most 255 of them
@@ -356,8 +357,9 @@ const HOLE_WORDS: usize = HOLE_SPAN / 64;
 pub enum Nacks {
     /// One by one, as a peer's packet lists them.
     Listed(Vec<u32>),
-    /// Read from a receive window as the packet is encoded.
-    Holes(Holes),
+    /// Read from a receive window as the packet is encoded. Boxed, so a
+    /// packet that names none carries no room for them.
+    Holes(Box<Holes>),
 }
 
 impl Default for Nacks {

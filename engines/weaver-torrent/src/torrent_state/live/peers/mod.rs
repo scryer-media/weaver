@@ -5,7 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use crate::peer_handle::Network;
+use crate::peer_handle::{Candidate, Network, TrackerPeerId};
 use crate::session::Networks;
 use std::{
     cmp::Reverse,
@@ -385,6 +385,38 @@ impl PeerList {
         }
     }
 
+    /// `senders` sent the blocks of a piece that passed its check and was
+    /// written after their run ended: each earns a point and leaves parole,
+    /// as [`PeerStates::for_senders`] credits a live one. A sender listed
+    /// elsewhere since is the one peer at its address, when `one_per_ip`
+    /// holds.
+    pub(crate) fn piece_passed(&mut self, senders: &BTreeSet<PeerHandle>, one_per_ip: bool) {
+        let mut gone: HashSet<PeerHandle> = senders
+            .iter()
+            .copied()
+            .filter(|sender| one_per_ip && sender.ip().is_some())
+            .collect();
+        for peer in &self.peers {
+            gone.remove(&peer.addr);
+        }
+        let ips: HashSet<IpAddr> = gone.iter().filter_map(|sender| sender.ip()).collect();
+        // The one peer at each such address, or none when there are several.
+        let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
+        for peer in &self.peers {
+            if let Some(ip) = peer.addr.ip().filter(|ip| ips.contains(ip)) {
+                at.entry(ip)
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(peer.addr));
+            }
+        }
+        let moved: HashSet<PeerHandle> = at.into_values().flatten().collect();
+        for peer in &mut self.peers {
+            if senders.contains(&peer.addr) || moved.contains(&peer.addr) {
+                peer.credited();
+            }
+        }
+    }
+
     /// Bans `ip` for the operator on a list no run holds: a peer at it
     /// rejoins the next run as no connect candidate, and is saved as its
     /// ban (libtorrent `peer_list::ban_peer`).
@@ -700,6 +732,8 @@ pub(crate) enum NextCandidate {
 pub(crate) enum Have {
     /// The peer already had the piece.
     Known,
+    /// The peer already had the piece, and had refused it to us.
+    Reoffered,
     /// The peer has a piece it did not have.
     Gained,
     /// The peer has a piece it did not have, and now has them all.
@@ -854,6 +888,17 @@ impl Drop for PeerStates {
 }
 
 impl PeerStates {
+    /// Whether a WebRTC setup with `candidate` may go on: no ban covers its
+    /// address, or no connection holds the id its tracker named it by.
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        match candidate {
+            Candidate::Ip(addr) => !self.is_banned(addr),
+            Candidate::Rtc(TrackerPeerId(id)) => !self.has_peer_id(id),
+            // No data channel reaches a destination.
+            Candidate::I2p(_) => false,
+        }
+    }
+
     pub(crate) fn has_peer_id(&self, peer: Id20) -> bool {
         self.peer_ids.lock().contains_key(&peer)
     }
@@ -2325,6 +2370,13 @@ impl PeerStates {
         }
     }
 
+    /// Whether the list holds one peer an address.
+    pub(crate) fn one_per_ip(&self) -> bool {
+        !self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
+    }
+
     // Where the senders that moved are listed now (see [`Self::for_senders`]),
     // with the admission lock held.
     fn moved_senders_now(
@@ -2770,17 +2822,23 @@ impl PeerStates {
             self.availability.remove(&live.bitfield);
             self.availability.add(&bitfield);
             live.bitfield = bitfield;
+            live.forget_refusals();
             self.update_seeder_flag(live);
         })
     }
 
     /// The peer sent HAVE for `piece`. A peer that sent no bitfield had
     /// nothing until now. A HAVE for a piece the peer already has changes
-    /// nothing.
+    /// nothing, unless the peer had refused it to us.
     pub(crate) fn peer_has(&self, handle: PeerHandle, piece: ValidPieceIndex) -> Option<Have> {
         self.with_live_mut(handle, "peer_has", |live| {
+            let refused = live.announced(piece);
             if live.bitfield.replace(piece.get_usize(), true) {
-                return Have::Known;
+                return if refused {
+                    Have::Reoffered
+                } else {
+                    Have::Known
+                };
             }
             let seeder = live.seeder;
             self.update_seeder_flag(live);
@@ -2845,14 +2903,26 @@ impl PeerStates {
         });
     }
 
-    /// Tells every live peer that lacks `piece` that we have it now. A peer
-    /// that sent no bitfield has nothing, so it lacks every piece. The HAVE
-    /// goes on the peer's own unbounded writer queue, so a slow connection
-    /// receives it late but never loses it. A peer that goes live after this
-    /// walk reads our have-bitfield afterwards, which holds the piece.
+    /// Tells every live peer that we have `piece` now, one that has it too: a
+    /// super-seeding peer hands us its next piece once we report the last
+    /// (libtorrent `peer_connection::announce_piece`,
+    /// peer_connection.cpp:1007-1037, with `send_redundant_have` on, as
+    /// settings_pack.cpp:138 sets it; the super-seed's side is
+    /// `incoming_have`, :2032-2034). Choking and interest, either way, do not
+    /// count.
+    ///
+    /// Not told: a connection still in its handshake, which is not live, and
+    /// one whose first bitfield is not written yet, which holds the piece
+    /// (`bt_peer_connection::write_have`, bt_peer_connection.cpp:2626-2628);
+    /// nor a web seed (web_connection_base.hpp:62). libtorrent closes a
+    /// connection of no use to either side here (`disconnect_if_redundant`);
+    /// ours is closed by its requester, behind the HAVE.
+    ///
+    /// The HAVE goes on the peer's own unbounded writer queue, so a slow
+    /// connection receives it late but never loses it.
     pub(crate) fn announce_have(&self, piece: ValidPieceIndex) {
         self.for_each_live(|_, _, live| {
-            if !live.bitfield.get(piece.get_usize()).is_some_and(|has| *has) {
+            if live.hears_haves() {
                 let _ = live
                     .tx
                     .send(WriterRequest::Message(Message::Have(piece.get())));

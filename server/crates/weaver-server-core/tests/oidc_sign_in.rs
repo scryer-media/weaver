@@ -617,7 +617,8 @@ async fn a_logout_notice_ends_the_provider_sessions_once() {
 async fn a_logout_notice_that_does_not_verify_ends_nothing() {
     let fixture = Fixture::saved(|_| {}).await;
     let session = fixture.session("kept", provider(SUBJECT));
-    let cases: [(fn(&mut Value), Reason); 4] = [
+    type Case = (fn(&mut Value), Reason);
+    let cases: [Case; 4] = [
         (
             |claims| {
                 claims.as_object_mut().unwrap().remove("sub");

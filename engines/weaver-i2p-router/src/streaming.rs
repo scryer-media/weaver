@@ -48,6 +48,7 @@ use flow::{Kind, Prepared};
 pub(crate) use pacing::{LEASE_LEAD, Path};
 use pipe::{Mail, Ready};
 pub use pipe::{Opened, ReadMark};
+pub(crate) use scheduler::Remote;
 use window::{Receive, Reserve, SendWindow};
 
 const ACK_DELAY: Duration = Duration::from_millis(50);
@@ -405,7 +406,7 @@ impl Streams {
         // destination charges its own entries as it joins.
         let charge = budget.charge(
             Class::Control,
-            8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES + PER_SIXTEEN * REPLY_BYTES,
+            8192 + wire::MAX_PACKET * 2 + pacing::TUNNEL_METER_BYTES + PER_SIXTEEN * REPLY_BYTES,
         )?;
         let (scheduler, pacing) = (
             scheduler::Scheduler::new(budget.clone()),

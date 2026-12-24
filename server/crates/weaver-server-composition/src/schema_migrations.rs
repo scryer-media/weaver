@@ -1812,7 +1812,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 172);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 187);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2394,8 +2394,15 @@ mod tests {
                 "idx_torrents_added",
                 "idx_torrents_category_added",
                 "idx_torrents_category_private_added",
+                "idx_torrents_files_dir",
+                "idx_torrents_move_to",
                 "idx_torrents_private_added",
-                "idx_torrents_retiring"
+                "idx_torrents_retiring",
+                "idx_torrents_save_path",
+                "idx_torrents_storage_dir",
+                "idx_torrents_title_key",
+                "idx_torrents_title_key_bare",
+                "idx_torrents_total_length"
             ]
         );
         let page: Vec<i64> = sqlx::query_scalar(
@@ -2444,6 +2451,7 @@ mod tests {
                     ids: ids.clone(),
                     none,
                     known: vec![3, 4, 5],
+                    ..CategoryIds::default()
                 }),
                 hashes: None,
                 private: None,
@@ -2584,6 +2592,7 @@ mod tests {
                     ids: vec![3],
                     none: false,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),
@@ -2592,6 +2601,7 @@ mod tests {
                     ids: vec![3],
                     none: true,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),
@@ -3789,6 +3799,253 @@ mod tests {
                         || step.starts_with("SCAN m"))
                         && !step.contains("INDEX")
                 }),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // A lookup of the torrents' files, and the page of torrents still to
+    // index, are ranges of an index in order: nothing scanned or sorted.
+    #[tokio::test]
+    async fn torrent_files_are_looked_up_in_an_index() {
+        use crate::torrents::file_index::{
+            BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL, OF_TOTAL_SQL,
+        };
+        use crate::torrents::title_key::by_title_sql;
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("files.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        let titled = |sized| by_title_sql(sized).replace("= {}", "= x'00'");
+        for (query, index) in [
+            (BY_LENGTH_SQL, Some("idx_torrent_file_lengths_length")),
+            (
+                BY_ROOT_SQL.replacen("{}", "x'00'", 1).as_str(),
+                Some("idx_torrent_file_roots_root"),
+            ),
+            (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
+            (BACKFILL_PAGE_SQL, None),
+            (&titled(false), Some("idx_torrents_title_key (")),
+            (&titled(false), Some("idx_torrents_title_key_bare (")),
+            (&titled(true), Some("idx_torrents_title_key (")),
+            (&titled(true), Some("idx_torrents_title_key_bare (")),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+
+    // Who else lists a file at a path is a range of the path index for each
+    // path, and the page of torrents still to index one of their key.
+    #[tokio::test]
+    async fn torrent_file_paths_are_looked_up_in_an_index() {
+        use crate::torrents::{file_paths, shared};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("paths.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                shared::LISTED_SQL.replacen("{among}", "x'00', x'01'", 1),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (shared::UNINDEXED_SQL.to_owned(), None),
+            (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
+            (
+                shared::PLACED_SQL
+                    .replacen("{path}", "h.path", 1)
+                    .replacen("{among}", "'a', 'b'", 1),
+                Some("idx_torrent_held_paths_path"),
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+
+    // Whether a torrent's row names a folder is one probe of each index for
+    // each folder asked about.
+    #[tokio::test]
+    async fn the_folders_torrents_name_are_looked_up_in_their_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("folders.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for but in [&[][..], &[crate::JobId(7)]] {
+            let query = crate::torrents::protected::named_sql(2, but).replace("{}", "'a'");
+            let plan = explain(&pool, &query).await;
+            for index in [
+                "idx_torrents_storage_dir",
+                "idx_torrents_files_dir",
+                "idx_torrents_save_path",
+                "idx_torrents_move_to",
+            ] {
+                let searched =
+                    |step: &String| step.starts_with("SEARCH t ") && step.contains(index);
+                assert!(plan.iter().any(searched), "{index}: {plan:?}");
+            }
+            assert!(!plan.iter().any(|step| step.starts_with("SCAN t")));
+        }
+        pool.close().await;
+    }
+
+    // Removing a source finds the torrents placed from it in an index.
+    #[tokio::test]
+    async fn a_removed_source_finds_its_cross_seeds_in_an_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("cross.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                "SELECT job_id FROM torrent_cross_seeds WHERE source_job_id = 7",
+                "idx_torrent_cross_seeds_source",
+            ),
+            (
+                "UPDATE torrent_cross_seeds SET origin_id = NULL \
+                  WHERE origin = 'feed' AND origin_id = 7",
+                "idx_torrent_cross_seeds_origin",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatches WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatches_at",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatch_metainfo WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatch_metainfo_at",
+            ),
+            (
+                "DELETE FROM cross_seed_snatches WHERE origin = 'feed' AND origin_id = 7",
+                "origin=? AND origin_id=?",
+            ),
+            (
+                "SELECT link_kind FROM torrent_cross_seeds WHERE job_id IN (7, 8)",
+                "INTEGER PRIMARY KEY",
+            ),
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| step.starts_with("SEARCH") && step.contains(index)),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // The torrents to search an indexer for are read by page: those never
+    // searched for past an id, those searched for before by when, and none
+    // of either is sorted. When it was last searched is one step.
+    #[tokio::test]
+    async fn the_torrents_to_search_for_are_read_in_an_index() {
+        use crate::torrents::indexers::{
+            LAST_SEARCH_SQL, never_searched_sql, search_again_sql, searchee_sql,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("searched.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, first) in [
+            (never_searched_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
+            (search_again_sql(), "idx_cross_seed_searches_last"),
+            (searchee_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
+            (LAST_SEARCH_SQL.to_owned(), "idx_cross_seed_searches_last"),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(plan[0].contains(first), "{query}: {plan:?}");
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // The cross-seeds of a torrent and the list of what they were asked for
+    // are ranges of an index in order, and each count is one.
+    #[tokio::test]
+    async fn cross_seeds_are_listed_and_counted_in_an_index() {
+        use crate::torrents::cross_seed::{COUNT_MADE_FROM_SQL, MADE_FROM_SQL};
+        use crate::torrents::snatches::{SNATCH_LIST_SQL, UNDECIDED_SNATCHES_SQL};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("listed.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index, sorts) in [
+            (MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
+            (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
+            // Only the rows of one second are put in order.
+            (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at", true),
+            (
+                UNDECIDED_SNATCHES_SQL,
+                "idx_cross_seed_snatches_undecided",
+                false,
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter().any(|step| step.contains(index))
+                    && plan.iter().all(|step| !step.contains("SCAN")),
+                "{query}: {plan:?}"
+            );
+            let sorted: Vec<_> = plan
+                .iter()
+                .filter(|step| step.contains("TEMP B-TREE"))
+                .collect();
+            assert!(
+                if sorts {
+                    sorted
+                        .iter()
+                        .all(|step| step.contains("LAST") && step.contains("TERM"))
+                } else {
+                    sorted.is_empty()
+                },
                 "{query}: {plan:?}"
             );
         }
@@ -5087,6 +5344,102 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stamped, 1);
+    }
+
+    // Migration 184 drops what was on disk before a torrent, and keeps the
+    // torrent as it was.
+    #[tokio::test]
+    async fn sqlite_migration_184_drops_what_was_there_before_a_torrent() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-adopted-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(183), true)
+            .await
+            .unwrap();
+        for (job_id, adopted) in [(1, Some(r#"{"all_files":true,"dirs":[""]}"#)), (2, None)] {
+            sqlx::query(
+                "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state,
+                                       adopted)
+                 VALUES (?, ?, 'kept', 'metainfo', 7, 'seeding', ?)",
+            )
+            .bind(job_id)
+            .bind(vec![job_id as u8; 20])
+            .bind(adopted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        assert_eq!(
+            pragma_column_count(&pool, "torrents", &["adopted"]).await,
+            0
+        );
+        let kept: Vec<(i64, String, i64, String)> =
+            sqlx::query_as("SELECT job_id, name, added_at_ms, state FROM torrents ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            kept,
+            [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
+        );
+        pool.close().await;
+    }
+
+    // Migration 185 drops the lookup of history's files by path, and keeps
+    // what each entry lists, read by its job.
+    #[tokio::test]
+    async fn sqlite_migration_185_drops_the_lookup_of_history_files_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-history-lookup-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        let indexes = "SELECT COUNT(*) FROM sqlite_master
+                        WHERE type = 'index' AND name = 'idx_job_history_files_path'";
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 1);
+        sqlx::query(
+            "INSERT INTO job_history_files (job_id, path, whole)
+             VALUES (1, '/files/a', 0), (2, '/files/a', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 0);
+        let kept: Vec<(i64, String)> =
+            sqlx::query_as("SELECT job_id, path FROM job_history_files ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [1, 2].map(|id| (id, "/files/a".to_owned())));
+        for query in [
+            "SELECT job_id, path, whole FROM job_history_files WHERE job_id IN (1, 2)",
+            "SELECT path FROM job_history_files \
+              WHERE (job_id = 1 AND path = 'a') OR (job_id = 2 AND path = 'b')",
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
     }
 
     // A connection caches the schema it last read; a migration that drops a

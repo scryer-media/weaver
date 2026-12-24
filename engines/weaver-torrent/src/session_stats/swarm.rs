@@ -199,7 +199,8 @@ counted! {
         Timeout => "timeout",
         /// The connect did not complete.
         ConnectFailed => "connect_failed",
-        /// Our own settings turned the connect away.
+        /// Our own side turned the connect away: its settings, its uTP
+        /// socket, or its I2P router or route.
         NotAllowed => "not_allowed",
         /// A read or write of the open transport failed.
         Io => "io",

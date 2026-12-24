@@ -10,7 +10,6 @@ use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::tags::TagsQueries;
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -255,6 +254,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
     (1..=count)
         .map(|job_id| {
             let record = TorrentRecord {
+                cross_seed: None,
                 job_id: JobId(job_id),
                 infohash_v1: Some(Sha1::digest(job_id.to_le_bytes()).into()),
                 infohash_v2: None,
@@ -505,6 +505,83 @@ async fn an_older_reading_never_takes_a_row_back() {
     let (_, rows) = snapshot.every();
     assert_eq!(rows[0].view.state, TorrentState::Paused);
     assert!(rows[0].view.tags.is_empty());
+}
+
+// `publisher` begins while a reading of the torrent is under way, and reads
+// it after that one: its row stands, whichever is put first.
+async fn put_over_an_earlier_reading(
+    service: &TorrentService,
+    job_id: JobId,
+    name: &str,
+    publisher: impl Future<Output = ()>,
+) {
+    let earlier = service.torrent(job_id).await.unwrap();
+    assert_ne!(earlier.name, name);
+    let mut publisher = std::pin::pin!(publisher);
+    {
+        let mut live = service.inner.live.lock().await;
+        // It goes as far as the lock held here.
+        let waits = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(publisher.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waits);
+        // The reading made under this hold is the earlier one.
+        let stamp = service.snapshot().stamp();
+        service.snapshot().put_one(job_id, Some(&earlier), stamp);
+        live.get_mut(&job_id).unwrap().record.name = name.to_owned();
+    }
+    publisher.await;
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, name);
+}
+
+// Two publishers whose readings of a torrent cross leave the row of the
+// later reading: each kind of publisher over a reading made before its own,
+// and a publish that read first and lands last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_later_of_two_crossing_readings_is_the_row() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("first", 1)))
+        })
+        .await
+        .unwrap();
+    let service = &rig.service;
+    settled(service, 1).await;
+    put_over_an_earlier_reading(service, job_id, "every", service.publish()).await;
+    put_over_an_earlier_reading(service, job_id, "one", service.publish_job(job_id)).await;
+    let hashes = [handle_of(service, job_id).await.info_hash()].into();
+    put_over_an_earlier_reading(service, job_id, "some", service.publish_hashes(&hashes)).await;
+
+    let (reached, has_read) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&service.inner.holds.seams.publish_read_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let older = tokio::spawn({
+        let service = service.clone();
+        async move { service.publish().await }
+    });
+    has_read.await.unwrap();
+    service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .record
+        .name = "last".to_owned();
+    service.publish_job(job_id).await;
+    open.send(()).unwrap();
+    older.await.unwrap();
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, "last");
+    service.stop().await;
 }
 
 // A page of the queue under a state filter, and a follow of the page's
@@ -1588,6 +1665,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             )
         };
         let record = TorrentRecord {
+            cross_seed: None,
             job_id: JobId(job_id),
             infohash_v1,
             infohash_v2: None,
@@ -1973,10 +2051,10 @@ async fn a_dropped_move_of_many_torrents_still_shows_them_moved() {
     rig.service.stop().await;
 }
 
-// A removal of many torrents with their files reads what each made, and
-// what was there before it, for all of them in a few statements, not two
-// reads a torrent. What it deletes, keeps and stores is what the same
-// removals made one torrent at a time delete, keep and store.
+// A removal of many torrents with their files reads what each made for all
+// of them in a few statements, not one read a torrent. What it deletes,
+// keeps and stores is what the same removals made one torrent at a time
+// delete, keep and store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     const ADDED: u64 = 120;
@@ -1986,24 +2064,6 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
         let mut added = Vec::new();
         for n in 1..=ADDED {
             let (job_id, dir) = with_every_piece_of(rig, &format!("t{n}"), (n % 251) as u8).await;
-            // A third had every file there before them, a third never
-            // said, and a third had none there.
-            match n % 3 {
-                0 => {
-                    let every = crate::torrents::model::Adopted {
-                        all_files: true,
-                        ..Default::default()
-                    };
-                    rig.db.set_torrent_adopted(job_id, &every).unwrap();
-                }
-                1 => {
-                    rig.db.forget_torrent_adopted(job_id).unwrap();
-                }
-                _ => {
-                    let none = crate::torrents::model::Adopted::default();
-                    rig.db.set_torrent_adopted(job_id, &none).unwrap();
-                }
-            }
             added.push((job_id, dir));
         }
         added
@@ -2026,7 +2086,7 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     let took = many.db.datastore_takes() - takes;
     assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
     // The mark of every removal, the reads of what they made, and the
-    // history row each writes, where one at a time read twice a torrent
+    // history row each writes, where one at a time read once a torrent
     // beside them.
     assert!(
         took <= 16 + ADDED as usize,
@@ -2052,11 +2112,8 @@ async fn a_removal_of_many_torrents_reads_what_they_made_at_once() {
     };
     let kept = on_disk(&many);
     assert_eq!(kept, on_disk(&alone));
-    // Those whose files were all there before them keep them, and so do
-    // those that never said; the others lose them.
-    for (n, (_, dir)) in (1..).zip(&added) {
-        let left = files_under(dir).is_empty();
-        assert_eq!(left, n % 3 == 2, "t{n}");
+    for (job_id, dir) in &added {
+        assert!(files_under(dir).is_empty(), "torrent {}", job_id.0);
     }
     let raw: Vec<u64> = ids.iter().map(|job_id| job_id.0).collect();
     assert_eq!(

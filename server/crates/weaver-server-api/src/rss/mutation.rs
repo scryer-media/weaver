@@ -366,6 +366,7 @@ fn rss_rule_row_from_input(id: u32, feed_id: u32, input: RssRuleInput) -> RssRul
         action: match input.action {
             RssRuleActionGql::Accept => weaver_server_core::RssRuleAction::Accept,
             RssRuleActionGql::Reject => weaver_server_core::RssRuleAction::Reject,
+            RssRuleActionGql::Match => weaver_server_core::RssRuleAction::Match,
         },
         title_regex: normalize_optional_string(input.title_regex),
         item_categories: input.item_categories.unwrap_or_default(),

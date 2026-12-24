@@ -35,7 +35,7 @@ pub(crate) fn torrent_event(
     event: QueueEvent,
     dirs: &ScriptDirs,
 ) -> EventContext {
-    let (save, content) = view.paths();
+    let (holds, content) = view.places();
     let content = PathBuf::from(content);
     let mut context = EventContext::from_job(
         &JobExecutionContext {
@@ -63,8 +63,8 @@ pub(crate) fn torrent_event(
         },
         event,
     );
-    if !save.is_empty() {
-        context.cwd = PathBuf::from(save);
+    if !holds.is_empty() {
+        context.cwd = PathBuf::from(holds);
     } else if let Some(complete) = &dirs.complete {
         context.cwd = complete.clone();
     }
@@ -183,8 +183,14 @@ impl TorrentService {
     }
 
     // TORRENT_DOWNLOADED and its JOB_ twin for the `occurrence`th end of
-    // `torrent`'s download, counted from 0.
-    pub(super) fn raise_download_end(&self, torrent: &Live, occurrence: u64) {
+    // `torrent`'s download, counted from 0: what answers once they are
+    // stored, when a script may run for them.
+    pub(super) fn raise_download_end(
+        &self,
+        torrent: &Live,
+        occurrence: u64,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
+        self.inner.raise_ready(torrent.record.job_id);
         if self.inner.finished.receiver_count() > 0 {
             let _ = self.inner.finished.send(super::FinishedTorrent {
                 job_id: torrent.record.job_id,
@@ -195,14 +201,28 @@ impl TorrentService {
                     .unwrap_or_else(|| torrent.record.name.clone()),
             });
         }
-        if let Some(context) = self.script_event(torrent, QueueEvent::TorrentDownloaded, &[]) {
-            drop(self.inner.db.admit_download_end(context, occurrence));
-        }
+        let context = self.script_event(torrent, QueueEvent::TorrentDownloaded, &[])?;
+        let (own, generic) = self.inner.db.admit_download_end(context, occurrence);
+        Some(async move {
+            let _ = own.await;
+            if let Some(generic) = generic {
+                let _ = generic.await;
+            }
+        })
     }
 
     pub(super) fn queue_script_event(&self, context: Option<EventContext>) {
         if let Some(context) = context {
             drop(self.inner.db.admit_queue_script_event(context, false));
+        }
+    }
+}
+
+impl super::Inner {
+    // Told only while somebody waits for it.
+    pub(super) fn raise_ready(&self, job_id: crate::jobs::JobId) {
+        if self.ready.receiver_count() > 0 {
+            let _ = self.ready.send(job_id);
         }
     }
 }

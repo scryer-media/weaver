@@ -5,13 +5,12 @@
 //! of it removes, what live torrents still hold, and the retiring rows a
 //! start finishes. The torrent client lives in weaver-server-torrents.
 
-use crate::torrents::files;
 use crate::torrents::files::Files;
 use crate::torrents::history_persistence::HistoryFile;
 use crate::torrents::history_persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::metainfo;
-use crate::torrents::model::Adopted;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
+use crate::torrents::protected::{Protected, Roots, emptied_by};
 use crate::torrents::queries::TorrentDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,7 +23,7 @@ pub struct Deletion {
     // The job whose marker on `dir` or `claimed` lets that folder go once
     // the marker is all it holds.
     pub owner: Option<JobId>,
-    // The torrent's own files Weaver made, each removed only as a file.
+    // The torrent's own files, each removed only as a file.
     pub paths: Vec<PathBuf>,
     // What its job made of them: unpacked files, each removed only while
     // its name holds a regular file. A folder or a link found there is not
@@ -34,8 +33,6 @@ pub struct Deletion {
     pub dir: PathBuf,
     // Whether that directory is the torrent's own, to go once empty.
     pub own: bool,
-    // The folders that were there before the torrent, which stay.
-    pub kept_dirs: HashSet<PathBuf>,
     // The folder claimed for the torrent beside a shared one, to go once
     // empty.
     pub claimed: Option<PathBuf>,
@@ -45,41 +42,51 @@ pub struct Deletion {
     // The folder made for the torrent to download in before it moves,
     // removed once it is empty and only while its marker names `owner`.
     pub download_dir: Option<PathBuf>,
+    // The files left out of it because another torrent may list them: they
+    // stay on disk, and stay listed as the torrent's.
+    pub spared: Vec<PathBuf>,
 }
 
-// What a deletion of the files takes: each listed file not among those
-// adopted, and each of `outputs`, in the directory the files are in. With a
-// folder `claimed` beside it, that directory is a shared one, and stays.
-pub fn deletion(
-    files: &Files,
-    adopted: &Adopted,
-    outputs: &[String],
-    claimed: Option<PathBuf>,
-) -> Deletion {
+impl Deletion {
+    // The torrent is going, and what is left in its folders is kept: none
+    // reads as left by a placement that never ended.
+    pub fn finish_dirs(&self) {
+        let Some(owner) = self.owner else {
+            return;
+        };
+        for dir in self.claimed.iter().chain(self.own.then_some(&self.dir)) {
+            finish_dir(dir, owner);
+        }
+    }
+}
+
+// The mark of an unfinished folder taken off `dir`, one of `job_id`'s
+// (`finish_output_dir`).
+pub(crate) fn finish_dir(dir: &Path, job_id: JobId) {
+    if let Err(error) = weaver_server_jobs::jobs::working_dir::finish_output_dir(dir, job_id) {
+        tracing::warn!(job_id = job_id.0, dir = %dir.display(), %error, "a kept folder still has the mark of an unfinished one");
+    }
+}
+
+// What a deletion of the files takes: each listed file, whoever made it, by
+// the name it has now, and each of `outputs`, in the directory the files are
+// in. With a folder `claimed` beside it, that directory is a shared one, and
+// stays.
+pub fn deletion(files: &Files, outputs: &[String], claimed: Option<PathBuf>) -> Deletion {
     let dir = files.dir();
-    let kept = files::adopted_paths(adopted);
-    // What was there before is known by its metainfo name; the file is
-    // removed under the name it has now.
     let names = files.names();
-    let paths = names
-        .iter()
-        .zip(files.originals())
-        .filter_map(|(name, original)| Some((name.as_ref()?, original.as_ref()?)))
-        .filter(|(_, original)| !adopted.all_files && !kept.contains(*original))
-        .map(|(name, _)| dir.join(name))
-        .collect();
+    let paths = names.iter().flatten().map(|name| dir.join(name)).collect();
     let made = outputs.iter().map(|output| dir.join(output)).collect();
-    let kept_dirs = adopted.dirs.iter().map(|folder| dir.join(folder)).collect();
     Deletion {
         owner: None,
         paths,
         made,
         own: claimed.is_none(),
         dir,
-        kept_dirs,
         claimed,
         work: None,
         download_dir: None,
+        spared: Vec::new(),
     }
 }
 
@@ -92,6 +99,7 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
         let made = deletion
             .made
             .iter()
+            .chain(&deletion.spared)
             .filter(|path| is_file(path))
             .map(|path| (path.clone(), false));
         let work = deletion.work.as_ref().and_then(|(root, work, job_id)| {
@@ -114,59 +122,72 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
 // Start-up, and the retry of what it left: each torrent a removal left
 // retiring finishes its removal from its row. One whose removal asked for
 // its files has them deleted as a live removal deletes them, from its
-// metainfo, what was there before it and what unpacking placed, under the
-// same rules a removal from history keeps (`spare_held`); one that kept
-// them lists them, its kept unpacking folder with them, so the sweep leaves
-// it. Each comes back with its history row, built from its torrents row
-// (`RetiringRow`), and the files that row lists. What live torrents hold
-// is read once for all of them; when that read fails, those that would
-// delete stay retiring for the next try. Reads and deletes on the calling
-// thread: run off the runtime.
+// metainfo and what unpacking placed, but for each file another torrent
+// lists (`shared::spare_shared`); one that kept them lists them, its
+// kept unpacking folder with them, so the sweep leaves it. Each comes back
+// with its history row, built from its torrents row (`RetiringRow`), and the
+// files that row lists. When what others list does not read, those that
+// would delete stay retiring for the next try. Reads and deletes on the
+// calling thread: run off the runtime.
 pub fn finish_retiring<D: TorrentDatabase + 'static>(
     db: &D,
-    work: &Path,
+    roots: Roots<'_>,
 ) -> Result<Vec<crate::torrents::history_persistence::RetiringHistory>, StateError> {
     let rows = db.retiring_torrents()?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let planned: Vec<_> = rows
+    let mut planned: Vec<_> = rows
         .into_iter()
         .map(|row| {
-            let deletion = retiring_deletion(&row, work);
+            let deletion = retiring_deletion(&row, roots.work);
             (row, deletion)
         })
         .collect();
-    let dirs: Vec<PathBuf> = planned
+    // What another torrent lists is asked for all of them before any file
+    // goes; one whose question failed stays retiring too. Every one that keeps
+    // its files is still stored as it is asked, and lists them.
+    let mut going: Vec<(JobId, &mut Deletion)> = planned
+        .iter_mut()
+        .filter(|(row, _)| row.delete_files)
+        .map(|(row, deletion)| (row.job_id, deletion))
+        .collect();
+    for (_, deletion) in &mut going {
+        spare_linked(deletion);
+    }
+    let mut read = super::shared::spare_shared_all(db, &mut going, &super::shared::Kept::default())
+        .into_iter();
+    planned.retain(|(row, _)| !row.delete_files || read.next().unwrap_or(false));
+    let emptied = planned
         .iter()
         .filter(|(row, _)| row.delete_files)
-        .map(|(_, deletion)| deletion.dir.clone())
-        .filter(|dir| !dir.is_empty())
-        .collect();
-    let held = LiveHeld::under(db, &dirs);
-    if let Err(error) = &held {
-        tracing::warn!(error = %error, "could not read what live torrents hold; removed torrents whose files go stay retiring");
-    }
+        .flat_map(|(_, deletion)| emptied_by(deletion));
+    let protected = Protected::read(db, roots, &[], emptied);
+    Ok(finish_planned(planned, &protected))
+}
+
+// Each of `planned` ended: its files deleted where its removal asked for
+// that, and what it leaves listed.
+fn finish_planned(
+    planned: Vec<(crate::torrents::history_persistence::RetiringRow, Deletion)>,
+    protected: &Protected,
+) -> Vec<crate::torrents::history_persistence::RetiringHistory> {
     let mut finished = Vec::with_capacity(planned.len());
-    for (row, mut deletion) in planned {
+    for (row, deletion) in planned {
         if row.delete_files {
-            let Ok(held) = &held else {
-                continue;
-            };
-            spare_held(&mut deletion, held, row.job_id);
-            delete_written(&deletion);
+            delete_written(&deletion, protected);
         }
+        deletion.finish_dirs();
         finished.push((row.job_id, row.history, row.status, listed_files(&deletion)));
     }
-    Ok(finished)
+    finished
 }
 
 // What a retiring torrent's removal takes, from its row (`written_paths`
 // for a live one): its files by its metainfo under the folder they are in,
-// less what was there before it, and what unpacking placed; its unpacking
-// folder by its marker. One whose metainfo or what was there before it does
-// not read takes no file, and one with no folder takes only its unpacking
-// folder.
+// and what unpacking placed; its unpacking folder by its marker. One whose
+// metainfo does not read takes no file, and one with no folder takes only
+// its unpacking folder.
 fn retiring_deletion(
     row: &crate::torrents::history_persistence::RetiringRow,
     work: &Path,
@@ -190,13 +211,10 @@ fn retiring_deletion(
         },
         _ => None,
     };
-    let mut deletion = match (files, &row.adopted) {
-        (Some(files), Some(adopted)) => deletion(&files, adopted, &row.outputs, claimed),
-        (files, ..) => Deletion {
-            dir: files
-                .map(|files| files.dir())
-                .or_else(|| base.map(PathBuf::from))
-                .unwrap_or_default(),
+    let mut deletion = match files {
+        Some(files) => deletion(&files, &row.outputs, claimed),
+        None => Deletion {
+            dir: base.map(PathBuf::from).unwrap_or_default(),
             claimed,
             ..Deletion::default()
         },
@@ -207,25 +225,16 @@ fn retiring_deletion(
     deletion
 }
 
-// Leaves out of `deletion` what a removal from history would leave: what a
-// live torrent holds (`held`), what lies under a link inside its folder or
-// in a folder that is a link, and, in a folder of its own, everything while
-// that folder's marker does not name its job.
-fn spare_held(deletion: &mut Deletion, held: &LiveHeld, job_id: JobId) {
-    use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner};
-    let dir = deletion.dir.clone();
-    let linked = std::fs::symlink_metadata(&dir).is_ok_and(|found| found.file_type().is_symlink());
-    let unowned = deletion.own && output_dir_owner(&dir) != Some(OutputDirOwner::Job(job_id));
-    if linked || unowned {
+// Leaves out of `deletion` every file of a folder that is a link: a start
+// follows none, as a removal from history does not.
+fn spare_linked(deletion: &mut Deletion) {
+    let linked =
+        std::fs::symlink_metadata(&deletion.dir).is_ok_and(|found| found.file_type().is_symlink());
+    if linked {
         deletion.paths.clear();
         deletion.made.clear();
         deletion.own = false;
-        return;
     }
-    let mut links = Links::under(&dir);
-    let mut spared = |path: &Path| held.holds(path, false) || links.above(path);
-    deletion.paths.retain(|path| !spared(path));
-    deletion.made.retain(|path| !spared(path));
 }
 
 // The one check that a removal under a torrent's folder does not leave it
@@ -363,17 +372,33 @@ impl LiveHeld {
     // until its first start writes them again as the filesystem spells
     // them. Reads the filesystem: run off the runtime.
     pub fn under<D: TorrentDatabase>(db: &D, dirs: &[PathBuf]) -> Result<Self, StateError> {
+        Self::under_but(db, dirs, None)
+    }
+
+    // `under`, but for what torrent `but` holds.
+    pub fn under_but<D: TorrentDatabase>(
+        db: &D,
+        dirs: &[PathBuf],
+        but: Option<JobId>,
+    ) -> Result<Self, StateError> {
         let mut keys: Vec<PathBuf> = dirs.iter().map(|dir| held_key(dir)).collect();
         keys.extend(dirs.iter().cloned());
         keys.sort();
         keys.dedup();
         let mut held = Self::default();
-        for path in db.live_held_paths(&keys)? {
+        for path in db.live_held_paths(&keys, but)? {
             held.above
                 .extend(path.ancestors().skip(1).map(Path::to_path_buf));
             held.paths.insert(path);
         }
         Ok(held)
+    }
+
+    // Whether any torrent, one a removal left retiring too, holds `dir`,
+    // something under it or a folder above it (`under`).
+    pub fn any_under<D: TorrentDatabase>(db: &D, dir: &Path) -> Result<bool, StateError> {
+        let keys = [held_key(dir), dir.to_path_buf()];
+        Ok(!db.held_paths(&keys)?.is_empty())
     }
 
     // Whether a live torrent holds `path`, is in it, or, for one that goes
@@ -400,41 +425,88 @@ pub struct ListedRemoval {
     pub not_managed: Vec<PathBuf>,
 }
 
+// The folder the files a torrent's history row lists are under: `dir`, the
+// folder its row records, when they all are; for one whose files went to a
+// folder of others' beside it, `root`, the folder its row says they are in,
+// or without one the deepest folder over all of them. What lies in
+// `intermediate` is its unpacking's, and is not asked.
+pub fn history_base(
+    dir: &Path,
+    root: Option<&Path>,
+    files: &[HistoryFile],
+    intermediate: &Path,
+) -> PathBuf {
+    let mut folders = files
+        .iter()
+        .map(|file| Path::new(&file.path))
+        .filter(|path| is_plain(path) && !path.starts_with(intermediate))
+        .filter_map(Path::parent);
+    if folders.clone().all(|folder| folder.starts_with(dir)) {
+        return dir.to_path_buf();
+    }
+    if let Some(root) = root
+        && folders.clone().all(|folder| folder.starts_with(root))
+    {
+        return root.to_path_buf();
+    }
+    let first = folders.next().unwrap_or(dir);
+    folders
+        .fold(first, |over, folder| {
+            over.ancestors()
+                .find(|over| folder.starts_with(over))
+                .unwrap_or(over)
+        })
+        .to_path_buf()
+}
+
+// Whether `path` is absolute and climbs nowhere.
+fn is_plain(path: &Path) -> bool {
+    path.is_absolute()
+        && path.components().all(|part| {
+            !matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::CurDir
+            )
+        })
+}
+
 // An archive from history, or a delete with files, of a torrent's job whose
-// torrent is gone: the files its row lists go, under `dir`, the folder its
-// row records, and only while that folder's marker names the job, read now
-// (`output_dir_owner`), the proof an NZB job's archive takes of its output
-// folder. A folder with no marker, or another job's, has nothing removed
-// and is not managed. Under a proven folder a listed path stays when a live
-// torrent holds it (`held`), when a folder between `dir` and it is a link,
-// or when it climbs out; the folders each removal empties go, deepest
-// first, never `dir`'s own parents, and `dir` goes once its marker is all
-// it holds. A listed path outside `dir` is the torrent's in a shared
-// folder, and stays, not managed; one under `intermediate`, its unpacking
-// folder, goes by its marker as an NZB job's working folder does.
+// torrent is gone: every file its row lists goes, whoever made it, as when
+// the torrent is removed with its files (`delete_written`). They are under
+// `base` (`history_base`): `dir`, the folder its row records, or a folder of
+// others' beside it. A listed path stays when a folder between `base` and it
+// is a link, or when it climbs out; one listed to go whole also when a live
+// torrent holds anything in it (`held`). The files another torrent
+// lists were left out before (`shared::remove_unshared`). The folders the
+// removals empty go, deepest first, never `base`'s own parents nor one of
+// `protected`. `base` and `dir` go only as the job's folders, once its marker
+// is all they hold: a save folder, which no marker says is the job's, stays.
+// A folder listed to go whole goes only under `dir`; one under
+// `intermediate`, its unpacking folder, goes by its marker as an NZB job's
+// working folder does.
 pub fn remove_history_files(
     job_id: JobId,
     intermediate: &Path,
     dir: &Path,
+    base: &Path,
     files: &[HistoryFile],
     held: &LiveHeld,
+    protected: &Protected,
 ) -> ListedRemoval {
+    use weaver_server_jobs::jobs::working_dir::{
+        OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
+    };
     let mut removal = ListedRemoval::default();
     let mut outside = BTreeSet::new();
     let mut inside = Vec::new();
     for file in files {
         let path = PathBuf::from(&file.path);
-        let plain = path.is_absolute()
-            && path.components().all(|part| {
-                !matches!(
-                    part,
-                    std::path::Component::ParentDir | std::path::Component::CurDir
-                )
-            });
+        let plain = is_plain(&path);
         if plain && path.starts_with(intermediate) {
             continue;
         }
-        if !plain || path == dir || !path.starts_with(dir) {
+        let under = path != base && path.starts_with(base);
+        if !plain || !under || (file.whole && !path.starts_with(dir)) {
             // Said by the folder it is in, read without climbing: a
             // relative path names no folder, and is left unsaid.
             if path.is_absolute() && std::fs::symlink_metadata(&path).is_ok() {
@@ -455,36 +527,24 @@ pub fn remove_history_files(
         inside.push((path, file.whole));
     }
     removal.not_managed.extend(outside);
-    match std::fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return removal,
-        // A recorded folder that is a link is never followed: what it
-        // points at was not proven the job's where the row recorded it.
-        Ok(found) if found.file_type().is_symlink() => {
-            tracing::warn!(job_id = job_id.0, dir = %dir.display(), "a torrent's recorded folder is a link; history leaves its files");
-            removal.not_managed.push(dir.to_path_buf());
-            return removal;
-        }
-        _ => {}
-    }
-    if weaver_server_jobs::jobs::working_dir::output_dir_owner(dir)
-        != Some(weaver_server_jobs::jobs::working_dir::OutputDirOwner::Job(
-            job_id,
-        ))
-    {
-        tracing::warn!(job_id = job_id.0, dir = %dir.display(), "a torrent's folder does not carry its job's marker; history leaves its files");
-        removal.not_managed.push(dir.to_path_buf());
-        return removal;
+    // A folder that is a link is never followed: what it points at is not
+    // what the row recorded.
+    let linked = std::fs::symlink_metadata(base).is_ok_and(|found| found.file_type().is_symlink());
+    if linked {
+        tracing::warn!(job_id = job_id.0, dir = %base.display(), "a torrent's recorded folder is a link; history leaves its files");
+        removal.not_managed.push(base.to_path_buf());
+        inside.clear();
     }
     // A link between the folder and a file would take the removal out of
     // it.
-    let mut links = Links::under(dir);
+    let mut links = Links::under(base);
     let mut folders = BTreeSet::new();
     // The folders its listed files are in, each swept once of the hidden
     // copies its job's moves left there (`JobMoves`), as a live removal
     // sweeps them (`delete_written`).
     let mut swept: HashSet<PathBuf> = HashSet::new();
     for (path, whole) in inside {
-        if held.holds(&path, whole) {
+        if whole && held.holds(&path, true) {
             continue;
         }
         if links.above(&path) {
@@ -516,7 +576,7 @@ pub fn remove_history_files(
                 tracing::warn!(file = %path.display(), error = %error, "could not remove a torrent's listed file");
             }
         }
-        for folder in path.ancestors().skip(1).take_while(|at| *at != dir) {
+        for folder in path.ancestors().skip(1).take_while(|at| *at != base) {
             // The folders above one already taken were taken with it.
             if !folders.insert((folder.components().count(), folder.to_path_buf())) {
                 break;
@@ -526,13 +586,34 @@ pub fn remove_history_files(
     // Deepest first, so a folder emptied by the one below it goes too; one
     // that is not empty stays, as `remove_dir` leaves it.
     for (_, folder) in folders.iter().rev() {
-        let _ = std::fs::remove_dir(folder);
+        if !protected.keeps(folder) {
+            let _ = std::fs::remove_dir(folder);
+        }
     }
-    match weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(dir, job_id) {
-        Ok(true) => removal.removed += 1,
-        Ok(false) => {}
-        Err(error) => {
-            tracing::debug!(dir = %dir.display(), error = %error, "a torrent's folder stays");
+    let own: BTreeSet<&Path> = [dir, base].into_iter().collect();
+    for folder in own.into_iter().rev() {
+        let is_link =
+            std::fs::symlink_metadata(folder).is_ok_and(|found| found.file_type().is_symlink());
+        // Its own folder without its marker, one that was there before it,
+        // goes only when this emptied it.
+        let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id))
+            || (folder == dir && base == dir && removal.removed > 0);
+        if is_link || !its {
+            // One another job marked is that one's, with what is still in it.
+            if folder == dir
+                && !is_link
+                && matches!(output_dir_owner(dir), Some(OutputDirOwner::Job(_)))
+            {
+                removal.not_managed.push(folder.to_path_buf());
+            }
+            continue;
+        }
+        match remove_emptied_output_dir_but(folder, job_id, |at| protected.keeps(at)) {
+            Ok(true) => removal.removed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(dir = %folder.display(), error = %error, "a torrent's folder stays");
+            }
         }
     }
     removal
@@ -540,14 +621,17 @@ pub fn remove_history_files(
 
 // libtorrent `storage_utils::delete_files`: the torrent's files go, here
 // with what its job made of them, and then each folder above them, up to
-// its directory, that this leaves empty and that was not there before the
-// torrent. Whatever else is in its directory stays, and so does a folder
-// found where one of the torrent's files was (`delete_one_file` removes a
-// file, never a folder's contents). What its job made is an unpacked file:
-// it goes only while its name holds a regular file, so a folder or a link
-// someone put there stays, whole. Nothing goes through a link inside the
-// directory (`Links`), on a live removal as at a start.
-pub fn delete_written(deletion: &Deletion) {
+// its directory, that this leaves empty. Whatever else is in its directory
+// stays, and so does a folder found where one of the torrent's files was
+// (`delete_one_file` removes a file, never a folder's contents). What its
+// job made is an unpacked file: it goes only while its name holds a regular
+// file, so a folder or a link someone put there stays, whole. Nothing goes
+// through a link inside the directory (`Links`), on a live removal as at a
+// start. A folder of `protected` stays, however empty.
+pub fn delete_written(deletion: &Deletion, protected: &Protected) {
+    use weaver_server_jobs::jobs::working_dir::{
+        OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
+    };
     if let Some((root, work, job_id)) = &deletion.work {
         match weaver_server_jobs::jobs::working_dir::remove_job_working_dir(root, work, *job_id) {
             Ok(_) => {}
@@ -559,20 +643,25 @@ pub fn delete_written(deletion: &Deletion) {
     }
     let mut folders = BTreeSet::new();
     let mut links = Links::under(&deletion.dir);
-    // The folders its unpacked files were moved into, each swept once of
-    // the hidden copies its job's moves left there (`JobMoves`).
+    // Each folder of a file of its own is swept once of the hidden copies
+    // its job left there (`JobMoves`): of a move between disks, or of a file
+    // copied before it was written. One whose files stay is swept too.
     let mut swept: HashSet<&Path> = HashSet::new();
+    let files = deletion.paths.iter().chain(&deletion.made);
+    for path in files.chain(&deletion.spared) {
+        if let (Some(owner), Some(folder)) = (deletion.owner, path.parent())
+            && !links.above(path)
+            && swept.insert(folder)
+        {
+            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
+        }
+    }
     let listed = deletion.paths.iter().map(|path| (path, false));
     let made = deletion.made.iter().map(|path| (path, true));
     for (path, made) in listed.chain(made) {
         if links.above(path) {
             tracing::warn!(file = %path.display(), "a torrent's file is under a link, and stays");
             continue;
-        }
-        if let (true, Some(owner), Some(folder)) = (made, deletion.owner, path.parent())
-            && swept.insert(folder)
-        {
-            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
         }
         let removed = match std::fs::symlink_metadata(path) {
             Ok(found) if found.is_dir() => {
@@ -618,16 +707,13 @@ pub fn delete_written(deletion: &Deletion) {
     // The torrent's own folder and the one claimed for it carry its job's
     // marker, which goes with them once it is all they hold.
     for (_, folder) in folders.iter().rev() {
-        if deletion.kept_dirs.contains(folder) {
-            continue;
-        }
         let marked =
             (deletion.own && *folder == deletion.dir) || deletion.claimed.as_ref() == Some(folder);
         match deletion.owner.filter(|_| marked) {
             Some(owner) => {
-                let _ =
-                    weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(folder, owner);
+                let _ = remove_emptied_output_dir_but(folder, owner, |at| protected.keeps(at));
             }
+            None if protected.keeps(folder) => {}
             None => {
                 let _ = std::fs::remove_dir(folder);
             }
@@ -636,13 +722,11 @@ pub fn delete_written(deletion: &Deletion) {
     // The folder it downloaded in goes last, once the files under it went,
     // and only while its marker names the torrent's job: never a folder the
     // marker does not prove, and never through a link.
-    if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner) {
-        use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
-        if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
-            && let Err(error) = remove_emptied_output_dir(dir, owner)
-        {
-            tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
-        }
+    if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner)
+        && output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
+        && let Err(error) = remove_emptied_output_dir_but(dir, owner, |at| protected.keeps(at))
+    {
+        tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
     }
 }
 

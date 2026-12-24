@@ -41,7 +41,8 @@ pub use route_health::{QUIET_PERIOD, RouteChange, RouteEvent, RouteHealth, Route
 pub use routed_http::{AdmitError, Admitted, admit, pinned, start_bridge, through_bridge};
 pub use routed_http::{AttemptError, FetchFailure, FetchFailureKind, fetch_on};
 pub use routed_http::{
-    FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, routed_fetch, with_routed_client,
+    BodyError, FetchOptions, FetchPath, PathBridge, RoutedBody, read_body, read_bounded_body,
+    routed_fetch, with_routed_client,
 };
 pub use routed_http::{PublicAddress, leg_public_address, public_address};
 pub use runtime::*;

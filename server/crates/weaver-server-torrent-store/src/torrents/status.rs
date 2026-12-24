@@ -196,7 +196,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             (None, Some(Ok(_))) => TrackerStatus::Working,
             (None, Some(Err(error))) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
-                AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
+                AnnounceErrorKind::Skipped
+                | AnnounceErrorKind::NoI2p
+                | AnnounceErrorKind::AwaitsDestination => TrackerStatus::Unreachable,
                 AnnounceErrorKind::I2p(fault) => match fault {
                     // The route's router does not do what the tracker
                     // needs, as a UDP tracker on I2P over an external
@@ -281,6 +283,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                 kind:
                     AnnounceErrorKind::Refused
                     | AnnounceErrorKind::Skipped
+                    | AnnounceErrorKind::AwaitsDestination
                     | AnnounceErrorKind::Failed
                     | AnnounceErrorKind::NoI2p,
                 ..
@@ -996,6 +999,10 @@ mod tests {
         for (kind, status) in [
             (AnnounceErrorKind::Refused, TrackerStatus::TrackerError),
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
+            (
+                AnnounceErrorKind::AwaitsDestination,
+                TrackerStatus::Unreachable,
+            ),
             i2p(Fault::Unreached(Unreached::NotFound)),
             i2p(Fault::Name(NameFault::Unknown)),
             i2p(Fault::NotReady),
@@ -1172,6 +1179,7 @@ mod tests {
             Some(Ok(accepted(1800, 30))),
             Some(Err(refused(AnnounceErrorKind::Refused))),
             Some(Err(refused(AnnounceErrorKind::Skipped))),
+            Some(Err(refused(AnnounceErrorKind::AwaitsDestination))),
             Some(Err(refused(AnnounceErrorKind::Failed))),
             Some(Err(refused(AnnounceErrorKind::NoI2p))),
         ] {

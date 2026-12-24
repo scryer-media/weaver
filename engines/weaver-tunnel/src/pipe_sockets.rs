@@ -194,6 +194,10 @@ pub enum SocketClass {
     Nntp,
     // Torrent peers over TCP, and web seed transfers over HTTP.
     Torrent,
+    // The built-in I2P router's links to other routers: on the torrents'
+    // side of the split and in its bytes, as `Torrent` is, and apart from it
+    // so that a proxy's endpoint says its one connection is no torrent peer.
+    I2pRouterLink,
     // A torrent session's listeners and datagram sockets (DHT, uTP, UDP
     // trackers), held for its whole life: off the split, in the bytes kept
     // for them, and past those in what they hold, as a speed test's session
@@ -211,6 +215,7 @@ impl SocketClass {
         match purpose {
             Purpose::Nntp { .. } => Self::Nntp,
             Purpose::Torrent | Purpose::TorrentWebSeed => Self::Torrent,
+            Purpose::I2pRouterLink => Self::I2pRouterLink,
             Purpose::Datagram => Self::TorrentSession,
             Purpose::ProxyEndpoint {
                 carrying: Some(class),
@@ -232,7 +237,7 @@ impl SocketClass {
     pub const fn side(self) -> Option<usize> {
         match self {
             Self::Nntp => Some(USENET),
-            Self::Torrent => Some(TORRENT),
+            Self::Torrent | Self::I2pRouterLink => Some(TORRENT),
             Self::Reserve | Self::TorrentSession => None,
         }
     }
@@ -240,7 +245,7 @@ impl SocketClass {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Nntp => "usenet",
-            Self::Torrent => "torrent",
+            Self::Torrent | Self::I2pRouterLink => "torrent",
             Self::Reserve => "reserve",
             Self::TorrentSession => "torrent session",
         }
@@ -249,7 +254,7 @@ impl SocketClass {
     const fn index(self) -> usize {
         match self {
             Self::Nntp => USENET,
-            Self::Torrent => TORRENT,
+            Self::Torrent | Self::I2pRouterLink => TORRENT,
             Self::Reserve => RESERVE,
             Self::TorrentSession => KEPT,
         }
@@ -1141,7 +1146,7 @@ impl SessionSockets {
         match class {
             SocketClass::Reserve => ledger.budget.reserve,
             SocketClass::TorrentSession => ledger.budget.torrent_kept,
-            SocketClass::Nntp | SocketClass::Torrent => {
+            SocketClass::Nntp | SocketClass::Torrent | SocketClass::I2pRouterLink => {
                 ledger.given(&*inner.divider, class.index())
             }
         }
@@ -1243,7 +1248,7 @@ fn fits(ledger: &Ledger, divider: &dyn SocketDivider, class: SocketClass, bytes:
                         + ledger.budget.reserve.max(ledger.held[RESERVE])
                         <= ledger.budget.sockets()
             }
-            SocketClass::Nntp | SocketClass::Torrent => {
+            SocketClass::Nntp | SocketClass::Torrent | SocketClass::I2pRouterLink => {
                 let side = class.index();
                 ledger.held[side] + bytes <= ledger.given(divider, side)
                     && ledger.sides_held() + bytes <= ledger.sides()

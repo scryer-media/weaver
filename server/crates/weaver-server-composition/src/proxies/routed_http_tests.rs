@@ -2205,3 +2205,52 @@ async fn a_sign_in_request_trusts_the_authority_it_is_given() {
     runtime.stop_all().await;
     task.abort();
 }
+
+// A fetch that failed says whether its destination may have been asked: not
+// while no connection was made, and so once one was, or once an answer led
+// to a hop that could not be reached.
+#[tokio::test]
+async fn a_failed_fetch_says_whether_it_left() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // The port of a connection this test holds open: nothing listens on it.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let refusing = held.local_addr().unwrap();
+    let (dropping, _, dropping_task) = dropping().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let leading = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let answer = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{refusing}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    for (address, asked) in [(refusing, false), (dropping, true), (leading, true)] {
+        let url = format!("http://{address}/").parse().unwrap();
+        let failure = routed_fetch(
+            &runtime,
+            Consumer::Outbound,
+            &url,
+            &options(true),
+            |request, _, _| request,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.asked, asked, "{failure:?}");
+        assert_eq!(failure.never_left(), !asked, "{failure:?}");
+    }
+    runtime.stop_all().await;
+    task.abort();
+    dropping_task.abort();
+}

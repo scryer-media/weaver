@@ -3,7 +3,8 @@
 #
 # Usage: show-change.sh <before.json> <after.json>
 #   <before.json>  the current object: one server from ServerSettings
-#                  (.data.server) or one category from ListCategories.
+#                  (.data.server), one category from ListCategories or
+#                  one indexer from CrossSeedIndexers.
 #                  For an add, a file holding {}.
 #   <after.json>   the variables file for the write ({"input": {...}}), or
 #                  the bare input object.
@@ -12,8 +13,8 @@
 # the input leaves out are shown at what Weaver will store: the default or
 # cleared value, or nothing when Weaver keeps the stored value (password,
 # maxDownloadSpeed, downloadQuota, username, the route, postingAllowed, the
-# posting route; postingAllowed left out of an add is false). The username and
-# password are never printed: a value being sent shows as <new secret>. The
+# posting route; postingAllowed left out of an add is false). The username,
+# password and API key are never printed: a value being sent shows as <new secret>. The
 # adopted certificate shows as its length only.
 set -eu
 
@@ -23,16 +24,18 @@ after=${2:?usage: show-change.sh <before.json> <after.json>}
 jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   ($a[0] | (.input // .)) as $A
   | ($b[0] // {}) as $B
-  | (if $A | has("host") then "server" else "category" end) as $kind
+  | (if $A | has("host") then "server" elif $A | has("url") then "indexer" else "category" end) as $kind
   | ($B | length == 0) as $adding
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
         "retentionDays", "maxDownloadSpeed", "downloadQuota", "tlsCaCert",
         "tlsNameMismatchCertificateDerBase64", "postingAllowed", "postingRoute"]
+     elif $kind == "indexer" then ["name", "url", "enabled", "categories"]
      else ["name", "destDir", "aliases"] end) as $fields
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
+     elif $kind == "indexer" then {categories: []}
      else {destDir: null, aliases: ""} end) as $defaults
   | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute"] as $kept
   | def quota: if type == "object"
@@ -47,6 +50,9 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       if $k == "downloadQuota" and ($v | type) == "object"
       then ($v | quota | to_entries[] | ["\($k).\(.key)", .value])
       else [$k, $v] end;
+  def secrets: ["username", "password", "apiKey"][] as $f
+      | select($A | has($f))
+      | "\($f): \(if $A[$f] == null then "<cleared>" else "<new secret>" end)";
   [ $fields[] as $k
     | if ($A | has($k)) then [$k, ($A[$k] | if $k == "downloadQuota" then quota else . end)]
       elif ($kept | index($k)) then empty
@@ -54,7 +60,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       else empty end ] as $after_fields
   | if $adding then
       ($after_fields[] | . as [$k, $v] | leaves($k; $v) | "\(.[0]): \(show(.[0]; .[1]))"),
-      (["username", "password"][] as $f | select($A | has($f)) | "\($f): <new secret>")
+      (secrets)
     else
       ([ $after_fields[] | . as [$k, $v]
          | leaves($k; $v) as [$p, $new]
@@ -62,7 +68,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
          | ($B | getpath($path)) as $old
          | select($old != $new)
          | "\($p): \(show($k; $old)) -> \(show($k; $new))" ]
-       + [ ["username", "password"][] as $f | select($A | has($f)) | "\($f): <new secret>" ]) as $lines
+       + [ secrets ]) as $lines
       | if ($lines | length) == 0 then "no changes" else $lines[] end
     end
 '

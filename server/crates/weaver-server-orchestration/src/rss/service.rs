@@ -16,6 +16,7 @@ use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_opt
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
 use crate::proxies::{Consumer, FetchOptions, read_body, routed_fetch};
+use crate::rss::matching::FetchFault;
 use crate::rss::model::{FeedItem, apply_basic_auth, build_submission_metadata, unix_now_secs};
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
@@ -23,7 +24,7 @@ use crate::settings::SharedConfig;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 use weaver_server_base::security::RuntimeSecurityConfig;
 
-const MAX_RSS_REDIRECTS: usize = 10;
+pub(super) const MAX_RSS_REDIRECTS: usize = 10;
 pub(super) const MAX_RSS_FEED_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
@@ -78,6 +79,10 @@ pub(super) enum NotAdded {
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
     Waiting(String),
+    // Its file did not come, and is to be asked for again.
+    Unfetched(String),
+    // Its file did not come before, and is not to be asked for again yet.
+    NotYet,
     Failed(String),
 }
 
@@ -90,6 +95,7 @@ impl From<AddRefusal> for NotAdded {
             | RefusalReason::NoIntake
             | RefusalReason::Invalid
             | RefusalReason::Refused
+            | RefusalReason::FilesLeaving
             | RefusalReason::NoNetwork
             | RefusalReason::State => Self::Failed(refusal.text),
         }
@@ -114,10 +120,13 @@ pub struct RssServiceInner {
     pub(super) security: RuntimeSecurityConfig,
     pub(super) sync_lock: Mutex<()>,
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
+    pub(super) matched: super::matching::Matched,
+    pub(super) searching: super::searching::Searching,
+    pub(super) announcing: super::announcing::Announcing,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
-    clock_epoch: i64,
+    pub(super) clock_epoch: std::sync::atomic::AtomicI64,
     // Full feed rows the due-sync path has loaded.
     #[cfg(test)]
     pub(super) full_feed_loads: std::sync::atomic::AtomicU64,
@@ -158,14 +167,17 @@ impl RssService {
     // Unit tests drive the poller with tokio's paused clock.
     #[cfg(test)]
     pub(super) fn now(&self) -> i64 {
-        self.inner.clock_epoch.saturating_add(
-            self.inner
-                .clock_origin
-                .elapsed()
-                .as_secs()
-                .try_into()
-                .unwrap_or(i64::MAX),
-        )
+        let epoch = &self.inner.clock_epoch;
+        epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(
+                self.inner
+                    .clock_origin
+                    .elapsed()
+                    .as_secs()
+                    .try_into()
+                    .unwrap_or(i64::MAX),
+            )
     }
 
     pub fn new(handle: SchedulerHandle, config: SharedConfig, db: Database) -> Self {
@@ -191,10 +203,13 @@ impl RssService {
                 security,
                 sync_lock: Mutex::new(()),
                 scheduled_paused: tokio::sync::watch::channel(false).0,
+                matched: super::matching::Matched::new(),
+                searching: super::searching::Searching::new(),
+                announcing: super::announcing::Announcing::new(),
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]
-                clock_epoch: unix_now_secs(),
+                clock_epoch: unix_now_secs().into(),
                 #[cfg(test)]
                 full_feed_loads: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -363,20 +378,48 @@ impl RssService {
         self.send_rss_request(feed, &feed.url, true).await
     }
 
-    async fn send_rss_request(
+    pub(super) async fn send_rss_request(
         &self,
         feed: &RssFeedRow,
         url: &str,
         conditional: bool,
     ) -> Result<reqwest::Response, RssServiceError> {
-        let feed_url =
-            reqwest::Url::parse(&feed.url).map_err(|e| RssServiceError::Http(e.to_string()))?;
-        let url = reqwest::Url::parse(url).map_err(|e| RssServiceError::Http(e.to_string()))?;
+        for url in [&feed.url, url] {
+            reqwest::Url::parse(url).map_err(|e| RssServiceError::Http(e.to_string()))?;
+        }
+        self.request_on_feed_route(feed, url, conditional)
+            .await
+            .map_err(|fault| match fault {
+                FetchFault::NoRoute => RssServiceError::Http("RSS request has no route".into()),
+                FetchFault::Transport(failure)
+                    if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging =>
+                {
+                    RssServiceError::RoutesChanging
+                }
+                FetchFault::Transport(failure) => RssServiceError::Http(failure.message),
+                fault @ (FetchFault::Url
+                | FetchFault::Refused(_)
+                | FetchFault::Status(_)
+                | FetchFault::Broken(_)
+                | FetchFault::Torrent(_)
+                | FetchFault::Indexer(_)) => RssServiceError::Http(fault.to_string()),
+            })
+    }
+
+    // One request on the route of `feed`, by what it came to.
+    pub(super) async fn request_on_feed_route(
+        &self,
+        feed: &RssFeedRow,
+        url: &str,
+        conditional: bool,
+    ) -> Result<reqwest::Response, FetchFault> {
+        let feed_url = reqwest::Url::parse(&feed.url).map_err(|_| FetchFault::Url)?;
+        let url = reqwest::Url::parse(url).map_err(|_| FetchFault::Url)?;
         let runtime = self
             .inner
             .handle
             .proxy_runtime()
-            .ok_or_else(|| RssServiceError::Http("RSS request has no route".into()))?;
+            .ok_or(FetchFault::NoRoute)?;
         let options = FetchOptions {
             label: "RSS",
             timeout: Duration::from_secs(120),
@@ -406,13 +449,7 @@ impl RssService {
             },
         )
         .await
-        .map_err(|failure| {
-            if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging {
-                RssServiceError::RoutesChanging
-            } else {
-                RssServiceError::Http(failure.message)
-            }
-        })
+        .map_err(FetchFault::Transport)
     }
 
     // The seen row of `item`, written with the rest of its poll's.

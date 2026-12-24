@@ -8,14 +8,14 @@
 use super::{
     datagrams::{self, Outgoing, Ports},
     records::{Keys, Validated},
-    sessions::{Crypto, Delivery},
+    sessions::{Crypto, Delivery, OPENING_RESEND},
     *,
 };
 use crate::{
     Env,
-    budget::{Room, Storage, ordered_bytes, table_bytes},
+    budget::{Room, Shrink, Storage, ordered_bytes, table_bytes},
     events::{DatagramLoss, DialEnd},
-    streaming::{Dispatch, Outbound, Streams},
+    streaming::{Dispatch, Outbound, Remote, Streams},
     tunnels::TunnelId,
     worker::Workers,
 };
@@ -24,7 +24,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     future::Future,
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -56,13 +55,10 @@ enum LeaseState {
     Renew(u64, Vec<Lease>),
 }
 
-// A pressure update can hide a path without changing its authenticated
-// grant. Publish both together so the first packet observes the limit.
 #[derive(Clone, Default)]
 pub(super) struct Offer {
     pub attached: Arc<[TunnelId]>,
     pub ids: Vec<TunnelId>,
-    pub grants: Vec<(TunnelId, u64)>,
 }
 
 pub(super) struct Port {
@@ -70,7 +66,6 @@ pub(super) struct Port {
     // The driver can still own queued output after the pump has exited.
     _charge: Arc<Charge>,
     pub outbound: watch::Sender<Arc<Offer>>,
-    received_cells: Arc<AtomicU64>,
     leases: watch::Sender<LeaseState>,
     revision: u64,
     pub input: mpsc::Sender<Input>,
@@ -80,10 +75,6 @@ pub(super) struct Port {
 }
 
 impl Port {
-    pub(super) fn received_bytes(&self) -> u64 {
-        self.received_cells.load(Relaxed).saturating_mul(1024)
-    }
-
     pub(super) fn renew(&mut self, leases: Vec<Lease>) -> Result<()> {
         let revision = self.revision.checked_add(1).ok_or(Error::Down)?;
         self.leases
@@ -246,13 +237,10 @@ pub(super) const fn mailbox_block<T>() -> usize {
     4 * size_of::<usize>() + MAILBOX_SLOTS * size_of::<T>()
 }
 
-/// What a published offer holds: the shared offer, its attached list,
-/// its ids and its grants.
-pub(super) const fn offer_bytes(ids: usize, grants: usize) -> usize {
-    4 * size_of::<usize>()
-        + size_of::<Offer>()
-        + 2 * ids * size_of::<TunnelId>()
-        + grants * size_of::<(TunnelId, u64)>()
+/// What a published offer holds: the shared offer, its attached list
+/// and its ids.
+pub(super) const fn offer_bytes(ids: usize) -> usize {
+    4 * size_of::<usize>() + size_of::<Offer>() + 2 * ids * size_of::<TunnelId>()
 }
 
 struct Sealed {
@@ -267,6 +255,26 @@ struct Refresh {
     items: Vec<Outbound>,
     datagrams: Vec<Outgoing>,
 }
+
+/// Traffic for a peer whose opening is unanswered, oldest first.
+#[derive(Default)]
+struct Held {
+    items: VecDeque<Waiting>,
+    datagrams: VecDeque<(Outgoing, Charge)>,
+}
+
+struct Waiting {
+    // Past this second it is dropped: a stream has sent its packet again.
+    until: u32,
+    item: Outbound,
+    _charge: Charge,
+}
+
+// What one held packet or datagram holds beyond its payload: its place, with
+// a queue's growth, and its peer's entry with the table's.
+const HELD_BYTES: usize = 2
+    * (size_of::<Waiting>() + size_of::<(Outgoing, Charge)>() + size_of::<(DestHash, Held)>())
+    + 32;
 
 /// What one pending dial holds: its row, deadline and wait entries, the
 /// caller's two answer channels and its watch in the closed set.
@@ -397,7 +405,6 @@ impl Future for Gone {
 pub(super) struct Pump<E> {
     route: Route,
     counts: Arc<crate::driver::metrics::AddressBytes>,
-    received_cells: Arc<AtomicU64>,
     workers: Arc<Workers>,
     env: Option<E>,
     // Transfer ownership on each worker handoff without copying the
@@ -432,8 +439,10 @@ pub(super) struct Pump<E> {
     looking_dials: usize,
     lookup_tables: Storage,
     lookups: usize,
+    // Packets and datagrams waiting for a lease set or a session.
     deferred: usize,
     deferred_datagrams: usize,
+    held: HashMap<DestHash, Held>,
     leases: watch::Receiver<LeaseState>,
     renewal: Option<Instant>,
     reply: Option<oneshot::Sender<Result<Bytes>>>,
@@ -520,7 +529,6 @@ impl<E: Env + Sync> Pump<E> {
         let (output, out) = mpsc::channel(PENDING);
         let (leases, updates) = watch::channel(LeaseState::Idle);
         let (paths, outbound) = watch::channel(Arc::new(Offer::default()));
-        let received_cells = Arc::new(AtomicU64::new(0));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         let charge = Arc::new(charge);
@@ -528,7 +536,6 @@ impl<E: Env + Sync> Pump<E> {
             Self {
                 route: handle.route.clone(),
                 counts,
-                received_cells: received_cells.clone(),
                 workers,
                 env: Some(env),
                 crypto: Some(Box::new(crypto)),
@@ -556,6 +563,7 @@ impl<E: Env + Sync> Pump<E> {
                 lookups: 0,
                 deferred: 0,
                 deferred_datagrams: 0,
+                held: HashMap::new(),
                 leases: updates,
                 renewal: None,
                 reply: Some(open.reply),
@@ -568,7 +576,6 @@ impl<E: Env + Sync> Pump<E> {
                 owner,
                 _charge: charge,
                 outbound: paths,
-                received_cells,
                 leases,
                 revision: 0,
                 input,
@@ -956,6 +963,18 @@ impl<E: Env + Sync> Pump<E> {
             }
             return Ok(());
         }
+        if self.crypto.as_ref().unwrap().awaits_answer(&peer, now) {
+            if self.deferred_datagrams < self.budget.datagrams_per_address()
+                && let Ok(charge) = self.budget.charge(Class::Control, HELD_BYTES)
+            {
+                let held = self.held.entry(peer).or_default();
+                held.datagrams.push_back((item, charge));
+                self.deferred_datagrams += 1;
+            } else {
+                self.ports.lost(DatagramLoss::Busy);
+            }
+            return Ok(());
+        }
         let signer = self.signer.clone();
         let result = self
             .work(move |crypto, env, now| {
@@ -976,6 +995,77 @@ impl<E: Env + Sync> Pump<E> {
         }
     }
 
+    // Holds a packet for `peer` until its opening is answered or another may
+    // go. One past the bound is dropped as lost: its stream sends it again.
+    fn hold(&mut self, peer: DestHash, item: Outbound, now: u32) {
+        if self.deferred < self.budget.dials_per_address()
+            && let Ok(charge) = self.budget.charge(Class::Control, HELD_BYTES)
+        {
+            let until = now.saturating_add(OPENING_RESEND);
+            let held = self.held.entry(peer).or_default();
+            held.items.push_back(Waiting {
+                until,
+                item,
+                _charge: charge,
+            });
+            self.deferred += 1;
+        }
+    }
+
+    // Sends what waited for each peer whose opening was answered. Where one
+    // went unanswered, the first item held starts the next and the packets
+    // left wait for that. Datagrams left are lost: none is resent, so none
+    // waits past the opening it was held behind.
+    async fn resume(&mut self) -> Result<()> {
+        loop {
+            let now = seconds(self.env.as_ref().unwrap())?;
+            let Some(peer) = self.crypto.as_mut().unwrap().resumed(now) else {
+                return Ok(());
+            };
+            self.streams.leases_changed(peer);
+            self.release_held(peer).await?;
+        }
+    }
+
+    async fn release_held(&mut self, peer: DestHash) -> Result<()> {
+        let mut lost = false;
+        loop {
+            let now = seconds(self.env.as_ref().unwrap())?;
+            let Some(held) = self.held.get_mut(&peer) else {
+                break;
+            };
+            if self.crypto.as_ref().unwrap().awaits_answer(&peer, now) {
+                for _ in held.datagrams.drain(..) {
+                    self.deferred_datagrams -= 1;
+                    self.ports.lost(DatagramLoss::Unreachable);
+                    lost = true;
+                }
+                if held.items.is_empty() {
+                    self.held.remove(&peer);
+                    self.held.shrink();
+                }
+                break;
+            }
+            if let Some(Waiting { until, item, .. }) = held.items.pop_front() {
+                self.deferred -= 1;
+                if until >= now {
+                    self.transmit(peer, Some(item)).await?;
+                }
+            } else if let Some((item, _charge)) = held.datagrams.pop_front() {
+                self.deferred_datagrams -= 1;
+                lost = true;
+                self.send_datagram(item).await?;
+            } else {
+                self.held.remove(&peer);
+                self.held.shrink();
+            }
+        }
+        if lost {
+            self.report_datagrams();
+        }
+        Ok(())
+    }
+
     // The output batch can observe a new attachment before the idle
     // watch branch runs. Apply retirements before admitting any packet.
     fn observe_paths(&mut self, notified: bool) -> Arc<Offer> {
@@ -992,7 +1082,7 @@ impl<E: Env + Sync> Pump<E> {
 
     async fn next_stream(&mut self) -> Result<Option<Segment>> {
         let outbound = self.observe_paths(false);
-        let cache = &self.crypto.as_ref().unwrap().cache;
+        let crypto = self.crypto.as_ref().unwrap();
         let env = self.env.as_ref().unwrap();
         #[cfg(any(test, feature = "test-support"))]
         if self.loopback {
@@ -1003,14 +1093,20 @@ impl<E: Env + Sync> Pump<E> {
                 .map(|item| item.map(|item| (item, None)))
                 .map_err(|_| Error::Busy);
         }
+        let now = seconds(env)?;
         self.streams
-            .output_routed(
+            .output_on(
                 env,
                 |n| self.counts.stream_resend(n),
                 &outbound.ids,
-                &outbound.grants,
-                seconds(env)?,
-                |peer| cache.leases(peer),
+                now,
+                |peer| {
+                    if crypto.awaits_answer(&peer, now) {
+                        Remote::Opening
+                    } else {
+                        Remote::Leases(crypto.cache.leases(peer))
+                    }
+                },
             )
             .await
             .map_err(|_| Error::Busy)
@@ -1095,6 +1191,14 @@ impl<E: Env + Sync> Pump<E> {
                 }
                 None => refresh.reply = true,
                 _ => {}
+            }
+            return Ok(());
+        }
+        if self.crypto.as_ref().unwrap().awaits_answer(&peer, now) {
+            // A paced packet returns to its stream, which waits with it. The
+            // opening carried our lease set, so an empty reply has no use.
+            if let (Some(item), None) = (data, dispatch) {
+                self.hold(peer, item, now);
             }
             return Ok(());
         }
@@ -1235,7 +1339,9 @@ impl<E: Env + Sync> Pump<E> {
                 if !crypto.can_seal_inline(item.peer, now) {
                     break;
                 }
-            } else if crypto.cache.get(item.peer, now).is_none() {
+            } else if crypto.cache.get(item.peer, now).is_none()
+                || crypto.awaits_answer(&item.peer, now)
+            {
                 break;
             }
             let (item, path) = tail.next().unwrap();
@@ -1329,7 +1435,8 @@ impl<E: Env + Sync> Pump<E> {
                 .await?;
             rest = self.publish_batch(batch).await?;
         }
-        // A missed lease takes the normal lookup path in original order.
+        // A missed lease or session takes the normal waiting path in
+        // original order.
         for (item, path) in rest {
             self.transmit_on(item.peer, Some(item), path).await?;
         }
@@ -1522,10 +1629,6 @@ impl<E: Env + Sync> Pump<E> {
                         }
                     };
                     self.counts.streams.received(bytes);
-                    // Estimate inbound demand only after authentication,
-                    // including the padding of the final tunnel cell.
-                    let cells = bytes.div_ceil(weaver_i2p_proto::tunnel::MAX_FRAGMENTS_BYTES);
-                    self.received_cells.fetch_add(cells as u64, Relaxed);
                     // Streams need a sender to answer: garlic that named
                     // none carries datagrams only.
                     if let Origin::Known(peer) = received.peer {
@@ -1592,6 +1695,7 @@ impl<E: Env + Sync> Pump<E> {
             }
             self.expire_dials(instant);
             self.finish();
+            self.resume().await?;
             if self.send_turn().await? {
                 ready.notify_one();
             }

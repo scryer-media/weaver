@@ -229,6 +229,7 @@ pub fn choose<'a, S: Into<Standing>>(
             direction: Direction::Any,
             client: false,
             fixed: None,
+            gateway: None,
         },
     )
 }
@@ -292,6 +293,19 @@ pub(crate) fn one_hop_inbound<'a>(
 /// Weaver holds about 50 to 60.
 pub(crate) const LINKED_FIRST_HOP: [usize; 2] = [40, 25];
 
+/// Which hops of a path a linked router comes first for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkedFirst {
+    /// The hop next to us, above `LINKED_FIRST_HOP` links.
+    AboveCount,
+    /// The hop next to us at any link count: the router has no exploratory
+    /// tunnel this way yet.
+    Near,
+    /// Also an inbound path's gateway, for a build sent straight to it:
+    /// that build waits on both links.
+    BothEnds,
+}
+
 /// The links a path's hop next to us may be taken from.
 pub(crate) struct Linked<I, U> {
     /// How many links there are.
@@ -300,26 +314,30 @@ pub(crate) struct Linked<I, U> {
     pub hashes: I,
     /// The caller's own checks on a linked router.
     pub usable: U,
+    pub first: LinkedFirst,
 }
 
 /// A random linked router for the hop next to us, as i2pd's
 /// `GetRandomPeer` in `StandardSelectPeers`: current enough to build
 /// through, not the opposite path's first hop, and for a one-hop tunnel on
-/// IPv4, publishing IPv4 when inbound.
+/// IPv4, publishing IPv4 when inbound. With `near`, the hop already chosen
+/// next to us, it is the gateway of that inbound path instead: publishing
+/// IPv4, in another network, and able to reach `near` when that is next.
 fn linked_hop(
     dir: &Directory,
     local: RouterHash,
     env: &mut impl Env,
     count: usize,
-    inbound: bool,
-    opposite: &[RouterHash],
+    avoid: &Avoid<'_, impl Fn(RouterHash) -> bool>,
     linked: &Linked<impl Iterator<Item = RouterHash> + Clone, impl Fn(RouterHash) -> bool>,
+    near: Option<&Verified>,
 ) -> Option<RouterHash> {
+    let inbound = avoid.direction == Direction::Inbound;
     let now = wall(env).ok()?;
     let mut choice = None;
     let mut seen = 0;
     for hash in linked.hashes.clone().take(128) {
-        if hash == local || opposite.first() == Some(&hash) || !(linked.usable)(hash) {
+        if hash == local || avoid.opposite.first() == Some(&hash) || !(linked.usable)(hash) {
             continue;
         }
         let Some(peer) = dir.get(&hash) else { continue };
@@ -328,6 +346,12 @@ fn linked_hop(
             || count == 1
                 && (t.supported & Transports::V4 == 0
                     || inbound && t.published & Transports::V4 == 0)
+            || near.is_some_and(|near| {
+                hash == near.hash()
+                    || t.published & Transports::V4 == 0
+                    || count == 2 && !Transports::link(t, near.transports())
+                    || !diverse(&[peer, near])
+            })
         {
             continue;
         }
@@ -341,8 +365,10 @@ fn linked_hop(
 
 /// `choose_avoiding` with the hop next to us taken from our links, as
 /// i2pd's `StandardSelectPeers`: above `LINKED_FIRST_HOP` links it is a
-/// linked router; a path that finds no hop is tried once without it, then
-/// once over a linked router at any link count.
+/// linked router, as it is at any count when `LinkedFirst` says so, and
+/// then for the gateway too when it asks for both ends. A path that finds no
+/// hop is tried once without each, then once over a linked router at any
+/// link count.
 pub(crate) fn choose_near<'a, S: Into<Standing>, F: Fn(RouterHash) -> bool + Clone>(
     dir: &'a Directory,
     local: RouterHash,
@@ -356,28 +382,41 @@ pub(crate) fn choose_near<'a, S: Into<Standing>, F: Fn(RouterHash) -> bool + Clo
     ),
 ) -> Result<Vec<&'a Verified>> {
     let inbound = avoid.direction == Direction::Inbound;
-    let opposite = avoid.opposite;
-    let fixed = if linked.held > LINKED_FIRST_HOP[usize::from(inbound)] {
-        linked_hop(dir, local, env, count, inbound, opposite, &linked)
+    let wanted = match linked.first {
+        LinkedFirst::AboveCount => linked.held > LINKED_FIRST_HOP[usize::from(inbound)],
+        LinkedFirst::Near | LinkedFirst::BothEnds => true,
+    };
+    let fixed = if wanted {
+        linked_hop(dir, local, env, count, &avoid, &linked, None)
     } else {
         None
     };
-    let attempt = |env: &mut _, fixed| {
+    let gateway = match linked.first {
+        LinkedFirst::BothEnds if inbound && count > 1 => fixed
+            .and_then(|near| dir.get(&near))
+            .and_then(|near| linked_hop(dir, local, env, count, &avoid, &linked, Some(near))),
+        LinkedFirst::AboveCount | LinkedFirst::Near | LinkedFirst::BothEnds => None,
+    };
+    let attempt = |env: &mut _, fixed, gateway| {
         let avoid = Avoid {
             fixed,
+            gateway,
             ..avoid.clone()
         };
         choose_avoiding(dir, local, count, env, budget, &profile, avoid)
     };
-    let mut path = attempt(&mut *env, fixed);
+    let mut path = attempt(&mut *env, fixed, gateway);
+    if path.is_err() && gateway.is_some() {
+        path = attempt(&mut *env, fixed, None);
+    }
     if path.is_err() && fixed.is_some() {
-        path = attempt(&mut *env, None);
+        path = attempt(&mut *env, None, None);
     }
     if path.is_err()
-        && let Some(hop) = linked_hop(dir, local, env, count, inbound, opposite, &linked)
-            .filter(|h| Some(*h) != fixed)
+        && let Some(hop) =
+            linked_hop(dir, local, env, count, &avoid, &linked, None).filter(|h| Some(*h) != fixed)
     {
-        path = attempt(&mut *env, Some(hop));
+        path = attempt(&mut *env, Some(hop), None);
     }
     path
 }
@@ -394,6 +433,9 @@ pub(crate) struct Avoid<'a, F> {
     /// The hop next to us, already chosen: the first of an outbound path,
     /// the last of an inbound one.
     pub fixed: Option<RouterHash>,
+    /// The gateway of an inbound path of two hops or more, already chosen
+    /// beside `fixed`.
+    pub gateway: Option<RouterHash>,
 }
 
 /// Which end of a path is ours. A path is in delivery order either way.
@@ -462,6 +504,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         direction,
         client,
         fixed,
+        gateway,
     }: Avoid<'_, impl Fn(RouterHash) -> bool>,
 ) -> Result<Vec<&'a Verified>> {
     if !(1..=HOPS).contains(&count) || count > dir.len() || dir.len() > dir.limit() {
@@ -474,10 +517,12 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
     } else {
         0
     };
-    let fixed = match fixed {
-        Some(hash) => Some(dir.get(&hash).ok_or(Error::Path)?),
-        None => None,
-    };
+    let mut ends = [None; 2];
+    for (end, (pos, hash)) in ends.iter_mut().zip([(near, fixed), (0, gateway)]) {
+        if let Some(hash) = hash {
+            *end = Some((pos, dir.get(&hash).ok_or(Error::Path)?));
+        }
+    }
     let sample = dir.len().min(SAMPLE);
     let _scratch = budget.charge(
         Class::Control,
@@ -490,7 +535,7 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         if hash != local
             && !cooling(hash)
             && peer.published_ms() >= cutoff
-            && fixed.is_none_or(|f| f.hash() != hash)
+            && ends.iter().flatten().all(|(_, end)| end.hash() != hash)
         {
             let standing: Standing = profile(hash).into();
             let rank = if standing.declined {
@@ -533,14 +578,14 @@ pub(crate) fn choose_avoiding<'a, S: Into<Standing>>(
         let mut used = Networks::default();
         let mut deferred: Vec<(usize, &Verified)> = Vec::with_capacity(sample);
         // A linked hop needs no reachability from us: the link is there.
-        if let Some(peer) = fixed {
+        for (pos, peer) in ends.into_iter().flatten() {
             if !used.admit(peer) {
                 return Err(Error::Path);
             }
-            slots[near] = Some(peer);
+            slots[pos] = Some(peer);
         }
         for &pos in order {
-            if fixed.is_some() && pos == near {
+            if slots[pos].is_some() {
                 continue;
             }
             loop {
@@ -860,6 +905,7 @@ pub(crate) mod tests {
                     direction: Direction::Inbound,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
                 |_| false,
             )
@@ -913,6 +959,7 @@ pub(crate) mod tests {
                     direction: Direction::Any,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
             )
             .unwrap()[0]
@@ -935,6 +982,7 @@ pub(crate) mod tests {
                     direction: Direction::Inbound,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
                 |_| false,
             )
@@ -966,6 +1014,7 @@ pub(crate) mod tests {
                     direction: Direction::Any,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
             )
             .map(|peers| peers.into_iter().map(Verified::hash).collect::<Vec<_>>())
@@ -1010,6 +1059,7 @@ pub(crate) mod tests {
                     direction: Direction::Any,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
             )
             .map(|path| [path[0].hash(), path[1].hash()])
@@ -1218,6 +1268,7 @@ pub(crate) mod tests {
                         direction,
                         client: false,
                         fixed: None,
+                        gateway: None,
                     },
                 )
                 .ok()
@@ -1298,6 +1349,7 @@ pub(crate) mod tests {
                     direction: Direction::Inbound,
                     client: false,
                     fixed: None,
+                    gateway: None,
                 },
                 |_| false,
             )
@@ -1340,6 +1392,26 @@ pub(crate) mod tests {
         held: usize,
         linked: &[RouterHash],
     ) -> Result<Vec<RouterHash>> {
+        near_first(
+            dir,
+            env,
+            count,
+            direction,
+            held,
+            linked,
+            LinkedFirst::AboveCount,
+        )
+    }
+
+    fn near_first(
+        dir: &Directory,
+        env: &mut impl Env,
+        count: usize,
+        direction: Direction,
+        held: usize,
+        linked: &[RouterHash],
+        first: LinkedFirst,
+    ) -> Result<Vec<RouterHash>> {
         let budget = Budget::new(64).unwrap();
         choose_near(
             dir,
@@ -1356,11 +1428,13 @@ pub(crate) mod tests {
                     direction,
                     client: true,
                     fixed: None,
+                    gateway: None,
                 },
                 Linked {
                     held,
                     hashes: linked.iter().copied(),
                     usable: |_| true,
+                    first,
                 },
             ),
         )
@@ -1390,6 +1464,20 @@ pub(crate) mod tests {
             }
             assert_eq!(above, 64);
             assert!(at_threshold < 32);
+            // With no tunnel this way yet, any link count is enough.
+            for _ in 0..64 {
+                let path = near_first(
+                    &dir,
+                    &mut env,
+                    3,
+                    direction,
+                    1,
+                    &[linked],
+                    LinkedFirst::Near,
+                )
+                .unwrap();
+                assert_eq!(path[at], linked);
+            }
         }
         assert_eq!(LINKED_FIRST_HOP, [40, 25]);
     }

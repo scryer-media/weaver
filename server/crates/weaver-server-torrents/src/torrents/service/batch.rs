@@ -20,9 +20,11 @@ use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::shared::Kept;
 use crate::torrents::{KeptIntent, TorrentIntent};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 
 pub(super) type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
@@ -623,10 +625,19 @@ impl TorrentService {
             .collect();
         // The rest runs on its own task: a request dropped part way cannot
         // leave a torrent marked or flagged half removed.
+        let work = match self.inner.file_work.begin() {
+            Ok(work) => work,
+            Err(refused) => {
+                for (job_id, ..) in gated {
+                    outcome.insert(job_id, Err(refused.clone()));
+                }
+                return outcome;
+            }
+        };
         let service = self.clone();
-        let removed =
-            tokio::spawn(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
-                .await;
+        let removed = work
+            .run(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
+            .await;
         match removed {
             Ok(removed) => outcome.extend(removed),
             Err(error) => {
@@ -684,8 +695,8 @@ impl TorrentService {
                 return outcome;
             }
         }
-        // What each made, read for all of them in a few statements, not two
-        // reads a torrent. One without files still lists what its unpacking
+        // What each unpacked, read for all of them in a few statements, not
+        // one read a torrent. One without files still lists what its unpacking
         // placed.
         let db = self.inner.db.clone();
         let ids: Vec<JobId> = begun.iter().map(|(job_id, _)| *job_id).collect();
@@ -695,12 +706,32 @@ impl TorrentService {
                 .await
                 .unwrap_or_default(),
         };
+        // A torrent that leaves its files keeps them from every other the
+        // request removes, whichever chunk each is in. In one chunk with it,
+        // or before it, it is still stored as they go and lists them itself;
+        // past the first chunk it may be in history by then, so that is read
+        // now, while all of them are stored.
+        let keepers: BTreeSet<JobId> = begun
+            .iter()
+            .filter(|(_, delete_files)| !delete_files)
+            .map(|(job_id, _)| *job_id)
+            .collect();
+        let going: Vec<JobId> = begun
+            .iter()
+            .skip(HISTORY_CHUNK)
+            .filter(|(_, delete_files)| *delete_files)
+            .map(|(job_id, _)| *job_id)
+            .collect();
+        let kept = Arc::new(match keepers.is_empty() || going.is_empty() {
+            true => Kept::default(),
+            false => self.kept_of(going, keepers, &made).await,
+        });
         // Each shows its end, and gives up its slot and rank, by the one
         // publish and the one pass after the last. Their history rows are
         // one write for each chunk, once the chunk's last is out.
         let any = !begun.is_empty();
         for chunk in begun.chunks(HISTORY_CHUNK) {
-            let mut retired = Vec::with_capacity(chunk.len());
+            let mut out = Vec::with_capacity(chunk.len());
             for &(job_id, delete_files) in chunk {
                 let taken = self
                     .take_out(
@@ -713,7 +744,7 @@ impl TorrentService {
                     .await;
                 match taken {
                     Ok(one) => {
-                        retired.push(one);
+                        out.push(one);
                         outcome.insert(job_id, Ok(()));
                     }
                     Err(error) => {
@@ -721,6 +752,8 @@ impl TorrentService {
                     }
                 }
             }
+            // Their files go together, by one read of what others list.
+            let retired = self.delete_taken(out, &kept).await;
             self.to_history(retired).await;
         }
         if any {

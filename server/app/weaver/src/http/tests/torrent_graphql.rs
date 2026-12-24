@@ -97,7 +97,7 @@ fn bstr(out: &mut Vec<u8>, bytes: &[u8]) {
 
 // A one-file torrent's metainfo, base64. Nothing is fetched, so the piece
 // hashes only need the right length.
-fn metainfo(name: &str, length: usize) -> String {
+pub(super) fn metainfo(name: &str, length: usize) -> String {
     let mut info = b"d".to_vec();
     bstr(&mut info, b"length");
     info.extend_from_slice(format!("i{length}e").as_bytes());
@@ -157,6 +157,8 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
     )
     .unwrap();
     handle.set_proxy_runtime(proxies.clone());
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     let application_upgrade =
@@ -200,6 +202,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             config.clone(),
         ),
         update_check,
+        starter_lists,
         application_upgrade,
         schedules: Arc::new(RwLock::new(vec![])),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity(),
@@ -250,7 +253,7 @@ async fn graphql(app: &Router, query: &str) -> serde_json::Value {
 }
 
 // A torrent client under the global seeding policy `seeding`, started.
-async fn started(
+pub(super) async fn started(
     dir: &std::path::Path,
     db: &Database,
     seeding: Option<SeedingPolicy>,

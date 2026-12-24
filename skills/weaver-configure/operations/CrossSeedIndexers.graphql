@@ -1,0 +1,21 @@
+# Read. The indexers searched for cross-seeds, and whether searching is on.
+# snoozedUntil: when it may be asked again after it named a limit; null when
+# it may be asked now. lastSweepAt: when the last daily pass began on it. The
+# API key is never returned; hasApiKey says whether one is stored. Scope: ADMIN.
+query CrossSeedIndexers {
+  crossSeedIndexers {
+    id
+    name
+    url
+    hasApiKey
+    enabled
+    categories
+    snoozedUntil
+    lastSweepAt
+  }
+  settings {
+    torrent {
+      crossSeedSearch
+    }
+  }
+}

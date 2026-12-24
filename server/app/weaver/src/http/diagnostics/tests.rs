@@ -2918,3 +2918,25 @@ async fn a_whole_read_keeps_panic_config_and_host_lines() {
         .expect("the log ships");
     assert!(entry.partial.is_none(), "{entry:?}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernels_send_buffer_limits_are_shown_or_told_unreadable() {
+    let shown = |sizes| serde_json::to_value(sizes).unwrap();
+    assert_eq!(
+        shown(KernelSizes::parse("4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_194_304] })
+    );
+    assert_eq!(
+        shown(KernelSizes::parse("4096\t16384\t4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_096, 16_384, 4_194_304] })
+    );
+    let unreadable = serde_json::json!({ "state": "not_readable" });
+    assert_eq!(shown(KernelSizes::parse("")), unreadable);
+    assert_eq!(shown(KernelSizes::parse("many")), unreadable);
+    let absent = tempfile::tempdir().unwrap().path().join("wmem_max");
+    assert_eq!(
+        shown(KernelSizes::read(absent.to_str().unwrap())),
+        unreadable
+    );
+}

@@ -76,12 +76,18 @@ async fn contend(session_limit: usize, peer_limit: usize, ours: bool) {
         (session.connection_slots.free(), live.peers_wanted()),
         (session_limit - 1, peer_limit - 1)
     );
-    assert!(
+    // Another peer's offer needs a slot of the session's, and no place of
+    // the torrent's: its connection may displace one once it is open.
+    let session_has_room = session_limit > 1;
+    assert_eq!(endpoint.permits(hash, Id20::new([4; 20])), session_has_room);
+    assert_eq!(
         endpoint
             .receive_offer(hash, &tracker, incoming(4))
             .await
-            .is_none()
+            .is_some(),
+        session_has_room
     );
+    assert_eq!(live.peers_wanted(), peer_limit - 1);
     endpoint.end(hash);
     while session.connection_slots.free() != session_limit || live.peers_wanted() != peer_limit {
         tokio::task::yield_now().await;
@@ -95,7 +101,7 @@ async fn setup_reserves_session_slot_before_answering() {
 }
 
 #[tokio::test]
-async fn setup_reserves_torrent_slot_before_answering() {
+async fn a_full_torrent_answers_an_offer_and_takes_no_answer_to_its_own() {
     contend(2, 1, false).await;
 }
 

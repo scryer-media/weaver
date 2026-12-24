@@ -3,7 +3,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isTorrentConsumer, type ConsumerKind } from "../src/lib/networking.ts";
+import {
+  isTorrentOnlyConsumer,
+  type ConsumerKind,
+} from "../src/lib/networking.ts";
 import {
   asksHowTorrentsEnd,
   stopNowInput,
@@ -219,13 +222,14 @@ test("a filter list keeps every item while on and drops only the torrent-only on
     { key: "outbound", kind: "OUTBOUND" },
     { key: "server:1", kind: "SERVER" },
     { key: "rss:2", kind: "RSS" },
+    { key: "cross_seed_search", kind: "CROSS_SEED_SEARCH" },
     { key: "torrent:default", kind: "TORRENT_DEFAULT" },
     { key: "torrent:category:3", kind: "TORRENT_CATEGORY" },
     { key: "torrent:tracker:4", kind: "TORRENT_TRACKER" },
   ];
   const keys = (state: TorrentsState) =>
     withoutTorrentOnly(consumers, torrentsShown(state), (consumer) =>
-      isTorrentConsumer(consumer.kind),
+      isTorrentOnlyConsumer(consumer.kind),
     ).map((consumer) => consumer.key);
   assert.deepEqual(
     keys("on"),

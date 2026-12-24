@@ -13,6 +13,7 @@ pub(crate) use weaver_server_torrent_store::torrents::{
 };
 pub mod i2p_dht_nodes;
 pub mod naming;
+pub mod neighbours;
 pub mod net;
 pub mod service;
 pub mod sessions;

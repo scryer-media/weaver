@@ -9,48 +9,37 @@ mod deferred;
 mod probes;
 
 const RENEW: Duration = Duration::from_secs(90);
-/// Sample only this address's traffic, separately by direction. Builds
-/// in one renewal burst share a sample but get independent wire options.
-struct Demand {
-    since: Instant,
-    received: u64,
-    per_tunnel: [u32; 2],
-}
-
-impl Demand {
-    fn new(now: Instant) -> Self {
-        Self {
-            since: now,
-            received: 0,
-            per_tunnel: [0; 2],
-        }
-    }
-
-    fn sample(&mut self, now: Instant, received: u64, inbound: usize, busiest: u64) {
-        let elapsed = now.saturating_duration_since(self.since).as_nanos().max(1);
-        // A stream stays on one outbound tunnel. Dividing its traffic
-        // by idle paths would lower its grant on every renewal. Inbound
-        // traffic is authenticated at the address, across all its leases.
-        let rate = |bytes: u64, count: usize| {
-            let total = u128::from(bytes) * 1_000_000_000 / elapsed;
-            (total / count.max(1) as u128).min(u128::from(u32::MAX)) as u32
-        };
-        self.per_tunnel = [
-            rate(received.saturating_sub(self.received), inbound),
-            rate(busiest, 1),
-        ];
-        self.since = now;
-        self.received = received;
-    }
+/// Builds that may hold a slot at once, and the first inbound builds sent
+/// side by side.
+const SLOTS: usize = 3;
+/// How long an unanswered build holds its slot, as Java's request timeout
+/// (`BuildRequestor.java:76`). Its reply is taken until the pool's own
+/// limit, so an owner has at most six rounds of `SLOTS` pending.
+const HOLD: Duration = Duration::from_secs(5);
+/// How long a chosen path waits for the links its build needs. The dials
+/// it started run on.
+const LINK_WAIT: Duration = Duration::from_secs(3);
+/// Whether a pending build keeps others from starting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Held,
+    /// Unanswered for `HOLD`, and already counted as a failure.
+    Released,
 }
 
 struct Build {
     id: TunnelId,
     inbound: bool,
     started: Instant,
+    slot: Slot,
     hops: Vec<RouterHash>,
     refused: Option<recovery::Replies>,
     near: crate::events::Near,
+}
+
+/// The hop next to us: the last of an inbound path, else the first.
+fn next_to_us(hops: &[RouterHash], inbound: bool) -> Option<RouterHash> {
+    if inbound { hops.last() } else { hops.first() }.copied()
 }
 
 impl Build {
@@ -194,10 +183,10 @@ pub(super) struct Paths {
     pub address: Option<Address>,
     owner: Owner,
     live: [Vec<TunnelId>; 2],
-    demand: Demand,
     builds: Vec<Build>,
     failures: u8,
-    selected: Option<Selection>,
+    /// Chosen paths waiting for links: one, or up to `SLOTS` first inbound.
+    selected: Vec<Selection>,
     due: Instant,
     dirty: bool,
     deferred: deferred::Deferred<Outgoing>,
@@ -210,10 +199,9 @@ impl Paths {
             owner: address.as_ref().map_or(Owner::Router, Address::owner),
             address,
             live: Default::default(),
-            demand: Demand::new(now),
             builds: Vec::new(),
             failures: 0,
-            selected: None,
+            selected: Vec::new(),
             due: now,
             dirty: false,
             deferred: Default::default(),
@@ -237,6 +225,27 @@ impl Paths {
         // candidates should not produce a new build every two seconds.
         self.failures = self.failures.saturating_add(1);
         retry.max(Duration::from_secs(2 << (self.failures / 3).min(4)))
+    }
+    /// Frees the slots of builds unanswered for `HOLD`. The first `SLOTS`
+    /// failures in a row are followed at once, later ones after the
+    /// ordinary backoff.
+    fn release_slots(&mut self, now: Instant, retry: Duration) {
+        for i in 0..self.builds.len() {
+            let build = &mut self.builds[i];
+            if build.slot == Slot::Released || build.started + HOLD > now {
+                continue;
+            }
+            build.slot = Slot::Released;
+            let wait = self.failed_build(retry);
+            self.due = if usize::from(self.failures) <= SLOTS {
+                now
+            } else {
+                now + wait
+            };
+        }
+    }
+    fn held(&self) -> impl Iterator<Item = &Build> {
+        self.builds.iter().filter(|b| b.slot == Slot::Held)
     }
     pub fn refresh(&mut self, now: Instant) {
         self.due = now;
@@ -304,7 +313,7 @@ impl Paths {
     }
     pub fn wake(&mut self, peer: RouterHash, now: Instant) {
         self.deferred.connected(peer, now);
-        if self.selected.is_some() {
+        if !self.selected.is_empty() {
             self.due = now
         }
     }
@@ -338,12 +347,6 @@ impl Paths {
         );
         let shapes = [options.inbound, options.outbound];
         a.directory.end_leaves(now);
-        if let Some(address) = &self.address
-            && let Some(busiest) = self.probes.outbound_sample(now)
-        {
-            self.demand
-                .sample(now, address.received_bytes(), self.live[0].len(), busiest);
-        }
         let mut i = 0;
         while i < self.builds.len() {
             if a.tunnels.pending(self.builds[i].id) {
@@ -379,13 +382,11 @@ impl Paths {
                 self.live[usize::from(!b.inbound)].push(b.id);
                 self.dirty = true;
                 self.due = now;
-            } else {
-                // A concurrent success on the opposite path may reset
-                // backoff, but cannot make this minimum feasible again.
-                self.demand.per_tunnel[usize::from(!b.inbound)] = 0;
+            } else if b.slot == Slot::Held {
                 self.due = now + self.failed_build(retry)
             }
         }
+        self.release_slots(now, retry);
         let failed =
             self.probes
                 .update(self.owner, &self.live, &mut a.tunnels, links, env, requests);
@@ -455,7 +456,13 @@ impl Paths {
                 self.dirty = true;
             }
             self.dirty |= ids.len() != before;
-            needs[i] = current + self.builds.iter().filter(|p| p.inbound == inbound).count() < n;
+            let first = inbound && self.owner == Owner::Router && ids.is_empty();
+            let held = self
+                .builds
+                .iter()
+                .filter(|b| b.slot == Slot::Held && b.inbound == inbound)
+                .count();
+            needs[i] = current + held < if first { SLOTS } else { n };
         }
         if self.dirty && self.live.iter().all(|ids| !ids.is_empty()) {
             if let Some(addr) = &mut self.address {
@@ -472,15 +479,19 @@ impl Paths {
         self.due = now + retry;
         let inbound = needs[0]
             && (self.live[0].is_empty() || !needs[1] || self.live[0].len() <= self.live[1].len());
-        if !(inbound || needs[1] && !self.live[0].is_empty()) || self.builds.len() >= 3 {
-            self.due = if self.dirty && self.live.iter().all(|ids| !ids.is_empty()) {
+        if !(inbound || needs[1] && !self.live[0].is_empty()) || self.held().count() >= SLOTS {
+            let due = if self.dirty && self.live.iter().all(|ids| !ids.is_empty()) {
                 renew.min(now + Duration::from_secs(1))
             } else {
                 renew
             };
+            self.due = self
+                .held()
+                .map(|b| b.started + HOLD)
+                .fold(due, Instant::min);
             return Ok(());
         }
-        use tunnels::BuildRoute;
+        use tunnels::{BuildRoute, select::LinkedFirst};
         // Build the first address inbound over an exploratory outbound.
         // A missing carrier never authorizes a direct address build.
         let (route, opposite) = if inbound {
@@ -490,10 +501,7 @@ impl Paths {
                     return Ok(());
                 };
                 (BuildRoute::Inbound(id), hops)
-            } else if self.owner == Owner::Router
-                && self.live[0].is_empty()
-                && self.builds.is_empty()
-            {
+            } else if self.owner == Owner::Router && self.live[0].is_empty() {
                 (BuildRoute::Bootstrap, &[][..])
             } else {
                 return Ok(());
@@ -503,19 +511,28 @@ impl Paths {
             let hops = a.tunnels.participants(id, self.owner, true, now)?;
             (BuildRoute::Outbound(id), hops)
         };
-        if self.selected.as_ref().is_some_and(|p| {
-            p.expires <= now
+        self.selected.retain(|p| {
+            !(p.expires <= now
                 || p.inbound != inbound
                 || p.hops.first() == opposite.first()
                 || (inbound
                     && p.hops.len() == 1
                     && !opposite.is_empty()
                     && !links.ports.contains_key(&p.hops[0]))
-                || p.hops.iter().any(|&h| links.banned(h, now))
-        }) {
-            self.selected = None;
-        }
-        if self.selected.is_none() {
+                || p.hops.iter().any(|&h| links.banned(h, now)))
+        });
+        // The router's own first tunnel this way: every address waits for it.
+        let leading = self.owner == Owner::Router && self.live[usize::from(!inbound)].is_empty();
+        let room = if leading && inbound {
+            SLOTS - self.held().count()
+        } else {
+            1
+        };
+        self.selected.truncate(room);
+        let picked = 'pick: {
+            if self.selected.len() >= room {
+                break 'pick None;
+            }
             let shape = shapes[usize::from(!inbound)];
             let delta = shape.variance.unsigned_abs();
             let min = if shape.variance < 0 {
@@ -525,10 +542,21 @@ impl Paths {
             };
             let count = min + ((random(env) % u32::from(shape.length + delta - min + 1)) as u8);
             let live = &self.live[usize::from(!inbound)];
-            let slots = live.len() + self.builds.len();
+            let slots = live.len() + self.builds.len() + self.selected.len();
             let Ok(_scratch) = a.owner.budget.charge(Class::Control, 128 + slots * 96) else {
-                return Ok(());
+                break 'pick None;
             };
+            // First builds side by side do not share the hop next to us.
+            let taken: Vec<RouterHash> = self
+                .held()
+                .filter(|b| leading && b.inbound == inbound)
+                .filter_map(|b| next_to_us(&b.hops, inbound))
+                .chain(
+                    self.selected
+                        .iter()
+                        .filter_map(|p| next_to_us(&p.hops, inbound)),
+                )
+                .collect();
             let mut occupied = std::collections::HashSet::with_capacity(slots);
             for &id in live {
                 if let Ok((gateway, _, _)) = a.tunnels.details(id, self.owner, inbound, now) {
@@ -544,7 +572,9 @@ impl Paths {
             let avoid = tunnels::select::Avoid {
                 opposite,
                 occupied: &occupied,
-                cooling: |h| links.banned(h, now),
+                cooling: |h| {
+                    links.banned(h, now) || links.overdue(&h, LINK_WAIT, now) || taken.contains(&h)
+                },
                 direction: if inbound {
                     tunnels::select::Direction::Inbound
                 } else {
@@ -552,6 +582,7 @@ impl Paths {
                 },
                 client: self.owner != Owner::Router,
                 fixed: None,
+                gateway: None,
             };
             let sample = links.ports.sample(env);
             let candidates = if inbound && count == 1 && !opposite.is_empty() {
@@ -578,7 +609,15 @@ impl Paths {
                             hashes: sample.iter().copied(),
                             usable: |h| {
                                 !links.banned(h, now)
+                                    && !taken.contains(&h)
                                     && !a.directory.standing(&h, seconds, now).declined
+                            },
+                            first: if matches!(route, BuildRoute::Bootstrap) {
+                                LinkedFirst::BothEnds
+                            } else if leading {
+                                LinkedFirst::Near
+                            } else {
+                                LinkedFirst::AboveCount
                             },
                         },
                     ),
@@ -586,35 +625,52 @@ impl Paths {
             };
             let Ok(peers) = candidates else {
                 a.progress.selection_misses = a.progress.selection_misses.saturating_add(1);
-                return Ok(());
+                break 'pick None;
             };
-            let near = if inbound { peers.last() } else { peers.first() };
-            self.selected = Some(Selection {
-                dialled: near.is_some_and(|p| !links.ports.contains_key(&p.hash())),
-                hops: peers.iter().map(|p| p.hash()).collect(),
+            let hops: Vec<_> = peers.iter().map(|p| p.hash()).collect();
+            Some(Selection {
+                dialled: next_to_us(&hops, inbound).is_some_and(|h| !links.ports.contains_key(&h)),
+                hops,
                 inbound,
-                expires: now + Duration::from_secs(30),
-            });
-        }
-        let pick = self.selected.as_ref().unwrap();
-        let first = pick.hops[0];
-        let last = *pick.hops.last().unwrap();
-        let next = if inbound {
-            opposite.first().copied().unwrap_or(first)
-        } else {
-            first
+                expires: now + LINK_WAIT,
+            })
         };
-        if !links.ports.contains_key(&next) {
-            requests.push(next)
+        if picked.is_some() && self.selected.len() + 1 < room {
+            self.due = now + Duration::from_millis(250);
         }
-        if inbound && last != first && !links.ports.contains_key(&last) {
-            requests.push(last);
-            return Ok(());
+        self.selected.extend(picked);
+        self.due = self
+            .selected
+            .iter()
+            .map(|p| p.expires)
+            .fold(self.due, Instant::min);
+        // The first path whose links are up is built. The others ask again
+        // for the ones they miss.
+        let mut ready = None;
+        for (i, pick) in self.selected.iter().enumerate() {
+            let first = pick.hops[0];
+            let next = if inbound {
+                opposite.first().copied().unwrap_or(first)
+            } else {
+                first
+            };
+            let last = next_to_us(&pick.hops, inbound).unwrap_or(first);
+            let link = links.ports.get(&next);
+            if link.is_none() {
+                requests.push(next)
+            }
+            let reached = !inbound || last == first || links.ports.contains_key(&last);
+            if !reached {
+                requests.push(last)
+            }
+            if ready.is_none() && reached {
+                ready = link.map(|link| (i, link.clone()));
+            }
         }
-        let Some(mut link) = links.ports.get(&next).cloned() else {
+        let Some((ready, mut link)) = ready else {
             return Ok(());
         };
-        let selection = self.selected.take().unwrap();
+        let selection = self.selected.remove(ready);
         let Some(peers) = selection
             .hops
             .iter()
@@ -623,20 +679,12 @@ impl Paths {
         else {
             return Ok(());
         };
-        // Retry without a minimum after refusal or timeout. A congested
-        // pool must still be able to replace its failing tunnels.
-        let direction = usize::from(!inbound);
-        let demand = if self.failures == 0 && !self.live[direction].is_empty() {
-            self.demand.per_tunnel[direction]
-        } else {
-            0
-        };
         if let Ok(id) = a
             .tunnels
-            .build_routed(env, self.owner, &peers, route, &mut link, demand)
+            .build_routed(env, self.owner, &peers, route, &mut link)
         {
-            let near = if inbound { last } else { first };
-            let near = match links.ports.get(&near) {
+            let near = next_to_us(&selection.hops, inbound).and_then(|h| links.ports.get(&h));
+            let near = match near {
                 _ if selection.dialled => crate::events::Near::Dialled,
                 Some(port) if port.udp.is_some() => {
                     crate::events::Near::Linked(crate::events::Transport::Ssu2)
@@ -650,6 +698,7 @@ impl Paths {
                 hops: selection.hops,
                 refused: None,
                 started: now,
+                slot: Slot::Held,
                 near,
             });
             self.due = now + Duration::from_millis(250);
@@ -783,14 +832,7 @@ impl Paths {
                     a.tunnels.discard_output(DropReason::SealFailed);
                     continue;
                 };
-                let sent = link.batch(env, &mut packets).is_ok();
-                if sent {
-                    // A failed batch rolls back its prefix. Count it only on
-                    // success, at the same boundary as the Streaming receipt.
-                    self.probes
-                        .flow(packet.via(), packet.stream_cells(&packets));
-                }
-                sent
+                link.batch(env, &mut packets).is_ok()
             };
             if !sent {
                 if let Err(refused) = self.deferred.retry(
@@ -807,16 +849,6 @@ impl Paths {
             packet.sent(env.now());
         }
     }
-}
-
-#[test]
-fn renewal_demand_is_per_direction_and_decays_on_idle_samples() {
-    let now = Instant::now();
-    let mut demand = Demand::new(now);
-    demand.sample(now + Duration::from_secs(40), 1_600_000, 2, 120_000);
-    assert_eq!(demand.per_tunnel, [20_000, 3000]);
-    demand.sample(now + Duration::from_secs(80), 1_600_000, 2, 0);
-    assert_eq!(demand.per_tunnel, [0, 0]);
 }
 
 #[test]
@@ -841,6 +873,7 @@ fn a_build_credits_every_hop_a_refusal_one_hop_and_silence_a_share_of_each() {
         id: TunnelId::fixture(1),
         inbound: true,
         started: Instant::now(),
+        slot: Slot::Held,
         hops: vec![a, b, c],
         refused: None,
         near: crate::events::Near::Dialled,

@@ -203,6 +203,30 @@ pub trait DatagramSocket: Send + Sync + 'static {
         self.poll_send_to(cx, &bytes[..len], target).map_ok(|_| 1)
     }
 
+    /// Sends what the socket takes now of a run laid out as
+    /// [`DatagramSocket::poll_send_run`] has it, and waits for nothing: one
+    /// it has no room for fails with `WouldBlock`. No waker is left, so any
+    /// task may call it alongside those that wait to send. How many were
+    /// sent, counted from the first. A socket that takes several in a call
+    /// has a call of its own for this.
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let first = &bytes[..segment.min(bytes.len())];
+        self.try_send_many(first, &[(first.len(), target)])
+    }
+
+    /// [`DatagramSocket::try_send_run`] for datagrams to any addresses, laid
+    /// out as [`DatagramSocket::poll_send_many`] has them.
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        use futures::FutureExt;
+        let (len, target) = parts[0];
+        // Polled once, outside the task's budget: a task that has spent it
+        // would read as a socket with no room.
+        tokio::task::unconstrained(self.send_to(&bytes[..len], target))
+            .now_or_never()
+            .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
+            .map(|_| 1)
+    }
+
     /// How many datagrams one [`DatagramSocket::poll_recv_many`] may
     /// return: 1 for a socket that receives each datagram with a call of
     /// its own, which is then never asked for several.

@@ -311,10 +311,7 @@ async fn a_rename_and_a_move_refuse_each_other() {
             .rename_root_folder_as(CallerScope::Admin, job_id, "other")
             .await,
     ] {
-        assert!(
-            matches!(&refused, Err(ActionError::Invalid(text)) if text == "the torrent is already moving"),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(ActionError::Moving)), "{refused:?}");
     }
     set_moving(Some(Moving::Rename)).await;
     let location = rig
@@ -325,7 +322,7 @@ async fn a_rename_and_a_move_refuse_each_other() {
         .into_owned();
     assert!(matches!(
         rig.service.set_location(job_id, location).await,
-        Err(ActionError::Invalid(text)) if text == "the torrent is already moving"
+        Err(ActionError::Moving)
     ));
     set_moving(None).await;
     assert!(dir.join("a.bin").exists());
@@ -565,10 +562,10 @@ async fn a_root_rename_is_refused_for_files_in_a_shared_folder() {
     rig.service.stop().await;
 }
 
-// A file that was there before the torrent stays its owner's under any
-// name it is given: a removal with the torrent's files leaves it.
+// A file that was there before the torrent is the torrent's under any name
+// it is given: a removal with the torrent's files takes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_adopted_file_renamed_is_never_deleted_on_removal() {
+async fn a_file_there_before_the_torrent_goes_at_the_name_it_was_given() {
     let (metainfo, data) = placed_torrent();
     let rig = rig(set_clock());
     on_loopback(&rig.routes);
@@ -592,7 +589,8 @@ async fn an_adopted_file_renamed_is_never_deleted_on_removal() {
         .unwrap();
     assert_eq!(std::fs::read(save.join("placed/kept/b.bin")).unwrap(), data);
     rig.service.remove(job_id, true).await.unwrap();
-    assert_eq!(std::fs::read(save.join("placed/kept/b.bin")).unwrap(), data);
+    assert!(!save.join("placed").exists(), "its emptied folders go too");
+    assert!(save.is_dir(), "the folder it was saved in stays");
     rig.service.stop().await;
 }
 

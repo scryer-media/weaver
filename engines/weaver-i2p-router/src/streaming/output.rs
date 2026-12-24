@@ -25,20 +25,38 @@ impl Streams {
             .map(|(item, _)| item))
     }
 
+    #[cfg(test)]
     pub(crate) async fn output_routed<'a>(
         &mut self,
         env: &impl Env,
         on_resend: impl FnOnce(usize),
         outbound: &[crate::tunnels::TunnelId],
-        grants: &[(crate::tunnels::TunnelId, u64)],
         wall: u32,
         leases: impl Fn(DestHash) -> &'a [weaver_i2p_proto::lease::Lease],
     ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
+        self.output_on(env, on_resend, outbound, wall, |peer| {
+            Remote::Leases(leases(peer))
+        })
+        .await
+    }
+
+    pub(crate) async fn output_on<'a>(
+        &mut self,
+        env: &impl Env,
+        on_resend: impl FnOnce(usize),
+        outbound: &[crate::tunnels::TunnelId],
+        wall: u32,
+        remote: impl Fn(DestHash) -> Remote<'a>,
+    ) -> Result<Option<(Outbound, Option<Dispatch>)>> {
         self.output_inner(env, on_resend, |peer| {
+            let (remote, opening) = match remote(peer) {
+                Remote::Leases(leases) => (leases, false),
+                Remote::Opening => (&[][..], true),
+            };
             Some(scheduler::Routes {
                 local: outbound,
-                grants,
-                remote: leases(peer),
+                remote,
+                opening,
                 wall,
             })
         })

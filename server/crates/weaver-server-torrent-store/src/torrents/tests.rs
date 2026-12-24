@@ -24,6 +24,36 @@ fn a_stored_file_level_reads_back_as_the_level_it_was() {
     }
 }
 
+// Which files are linked reads back as it was stored, and nothing else reads
+// at all: not another format, a file short or over, or a bit of no file.
+#[test]
+fn the_linked_files_of_a_torrent_read_back_or_not_at_all() {
+    use crate::torrents::model::LinkedFiles;
+
+    let some = LinkedFiles::of(11, [0, 7, 9, 11]);
+    let named: Vec<_> = (0..11).filter(|file| some.links(*file)).collect();
+    assert_eq!(named, [0, 7, 9]);
+    // One it does not know of may be another torrent's.
+    assert!(some.links(11));
+    let encoded = some.encode();
+    assert_eq!(encoded, [1, 11, 0, 0, 0, 0b1000_0001, 0b10]);
+    assert_eq!(LinkedFiles::decode(&encoded), Some(some));
+    let whole = LinkedFiles::of(8, 0..8);
+    assert_eq!(LinkedFiles::decode(&whole.encode()), Some(whole));
+
+    for wrong in [
+        &[][..],
+        &[1, 11, 0, 0],
+        &[2, 11, 0, 0, 0, 1, 2],
+        &[1, 11, 0, 0, 0, 1],
+        &[1, 11, 0, 0, 0, 1, 2, 0],
+        &[1, 11, 0, 0, 0, 1, 0b1000],
+        &[1, 0xff, 0xff, 0xff, 0xff, 1],
+    ] {
+        assert_eq!(LinkedFiles::decode(wrong), None, "{wrong:?}");
+    }
+}
+
 // Every stored word of a torrent's row reads back as what wrote it, and
 // stays the word rows already hold: a rename here would strand them.
 #[test]
@@ -91,6 +121,7 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
         KeptIntent::Intent(TorrentIntent::Paused),
         KeptIntent::Intent(TorrentIntent::Stopped),
         KeptIntent::WoundDown,
+        KeptIntent::AwaitingCheck,
     ];
     for kept in kept {
         assert_eq!(KeptIntent::parse(kept.as_str()), Some(kept));
@@ -100,11 +131,19 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
     }
     assert_eq!(
         kept.map(KeptIntent::as_str),
-        ["resumed", "paused", "stopped", "wound_down"]
+        [
+            "resumed",
+            "paused",
+            "stopped",
+            "wound_down",
+            "awaiting_check"
+        ]
     );
     // A wind-down's stop is a stop; it is no intent of the operator's.
     assert_eq!(KeptIntent::WoundDown.intent(), TorrentIntent::Stopped);
     assert_eq!(TorrentIntent::parse("wound_down"), None);
+    // One that waits on its check does not run.
+    assert_eq!(KeptIntent::AwaitingCheck.intent(), TorrentIntent::Paused);
     assert_eq!(KeptIntent::parse("Stopped"), None);
 
     for named_by in [NamedBy::Torrent, NamedBy::Operator] {

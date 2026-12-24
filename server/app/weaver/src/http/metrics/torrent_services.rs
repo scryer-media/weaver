@@ -171,6 +171,7 @@ pub(super) fn render(out: &mut Encoder, routes: &[SessionSeries]) {
     i2p_dht(out, routes);
     incoming(out, routes);
     web_seeds(out, routes);
+    peer_sends(out, routes);
     network(out, routes);
 }
 
@@ -285,6 +286,62 @@ fn web_seeds(out: &mut Encoder, routes: &[SessionSeries]) {
     per_route(out, &f::TORRENT_WEB_SEED_BYTES, |s| s.web_seeds.bytes);
     per_route(out, &f::TORRENT_WEB_SEED_WAITS, |s| s.web_seeds.waits);
     per_route(out, &f::TORRENT_WEB_SEED_FAILED, |s| s.web_seeds.failed);
+}
+
+fn peer_sends(out: &mut Encoder, routes: &[SessionSeries]) {
+    let open = || {
+        routes
+            .iter()
+            .filter(|session| session.open)
+            .map(|session| (session.route.as_str(), &session.peer_sends))
+    };
+    for (route, sends) in open() {
+        for (result, sockets) in [
+            ("granted", sends.granted),
+            ("capped", sends.capped),
+            ("failed", sends.failed),
+        ] {
+            out.sample(
+                &f::TORRENT_SEND_BUFFER_SOCKETS,
+                &[("route", route), ("result", result)],
+                sockets,
+            );
+        }
+    }
+    for (route, sends) in open() {
+        if let Some(asked) = sends.asked {
+            out.sample(
+                &f::TORRENT_SEND_BUFFER_ASKED,
+                &[("route", route)],
+                asked.get(),
+            );
+        }
+    }
+    for (route, sends) in open() {
+        for (bound, bytes) in [("smallest", sends.smallest), ("largest", sends.largest)] {
+            if let Some(bytes) = bytes {
+                out.sample(
+                    &f::TORRENT_SEND_BUFFER_GRANTED,
+                    &[("route", route), ("bound", bound)],
+                    bytes,
+                );
+            }
+        }
+    }
+    for (route, sends) in open() {
+        let Some(time) = sends.time else { continue };
+        for (state, spent) in [
+            ("busy", time.busy),
+            ("send_buffer", time.send_buffer),
+            ("receive_window", time.receive_window),
+        ] {
+            out.sample_f64(
+                &f::TORRENT_SEND_SECONDS,
+                &[("route", route), ("state", state)],
+                spent.as_secs_f64(),
+            );
+        }
+    }
 }
 
 fn incoming(out: &mut Encoder, routes: &[SessionSeries]) {

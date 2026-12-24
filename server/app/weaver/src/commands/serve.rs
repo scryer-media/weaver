@@ -555,6 +555,8 @@ pub(crate) async fn run(
         db.clone(),
         shared_config.clone(),
     );
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account
@@ -645,6 +647,7 @@ pub(crate) async fn run(
             rss: rss.clone(),
             watch_folder: watch_folder.clone(),
             update_check: update_check.clone(),
+            starter_lists: starter_lists.clone(),
             application_upgrade: application_upgrade.clone(),
             schedules: shared_schedules.clone(),
             log_buffer: log_ring_buffer.clone(),
@@ -692,6 +695,14 @@ pub(crate) async fn run(
         Err(error) => error!(%error, "schedule evaluator stopped before initial replay"),
     }
     let rss_task = rss.start_background_loop();
+    // The signed I2P starter list is fetched on the update check's schedule,
+    // while a saved route uses the built-in I2P router.
+    let starter_lists_task = {
+        let proxies = proxies.clone();
+        starter_lists.start_background_loop(update_check.ticks(), move || {
+            proxies.network.i2p_route_key().is_ok()
+        })
+    };
     let update_check_task = update_check.start_background_loop();
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
@@ -748,7 +759,20 @@ pub(crate) async fn run(
     let mut server_task = tokio::spawn(http::run_server(server_runtime, listener));
     // Start-up housekeeping nothing serving a request waits on runs once the
     // server answers.
-    let _after_boot_task = after_boot.spawn();
+    let _after_boot_task = {
+        let housekeeping = after_boot.spawn();
+        let (torrents, rss) = (torrents.clone(), rss.clone());
+        tokio::spawn(async move {
+            // A cross-seed that found nothing alike waits for the files of
+            // every torrent here to be indexed.
+            if housekeeping.await.is_ok() {
+                if let Some(torrents) = &torrents {
+                    torrents.files_indexed();
+                }
+                rss.files_indexed();
+            }
+        })
+    };
 
     // The disk measurement affects extraction admission only, so take it
     // after HTTP startup and apply the result to the live tuner without
@@ -860,6 +884,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -910,6 +935,7 @@ pub(crate) async fn run(
             heartbeat_task.abort();
             maintenance_task.abort();
             update_check_task.abort();
+            starter_lists_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -942,6 +968,7 @@ pub(crate) async fn run(
         }
     }
     update_check_task.abort();
+    starter_lists_task.abort();
     vpn_accounts_task.abort();
     auto_backup_scheduler.abort();
     bounded_shutdown_step("automatic backup scheduler", auto_backup_scheduler).await;

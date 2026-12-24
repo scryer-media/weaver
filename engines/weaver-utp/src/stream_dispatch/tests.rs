@@ -13,8 +13,10 @@ mod fin_half_close;
 mod flow_control;
 mod full_receiver;
 mod guards;
+mod idle_send_buffer;
 mod inactivity_timeout;
 mod ingress_limits;
+mod loss_probe;
 mod mtu_ceiling;
 mod mtu_probing;
 mod nagle;
@@ -34,6 +36,7 @@ mod small_window;
 mod stream_api;
 mod tail_probe;
 mod timeouts;
+mod unacknowledged_fin;
 
 use std::{
     num::{NonZero, NonZeroUsize},

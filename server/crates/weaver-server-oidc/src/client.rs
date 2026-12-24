@@ -495,7 +495,8 @@ mod tests {
     fn callback_refusals() {
         let state = Secret::new("st");
         let iss = ("iss", "https://idp.example.com");
-        let cases: Vec<(Vec<(&str, &str)>, bool, OidcError)> = vec![
+        type Case<'a> = (Vec<(&'a str, &'a str)>, bool, OidcError);
+        let cases: Vec<Case<'_>> = vec![
             (vec![("code", "c")], false, OidcError::CallbackMalformed),
             (
                 vec![("code", "c"), ("state", "st"), ("state", "st")],

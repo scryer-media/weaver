@@ -1087,7 +1087,7 @@ function SecurityPanelBody({
         },
       };
 
-  const blocks: SettingsBlock[] = [
+  const blocks: (SettingsBlock | null)[] = [
     {
       kind: "section",
       id: "sign-in",

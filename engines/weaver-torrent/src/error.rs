@@ -204,13 +204,50 @@ impl std::fmt::Display for DialErrors {
 
 impl Error {
     /// Our own side turned the connect away before the peer had a say: no
-    /// transport was enabled, or each that was refused locally. Such an
-    /// error does not count against the peer.
+    /// transport was enabled, each that was refused locally, or our I2P
+    /// router or the route to it failed. Such an error does not count
+    /// against the peer.
     pub fn is_local_refusal(&self) -> bool {
         match self {
             Error::ConnectDisabled | Error::UtpDisabled | Error::TcpDisabled => true,
             Error::UtpConnect(utp) => utp.is_local_refusal(),
-            _ => false,
+            // A cause is the far end's; none is the route's own failure.
+            Error::I2pConnect(dial) => dial.dial_cause().is_none(),
+            Error::TcpConnect(_)
+            | Error::Connect(_)
+            | Error::Mse(_)
+            | Error::WrongInfoHash
+            | Error::HashMessageFromV1Peer
+            | Error::ConnectingToOurselves
+            | Error::WriteHandshake(_)
+            | Error::ReadHandshake(_)
+            | Error::Write(_)
+            | Error::Read(_)
+            | Error::ConnectTimeout(_)
+            | Error::TlsConnect(_)
+            | Error::Timeout(_)
+            | Error::PeerDisconnectedReadingHandshake
+            | Error::PeerDisconnected
+            | Error::ProtoSerialize(_)
+            | Error::DeserializeHandshake(_)
+            | Error::Deserialize(_)
+            | Error::Anyhow(_)
+            | Error::ReadChunk(_)
+            | Error::Disconnect
+            | Error::DisconnectWithSource(_)
+            | Error::BugReadBufMakeContiguous { .. }
+            | Error::TorrentIsNotLive
+            | Error::PeerTaskDead
+            | Error::ChunkTrackerEmpty
+            | Error::RateLimitInsufficientCapacity(_)
+            | Error::SemaphoreAcquireError(_)
+            | Error::BugPeerNotFound
+            | Error::BugInvalidPeerState
+            | Error::FsFileIsNone
+            | Error::SessionDestroyed
+            | Error::Core(_) => false,
+            #[cfg(test)]
+            Error::TestDisconnect => false,
         }
     }
 
