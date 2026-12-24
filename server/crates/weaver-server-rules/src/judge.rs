@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The thread every rule is checked and judged on. A rule is held to a depth
-// this thread's stack is known to take. One request is one job at most, so a
-// check never waits for more than the job being judged.
+// this thread's stack is known to take. One request is one chunk of jobs at
+// most, so a check never waits for more than one chunk.
 
 use std::io;
 use std::sync::mpsc;
@@ -37,6 +37,9 @@ pub enum TryOutcome {
     Failed(Failure),
     NoSuchJob,
 }
+
+/// The most jobs one request judges.
+pub(crate) const JUDGE_CHUNK: usize = 16;
 
 // The two ids a rule is checked under before it has one.
 const NEW_RULE: RuleId = RuleId(0);
@@ -72,10 +75,10 @@ enum Request {
         engine: Engine<Job>,
         // Which set of rules `engine` is of.
         set: u64,
-        input: Input<Job>,
-        // Sorted.
-        wanted: Vec<RuleId>,
-        reply: oneshot::Sender<Vec<Judged<Job>>>,
+        // Each with the rules to judge it by, sorted.
+        jobs: Vec<(Input<Job>, Vec<RuleId>)>,
+        // What came of each job, in the same order.
+        reply: oneshot::Sender<Vec<Vec<Judged<Job>>>>,
     },
     Prepare {
         id: Option<RuleId>,
@@ -127,20 +130,19 @@ impl Judge {
         self.ask(|reply| Request::Build { sources, reply }).await
     }
 
-    /// Judges one job by the rules in `wanted`, which is sorted.
+    /// Judges each job by the rules next to it, which are sorted, and answers
+    /// for each in the same order. The caller gives at most [`JUDGE_CHUNK`].
     pub(crate) async fn judge(
         &self,
         engine: &Engine<Job>,
         set: u64,
-        input: Input<Job>,
-        wanted: Vec<RuleId>,
-    ) -> Result<Vec<Judged<Job>>, JudgeStopped> {
+        jobs: Vec<(Input<Job>, Vec<RuleId>)>,
+    ) -> Result<Vec<Vec<Judged<Job>>>, JudgeStopped> {
         let engine = engine.clone();
         self.ask(|reply| Request::Judge {
             engine,
             set,
-            input,
-            wanted,
+            jobs,
             reply,
         })
         .await
@@ -196,20 +198,25 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
             Request::Judge {
                 engine,
                 set,
-                input,
-                wanted,
+                jobs,
                 reply,
             } => {
                 let mut evaluator = match held.take() {
                     Some((of, evaluator)) if of == set => evaluator,
                     Some(_) | None => engine.evaluator(),
                 };
-                let mut judged = Vec::with_capacity(wanted.len());
-                evaluator.judge(
-                    &input,
-                    |rule| wanted.binary_search(&rule).is_ok(),
-                    &mut judged,
-                );
+                let judged = jobs
+                    .iter()
+                    .map(|(input, wanted)| {
+                        let mut judged = Vec::with_capacity(wanted.len());
+                        evaluator.judge(
+                            input,
+                            |rule| wanted.binary_search(&rule).is_ok(),
+                            &mut judged,
+                        );
+                        judged
+                    })
+                    .collect();
                 held = Some((set, evaluator));
                 let _ = reply.send(judged);
             }

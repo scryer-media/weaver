@@ -17,7 +17,7 @@ use weaver_server_rules_store::{
 };
 
 use super::{Bench, Entry, FakeSource, Gate, fact, limits, open_store, planned, size, text};
-use crate::judge::NewSource;
+use crate::judge::{JUDGE_CHUNK, NewSource};
 use crate::pass::PASS_JOBS;
 use crate::ports::Action;
 use crate::service::{Health, UnconfirmedMode};
@@ -588,6 +588,47 @@ async fn ten_thousand_jobs_and_twenty_rules_settle() {
     assert_eq!(bench.turns().len(), turns.len() + 1);
     assert_eq!((bench.store.writes(), bench.store.reads()), (writes, reads));
     assert_eq!(bench.take_judged(), []);
+}
+
+#[tokio::test]
+async fn a_turn_of_many_chunks_settles_each_job_by_its_own_answer() {
+    let bench = Bench::new().await;
+    let rego = "add_tags := [format_int(input.job.size_bytes, 10)] \
+                if input.job.size_bytes % 7 == 3";
+    let id = bench.add_enabled("own", rego).await;
+    // Each third job keeps its size, so no rule is to judge it again.
+    let moved: Vec<u64> = (0..)
+        .filter(|job| job % 3 != 0)
+        .take(JUDGE_CHUNK * 2 + 3)
+        .collect();
+    let jobs = moved[moved.len() - 1] + 1;
+    assert!(jobs as usize <= PASS_JOBS);
+    for job in 0..jobs {
+        bench.jobs().put(job, &[size(0)]);
+    }
+    bench.jobs().ring();
+    bench.settle().await;
+    assert_eq!(bench.actions.all(), []);
+    bench.take_judged();
+    let turns = bench.turns().len();
+
+    for job in 0..jobs {
+        let bytes = if job % 3 == 0 { 0 } else { job };
+        bench.jobs().put(job, &[size(bytes)]);
+    }
+    bench.jobs().ring();
+    bench.settle().await;
+    assert_eq!(bench.turns()[turns..], [jobs as usize]);
+    let judged: Vec<_> = moved.iter().map(|job| (JobId(*job), id)).collect();
+    assert_eq!(bench.take_judged(), judged);
+    let matching: Vec<u64> = moved.into_iter().filter(|job| job % 7 == 3).collect();
+    let expected: Vec<_> = matching
+        .iter()
+        .map(|job| planned(id, *job, Action::AddTag(job.to_string().into())))
+        .collect();
+    assert_eq!(bench.actions.calls(), [expected]);
+    let acted: Vec<_> = matching.into_iter().map(|job| (job, Acted)).collect();
+    assert_eq!(bench.pairs(id).await, acted);
 }
 
 #[tokio::test]
