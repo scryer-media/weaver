@@ -791,6 +791,8 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
     let mut job = base_job(JobStatus::Sending);
     let item = queue_item_from_job(&job);
     assert_eq!(item.state, QueueItemState::Finalizing);
+    assert_eq!(item.post_state, QueuePostState::Finalizing);
+    assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
     assert_eq!(item.wait_reason, None);
     assert_eq!(item.output_share, None);
     assert_eq!(Job::from(&job).status, JobStatusGql::Sending);
@@ -814,6 +816,7 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
         job.send_wait = Some(wait);
         let item = queue_item_from_job(&job);
         assert_eq!(item.state, QueueItemState::Finalizing);
+        assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
         assert_eq!(item.wait_reason, Some(reason));
         assert_eq!(item.output_share.as_ref().unwrap().path, "tv/Sample");
         assert_eq!(item.download_wait_reason, None);
@@ -823,7 +826,35 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
             let row = inner.jobs.first().unwrap();
             queue_item_from_job(&row.view(&inner.globals).list_info())
         });
+        assert_eq!(listed.state, item.state);
+        assert_eq!(listed.delivery_stage, item.delivery_stage);
         assert_eq!(listed.wait_reason, item.wait_reason);
         assert_eq!(listed.output_share, item.output_share);
     }
+}
+
+// A move to the complete folder is the other half of `FINALIZING`, and no
+// other state has a delivery stage, one that ended or a paused send included.
+#[test]
+fn only_a_job_being_delivered_has_a_delivery_stage() {
+    let moving = queue_item_from_job(&base_job(JobStatus::Moving));
+    assert_eq!(moving.state, QueueItemState::Finalizing);
+    assert_eq!(moving.delivery_stage, Some(QueueDeliveryStage::Moving));
+    for status in [
+        JobStatus::Queued,
+        JobStatus::Downloading,
+        JobStatus::Extracting,
+        JobStatus::PostProcessing,
+        JobStatus::Complete,
+        JobStatus::Paused,
+        JobStatus::Seeding,
+    ] {
+        let item = queue_item_from_job(&base_job(status));
+        assert_eq!(item.delivery_stage, None, "{:?}", item.state);
+    }
+    let mut paused = base_job(JobStatus::Sending);
+    paused.run_state = weaver_server_core::RunState::Paused;
+    let item = queue_item_from_job(&paused);
+    assert_eq!(item.state, QueueItemState::Paused);
+    assert_eq!(item.delivery_stage, None);
 }

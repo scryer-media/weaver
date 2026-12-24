@@ -52,9 +52,9 @@ jq '{id, input: {name, host, port, share, username, domain, requireEncryption, v
 `shareDest` on the category (`categories.md`): `{"shareId": 1, "folder": "tv"}`.
 `folder` is relative to the share, `/`-separated; `""` is the share's root.
 
-- A finished Usenet job gets its own folder there. Its state is `SENDING`
-  meanwhile, and the local copy goes once every file is on the share. A
-  torrent is not sent.
+- A finished Usenet job gets its own folder there. Meanwhile its `state` is
+  `FINALIZING` and its `deliveryStage` is `SENDING`, and the local copy goes
+  once every file is on the share. A torrent is not sent.
 - A share takes one job at a time. A full, busy or unreachable share makes
   the job wait and try again.
 - Changing `shareDest` moves nothing that was sent before.

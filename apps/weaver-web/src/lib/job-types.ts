@@ -38,6 +38,9 @@ export interface JobPhaseProgressData {
 /** How a finished job ended. `status` shows a partial delivery as failed. */
 export type JobOutcome = "COMPLETE" | "PARTIAL" | "FAILED";
 
+/** Which part of its delivery a finished job is in. */
+export type DeliveryStage = "MOVING" | "SENDING";
+
 /** How a job's content is fetched. */
 export type JobProtocol = "NZB" | "TORRENT";
 
@@ -49,6 +52,8 @@ export interface JobData {
   displayTitle: string;
   originalTitle: string;
   status: string;
+  /** Moved to the complete folder or sent to a share; queue rows only, null outside a delivery. */
+  deliveryStage?: DeliveryStage | null;
   /** What a stage after the download waits for; queue rows only. */
   waitReason?: string | null;
   downloadWaitReason?: string | null;
@@ -110,12 +115,15 @@ export interface GraphqlJobData extends Omit<
   phaseProgress?: JobPhaseProgressData[] | null;
 }
 
-export function normalizeFacadeJobStatus(status: string): string {
+export function normalizeFacadeJobStatus(
+  status: string,
+  deliveryStage?: DeliveryStage | null,
+): string {
   switch (status) {
     case "COMPLETED":
       return "COMPLETE";
     case "FINALIZING":
-      return "MOVING";
+      return deliveryStage ?? "MOVING";
     case "CHECKING":
       return "VERIFYING";
     default:
@@ -158,7 +166,7 @@ export function normalizeJobData<T extends GraphqlJobData>(
       job.downloadWaitReason === "propagation_delay" &&
       (job.status === "QUEUED" || job.status === "DOWNLOADING")
         ? "PROPAGATING"
-        : normalizeFacadeJobStatus(job.status),
+        : normalizeFacadeJobStatus(job.status, job.deliveryStage),
     progress: normalizeFacadeJobProgress(job.progressPercent, job.progress),
     phaseProgress: job.phaseProgress ?? [],
     createdAt: normalizeGraphqlTimestamp(job.createdAt),

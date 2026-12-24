@@ -6974,6 +6974,20 @@ type QueueCommandResult {
 }
 
 """
+Which part of its delivery a finished job is in.
+"""
+enum QueueDeliveryStage {
+	"""
+	Its files are moved to the complete folder.
+	"""
+	MOVING
+	"""
+	Its files are sent to an SMB share, or wait for the share.
+	"""
+	SENDING
+}
+
+"""
 A job's write to its destination disk, while the disk is slow or the
 job has nothing left to fetch and bytes still waiting in memory to be
 written. The disk's figures are on `downloadBlock.diskVolumes`, under the
@@ -7062,6 +7076,12 @@ type QueueItem {
 	outcome: JobOutcome
 	downloadState: QueueDownloadState!
 	postState: QueuePostState!
+	"""
+	Whether a `FINALIZING` job is moved to the complete folder or sent to
+	an SMB share, `SENDING` too while the share keeps it waiting
+	(`waitReason`); null in every other state.
+	"""
+	deliveryStage: QueueDeliveryStage
 	waitReason: QueueWaitReason
 	downloadWaitReason: String
 	downloadRetryAtEpochMs: Float

@@ -20,7 +20,7 @@ it ended: `COMPLETE`, `PARTIAL`, `FAILED`, or null while it runs. Decide on
 | `CHECKING`, `VERIFYING` | Checking files against the recovery data |
 | `REPAIRING` | Repairing from recovery data |
 | `EXTRACTING` | Unpacking archives |
-| `FINALIZING` | Moving output to the complete folder |
+| `FINALIZING` | Moving output to the complete folder, or sending it to an SMB share (`deliveryStage` says which) |
 | `POST_PROCESSING` | Post-processing scripts run |
 | `COMPLETED` | Delivered whole |
 | `FAILED` | Failed, cancelled, or Partial (see `outcome`) |
