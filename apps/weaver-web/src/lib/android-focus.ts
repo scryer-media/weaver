@@ -54,6 +54,11 @@ const HEADING = "data-heading";
 /** Marks a heading among what scrolls: the arrows never leave it cut in two. */
 export const remoteHeading = { [HEADING]: "" };
 
+const FIRST = "data-remote-first";
+
+/** Marks where the remote comes to first in a page beside its list, or in a dialog. */
+export const remoteFirst = { [FIRST]: "" };
+
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
@@ -307,8 +312,13 @@ function acrossRegions(
   }
   const list = region.querySelector<HTMLElement>(`[${COLUMN}]`);
   const inList = list?.contains(from) === true;
-  if (at === "page" && direction === "right" && inList)
-    return nearestControl(region, from, () => true);
+  if (at === "page" && direction === "right" && inList) {
+    const first = region.querySelector<HTMLElement>(`[${FIRST}]`);
+    return (
+      (first && controlsOf(first)[0]) ??
+      nearestControl(region, from, () => true)
+    );
+  }
   if (at === "page" && direction === "left") {
     const edge = from.getBoundingClientRect().left;
     const rail = other("rail");
@@ -332,7 +342,8 @@ function openTab(control: Control, from: Control): Control {
   );
 }
 
-function goTo(control: Control) {
+/** Puts focus on a control, whole and clear of the headings around it. */
+export function goTo(control: Control) {
   // Held before it has focus, so that no keyboard starts to open.
   const field = typedField(control);
   if (field !== null) hold(field);
@@ -1005,7 +1016,7 @@ export function useRemoteFocusScope(
       );
       const first =
         current ??
-        candidates.find((element) => element.closest("[data-remote-first]")) ??
+        candidates.find((element) => element.closest(`[${FIRST}]`)) ??
         candidates[0];
       first?.focus({ preventScroll: true });
       started = document.activeElement;

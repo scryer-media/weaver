@@ -1395,6 +1395,60 @@ test("RSS names its own rules apart from the page called Rules", async () => {
   await close();
 });
 
+test("right from the list of settings comes to the first rule, and to Add rule while there is none", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rules");
+  await page.getByTestId("add-rules").waitFor();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(
+    await page.evaluate(
+      () =>
+        document.activeElement ===
+        document.querySelector('[data-testid^="row-rules-"]'),
+    ),
+    true,
+  );
+  await page.evaluate(() => {
+    window.androidFixture.answer("Rules", { rules: [] });
+    window.androidFixture.navigate("/settings");
+  });
+  await page.getByTestId("tv-settings-general").focus();
+  await panel(page, "rules");
+  await page.getByTestId("empty-rules").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "add-rules");
+  await close();
+});
+
+test("a category just made has the focus once it is listed", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "categories");
+  await page.getByTestId("add-categories").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-name");
+  await type(page, "linux images");
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    const made = {
+      id: 77,
+      name: "linux images",
+      destDir: null,
+      aliases: "",
+      shareDest: null,
+    };
+    answer("AddCategory", { addCategory: made });
+    answer("CategoryEditor", {
+      categories: [{ ...made, id: 5, name: "books" }, made],
+    });
+  });
+  await page.getByTestId("editor-save").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-categories-77");
+  await close();
+});
+
 test("the tabs inside a panel are the TV's own", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -1405,7 +1459,7 @@ test("the tabs inside a panel are the TV's own", async () => {
   await strip.waitFor();
   const box = await page.getByTestId("rules-tab-list").boundingBox();
   assert.ok(box.height >= 44, `${box.height}`);
-  await press(page, "ArrowRight", "add-rules");
+  await press(page, "ArrowRight", "row-rules-", true);
   await press(page, "ArrowUp", "rules-tab-list");
   await press(page, "ArrowRight", "rules-tab-actions");
   await page.keyboard.press("Enter");

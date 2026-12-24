@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
@@ -39,6 +39,7 @@ import {
 } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
 import { onTv } from "../../../components/tv";
+import { focusLine } from "../../../components/tv-page";
 import { testIds } from "../../../testids";
 import { useNextData } from "../../../data/next-data";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
@@ -178,7 +179,9 @@ export function CategoriesPanel() {
     requestPolicy: "cache-and-network",
   });
   const shares = shareData?.smbShares ?? [];
-  const [, addCategory] = useMutation(ADD_CATEGORY_MUTATION);
+  const [, addCategory] = useMutation<{ addCategory: Category }>(
+    ADD_CATEGORY_MUTATION,
+  );
   const [, updateCategory] = useMutation(UPDATE_CATEGORY_MUTATION);
   const [, removeCategory] = useMutation(REMOVE_CATEGORY_MUTATION);
 
@@ -188,6 +191,8 @@ export function CategoriesPanel() {
   const [opened, setOpened] = useState<CategoryForm>(NEW_CATEGORY);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The category just made, which the TV's remote goes to once it is listed.
+  const [made, setMade] = useState<number | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<Category | null>(null);
 
   const categories = useMemo(
@@ -197,6 +202,13 @@ export function CategoriesPanel() {
       ),
     [data?.categories],
   );
+
+  const listed = categories.some((category) => category.id === made);
+  useEffect(() => {
+    if (!listed || made === null) return;
+    focusLine(testIds.row("categories", String(made)));
+    setMade(null);
+  }, [listed, made]);
 
   const completeDir =
     settingsData?.settings?.completeDir ||
@@ -264,16 +276,15 @@ export function CategoriesPanel() {
         ? { shareDest }
         : {}),
     };
-    const result =
-      editingId === "new"
-        ? await addCategory({ input })
-        : await updateCategory({ id: editingId, input });
+    const added = editingId === "new" ? await addCategory({ input }) : null;
+    const result = added ?? (await updateCategory({ id: editingId, input }));
     setBusy(false);
     if (result.error) {
       setError(refusalMessage(t, result.error));
       return;
     }
     setEditingId(null);
+    if (tv) setMade(added?.data?.addCategory.id ?? null);
     void reexecute({ requestPolicy: "network-only" });
     refreshCategories();
   };
