@@ -128,6 +128,15 @@ pub enum RefreshRefusal {
     Expired,
 }
 
+// What came of a request to revoke a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevocationOutcome {
+    Revoked,
+    UnknownToken,
+    // Issued to another app, whose link stays.
+    OtherClient,
+}
+
 // The link behind a live access token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessGrant {
@@ -177,8 +186,12 @@ pub trait OauthQueries {
         access_hash: &[u8; 32],
         now: i64,
     ) -> Result<Option<AccessGrant>, StateError>;
-    // Removes the link the token belongs to; false when there is none.
-    fn revoke_oauth_token(&self, token: PresentedToken) -> Result<bool, StateError>;
+    // Removes the link the token belongs to, when it was issued to that app.
+    fn revoke_oauth_token(
+        &self,
+        client_id: &str,
+        token: PresentedToken,
+    ) -> Result<RevocationOutcome, StateError>;
     fn delete_oauth_grant(&self, grant_id: i64) -> Result<bool, StateError>;
     // One page of the links that can still be used, newest first.
     fn oauth_connected_apps(
@@ -631,28 +644,43 @@ impl OauthQueries for Database {
         })
     }
 
-    fn revoke_oauth_token(&self, token: PresentedToken) -> Result<bool, StateError> {
+    fn revoke_oauth_token(
+        &self,
+        client_id: &str,
+        token: PresentedToken,
+    ) -> Result<RevocationOutcome, StateError> {
         let datastore = self.datastore();
         let (sql, hash) = match token {
             PresentedToken::Access(hash) => (
-                "SELECT grant_id FROM oauth_tokens WHERE access_hash = {}",
+                "SELECT t.grant_id, g.client_id
+                 FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+                 WHERE t.access_hash = {}",
                 hash,
             ),
             PresentedToken::Refresh(hash) => (
-                "SELECT grant_id FROM oauth_tokens WHERE refresh_hash = {}",
+                "SELECT t.grant_id, g.client_id
+                 FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+                 WHERE t.refresh_hash = {}",
                 hash,
             ),
         };
-        let grant_id = self.run_sql_blocking_read(async move {
+        let issued = self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(datastore.read_exec(), sql, &[hash_arg(&hash)])
                 .await?
-                .map(|row| row.i64("grant_id"))
+                .map(|row| Ok::<_, StateError>((row.i64("grant_id")?, row.text("client_id")?)))
                 .transpose()
         })?;
-        match grant_id {
-            Some(grant_id) => self.delete_oauth_grant(grant_id),
-            None => Ok(false),
+        let Some((grant_id, issued_to)) = issued else {
+            return Ok(RevocationOutcome::UnknownToken);
+        };
+        if issued_to != client_id {
+            return Ok(RevocationOutcome::OtherClient);
         }
+        Ok(if self.delete_oauth_grant(grant_id)? {
+            RevocationOutcome::Revoked
+        } else {
+            RevocationOutcome::UnknownToken
+        })
     }
 
     fn delete_oauth_grant(&self, grant_id: i64) -> Result<bool, StateError> {

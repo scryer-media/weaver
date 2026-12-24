@@ -15,7 +15,7 @@ pub use model::{ApiKeyCache, CachedLoginAuth, CallerScope, LoginAuthCache};
 pub use oauth::{
     AccessGrant, CodeRefusal, ConnectedApp, DEAD_GRANT_BATCH, MAX_UNLINKED_CLIENTS, NewClient,
     NewCode, NewTokenPair, OauthQueries, OauthScope, PresentedCode, PresentedToken, RefreshRefusal,
-    StoredClient, UNLINKED_CLIENT_TTL_SECS,
+    RevocationOutcome, StoredClient, UNLINKED_CLIENT_TTL_SECS,
 };
 pub use oidc::{
     MAX_CA_PEM_BYTES, OidcProviderNames, OidcProviderQueries, OidcSignInPage, StoredOidcProvider,

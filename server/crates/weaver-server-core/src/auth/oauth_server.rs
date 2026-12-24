@@ -20,7 +20,8 @@ use weaver_server_oidc::{OidcError, OsRandom, RandomSource, Secret};
 use super::oidc_sign_in::{Clock, SystemClock, unix};
 use super::{
     AccessGrant, CodeRefusal, ConnectedApp, NewClient, NewCode, NewTokenPair, OauthQueries,
-    OauthScope, PresentedCode, PresentedToken, RefreshRefusal, StoredClient, hash_api_key,
+    OauthScope, PresentedCode, PresentedToken, RefreshRefusal, RevocationOutcome, StoredClient,
+    hash_api_key,
 };
 
 pub const CODE_TTL_SECS: i64 = 60;
@@ -588,18 +589,22 @@ impl OauthServer {
         }
     }
 
-    // Removes the link `token` belongs to. A token that names none is fine.
-    pub async fn revoke(&self, db: &Database, token: &str) -> Result<(), Failure> {
+    // Removes the link `token` belongs to, when it was issued to `client_id`.
+    pub async fn revoke(
+        &self,
+        db: &Database,
+        client_id: String,
+        token: &str,
+    ) -> Result<RevocationOutcome, Failure> {
         let hash = hash_api_key(token);
         let presented = if is_token(token, ACCESS_PREFIX) {
             PresentedToken::Access(hash)
         } else if is_token(token, REFRESH_PREFIX) {
             PresentedToken::Refresh(hash)
         } else {
-            return Ok(());
+            return Ok(RevocationOutcome::UnknownToken);
         };
-        blocking(db, move |db| db.revoke_oauth_token(presented)).await?;
-        Ok(())
+        blocking(db, move |db| db.revoke_oauth_token(&client_id, presented)).await
     }
 
     // The link `bearer` speaks for, `None` when it is no live access token.

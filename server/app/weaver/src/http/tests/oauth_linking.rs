@@ -297,6 +297,14 @@ impl Server {
         .await
     }
 
+    async fn revoke(&self, client_id: &str, token: &str) -> Answer {
+        self.post_form(
+            "/oauth/revoke",
+            &[("client_id", client_id), ("token", token)],
+        )
+        .await
+    }
+
     // Registers and links an app; its id and its first tokens.
     async fn link(&self, browser: &Browser, scope: OauthScope) -> (String, Answer) {
         let client_id = self.register().await;
@@ -1126,15 +1134,11 @@ async fn revoking_either_token_ends_the_link() {
     for token in ["access_token", "refresh_token"] {
         let (client_id, tokens) = server.link(&browser, OauthScope::Read).await;
         for unknown in ["", "unknown", &format!("wvat_{}", "a".repeat(43))] {
-            let answer = server
-                .post_form("/oauth/revoke", &[("token", unknown)])
-                .await;
+            let answer = server.revoke(&client_id, unknown).await;
             assert_eq!(answer.status, StatusCode::OK);
         }
         assert_eq!(server.links(), 1);
-        let answer = server
-            .post_form("/oauth/revoke", &[("token", &tokens.text(token))])
-            .await;
+        let answer = server.revoke(&client_id, &tokens.text(token)).await;
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(server.links(), 0);
         assert!(!server.accepts(&tokens.text("access_token")).await);
@@ -1143,6 +1147,31 @@ async fn revoking_either_token_ends_the_link() {
             .await
             .assert_error("invalid_grant");
     }
+}
+
+#[tokio::test]
+async fn an_app_revokes_only_its_own_tokens() {
+    let _turn = login_turn().await;
+    let server = Server::start();
+    let browser = server.sign_in().await;
+    let (_, tokens) = server.link(&browser, OauthScope::Read).await;
+    let other = server.register().await;
+    let access = tokens.text("access_token");
+    let unknown = server.revoke(&other, "unknown").await;
+    for token in ["access_token", "refresh_token"] {
+        for client_id in [other.as_str(), "nobody"] {
+            let answer = server.revoke(client_id, &tokens.text(token)).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.headers, unknown.headers);
+            assert_eq!(answer.body, unknown.body);
+        }
+        server
+            .post_form("/oauth/revoke", &[("token", &tokens.text(token))])
+            .await
+            .assert_error("invalid_client");
+    }
+    assert_eq!(server.links(), 1);
+    assert!(server.accepts(&access).await);
 }
 
 #[tokio::test]
