@@ -684,12 +684,7 @@ test("a file that could not be read as a script is named where a script is chose
       await unreadable(editor).getByText(text, { exact: true }).waitFor();
     // There are scripts to choose from, so nothing says there are none.
     assert.equal(
-      await editor
-        .getByText(
-          "No scripts found. Put one in the scripts directory, then refresh.",
-          { exact: true },
-        )
-        .count(),
+      await editor.getByText("No scripts found.", { exact: true }).count(),
       0,
     );
     await shot(page, "create-dialog-unreadable");
@@ -716,12 +711,7 @@ test("a scripts directory that cannot be listed still shows every instance, and 
     // A job can still be started; its editor has no script to offer, so nothing can be saved.
     await action(table(page), "Add job").click();
     const editor = creator(page);
-    await editor
-      .getByText(
-        "No scripts found. Put one in the scripts directory, then refresh.",
-        { exact: true },
-      )
-      .waitFor();
+    await editor.getByText("No scripts found.", { exact: true }).waitFor();
     assert.equal(await action(editor, "Save").isDisabled(), true);
   } finally {
     await page.close();
@@ -742,12 +732,7 @@ test("with no jobs the table says so and offers the first, as the top bar always
     // It opens the new job's editor, which says there is no script for one to run yet.
     await action(table(page), "Add job").click();
     const editor = creator(page);
-    await editor
-      .getByText(
-        "No scripts found. Put one in the scripts directory, then refresh.",
-        { exact: true },
-      )
-      .waitFor();
+    await editor.getByText("No scripts found.", { exact: true }).waitFor();
     assert.equal(await action(editor, "Save").isDisabled(), true);
   } finally {
     await page.close();

@@ -1231,9 +1231,7 @@ export function RssPanel() {
             : (editingFeed?.name ?? t("next.rss.feed"))
         }
         note={
-          feedId === "new" ? (
-            t("next.rss.newFeed")
-          ) : editingFeed?.routingStatus ? (
+          editingFeed?.routingStatus ? (
             <RoutingState status={editingFeed.routingStatus} />
           ) : undefined
         }

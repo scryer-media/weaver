@@ -351,7 +351,7 @@ test("the schedules are one list with one Add, headed only by the groups that ho
   try {
     const list = page.getByRole("region", { name: "Schedules", exact: true });
     await list
-      .getByText("No schedules yet. Weaver downloads whenever there is work.", {
+      .getByText("No schedules yet.", {
         exact: true,
       })
       .waitFor();
