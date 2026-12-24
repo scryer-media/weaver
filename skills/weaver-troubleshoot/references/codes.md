@@ -90,6 +90,31 @@ means writes wait for buffered data to reach disk.
 | `AWAITING_REPAIR` | live | Unpack waits for a repair |
 | `UNHEALTHY_ARTICLES` | live | More was lost than recovery can cover, so the files that lost an article are no longer fetched; `lostBytes` is how much. A smaller loss shows in `failedBytes` and `health` alone |
 
+## Failed sends (`failure.code`)
+
+`failure` (`ShareSendFailure`) says why a job's files could not be sent to its
+SMB share. Null for a job that failed for anything else, and for one that
+failed before Weaver kept it: then only `error` says why. `file` is the file
+or folder it was about, or null.
+
+| `code` | Meaning |
+|---|---|
+| `SIGN_IN_REFUSED` | The username or password is refused, or no password is saved |
+| `SESSION_REFUSED` | The server turned the session away without refusing the username or password |
+| `ACCESS_DENIED` | The account may not write there |
+| `ENCRYPTION_UNAVAILABLE` | `requireEncryption` is on and the server does not encrypt |
+| `ENCRYPTION_REQUIRED` | The server requires encryption, and signed the account in as a guest |
+| `SHARE_NOT_FOUND` | The server has no share of that name |
+| `SHARE_GONE` | The saved share was deleted, or the category no longer names it |
+| `NAME_INVALID` | The share cannot hold the name of `file` |
+| `VERIFY_FAILED` | `file` on the share differs from the job's |
+| `LOCAL_READ` | `file` could not be read on Weaver's machine |
+| `MISSING_ON_SHARE`, `ALREADY_EXISTS`, `NOT_A_DIRECTORY`, `IS_A_DIRECTORY`, `DIRECTORY_NOT_EMPTY`, `IS_A_LINK`, `DIFFERENT_SHARE` | What is on the share is not what the send left there; something else may write to the folder |
+| `TOO_LARGE` | A file is over the size the server takes |
+| `LINKS_UNSUPPORTED`, `COPY_UNSUPPORTED`, `FLUSH_UNSUPPORTED`, `SPARSE_UNSUPPORTED`, `RESERVE_UNSUPPORTED` | The server lacks an operation the send used |
+| `RESUME_REFUSED`, `CHECKPOINT_UNREADABLE` | An upload that was cut short could not go on |
+| `TAMPERED`, `MALFORMED_REPLY`, `UNEXPECTED_STATUS`, `SHORT_WRITE` | The server's answers fail their integrity check, or make no sense. Report it with `error`. |
+
 ## Global holds (`downloadBlock.kind`)
 
 | Kind | Meaning | Look at |

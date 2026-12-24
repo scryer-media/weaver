@@ -67,6 +67,7 @@ import {
   withLiveConnections,
   type ProviderConnections,
 } from "./provider-connections";
+import type { ProviderState } from "../i18n/labels";
 import { useHistoryLiveRefresh } from "./use-history-live-refresh";
 import { useLiveQueue, type LiveQueue } from "./use-live-queue";
 import { usePageVisible, useVisibleInterval } from "./timers";
@@ -85,15 +86,22 @@ export interface ProviderHealth {
   port: number;
   label: string;
   /** `PRIMARY` for the first configured server, `BACKUP` for the rest. */
-  tier: string;
-  state: string;
+  tier: "PRIMARY" | "BACKUP";
+  state: ProviderState;
   /**
    * What the pool is doing with this server right now: `downloading`, `idle`,
    * `preparing`, `over_limit`, `cooling_down`, `degraded` or `disabled`. The
    * rail leads with this rather than with a connection fraction, which reads
    * as a fault whenever the daemon is deliberately holding back.
    */
-  activity: string;
+  activity:
+    | "downloading"
+    | "idle"
+    | "preparing"
+    | "over_limit"
+    | "cooling_down"
+    | "degraded"
+    | "disabled";
   /** When the current activity is expected to end, when the daemon knows. */
   activityUntilEpochMs: number | null;
   connectionsOpen: number;

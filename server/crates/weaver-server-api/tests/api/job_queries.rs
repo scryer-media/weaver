@@ -13,6 +13,7 @@ use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 fn sample_history_row(job_id: u64, name: &str, status: &str, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,

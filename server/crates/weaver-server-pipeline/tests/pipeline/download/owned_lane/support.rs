@@ -43,6 +43,7 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
         vec![crate::jobs::handle::JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

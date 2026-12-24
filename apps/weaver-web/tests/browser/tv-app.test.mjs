@@ -919,31 +919,116 @@ test("a table wider than the page is read across with the arrows", async () => {
   await close();
 });
 
-test("down stops at the end of a page whose last control is scrolled out of sight", async () => {
+test("text past the last control is read with the focus on the area it is in, never on a control out of sight", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
     const box = document.createElement("div");
     box.setAttribute("role", "dialog");
     box.style.cssText = "position:fixed;inset:0;padding-top:100px";
     box.innerHTML =
-      '<button data-testid="above">Above</button><div data-remote-scroll style="overflow-y:auto;height:400px"><button data-testid="last">Last</button><div style="height:600px">Text</div></div>';
+      '<button data-testid="above">Above</button><div data-testid="area" class="overflow-y-auto" style="overflow-y:auto;height:400px"><button data-testid="last">Last</button><div style="height:1000px">Text</div></div>';
     document.body.append(box);
     box.querySelector('[data-testid="last"]').focus();
   });
   const seen = () =>
     page.evaluate(() => [
       document.activeElement.dataset.testid,
-      document.activeElement.parentElement.scrollTop,
+      Math.round(document.querySelector('[data-testid="area"]').scrollTop),
     ]);
-  await page.keyboard.press("ArrowDown");
-  const end = await seen();
-  assert.equal(end[0], "last");
-  assert.ok(end[1] > 200, `scrolled only ${end[1]}px`);
-  await page.keyboard.press("ArrowDown");
-  assert.deepEqual(await seen(), end);
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  assert.equal((await seen())[0], "above");
+  // Down reads on, a part of the area at a time, to its end and no further.
+  const read = [];
+  for (const _ of [1, 2, 3, 4]) {
+    await page.keyboard.press("ArrowDown");
+    read.push(await seen());
+  }
+  const end = await page
+    .getByTestId("area")
+    .evaluate((area) => area.scrollHeight - area.clientHeight);
+  assert.deepEqual(read, [
+    ["area", 240],
+    ["area", 480],
+    ["area", end],
+    ["area", end],
+  ]);
+  // Up reads back the same way, and takes the control as it comes into view.
+  const back = [];
+  for (const _ of [1, 2, 3, 4]) {
+    await page.keyboard.press("ArrowUp");
+    back.push(await seen());
+  }
+  assert.deepEqual(back, [
+    ["area", end - 240],
+    ["area", end - 480],
+    ["last", 0],
+    ["above", 0],
+  ]);
+  await close();
+});
+
+/** What a page reports, where it stands, checked and put away with the remote. */
+async function reported(page) {
+  const report = page.getByTestId("shell-snackbar");
+  await report.waitFor();
+  const at = await report.evaluate((report) => {
+    const box = (element) => element.getBoundingClientRect().toJSON();
+    const words = document.createRange();
+    words.selectNodeContents(report.querySelector("span"));
+    const around = report.closest('[data-remote-region="page"]');
+    return {
+      page: box(around),
+      report: box(report),
+      words: box(words),
+      close: box(report.querySelector("button")),
+      // The rows of a list pass under it; what a page offers to do does not.
+      pressed: [...around.querySelectorAll("button, a")]
+        .filter((control) => !report.contains(control))
+        .filter((control) => !control.closest('[data-testid^="queue-row"]'))
+        .map(box),
+    };
+  });
+  assert.equal(Math.round(at.page.right - at.report.right), 32);
+  assert.ok(
+    at.report.top >= 18 && at.report.top < 200,
+    `it starts ${at.report.top}px down`,
+  );
+  assert.ok(
+    at.close.left - at.words.right < 24,
+    `${at.close.left - at.words.right}px is left empty in it`,
+  );
+  assert.deepEqual(
+    at.pressed.filter(
+      (control) =>
+        control.left < at.report.right &&
+        control.right > at.report.left &&
+        control.top < at.report.bottom &&
+        control.bottom > at.report.top,
+    ),
+    [],
+  );
+  await report.getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Enter");
+  await report.waitFor({ state: "detached" });
+}
+
+test("what a page reports stands at its top right, as wide as its words, clear of every action", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    for (const name of ["UpdateJobs", "PauseJob"])
+      window.androidFixture.refuse(name, "INTERNAL");
+  });
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("context-menu-item-top").focus();
+  await page.keyboard.press("Enter");
+  await reported(page);
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("tv-lead").waitFor();
+  await page.getByRole("button", { name: "Pause", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await reported(page);
   await close();
 });
 

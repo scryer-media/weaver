@@ -4893,4 +4893,58 @@ export const nextTr: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Sunucunun yanıtları imza denetiminden geçmiyor",
   "next.shares.outcome.PROTOCOL_ERROR": "Sunucu SMB protokolünü ihlal etti",
+  "next.shares.failure.SHARE_GONE": "Kategori artık bu paylaşıma göndermiyor",
+  "next.shares.failure.NAME_INVALID": "Paylaşım bu adı kabul etmiyor",
+  "next.shares.failure.VERIFY_FAILED":
+    "Paylaşımdaki dosya işin dosyasından farklı",
+  "next.shares.failure.LOCAL_READ":
+    "Weaver'ın makinesindeki bir dosya okunamadı",
+  "next.shares.failure.UNEXPECTED_STATUS": "Sunucu beklenmeyen bir yanıt verdi",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Paylaşımda bir dosya veya klasör eksik",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Paylaşımdaki başka bir dosya bu adı taşıyor",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Paylaşımda klasörün yerinde bir dosya var",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Paylaşımda dosyanın yerinde bir klasör var",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Paylaşımdaki bir klasör boş değil",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Sunucu sabit bağlantıları desteklemiyor",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Sunucu dosya kopyalamayı desteklemiyor",
+  "next.shares.failure.DIFFERENT_SHARE": "Yollar farklı birimlerde",
+  "next.shares.failure.TOO_LARGE": "Dosya sunucu için çok büyük",
+  "next.shares.failure.RESUME_REFUSED": "Yükleme sürdürülemiyor",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Yüklemenin kayıtlı konumu okunamıyor",
+  "next.shares.failure.IS_A_LINK":
+    "Paylaşımda dosyanın yerinde bir bağlantı var",
+  "next.shares.failure.SHORT_WRITE": "Sunucu gönderilenden azını yazdı",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Sunucu dosyaların diske zorla yazılmasını desteklemiyor",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Paylaşım seyrek dosyaları desteklemiyor",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Sunucu yer ayırmayı desteklemiyor",
+  "next.refusal.NAME_TAKEN": "Bu ad zaten kullanılıyor.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Bir ad girin.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Bir sunucu girin.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Yalnızca sunucunun adını veya adresini girin.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Bağlantı noktası 1 ile 65535 arasında olmalıdır.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Bir paylaşım girin.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Paylaşımın adında eğik çizgi olamaz.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Bir kullanıcı adı girin.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Paylaşım artık yok.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "{{category}} kategorisi işlerini bu paylaşıma gönderiyor.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Parola kaydedilemedi.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE": "Kayıtlı parola okunamadı.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Paylaşımdaki klasör geçerli değil.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Kayıtlı bir paylaşım veya bir sunucu seçin, ikisini birden değil.",
 };

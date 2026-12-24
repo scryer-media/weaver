@@ -560,6 +560,7 @@ fn job_download_rates_report_only_transferring_download_phases() {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: JobId(job_id),
             job_hash: None,
@@ -672,6 +673,7 @@ fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Torrent,
         file_remaining_bytes: Vec::new(),
         file_parked_bytes: Vec::new(),
@@ -1176,6 +1178,7 @@ fn a_job_s_debug_text_never_shows_its_password() {
     let info = JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(9),
         job_hash: None,

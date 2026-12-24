@@ -166,6 +166,7 @@ fn nzbget_history_row(
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -430,6 +431,7 @@ fn nzbget_test_job(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -903,6 +905,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,

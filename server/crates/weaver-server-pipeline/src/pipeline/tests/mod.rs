@@ -406,6 +406,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: Some([0; 32]),
@@ -455,6 +456,7 @@ pub fn history_row_with_output_dir(
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: None,

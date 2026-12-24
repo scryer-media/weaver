@@ -5097,4 +5097,57 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Odpowiedzi serwera nie przechodzą kontroli podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Serwer naruszył protokół SMB",
+  "next.shares.failure.SHARE_GONE": "Kategoria nie wysyła już do tego udziału",
+  "next.shares.failure.NAME_INVALID": "Udział nie może przechować tej nazwy",
+  "next.shares.failure.VERIFY_FAILED":
+    "Plik na udziale różni się od pliku zadania",
+  "next.shares.failure.LOCAL_READ":
+    "Nie udało się odczytać pliku na komputerze Weavera",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Serwer udzielił nieoczekiwanej odpowiedzi",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Na udziale brakuje pliku lub folderu",
+  "next.shares.failure.ALREADY_EXISTS": "Inny plik na udziale ma tę nazwę",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Na udziale jest plik w miejscu folderu",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Na udziale jest folder w miejscu pliku",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Folder na udziale nie jest pusty",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Serwer nie obsługuje twardych dowiązań",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Serwer nie obsługuje kopiowania plików",
+  "next.shares.failure.DIFFERENT_SHARE": "Ścieżki są na różnych woluminach",
+  "next.shares.failure.TOO_LARGE": "Plik jest za duży dla serwera",
+  "next.shares.failure.RESUME_REFUSED": "Nie można wznowić przesyłania",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Nie można odczytać zapisanej pozycji przesyłania",
+  "next.shares.failure.IS_A_LINK": "Na udziale jest dowiązanie w miejscu pliku",
+  "next.shares.failure.SHORT_WRITE": "Serwer zapisał mniej, niż otrzymał",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Serwer nie obsługuje wymuszania zapisu plików na dysk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Udział nie obsługuje plików rzadkich",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Serwer nie obsługuje rezerwowania miejsca",
+  "next.refusal.NAME_TAKEN": "Ta nazwa jest już zajęta.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Podaj nazwę.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Podaj serwer.",
+  "next.refusal.SMB_SHARE_HOST_INVALID": "Podaj tylko nazwę lub adres serwera.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Port musi być z zakresu od 1 do 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Podaj udział.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Nazwa udziału nie może zawierać ukośnika.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Podaj nazwę użytkownika.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Udział już nie istnieje.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategoria {{category}} wysyła swoje zadania do tego udziału.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Nie udało się zapisać hasła.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Nie udało się odczytać zapisanego hasła.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Folder na udziale jest nieprawidłowy.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Wybierz zapisany udział albo serwer, nie oba.",
 };

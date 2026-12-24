@@ -180,8 +180,12 @@ impl Pipeline {
         let output_share = completed
             .then(|| self.share_sends.output_of(job_id))
             .flatten();
+        let failure = matches!(state.status, JobStatus::Failed { .. })
+            .then(|| self.share_sends.failure_of(job_id))
+            .flatten();
         let row = crate::JobHistoryRow {
             output_share: output_share.clone(),
+            failure: failure.clone(),
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
@@ -211,6 +215,7 @@ impl Pipeline {
         let finished = JobInfo {
             send_wait: None,
             output_share,
+            failure,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(state.job_hash),
@@ -274,6 +279,7 @@ impl Pipeline {
         let failure_stage = self.pipeline_failure_stages.remove(&job_id).or(shortfall);
         let failure_kind = (!whole).then(|| {
             crate::history::HistoryFailureKind::derive(
+                row.failure.as_ref().map(|failure| failure.code),
                 failure_stage,
                 typed_terminal_cause,
                 row.error_message.as_deref(),

@@ -1132,6 +1132,7 @@ mod tests {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             job_id: JobId(id),
             protocol: Default::default(),
             job_hash: None,

@@ -14,7 +14,7 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { useLocation } from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
-import { remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
+import { goTo, remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { jobIds, testIds, tvIds } from "@/next/testids";
@@ -80,30 +80,35 @@ function leftRow(): string | null {
   return typeof row === "string" ? row : null;
 }
 
+/** Puts the remote on a line of a list, when the list has it. */
+export function focusLine(testId: string) {
+  const line = document.querySelector<HTMLElement>(
+    `[data-testid="${CSS.escape(testId)}"]`,
+  );
+  // The line is a control itself, or holds the one that opens it.
+  const control = line?.matches("button, [tabindex='0']")
+    ? line
+    : line?.querySelector<HTMLElement>("button");
+  if (!control) return false;
+  goTo(control);
+  return true;
+}
+
 /**
  * Puts the remote back on the line its list was left by, once the list has
  * rows, and only while no key was pressed since. `instead` is a line to
  * return to in its place, when the list has it.
  */
 export function useReturnToRow(ready: boolean, instead: string | null = null) {
-  const lineOf = useEffectEvent((row: string) => {
-    const find = (testId: string) =>
-      document.querySelector<HTMLElement>(
-        `[data-testid="${CSS.escape(testId)}"]`,
-      );
-    return (instead === null ? null : find(instead)) ?? find(row);
+  const returnTo = useEffectEvent((row: string) => {
+    if (instead === null || !focusLine(instead)) focusLine(row);
   });
   useLayoutEffect(() => {
     const row = leftRow();
     if (row === null) return;
     if (ready) {
       leaveFromRow(null);
-      const line = lineOf(row);
-      // The line is a control itself, or holds the one that opens it.
-      (line?.matches("button, [tabindex='0']")
-        ? line
-        : line?.querySelector<HTMLElement>("button")
-      )?.focus();
+      returnTo(row);
       return;
     }
     const moved = () => leaveFromRow(null);

@@ -646,6 +646,7 @@ fn named(event: ScriptEventLabel, script: &str) -> ScriptResult {
 fn history(db: &Database, job_id: u64, name: &str) {
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

@@ -9,6 +9,7 @@ use super::*;
 fn history(created_at: i64, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
@@ -152,6 +153,7 @@ fn job(status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,

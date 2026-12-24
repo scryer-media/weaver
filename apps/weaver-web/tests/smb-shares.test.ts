@@ -7,22 +7,30 @@ import test from "node:test";
 import {
   foundHost,
   hostSharesInput,
+  jobFailureText,
   NEW_SMB_SHARE,
   outcomeKey,
+  parseSmbAddress,
   pickedShare,
   serverName,
+  sendFailureKey,
   shareDestInput,
   shareDestText,
   shareLocation,
   sharePlace,
   signInNeeds,
+  smbAddress,
   smbShareForm,
   smbShareInput,
+  type ShareSendFailureCode,
+  type SmbAddressProblem,
   type SmbSearchOutcome,
   type SmbShare,
   type SmbShareOutcome,
 } from "../src/lib/smb-shares.ts";
+import { refusalMessage } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { englishTranslate } from "./english-translate.ts";
 
 const SAVED: SmbShare = {
   id: 4,
@@ -51,12 +59,16 @@ test("a job's place on a share reads as a file manager takes it", () => {
 test("a save sends a password only when one was typed", () => {
   const form = smbShareForm(SAVED);
   assert.equal(form.password, "");
-  assert.equal("password" in smbShareInput(form), false);
+  const at = { host: "tower", port: 1445 };
+  assert.equal("password" in smbShareInput(form, at), false);
   assert.equal(
-    smbShareInput({ ...form, password: " typed " }).password,
+    smbShareInput({ ...form, password: " typed " }, at).password,
     " typed ",
   );
-  assert.equal(smbShareInput({ ...form, host: " tower " }).host, "tower");
+  const input = smbShareInput(form, at);
+  assert.equal(input.host, "tower");
+  assert.equal(input.port, 1445);
+  assert.equal("address" in input, false);
 });
 
 test("a saved share's own server is asked by its id, with its saved password", () => {
@@ -66,18 +78,21 @@ test("a saved share's own server is asked by its id, with its saved password", (
 test("the saved password goes to no other server or account", () => {
   const form = smbShareForm(SAVED);
   for (const changed of [
-    { host: "other.lan" },
-    { port: 1445 },
+    { address: "other.lan" },
+    { address: "tower.lan:1445" },
     { username: "someone" },
     { domain: "HOME" },
   ]) {
     assert.equal(hostSharesInput({ ...form, ...changed }, SAVED), null);
   }
   assert.deepEqual(
-    hostSharesInput({ ...form, host: "other.lan", password: "typed" }, SAVED),
+    hostSharesInput(
+      { ...form, address: "other.lan:1445", password: "typed" },
+      SAVED,
+    ),
     {
       host: "other.lan",
-      port: 445,
+      port: 1445,
       username: "weaver",
       domain: "",
       password: "typed",
@@ -89,7 +104,7 @@ test("a server is asked only once there is an account to ask with, and not where
   assert.equal(hostSharesInput(NEW_SMB_SHARE, null), null);
   const typed = {
     ...NEW_SMB_SHARE,
-    host: "tower",
+    address: "tower",
     username: "weaver",
     password: "typed",
   };
@@ -98,6 +113,7 @@ test("a server is asked only once there is an account to ask with, and not where
     hostSharesInput({ ...typed, requireEncryption: true }, null),
     null,
   );
+  assert.equal(hostSharesInput({ ...typed, address: "tower:0" }, null), null);
 });
 
 test("a found server is saved under its IPv4 address, else what it has", () => {
@@ -128,16 +144,18 @@ test("a category's destination is cleared by choosing no share", () => {
   assert.equal(shareDestText({ shareId: 9, folder: "tv" }, [SAVED]), "#9/tv");
 });
 
+const schema = readFileSync(
+  new URL("../../../api/graphql/schema.graphql", import.meta.url),
+  "utf8",
+);
+
+const values = (name: string) => {
+  const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
+  assert.ok(body, `${name} is in the schema`);
+  return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
+};
+
 test("every outcome the API answers has a sentence", () => {
-  const schema = readFileSync(
-    new URL("../../../api/graphql/schema.graphql", import.meta.url),
-    "utf8",
-  );
-  const values = (name: string) => {
-    const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
-    assert.ok(body, `${name} is in the schema`);
-    return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
-  };
   for (const outcome of [
     ...values("SmbShareTestOutcome"),
     ...values("SmbServerSearchOutcome"),
@@ -153,6 +171,65 @@ test("a refused session and required encryption are told apart from the rest", (
   assert.equal(
     told("ENCRYPTION_REQUIRED"),
     "The server requires encryption, which needs an account",
+  );
+});
+
+test("every cause of a failed send has a sentence", () => {
+  const codes = values("ShareSendFailureCode") as ShareSendFailureCode[];
+  assert.ok(codes.length > 0);
+  for (const code of codes) {
+    const key = sendFailureKey(code);
+    assert.ok(nextEn[key], `${code}: ${key}`);
+  }
+});
+
+test("a failed job says its cause, and the server's text when it has none", () => {
+  const error = "could not send the files to the share: the server said so";
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "ACCESS_DENIED", file: null },
+    }),
+    "The account may not use the share",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "VERIFY_FAILED", file: "season/one.mkv" },
+    }),
+    "The file on the share differs from the job's: season/one.mkv",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, { error, failure: null }),
+    error,
+  );
+  assert.equal(jobFailureText(englishTranslate, { error }), error);
+  assert.equal(jobFailureText(englishTranslate, { error: null }), null);
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "LATER" as ShareSendFailureCode, file: null },
+    }),
+    error,
+  );
+});
+
+test("a share in use says which category sends to it", () => {
+  const message = "the server's own words";
+  assert.equal(
+    refusalMessage(englishTranslate, {
+      message,
+      graphQLErrors: [
+        {
+          message,
+          extensions: {
+            code: "SMB_SHARE_IN_USE",
+            params: { category: "tv" },
+          },
+        },
+      ],
+    }),
+    "The category tv sends its jobs to this share.",
   );
 });
 
@@ -174,6 +251,8 @@ test("a server keeps the name it was found under until another host is typed", (
     "192.0.2.20",
   );
   assert.equal(serverName("nas.lan", null), "nas.lan");
+  assert.equal(serverName("192.0.2.20:1445", found), "192.0.2.20:1445");
+  assert.equal(serverName("192.0.2.20:1445", { ...found, port: 1445 }), "NAS");
 });
 
 test("a picked share is named after its server, encrypted and verified", () => {
@@ -184,18 +263,96 @@ test("a picked share is named after its server, encrypted and verified", () => {
     verifyUploads: true,
   });
   assert.equal(sharePlace(SAVED), "tower.lan · media");
+  assert.equal(sharePlace({ ...SAVED, port: 1445 }), "tower.lan:1445 · media");
 });
 
 test("a sign-in asks for its first missing field, in the order they are filled", () => {
-  const form = { ...NEW_SMB_SHARE, host: "", username: "", password: "" };
-  assert.equal(signInNeeds(form), "host");
-  assert.equal(signInNeeds({ ...form, host: "nas" }), "username");
+  const form = { ...NEW_SMB_SHARE, address: "", username: "", password: "" };
+  assert.equal(signInNeeds(form), "address");
+  assert.equal(signInNeeds({ ...form, address: "nas" }), "username");
   assert.equal(
-    signInNeeds({ ...form, host: "nas", username: "media" }),
+    signInNeeds({ ...form, address: "nas", username: "media" }),
     "password",
   );
   assert.equal(
-    signInNeeds({ ...form, host: "nas", username: "media", password: "typed" }),
+    signInNeeds({
+      ...form,
+      address: "nas",
+      username: "media",
+      password: "typed",
+    }),
     null,
+  );
+});
+
+test("an address is a host, a host with a port, or an IPv6 address either way", () => {
+  for (const [typed, host, port] of [
+    ["tower.lan", "tower.lan", 445],
+    ["  tower  ", "tower", 445],
+    ["my_nas", "my_nas", 445],
+    ["192.0.2.4", "192.0.2.4", 445],
+    ["192.0.2.4:14460", "192.0.2.4", 14460],
+    ["tower.lan:445", "tower.lan", 445],
+    ["tower.lan:1", "tower.lan", 1],
+    ["tower.lan:65535", "tower.lan", 65535],
+    ["2001:db8::4", "2001:db8::4", 445],
+    ["::1", "::1", 445],
+    ["fe80::1%en0", "fe80::1%en0", 445],
+    ["::ffff:192.0.2.4", "::ffff:192.0.2.4", 445],
+    ["[2001:db8::4]", "2001:db8::4", 445],
+    ["[2001:db8::4]:1445", "2001:db8::4", 1445],
+    ["[fe80::1%en0]:1445", "fe80::1%en0", 1445],
+  ] as const) {
+    assert.deepEqual(
+      parseSmbAddress(typed),
+      { ok: true, address: { host, port } },
+      typed,
+    );
+  }
+});
+
+test("an address that is none is refused by what is wrong with it", () => {
+  for (const [typed, problem] of [
+    ["", "MISSING"],
+    ["   ", "MISSING"],
+    ["tower:0", "PORT"],
+    ["tower:65536", "PORT"],
+    ["tower:", "PORT"],
+    ["tower:smb", "PORT"],
+    ["tower:+44", "PORT"],
+    ["tower:4 5", "PORT"],
+    ["[2001:db8::4]:0", "PORT"],
+    ["[2001:db8::4]:", "PORT"],
+    [":445", "HOST"],
+    ["my nas", "HOST"],
+    ["smb://tower", "HOST"],
+    ["\\\\tower\\media", "HOST"],
+    ["2001:db8::4::1", "HOST"],
+    ["2001:db8:4", "HOST"],
+    ["[tower]:445", "HOST"],
+    ["[2001:db8::4", "HOST"],
+    ["[2001:db8::4]1445", "HOST"],
+    ["[]:445", "HOST"],
+  ] as const satisfies readonly (readonly [string, SmbAddressProblem])[]) {
+    assert.deepEqual(parseSmbAddress(typed), { ok: false, problem }, typed);
+  }
+});
+
+test("an address is shown with its port only where that is not 445", () => {
+  for (const [host, port, shown] of [
+    ["tower.lan", 445, "tower.lan"],
+    ["tower.lan", 1445, "tower.lan:1445"],
+    ["2001:db8::4", 445, "2001:db8::4"],
+    ["2001:db8::4", 1445, "[2001:db8::4]:1445"],
+  ] as const) {
+    assert.equal(smbAddress({ host, port }), shown);
+    assert.deepEqual(parseSmbAddress(shown), {
+      ok: true,
+      address: { host, port },
+    });
+  }
+  assert.equal(
+    smbShareForm({ ...SAVED, port: 1445 }).address,
+    "tower.lan:1445",
   );
 });

@@ -1245,6 +1245,116 @@ test("the arrows go down a dialog from its field to its action, not to Close", a
   await close();
 });
 
+/**
+ * The headings drawn at the top of the scrolling area around the focused
+ * control that it shows only a part of, and what stands over the area's edge
+ * in place of a heading that is held there.
+ */
+const cutHeadings = (page) =>
+  page.evaluate(() => {
+    let area = document.activeElement.parentElement;
+    const scrolls = (box) =>
+      /auto|scroll/.test(getComputedStyle(box).overflowY) &&
+      box.scrollHeight > box.clientHeight;
+    while (area !== null && !scrolls(area)) area = area.parentElement;
+    if (area === null) return [];
+    const edge = area.getBoundingClientRect().top;
+    return [...area.querySelectorAll("[data-heading]")]
+      .map((heading) => [heading, heading.getBoundingClientRect()])
+      .filter(([heading, box]) =>
+        getComputedStyle(heading).position === "sticky" && area.scrollTop > 1
+          ? // Pushed out by the next one, or held on the edge itself, where a
+            // rounded pixel of what is under it shows.
+            Math.abs(box.top - edge) < 30 &&
+            Math.abs(box.top - edge + 1) > 0.5 &&
+            box.top <= edge + 0.5
+          : box.top < edge - 1.01 && box.bottom > edge,
+      )
+      .map(([heading, box]) => `${heading.textContent} at ${box.top - edge}`);
+  });
+
+test("no heading of a scrolled panel is cut in two, at any stop down it and back up", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("TorrentSettings", {
+      settings: {
+        seeding: null,
+        uploadCap: null,
+        torrent: { enabled: true, stunServer: "" },
+      },
+    });
+    answer("TorrentRoutes", { torrentRoutes: [] });
+    answer("TrackerRules", { trackerRules: [] });
+  });
+  await settings(page);
+  for (const [slug, last] of [
+    ["general", "field-intermediateDir"],
+    ["torrents/general", "field-dhtBootstrapNodes"],
+    ["backup", "field-autoTime"],
+  ]) {
+    await panel(page, slug);
+    await page.getByTestId(last).waitFor();
+    await page.keyboard.press("ArrowRight");
+    let held = 0;
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      for (;;) {
+        const before = await page.evaluateHandle(() => document.activeElement);
+        await page.keyboard.press(key);
+        assert.deepEqual(await cutHeadings(page), [], `${slug}, ${key}`);
+        held += await page.evaluate(
+          () =>
+            [...document.querySelectorAll("[data-heading]")].filter(
+              (heading) => getComputedStyle(heading).position === "sticky",
+            ).length,
+        );
+        const stays = await page.evaluate((before) => {
+          const now = document.activeElement;
+          if (now !== before) return false;
+          return true;
+        }, before);
+        if (stays) break;
+      }
+    }
+    assert.ok(held > 0, `${slug} has headings held at its top`);
+    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
+  }
+  await close();
+});
+
+test("Back from a webhook's deliveries comes to its row, on the tab it was opened from", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("WebhookNames", {
+      webhookNames: [{ id: 1, name: "Notify" }],
+    });
+    answer("WebhookDeliveries", {
+      webhookDeliveries: { deliveries: [], nextBefore: null },
+    });
+  });
+  const row = page.getByTestId("row-webhooks-1");
+  await row.getByRole("button", { name: "More actions" }).focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "webhook-deliveries");
+  await page.keyboard.press("Enter");
+  const tab = (slug) =>
+    page.getByTestId(`tv-settings-pages-tab-webhooks/${slug}`);
+  await page.getByTestId("section-webhookDeliveries").waitFor();
+  assert.equal(await tab("deliveries").getAttribute("aria-pressed"), "true");
+  // A key pressed there does not lose the way back.
+  await tab("deliveries").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.goBack();
+  await focusOn(page, "row-webhooks-1");
+  assert.equal(await tab("configuration").getAttribute("aria-pressed"), "true");
+  // It leads back over nothing more: one more Back leaves Settings.
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
 test("a webhook's events and a rule's facts and outputs are told in words", async () => {
   const { page, close } = await open();
   await webhooks(page);
@@ -1285,6 +1395,60 @@ test("RSS names its own rules apart from the page called Rules", async () => {
   await close();
 });
 
+test("right from the list of settings comes to the first rule, and to Add rule while there is none", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rules");
+  await page.getByTestId("add-rules").waitFor();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(
+    await page.evaluate(
+      () =>
+        document.activeElement ===
+        document.querySelector('[data-testid^="row-rules-"]'),
+    ),
+    true,
+  );
+  await page.evaluate(() => {
+    window.androidFixture.answer("Rules", { rules: [] });
+    window.androidFixture.navigate("/settings");
+  });
+  await page.getByTestId("tv-settings-general").focus();
+  await panel(page, "rules");
+  await page.getByTestId("empty-rules").waitFor();
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "add-rules");
+  await close();
+});
+
+test("a category just made has the focus once it is listed", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "categories");
+  await page.getByTestId("add-categories").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-name");
+  await type(page, "linux images");
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    const made = {
+      id: 77,
+      name: "linux images",
+      destDir: null,
+      aliases: "",
+      shareDest: null,
+    };
+    answer("AddCategory", { addCategory: made });
+    answer("CategoryEditor", {
+      categories: [{ ...made, id: 5, name: "books" }, made],
+    });
+  });
+  await page.getByTestId("editor-save").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-categories-77");
+  await close();
+});
+
 test("the tabs inside a panel are the TV's own", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -1295,7 +1459,7 @@ test("the tabs inside a panel are the TV's own", async () => {
   await strip.waitFor();
   const box = await page.getByTestId("rules-tab-list").boundingBox();
   assert.ok(box.height >= 44, `${box.height}`);
-  await press(page, "ArrowRight", "add-rules");
+  await press(page, "ArrowRight", "row-rules-", true);
   await press(page, "ArrowUp", "rules-tab-list");
   await press(page, "ArrowRight", "rules-tab-actions");
   await page.keyboard.press("Enter");

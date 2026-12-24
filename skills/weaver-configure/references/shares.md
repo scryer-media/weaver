@@ -57,6 +57,8 @@ jq '{id, input: {name, host, port, share, username, domain, requireEncryption, v
   once every file is on the share. A torrent is not sent.
 - A share takes one job at a time. A full, busy or unreachable share makes
   the job wait and try again.
+- Any other answer fails the job and keeps its local copy. Its `failure`
+  says why, by `code` and `file`: `../weaver-troubleshoot/references/codes.md`.
 - Changing `shareDest` moves nothing that was sent before.
 
 ## Deleting

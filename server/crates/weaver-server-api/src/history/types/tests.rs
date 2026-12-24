@@ -9,6 +9,7 @@ use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 fn history_item_roundtrips_attributes_and_client_request_id() {
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
@@ -54,6 +55,7 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
 #[test]
 fn an_ended_jobs_progress_leaves_out_recovery_it_did_not_fetch() {
     let row = |downloaded, recovery, fetched| JobHistoryRow {
+        failure: None,
         output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 79,
@@ -89,6 +91,7 @@ fn an_ended_jobs_progress_leaves_out_recovery_it_did_not_fetch() {
 fn history_item_builds_for_a_name_that_is_not_media() {
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 78,
         job_hash: None,
@@ -120,6 +123,7 @@ fn history_item_builds_for_a_name_that_is_not_media() {
 fn history_filter_supports_exact_attribute_matches() {
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 88,
         job_hash: None,
@@ -171,6 +175,7 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
     };
     let row = |metadata: Vec<(String, String)>| JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 79,
         job_hash: None,
@@ -213,6 +218,7 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
 async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 79,
         job_hash: None,
         protocol: weaver_server_core::Protocol::Nzb,
@@ -279,6 +285,7 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
 async fn history_item_says_whether_it_failed_for_memory() {
     let row = |status: &str, error: Option<&str>, marked: bool| JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 80,
         job_hash: None,
         name: "Wide".to_string(),
@@ -371,6 +378,7 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     db.set_encryption_key(key.clone());
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 81,
         job_hash: None,
         name: "Linked".to_string(),
@@ -481,6 +489,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     const SAID: &str = "delivered in part; damaged: foo_dr.txt";
     let row = JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 82,
         job_hash: None,
         name: "Lantern".to_string(),
@@ -602,6 +611,7 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
             protocol: weaver_server_core::Protocol::Torrent,
             archived_at: None,
             output_share: None,
+            failure: None,
         };
         let info = crate::history::query::job_info_from_history_row(&row);
         let (history, queue) = (

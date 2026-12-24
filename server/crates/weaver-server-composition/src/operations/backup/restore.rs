@@ -14,6 +14,7 @@ pub fn job_info_from_history(row: crate::JobHistoryRow) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: row.output_share,
+        failure: row.failure,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: weaver_server_base::jobs::ids::JobId(row.job_id),
         job_hash: row.job_hash.as_ref().and_then(|value| {

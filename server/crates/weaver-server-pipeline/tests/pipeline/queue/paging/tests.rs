@@ -11,6 +11,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
     let mut job = state_only(&JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: JobId(id),
         protocol: Default::default(),
         job_hash: None,

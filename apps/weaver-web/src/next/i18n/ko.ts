@@ -4825,4 +4825,48 @@ export const nextKo: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "서버에 해당 공유가 없음",
   "next.shares.outcome.TAMPERED": "서버 응답이 서명 검사에 실패함",
   "next.shares.outcome.PROTOCOL_ERROR": "서버가 SMB 프로토콜을 위반함",
+  "next.shares.failure.SHARE_GONE": "카테고리가 더 이상 이 공유로 보내지 않음",
+  "next.shares.failure.NAME_INVALID": "공유에서 이 이름을 사용할 수 없음",
+  "next.shares.failure.VERIFY_FAILED": "공유의 파일이 작업의 파일과 다름",
+  "next.shares.failure.LOCAL_READ": "Weaver 컴퓨터에서 파일을 읽을 수 없음",
+  "next.shares.failure.UNEXPECTED_STATUS": "서버가 예상하지 못한 응답을 보냄",
+  "next.shares.failure.MISSING_ON_SHARE": "공유에 파일 또는 폴더가 없음",
+  "next.shares.failure.ALREADY_EXISTS":
+    "공유의 다른 파일이 이 이름을 사용 중임",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "공유에서 폴더가 있어야 할 곳에 파일이 있음",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "공유에서 파일이 있어야 할 곳에 폴더가 있음",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "공유의 폴더가 비어 있지 않음",
+  "next.shares.failure.LINKS_UNSUPPORTED": "서버가 하드 링크를 지원하지 않음",
+  "next.shares.failure.COPY_UNSUPPORTED": "서버가 파일 복사를 지원하지 않음",
+  "next.shares.failure.DIFFERENT_SHARE": "경로가 서로 다른 볼륨에 있음",
+  "next.shares.failure.TOO_LARGE": "파일이 서버에 비해 너무 큼",
+  "next.shares.failure.RESUME_REFUSED": "업로드를 이어서 할 수 없음",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "저장된 업로드 위치를 읽을 수 없음",
+  "next.shares.failure.IS_A_LINK": "공유에서 파일이 있어야 할 곳에 링크가 있음",
+  "next.shares.failure.SHORT_WRITE": "서버가 받은 것보다 적게 기록함",
+  "next.shares.failure.FLUSH_UNSUPPORTED": "서버가 파일 플러시를 지원하지 않음",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "공유가 스파스 파일을 지원하지 않음",
+  "next.shares.failure.RESERVE_UNSUPPORTED": "서버가 공간 예약을 지원하지 않음",
+  "next.refusal.NAME_TAKEN": "이미 사용 중인 이름입니다.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "이름을 입력하세요.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "서버를 입력하세요.",
+  "next.refusal.SMB_SHARE_HOST_INVALID": "서버의 이름이나 주소만 입력하세요.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "포트는 1에서 65535 사이여야 합니다.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "공유를 입력하세요.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "공유 이름에는 슬래시를 사용할 수 없습니다.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "사용자 이름을 입력하세요.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "공유가 더 이상 존재하지 않습니다.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "{{category}} 카테고리가 작업을 이 공유로 보냅니다.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "비밀번호를 저장할 수 없습니다.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "저장된 비밀번호를 읽을 수 없습니다.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "공유의 폴더가 올바르지 않습니다.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "저장된 공유나 서버 중 하나만 선택하세요.",
 };
