@@ -318,13 +318,18 @@ pub fn detect_total_memory_bytes() -> Option<u64> {
 }
 
 // The physical memory the system has free to hand out now, where reading
-// it is one cheap call: Windows and Linux. `None` elsewhere.
+// it is one cheap call: Windows and Linux. On iOS, what the system still
+// lets this app take. `None` elsewhere, and where the system does not say.
 pub fn available_memory_bytes() -> Option<u64> {
     #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     {
         detect_memory_bytes().map(|(_, available)| within_address_space(available))
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    #[cfg(target_os = "ios")]
+    {
+        ios_available_memory()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "ios")))]
     {
         None
     }
@@ -376,8 +381,16 @@ fn detect_memory_bytes() -> Option<(u64, u64)> {
         windows_memory_bytes()
     }
 
+    #[cfg(target_os = "ios")]
+    {
+        // Half the total when the system does not say, as on macOS.
+        let total = ios_total_memory()?;
+        Some((total, ios_available_memory().unwrap_or(total / 2)))
+    }
+
     #[cfg(not(any(
         target_os = "macos",
+        target_os = "ios",
         target_os = "linux",
         target_os = "android",
         windows
@@ -417,6 +430,42 @@ fn windows_memory_bytes() -> Option<(u64, u64)> {
 fn parse_meminfo_kb(s: &str) -> Option<u64> {
     let kb: u64 = s.split_whitespace().next()?.parse().ok()?;
     Some(kb * 1024)
+}
+
+// The device's memory. An iOS app may start no process, so the kernel is
+// asked directly.
+#[cfg(target_os = "ios")]
+fn ios_total_memory() -> Option<u64> {
+    let mut total = 0u64;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: the name is a NUL-terminated literal, `total` is a live u64
+    // the kernel may write `len` bytes to, `len` says that size, and no new
+    // value is passed; the return code and the length are checked before
+    // `total` is used.
+    let asked = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut total).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (asked == 0 && len == std::mem::size_of::<u64>() && total != 0).then_some(total)
+}
+
+// What this app may still take before the system ends it. `None` when the
+// system names no limit, which it says with 0.
+#[cfg(target_os = "ios")]
+fn ios_available_memory() -> Option<u64> {
+    unsafe extern "C" {
+        // <os/proc.h>, iOS 13 and later; the libc crate does not have it.
+        fn os_proc_available_memory() -> usize;
+    }
+    // SAFETY: the call takes no argument and touches no memory of the
+    // caller; it reads this process's own limit and use.
+    let available = unsafe { os_proc_available_memory() } as u64;
+    (available != 0).then_some(available)
 }
 
 // Approximate available memory on macOS using `vm_stat`.

@@ -17,11 +17,11 @@ pub enum ScriptOffer {
 impl ScriptOffer {
     // The one place the platform decides. Everything else asks the runtime.
     pub fn here() -> Self {
-        Self::on(cfg!(target_os = "android"))
+        Self::on(cfg!(any(target_os = "android", target_os = "ios")))
     }
 
-    fn on(android: bool) -> Self {
-        if android {
+    fn on(phone_app: bool) -> Self {
+        if phone_app {
             Self::NotOfferedOnPlatform
         } else {
             Self::Offered
@@ -96,10 +96,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scripts_are_offered_everywhere_but_on_android() {
+    fn scripts_are_offered_everywhere_but_in_the_phone_apps() {
         assert_eq!(ScriptOffer::on(false), ScriptOffer::Offered);
         assert_eq!(ScriptOffer::on(true), ScriptOffer::NotOfferedOnPlatform);
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         assert_eq!(ScriptOffer::here(), ScriptOffer::Offered);
     }
 

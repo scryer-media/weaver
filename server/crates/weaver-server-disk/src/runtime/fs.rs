@@ -76,9 +76,19 @@ fn rename_path_exclusive_or(src: &Path, dst: &Path, unlinkable: Unlinkable) -> i
     }
     // `MoveFileExW` below, without `MOVEFILE_COPY_ALLOWED` or
     // `MOVEFILE_REPLACE_EXISTING`, never copies and never replaces.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     let _ = unlinkable;
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     {
         rename_exclusive_with_link(src, dst, exclusive_rename_native, unlinkable, |src, dst| {
             std::fs::hard_link(src, dst)
@@ -118,6 +128,7 @@ fn rename_path_exclusive_or(src: &Path, dst: &Path, unlinkable: Unlinkable) -> i
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
+        target_os = "ios",
         windows
     )))]
     {
@@ -371,10 +382,20 @@ fn renamed_or_gone(copy: &Path, renamed: io::Result<()>) -> io::Result<()> {
 }
 
 // The one call that both moves and refuses an existing target, atomically.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 type ExclusiveRename = fn(&std::ffi::CStr, &std::ffi::CStr) -> io::Result<()>;
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn exclusive_rename_native(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> io::Result<()> {
     // Below the Android release that allows the call it is never made: the
     // answer "not supported" sends the move down the ladder.
@@ -395,7 +416,8 @@ fn exclusive_rename_native(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> io::Re
             libc::RENAME_NOREPLACE,
         )
     };
-    #[cfg(target_os = "macos")]
+    // SAFETY: both C strings are NUL-terminated and live for this call.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let result = unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
         Ok(())
@@ -414,7 +436,12 @@ fn exclusive_rename_native(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> io::Re
 // or a nonempty directory with a directory.
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 fn rename_exclusive_with(src: &Path, dst: &Path, exclusive: ExclusiveRename) -> io::Result<()> {
     rename_exclusive_with_link(src, dst, exclusive, Unlinkable::Copied, |src, dst| {
@@ -422,7 +449,12 @@ fn rename_exclusive_with(src: &Path, dst: &Path, exclusive: ExclusiveRename) -> 
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn rename_exclusive_with_link(
     src: &Path,
     dst: &Path,
@@ -500,7 +532,12 @@ fn rename_exclusive_with_link(
 // The target exists. A file whose target is its own inode is a link and
 // unlink cut off between the two: the move finishes by unlinking the
 // source. Any other target is refused.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn finish_or_refuse(src: &Path, dst: &Path) -> io::Result<()> {
     let source = std::fs::symlink_metadata(src)?;
     let target = std::fs::symlink_metadata(dst)?;
@@ -545,7 +582,12 @@ fn finish_or_refuse(src: &Path, dst: &Path) -> io::Result<()> {
 // What a refused link answers, beyond "not supported": EPERM for a
 // directory or a filesystem without links, EXDEV across devices, and on
 // Android EACCES too, the SELinux policy's answer to an app's link(2).
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn link_refusals(android: bool) -> &'static [i32] {
     if android {
         &[libc::EPERM, libc::EXDEV, libc::EACCES]
@@ -555,7 +597,12 @@ fn link_refusals(android: bool) -> &'static [i32] {
 }
 
 // The call is not supported here, as opposed to failed.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn refused(error: &io::Error, also: &[i32]) -> bool {
     const UNSUPPORTED: [i32; 5] = [
         libc::EINVAL,
@@ -591,7 +638,7 @@ pub fn hard_link_exclusive(src: &Path, dst: &Path) -> io::Result<Linked> {
 // writes. Never a copy of the bytes: a mount with no such call, and a system
 // weaver knows none on, answers `Unsupported`.
 pub fn clone_exclusive(src: &std::fs::File, dst: &Path) -> io::Result<Linked> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         linked(
             rustix::fs::fclonefileat(src, rustix::fs::CWD, dst, rustix::fs::CloneFlags::empty())
@@ -611,7 +658,12 @@ pub fn clone_exclusive(src: &std::fs::File, dst: &Path) -> io::Result<Linked> {
         }
         cloned
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = (src, dst);
         Ok(Linked::Unsupported)
@@ -627,12 +679,22 @@ fn linked(made: io::Result<()>) -> io::Result<Linked> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn no_link_here(error: &io::Error) -> bool {
     refused(error, link_refusals(cfg!(target_os = "android")))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
 fn no_link_here(error: &io::Error) -> bool {
     // `ERROR_INVALID_FUNCTION`: a Windows volume with no hard links.
     const INVALID_FUNCTION: i32 = 1;
@@ -742,7 +804,12 @@ pub fn place_no_overwrite_with_link(
 // target exists. None when the rename did not answer either way (not
 // supported, another device, or any other failure), for the link and copy
 // steps to go on as they would without it.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn place_by_exclusive_rename(
     src: &Path,
@@ -774,11 +841,21 @@ fn settled_before_copy(src: &Path, dst: &Path) -> Option<io::Result<()>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => return Some(Err(error)),
     }
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     {
         Some(finish_or_refuse(src, dst))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = src;
         Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)))
@@ -1442,7 +1519,12 @@ mod tests {
         assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_link_the_mount_cannot_make_is_told_from_one_that_failed() {
         let of = |code| linked(Err(io::Error::from_raw_os_error(code)));
@@ -1454,7 +1536,12 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_mount_without_exclusive_rename_or_links_copies_without_overwriting() {
         let dir = tempfile::tempdir().unwrap();
@@ -1489,7 +1576,12 @@ mod tests {
 
     // A link refused the way `refuses` says, on a mount that refuses the
     // exclusive rename too, by the move that never copies.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn in_place_without_links(src: &Path, dst: &Path, refuses: i32) -> io::Result<()> {
         rename_exclusive_with_link(
             src,
@@ -1500,7 +1592,12 @@ mod tests {
         )
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_mount_without_exclusive_rename_or_links_renames_and_never_copies() {
         use std::os::unix::fs::MetadataExt;
@@ -1525,7 +1622,12 @@ mod tests {
     // A symbolic link that no exclusive rename and no link took is made
     // again at the target, by a call that never replaces: it is not
     // renamed after a look.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_symlink_moved_in_place_without_links_is_made_again_not_renamed() {
         use std::os::unix::fs::MetadataExt;
@@ -1544,7 +1646,12 @@ mod tests {
         assert!(std::fs::symlink_metadata(&src).is_err());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_link_across_devices_is_told_and_nothing_is_copied_in_place() {
         let dir = tempfile::tempdir().unwrap();
@@ -1561,7 +1668,12 @@ mod tests {
     // link answers `link`: the file is the very one, under its new name, so
     // the plain rename moved it and nothing copied it. The link was asked
     // once.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn renamed_in_place_after(exclusive: ExclusiveRename, link: i32) {
         use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1581,7 +1693,12 @@ mod tests {
         assert!(!src.exists());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn only_android_takes_an_eacces_link_as_refused() {
         let denied = io::Error::from_raw_os_error(libc::EACCES);
@@ -1594,19 +1711,34 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_link_answered_eacces_in_place_still_moves_the_file_by_rename() {
         renamed_in_place_after(refuse::<{ libc::EINVAL }>, libc::EACCES);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn an_exclusive_rename_answered_eperm_in_place_still_moves_the_file_by_rename() {
         renamed_in_place_after(refuse::<{ libc::EPERM }>, libc::EOPNOTSUPP);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_link_answered_emlink_in_place_still_moves_the_file_by_rename() {
         renamed_in_place_after(refuse::<{ libc::EINVAL }>, libc::EMLINK);
@@ -1614,7 +1746,12 @@ mod tests {
 
     // In place, the exclusive rename's "another device" and "the target
     // exists" still end the move there, the target untouched.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn in_place_only_another_device_or_a_taken_target_end_the_exclusive_rename() {
         for (errno, kind) in [
@@ -1640,7 +1777,12 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_mount_without_links_recognizes_an_alias_before_copying() {
         let dir = tempfile::tempdir().unwrap();
@@ -1951,12 +2093,22 @@ mod tests {
     }
 
     // The exclusive call as a mount that refuses it answers.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn refuse<const ERRNO: i32>(_: &std::ffi::CStr, _: &std::ffi::CStr) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(ERRNO))
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn an_exclusive_rename_places_a_file_by_name_and_never_over_another() {
         use std::os::unix::fs::MetadataExt;
@@ -1994,7 +2146,12 @@ mod tests {
         assert_eq!(std::fs::read(&src).unwrap(), b"second");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_refused_exclusive_rename_still_moves_a_file() {
         let temp = tempfile::tempdir().unwrap();
@@ -2008,7 +2165,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_refused_exclusive_rename_still_moves_a_directory() {
         let temp = tempfile::tempdir().unwrap();
@@ -2023,7 +2185,12 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("inside.bin")).unwrap(), b"inside");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_refused_exclusive_rename_never_replaces_an_existing_file() {
         let temp = tempfile::tempdir().unwrap();
@@ -2039,7 +2206,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"dest");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_refused_exclusive_rename_never_replaces_an_existing_directory() {
         let temp = tempfile::tempdir().unwrap();
@@ -2057,7 +2229,12 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 0);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_file_already_linked_at_both_names_finishes_its_move() {
         let temp = tempfile::tempdir().unwrap();
@@ -2072,7 +2249,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_fallback_move_through_an_alias_never_unlinks_its_only_entry() {
         let temp = tempfile::tempdir().unwrap();
@@ -2088,7 +2270,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_different_file_with_the_same_bytes_is_still_refused() {
         let temp = tempfile::tempdir().unwrap();
@@ -2104,7 +2291,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"same");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn an_unimplemented_exclusive_rename_falls_back_as_a_refused_one_does() {
         let temp = tempfile::tempdir().unwrap();
@@ -2118,7 +2310,12 @@ mod tests {
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn any_other_exclusive_rename_error_is_returned_unchanged() {
         let failures: [ExclusiveRename; 3] = [

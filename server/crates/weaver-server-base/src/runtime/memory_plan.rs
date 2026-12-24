@@ -6,7 +6,7 @@
 // one, the installed RAM otherwise).
 //
 // The limits it counts together may claim at most half of that memory, or
-// what `AndroidMemory` allows on Android. The rest is kept for what no limit
+// what `AndroidMemory` allows on Android and iOS. The rest is kept for what no limit
 // bounds: the process itself, each running job's article lists, freed pages
 // the allocator has not yet given back, and articles already in flight when
 // pressure stops new requests.
@@ -21,12 +21,12 @@
 // everything fits, every value is the one asked for.
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
-use crate::runtime::hardware_profile::{AndroidMemory, HardwareProfile};
+use crate::runtime::hardware_profile::{AndroidMemory, HardwareProfile, SMALL_DEVICE};
 use crate::runtime::system_profile::{MemoryProfile, StorageClass, SystemProfile};
 
 const MIB: u64 = 1024 * 1024;
 
-// Off Android, the planned limits together claim at most memory / this.
+// Off Android and iOS, the planned limits together claim at most memory / this.
 pub const PLANNED_MEMORY_DIVISOR: u64 = 2;
 
 // What one archive run holds beside its decoder's window. The archive
@@ -75,14 +75,14 @@ pub fn nntp_read_budget_bytes(memory_bytes: u64) -> u64 {
 }
 
 // The memory the NNTP read buffers are sized on: a container's limit or the
-// available memory, held on Android to what gives its read budget.
+// available memory, held on Android and iOS to what gives its read budget.
 pub fn nntp_sizing_memory_bytes(memory: &MemoryProfile) -> u64 {
-    nntp_sizing_memory_bytes_on(memory, cfg!(target_os = "android"))
+    nntp_sizing_memory_bytes_on(memory, SMALL_DEVICE)
 }
 
-fn nntp_sizing_memory_bytes_on(memory: &MemoryProfile, android: bool) -> u64 {
+fn nntp_sizing_memory_bytes_on(memory: &MemoryProfile, small_device: bool) -> u64 {
     let bytes = memory.cgroup_limit.unwrap_or(memory.available_bytes);
-    if android {
+    if small_device {
         bytes.min(AndroidMemory::NNTP_READ_MAX_BYTES * NNTP_READ_MEMORY_SHARE)
     } else {
         bytes

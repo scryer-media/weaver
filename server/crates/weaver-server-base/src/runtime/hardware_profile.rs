@@ -92,11 +92,15 @@ impl I2pAllowance {
     }
 }
 
-/// Every memory figure that is Android's own. A phone or a TV box shares its
-/// memory with the system and the app in front, so Weaver plans a sixth of
-/// it there where other platforms plan half. The plan and the limits it
-/// counts both read this row. Android's I2P ceiling is in
-/// [`I2pAllowance::automatic`].
+/// Whether this build runs as an app on a phone, a tablet or a TV box, where
+/// Weaver keeps to the small-device limits: Android and iOS.
+pub const SMALL_DEVICE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+/// Every memory figure that is a small device's own, on Android and iOS. A
+/// phone or a TV box shares its memory with the system and the app in front,
+/// so Weaver plans a sixth of it there where other platforms plan half. The
+/// plan and the limits it counts both read this row. The I2P ceiling there is
+/// in [`I2pAllowance::automatic`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AndroidMemory {
     /// The most the planned limits may claim together.
@@ -128,9 +132,9 @@ impl AndroidMemory {
     // sold as 4 GB reports a little less, so the line sits below it.
     const TWO_SLOTS_FROM_BYTES: u64 = 7 * GIB / 2;
 
-    /// This machine's figures, `None` off Android.
+    /// This machine's figures, `None` off a small device.
     pub fn of(probe: &SystemProfile) -> Option<Self> {
-        Self::on(probe, cfg!(target_os = "android"))
+        Self::on(probe, SMALL_DEVICE)
     }
 
     /// [`Self::of`] with the platform given, so any host can check it.
@@ -464,7 +468,7 @@ impl HardwareProfile {
     // The profiles this machine can honour, least demanding first. Efficient
     // has no requirements, so this is never empty.
     pub fn available(probe: &SystemProfile) -> Vec<Self> {
-        Self::available_on(probe, cfg!(target_os = "android"))
+        Self::available_on(probe, SMALL_DEVICE)
     }
 
     // A saved or scheduled profile must obey the same policy as the picker.
@@ -504,12 +508,12 @@ impl HardwareProfile {
     // Why this machine cannot offer a profile, phrased for an operator who
     // asked for it anyway. `None` when the profile is available.
     pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
-        self.requirement_on(probe, cfg!(target_os = "android"))
+        self.requirement_on(probe, SMALL_DEVICE)
     }
 
     fn requirement_on(self, probe: &SystemProfile, android: bool) -> Option<String> {
         if !self.allowed_on(android) {
-            return Some("Android always uses the Efficient hardware profile".into());
+            return Some("this platform always uses the Efficient hardware profile".into());
         }
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
@@ -550,7 +554,7 @@ impl HardwareProfile {
     // otherwise left to the other budgets, and the embedded I2P router's
     // ceiling.
     pub fn tuning(self, probe: &SystemProfile, reservations: Reservations) -> ProfileTuning {
-        self.tuning_on(probe, reservations, cfg!(target_os = "android"))
+        self.tuning_on(probe, reservations, SMALL_DEVICE)
     }
 
     pub(super) fn tuning_on(

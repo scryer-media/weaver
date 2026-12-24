@@ -409,11 +409,7 @@ fn router_defaults_follow_the_selected_profile_and_platform() {
         assert_eq!(I2pAllowance::automatic(64 * GIB, 16, cap, false), desktop);
         let mobile = I2pAllowance::automatic(64 * GIB, 16, cap, true);
         assert_eq!(mobile, I2pAllowance::default());
-        let expected = if cfg!(target_os = "android") {
-            mobile
-        } else {
-            desktop
-        };
+        let expected = if SMALL_DEVICE { mobile } else { desktop };
         assert_eq!(
             profile.tuning(&large, Reservations::default()).i2p,
             expected
@@ -517,14 +513,14 @@ fn router_defaults_honour_the_process_cpu_and_memory_limits() {
     assert_eq!(HardwareProfile::resolve(Some(Efficient), &pod), Efficient);
     // A 4 GiB limit asks a thirty-second of it, under the profile's cap.
     let balanced = Balanced.tuning(&pod, Reservations::default()).i2p;
-    if !cfg!(target_os = "android") {
+    if !SMALL_DEVICE {
         assert_eq!((balanced.memory_mib, balanced.workers), (128, 2));
     }
 
     pod.memory.cgroup_limit = Some(16 * GIB);
     pod.cpu.cgroup_limit = Some(4.5);
     let limited = Performance.tuning(&pod, Reservations::default()).i2p;
-    let workers = if cfg!(target_os = "android") { 1 } else { 2 };
+    let workers = if SMALL_DEVICE { 1 } else { 2 };
     assert_eq!(limited.workers, workers);
     assert_eq!(limited.links, u16::from(workers) * 32);
     assert_eq!(limited.udp_links, u16::from(workers) * 64);

@@ -298,24 +298,32 @@ fn look(path: &Path) -> Look<impl FnOnce() -> Option<bool>> {
     Look {
         network,
         disk: from.clone(),
-        rotates: move || {
-            let from = from?;
-            let said = std::process::Command::new("diskutil")
-                .arg("info")
-                .arg(&from)
-                .output()
-                .ok()?;
-            said.status
-                .success()
-                .then(|| solid_state_said(&String::from_utf8_lossy(&said.stdout)))?
-                .map(|solid| !solid)
-        },
+        rotates: move || disk_rotates(&from?),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn disk_rotates(from: &str) -> Option<bool> {
+    let said = std::process::Command::new("diskutil")
+        .arg("info")
+        .arg(from)
+        .output()
+        .ok()?;
+    said.status
+        .success()
+        .then(|| solid_state_said(&String::from_utf8_lossy(&said.stdout)))?
+        .map(|solid| !solid)
+}
+
+// An iOS app may start no process, so the disk is not asked.
+#[cfg(all(target_vendor = "apple", not(target_os = "macos")))]
+fn disk_rotates(_from: &str) -> Option<bool> {
+    None
 }
 
 // What `diskutil info` says in its "Solid State" line: whether the disk the
 // volume lives on is solid state.
-#[cfg(any(target_vendor = "apple", test))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn solid_state_said(info: &str) -> Option<bool> {
     let line = info
         .lines()

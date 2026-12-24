@@ -6,7 +6,12 @@ use std::path::Path;
 
 // Unlike std::fs::rename, these APIs never replace an occupied destination.
 // Both paths are in the same directory; the source is a closed, synced gzip.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -36,7 +41,7 @@ pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<
             ) as i32
         }
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let result = {
         unsafe extern "C" {
             fn renamex_np(
@@ -143,6 +148,7 @@ pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
+    target_os = "ios",
     windows
 )))]
 pub(super) fn rename_exclusive(_source: &Path, _destination: &Path) -> io::Result<()> {

@@ -11,7 +11,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
-use weaver_server_base::runtime::hardware_profile::AndroidMemory;
+use weaver_server_base::runtime::hardware_profile::{AndroidMemory, SMALL_DEVICE};
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -38,15 +38,15 @@ pub trait MigrationRunner {
 }
 
 // The connections the SQLite file pool opens, unless the environment says.
-const fn sqlite_file_connections(android: bool) -> u32 {
-    if android {
+const fn sqlite_file_connections(small_device: bool) -> u32 {
+    if small_device {
         AndroidMemory::SQLITE_CONNECTIONS
     } else {
         16
     }
 }
 
-const SQLITE_FILE_CONNECTIONS: u32 = sqlite_file_connections(cfg!(target_os = "android"));
+const SQLITE_FILE_CONNECTIONS: u32 = sqlite_file_connections(SMALL_DEVICE);
 // Each connection's page cache, in KiB: SQLite's own default. A connection
 // drops its whole cache at its next read after another one commits, so on a
 // server that writes all the time a larger cache held memory and bought no
@@ -562,7 +562,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn android_opens_fewer_connections_and_every_cache_is_two_mebibytes() {
+    fn a_small_device_opens_fewer_connections_and_every_cache_is_two_mebibytes() {
         assert_eq!(sqlite_file_connections(true), 8);
         assert_eq!(sqlite_file_connections(false), 16);
         assert_eq!(SQLITE_FILE_CACHE_KIB, 2048);
