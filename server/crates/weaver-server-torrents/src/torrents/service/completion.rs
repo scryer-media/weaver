@@ -34,7 +34,7 @@ impl TorrentService {
     // Torrents a wind-down to the downloads alone stopped resume, now that
     // torrents are on: their intents written together, off the runtime,
     // under `live` as every intent write is. Torrents the operator stopped,
-    // or their goals did, stay stopped, and so does one whose goal is met
+    // or their goals did, stay stopped, and so does a seed whose goal is met
     // by now: its mark is cleared in the same write, as its goal's stop.
     pub(super) async fn resume_wound_down(&self) {
         let now = self.inner.clock.unix_ms();

@@ -1026,7 +1026,23 @@ impl TorrentService {
                     )
                 })
                 .or(detail),
-            _ => detail,
+            // The error the copy failed with, while it is held.
+            Some(status::Stated::CopyFailed) => torrent
+                .copy_error
+                .as_ref()
+                .map(|error| format!("{}: {error}", status::COPY_FAILED))
+                .or(detail),
+            Some(
+                status::Stated::DiskSpace
+                | status::Stated::DiskTooSmall
+                | status::Stated::DiskFull
+                | status::Stated::GoalMet
+                | status::Stated::Held(_)
+                | status::Stated::Fetching(_)
+                | status::Stated::ListersUnknown
+                | status::Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }),
+            )
+            | None => detail,
         };
         let (wanted, wanted_have) = wanted(
             torrent.layout.as_deref(),
@@ -2035,16 +2051,23 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::Stopped => match view.stop_cause {
             Some(status::StopCause::GoalMet) => JobStatus::Complete,
             // Once torrents are on it goes on from where it is.
-            Some(status::StopCause::TorrentsOff) if view.completed_at_ms.is_none() => {
+            Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown)
+                if view.completed_at_ms.is_none() =>
+            {
                 JobStatus::Queued
             }
-            Some(status::StopCause::TorrentsOff) => JobStatus::Complete,
+            Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown) => {
+                JobStatus::Complete
+            }
             // Stopped with nothing wrong, once it had completed.
             Some(status::StopCause::Asked) | None if view.completed_at_ms.is_some() => {
                 JobStatus::Complete
             }
+            // Stopped with more to fetch and nothing wrong: held until it is
+            // started again.
+            Some(status::StopCause::Asked) => JobStatus::Paused,
             Some(
-                status::StopCause::Asked
+                status::StopCause::CopyFailed
                 | status::StopCause::RestoreHeld
                 | status::StopCause::Error
                 | status::StopCause::Linked,

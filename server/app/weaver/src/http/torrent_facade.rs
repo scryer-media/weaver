@@ -1491,9 +1491,16 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
         // A stop for a fault is a failure. A stop for neither a fault nor a
         // met goal is Weaver's own hold.
         TorrentState::Stopped => match view.stop_cause {
-            Some(StopCause::RestoreHeld | StopCause::Error | StopCause::Linked) => "error",
+            Some(
+                StopCause::CopyFailed
+                | StopCause::RestoreHeld
+                | StopCause::Error
+                | StopCause::Linked,
+            ) => "error",
             Some(StopCause::GoalMet) => side("stoppedDL", "stoppedUP"),
-            Some(StopCause::Asked | StopCause::TorrentsOff) | None => side("queuedDL", "queuedUP"),
+            Some(StopCause::Asked | StopCause::TorrentsOff | StopCause::WoundDown) | None => {
+                side("queuedDL", "queuedUP")
+            }
         },
     }
 }

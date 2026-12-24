@@ -145,7 +145,8 @@ impl TorrentIntent {
 /// a wind-down to the downloads alone stopped it. The second is stopped like
 /// any other, and resumes by itself when torrents are turned on again. Or it
 /// was made of the part of its files another torrent has, and what it does
-/// next waits on the first check of them. Each is kept in the same column as
+/// next waits on the first check of them. Or the copy of a file's bytes out
+/// of its side store failed, which stops it for a fault. Each is kept in the same column as
 /// the intent, so it needs no column of its own, and any intent written
 /// later, as the operator's pause or resume, writes it away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +156,8 @@ pub enum KeptIntent {
     /// Paused until every piece was checked: it resumes by itself when
     /// little enough is left to fetch, and is left paused otherwise.
     AwaitingCheck,
+    /// Stopped, as a file's bytes could not be copied out of its side store.
+    CopyFailed,
 }
 
 impl KeptIntent {
@@ -163,6 +166,7 @@ impl KeptIntent {
             Self::Intent(intent) => intent.as_str(),
             Self::WoundDown => "wound_down",
             Self::AwaitingCheck => "awaiting_check",
+            Self::CopyFailed => "copy_failed",
         }
     }
 
@@ -170,16 +174,17 @@ impl KeptIntent {
         match value {
             "wound_down" => Some(Self::WoundDown),
             "awaiting_check" => Some(Self::AwaitingCheck),
+            "copy_failed" => Some(Self::CopyFailed),
             _ => TorrentIntent::parse(value).map(Self::Intent),
         }
     }
 
-    /// The intent it is: stopped, for one a wind-down stopped, and paused,
-    /// for one that waits on its check.
+    /// The intent it is: stopped, for one a wind-down or a failed copy
+    /// stopped, and paused, for one that waits on its check.
     pub const fn intent(self) -> TorrentIntent {
         match self {
             Self::Intent(intent) => intent,
-            Self::WoundDown => TorrentIntent::Stopped,
+            Self::WoundDown | Self::CopyFailed => TorrentIntent::Stopped,
             Self::AwaitingCheck => TorrentIntent::Paused,
         }
     }

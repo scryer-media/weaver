@@ -15,7 +15,7 @@ use crate::jobs::{HoldOrigin, HoldOwner, HoldSet};
 use crate::settings::TorrentLimit;
 use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
 use crate::torrents::store::LinkedFault;
-use crate::torrents::{TorrentIntent, TorrentState};
+use crate::torrents::{KeptIntent, TorrentIntent, TorrentState};
 
 /// A reason the service gives a torrent's state itself, carried typed, never
 /// as words: the API sends it as an enum for the web to put in words, the
@@ -38,13 +38,20 @@ pub enum Stated {
     /// Writing nothing until it is known whether another torrent lists its
     /// files: it fetches nothing and keeps seeding.
     ListersUnknown,
+    /// Stopped, as the bytes of a file it wants could not be copied out of
+    /// its side store. It has words beside it: that, and the error while it
+    /// is held.
+    CopyFailed,
     /// Stopped for files that are another torrent's too, which it may not
-    /// write. The one reason that has words beside it: what became of them.
+    /// write. It has words beside it: what became of them.
     Linked(LinkedFault),
 }
 
+/// The words beside [`Stated::CopyFailed`].
+pub const COPY_FAILED: &str = "could not copy a file's bytes out of the side store";
+
 impl Stated {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -57,6 +64,7 @@ impl Stated {
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
         Self::ListersUnknown,
+        Self::CopyFailed,
         Self::Linked(LinkedFault::Write),
         Self::Linked(LinkedFault::ListedByAnother { other: JobId(0) }),
     ];
@@ -75,6 +83,7 @@ impl Stated {
             Self::Fetching(FetchPhase::Discovery) => "fetch_discovery",
             Self::Fetching(FetchPhase::Waiting) => "fetch_waiting",
             Self::ListersUnknown => "listers_unknown",
+            Self::CopyFailed => "copy_failed",
             Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => "linked_files",
             Self::Linked(LinkedFault::ListedByAnother { .. }) => "listed_files",
         }
@@ -228,7 +237,8 @@ pub enum Why {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhyParts {
     /// Free words (an error, an unpacking refusal), or the route's
-    /// diagnostic, or a linked file's fault; no other stated reason's.
+    /// diagnostic, or a linked file's fault or a failed copy; no other
+    /// stated reason's.
     pub detail: Option<String>,
     pub stated: Option<Stated>,
     pub route_reason: Option<TorrentRouteReason>,
@@ -244,6 +254,7 @@ impl Why {
             Some(Self::Stated(stated)) => WhyParts {
                 detail: match stated {
                     Stated::Linked(fault) => Some(fault.to_string()),
+                    Stated::CopyFailed => Some(COPY_FAILED.to_owned()),
                     Stated::DiskSpace
                     | Stated::DiskTooSmall
                     | Stated::DiskFull
@@ -293,6 +304,11 @@ pub enum StopCause {
     GoalMet,
     /// Torrents are off: it goes on once they are on.
     TorrentsOff,
+    /// A wind-down stopped it: it goes on once torrents are on.
+    WoundDown,
+    /// The bytes of a file it wants could not be copied out of its side
+    /// store.
+    CopyFailed,
     /// It was asked to stop, and its restore is held for a fault.
     RestoreHeld,
     /// An error of its own or its session's stopped it.
@@ -336,8 +352,8 @@ pub struct Observed {
     /// Where its metadata fetch asks for peers, while one runs.
     pub fetch: Option<FetchPhase>,
     pub complete: bool,
-    /// What the operator asked.
-    pub intent: TorrentIntent,
+    /// What the operator asked, or what else stopped or paused it.
+    pub kept: KeptIntent,
     /// Held back by the download queue.
     pub queued: bool,
     /// Who holds it stopped, while a hold does.
@@ -378,6 +394,26 @@ impl Observed {
     /// a file it wants short.
     pub fn has_wanted(&self) -> bool {
         self.seeding() && !matches!(self.engine, Engine::Checking) && !self.files_missing
+    }
+
+    // Its stop while a fault holds its restore.
+    fn restore_stop(&self) -> Option<Projected> {
+        let held = self.restore_held.as_deref()?;
+        Some(Projected::stopped(
+            StopCause::RestoreHeld,
+            Some(held.into()),
+        ))
+    }
+
+    // Its stop with nothing wrong, by `cause` unless its goal is met.
+    fn stopped(&self, cause: StopCause) -> Projected {
+        if let Some(held) = self.restore_stop() {
+            return held;
+        }
+        if self.seeding() && self.goal_met {
+            return Projected::stopped(StopCause::GoalMet, Some(Stated::GoalMet.into()));
+        }
+        Projected::stopped(cause, None)
     }
 
     // Why it waits for its disk: for room, or for a disk that holds it.
@@ -431,23 +467,24 @@ pub fn project(seen: &Observed) -> Projected {
     if seen.files_missing {
         return Projected::new(TorrentState::FilesMissing, None);
     }
-    match seen.intent {
-        TorrentIntent::Paused => {
+    match seen.kept {
+        KeptIntent::Intent(TorrentIntent::Paused) | KeptIntent::AwaitingCheck => {
             return Projected::new(
                 TorrentState::Paused,
                 seen.restore_held.clone().map(Why::Said),
             );
         }
-        TorrentIntent::Stopped => {
-            if let Some(held) = &seen.restore_held {
-                return Projected::stopped(StopCause::RestoreHeld, Some(held.as_str().into()));
-            }
-            if seen.seeding() && seen.goal_met {
-                return Projected::stopped(StopCause::GoalMet, Some(Stated::GoalMet.into()));
-            }
-            return Projected::stopped(StopCause::Asked, None);
+        KeptIntent::Intent(TorrentIntent::Stopped) => {
+            return seen.stopped(StopCause::Asked);
         }
-        TorrentIntent::Resumed => {}
+        KeptIntent::WoundDown => return seen.stopped(StopCause::WoundDown),
+        // A fault, whether or not the torrent completed or met its goal.
+        KeptIntent::CopyFailed => {
+            return seen.restore_stop().unwrap_or_else(|| {
+                Projected::stopped(StopCause::CopyFailed, Some(Stated::CopyFailed.into()))
+            });
+        }
+        KeptIntent::Intent(TorrentIntent::Resumed) => {}
     }
     // A check shows while it runs, past whatever holds the torrent in the
     // queue (qBittorrent `TorrentImpl::updateState` decides Checking before
@@ -657,8 +694,16 @@ mod tests {
     fn a_stop_names_its_cause() {
         let held = Some("its restore is held: disk gone".to_owned());
         let asked = Observed {
-            intent: TorrentIntent::Stopped,
+            kept: KeptIntent::Intent(TorrentIntent::Stopped),
             ..seen(Engine::Paused { finished: true })
+        };
+        let wound = Observed {
+            kept: KeptIntent::WoundDown,
+            ..asked.clone()
+        };
+        let copy_failed = Observed {
+            kept: KeptIntent::CopyFailed,
+            ..asked.clone()
         };
         let off = Some(Held::RouteDown(TorrentRouteReason::TorrentsDisabled.into()));
         for (observed, cause) in [
@@ -682,9 +727,44 @@ mod tests {
             (
                 Observed {
                     held: off.clone(),
-                    ..asked
+                    ..asked.clone()
                 },
                 Some(StopCause::Asked),
+            ),
+            // So does a wind-down's, which is no one's asking.
+            (wound.clone(), Some(StopCause::WoundDown)),
+            (
+                Observed {
+                    held: off.clone(),
+                    ..wound.clone()
+                },
+                Some(StopCause::WoundDown),
+            ),
+            (
+                Observed {
+                    goal_met: true,
+                    ..wound
+                },
+                Some(StopCause::GoalMet),
+            ),
+            // A failed copy is a fault, complete, its goal met or torrents
+            // off; a fault that holds its restore is told first.
+            (copy_failed.clone(), Some(StopCause::CopyFailed)),
+            (
+                Observed {
+                    complete: true,
+                    goal_met: true,
+                    held: off.clone(),
+                    ..copy_failed.clone()
+                },
+                Some(StopCause::CopyFailed),
+            ),
+            (
+                Observed {
+                    restore_held: held.clone(),
+                    ..copy_failed
+                },
+                Some(StopCause::RestoreHeld),
             ),
             (
                 Observed {
@@ -696,7 +776,7 @@ mod tests {
             (
                 Observed {
                     held: off,
-                    intent: TorrentIntent::Paused,
+                    kept: KeptIntent::Intent(TorrentIntent::Paused),
                     ..seen(Engine::Absent)
                 },
                 None,
@@ -740,7 +820,7 @@ mod tests {
             has_metadata: true,
             fetch: None,
             complete: false,
-            intent: TorrentIntent::Resumed,
+            kept: KeptIntent::Intent(TorrentIntent::Resumed),
             queued: false,
             paused_by: None,
             held: None,
@@ -757,7 +837,8 @@ mod tests {
 
     // Each reason the service states has a key of its own, one a usenet
     // job waiting for the same gives, and reaches the view typed, with no
-    // words beside it but what is wrong with the linked files.
+    // words beside it but what is wrong with the linked files, or that a
+    // copy failed.
     #[test]
     fn a_stated_reason_keeps_its_key_and_reaches_the_view_without_words() {
         assert_eq!(
@@ -775,6 +856,7 @@ mod tests {
                 "fetch_discovery",
                 "fetch_waiting",
                 "listers_unknown",
+                "copy_failed",
                 "linked_files",
                 "listed_files",
             ]
@@ -804,6 +886,7 @@ mod tests {
                 WhyParts {
                     detail: match stated {
                         Stated::Linked(fault) => Some(fault.to_string()),
+                        Stated::CopyFailed => Some(COPY_FAILED.to_owned()),
                         _ => None,
                     },
                     stated: Some(stated),
@@ -837,11 +920,11 @@ mod tests {
                 ..missing(Engine::Absent)
             },
             Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..missing(Engine::Absent)
             },
             Observed {
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 complete: true,
                 ..missing(Engine::Absent)
             },
@@ -909,7 +992,7 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..seen(Engine::NeedsCertificate)
             }),
             (TorrentState::Paused, None)
@@ -929,12 +1012,12 @@ mod tests {
                 ..starting.clone()
             },
             Observed {
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 complete: true,
                 ..starting.clone()
             },
             Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..starting.clone()
             },
             Observed {
@@ -992,7 +1075,7 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..waiting
             }),
             (TorrentState::Paused, None)
@@ -1025,7 +1108,7 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..moving(Engine::Paused { finished: false })
             }),
             (TorrentState::Moving, None)
@@ -1065,14 +1148,14 @@ mod tests {
         // or stopped.
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..seen(Engine::Checking)
             }),
             (TorrentState::Paused, None)
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 complete: true,
                 goal_met: true,
                 ..seen(Engine::Checking)
@@ -1129,7 +1212,7 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 held: Some(Held::RouteDown(RouteFailure::leg_down(String::new()))),
                 ..seen(live.clone())
             }),
@@ -1228,7 +1311,7 @@ mod tests {
         assert_eq!(
             project(&Observed {
                 complete: true,
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 goal_met: true,
                 ..seen(live.clone())
             }),
@@ -1239,7 +1322,7 @@ mod tests {
         assert_eq!(
             project(&Observed {
                 complete: true,
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 ..seen(live.clone())
             }),
             (TorrentState::Stopped, None)
@@ -1254,7 +1337,7 @@ mod tests {
         );
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Stopped,
+                kept: KeptIntent::Intent(TorrentIntent::Stopped),
                 ..seen(live)
             }),
             (TorrentState::Stopped, None)
@@ -1288,7 +1371,7 @@ mod tests {
         // Stopped once seeding with its goal met, it says so; stopped short
         // of seeding, or with the goal unmet, it does not.
         let stopped = |engine| Observed {
-            intent: TorrentIntent::Stopped,
+            kept: KeptIntent::Intent(TorrentIntent::Stopped),
             goal_met: true,
             ..seen(engine)
         };
@@ -1310,7 +1393,7 @@ mod tests {
         // Asked to pause, it is paused; an engine error is the error.
         assert_eq!(
             project(&Observed {
-                intent: TorrentIntent::Paused,
+                kept: KeptIntent::Intent(TorrentIntent::Paused),
                 ..seen(live(true, 3))
             }),
             (TorrentState::Paused, None)

@@ -3135,6 +3135,8 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.stated.FETCH_TRACKERS": "Запрос пиров у трекеров",
   "next.torrents.stated.FETCH_DISCOVERY": "Запрос пиров у трекеров, DHT и LSD",
   "next.torrents.stated.FETCH_WAITING": "Трекеры не дали пиров",
+  "next.torrents.stated.COPY_FAILED":
+    "Остановлен: не удалось скопировать данные файла",
   "next.torrents.stated.LINKED_FILES":
     "Остановлен: файлы общие с другим торрентом",
   "next.torrents.stated.LISTED_FILES":

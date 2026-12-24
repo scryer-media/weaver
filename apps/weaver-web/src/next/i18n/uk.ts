@@ -3180,6 +3180,8 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.stated.FETCH_TRACKERS": "Запит пірів у трекерів",
   "next.torrents.stated.FETCH_DISCOVERY": "Запит пірів у трекерів, DHT і LSD",
   "next.torrents.stated.FETCH_WAITING": "Немає пірів від трекерів",
+  "next.torrents.stated.COPY_FAILED":
+    "Зупинено: не вдалося скопіювати дані файлу",
   "next.torrents.stated.LINKED_FILES":
     "Зупинено: файли спільні з іншим торентом",
   "next.torrents.stated.LISTED_FILES": "Зупинено: цей файл є в іншого торента",

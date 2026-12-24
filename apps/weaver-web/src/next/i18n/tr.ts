@@ -3037,6 +3037,8 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "İzleyicilerden, DHT'den ve LSD'den eş isteniyor",
   "next.torrents.stated.FETCH_WAITING": "İzleyicilerden eş gelmedi",
+  "next.torrents.stated.COPY_FAILED":
+    "Durduruldu: bir dosyanın verileri kopyalanamadı",
   "next.torrents.stated.LINKED_FILES":
     "Durduruldu: dosyaları başka bir torrentle ortak",
   "next.torrents.stated.LISTED_FILES":
