@@ -952,6 +952,90 @@ async fn a_wound_down_seed_whose_goal_is_met_stays_stopped_when_torrents_are_on(
     assert_eq!(kept(forced), (TorrentIntent::Resumed, false));
 }
 
+// What the row of a torrent says a restart would read of its stop: the kept
+// state as it is stored.
+fn kept_state(rig: &Rig, job_id: JobId) -> &'static str {
+    rig.db.get_torrent(job_id).unwrap().unwrap().kept.as_str()
+}
+
+// A seed and a torrent still downloading, winding down to the seeds alone,
+// the second stopped by it.
+async fn wound_down_unfinished(clock: Arc<ManualClock>) -> (Rig, JobId, JobId) {
+    let rig = rig(clock);
+    rig.service.open().await.unwrap();
+    let seeding = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("seeding", 1))))
+        .await
+        .unwrap();
+    let downloading = rig
+        .service
+        .add_opened(AddRequest {
+            // A minute with nothing moved ends a seed.
+            policy_override: Some(SeedingPolicy {
+                ratio_goal: Leaf::Inherit,
+                inactive_goal_minutes: Leaf::Set(1),
+                ..stops_once_done().unwrap()
+            }),
+            ..request(AddSource::Metainfo(plain("downloading", 2)))
+        })
+        .await
+        .unwrap();
+    complete(&rig, seeding).await;
+    rig.service
+        .wind_down_when_off(Some(WindDown::FinishSeeding))
+        .await;
+    rig.service.set_settings(turned_off(&rig.service)).await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(kept_state(&rig, downloading), "wound_down");
+    assert!(rig.service.inner.sessions.on());
+    (rig, seeding, downloading)
+}
+
+// The wind-down over, its last seed paused, and torrents off.
+async fn wind_down_ended(rig: &Rig, seeding: JobId) {
+    let mut wind_downs = rig.service.wind_downs();
+    rig.service.pause(seeding).await.unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    wind_downs
+        .wait_for(|wind_down| wind_down.is_none())
+        .await
+        .unwrap();
+    let _turning = rig.service.inner.turning.lock().await;
+    assert!(!rig.service.inner.sessions.on());
+}
+
+// A seeding goal ends a seed. One read as met while torrents were off, on a
+// torrent still downloading, ends nothing: it resumes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_wound_down_torrent_resumes_past_an_inactive_goal() {
+    let clock = set_clock();
+    let (rig, seeding, job_id) = wound_down_unfinished(Arc::clone(&clock)).await;
+    wind_down_ended(&rig, seeding).await;
+    rig.service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .counters
+        .last_activity_ms = Some(EPOCH_MS);
+    clock.shift_unix_ms(600_000);
+
+    let mut on = rig.service.settings();
+    on.torrent.enabled = true;
+    rig.service.set_settings(on).await;
+    assert_eq!(kept_state(&rig, job_id), "resumed");
+    assert_ne!(
+        rig.service.torrent(job_id).await.unwrap().state,
+        TorrentState::Stopped
+    );
+    rig.service.stop().await;
+}
+
 #[test]
 fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_default() {
     let mut record = TorrentRecord {
