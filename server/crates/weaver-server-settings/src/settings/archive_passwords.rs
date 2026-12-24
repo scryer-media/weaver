@@ -58,7 +58,7 @@ impl SettingsArchivePasswordsQueries for Database {
                         "archive password list holds more than {MAX_ARCHIVE_PASSWORDS} entries"
                     )));
                 }
-                let value = serde_json::to_string(&passwords)
+                let value = weaver_json::to_string(&passwords)
                     .map_err(|_| StateError::Conflict("invalid archive passwords".into()))?;
                 if value.len() > MAX_PASSWORD_BYTES {
                     return Err(StateError::Conflict(
@@ -132,7 +132,7 @@ impl SettingsArchivePasswordsLocalQueries for Database {
                 }
                 let value = decrypt_value(key, &sealed)
                     .map_err(|_| unreadable("could not decrypt archive passwords"))?;
-                serde_json::from_str(&value).map_err(|_| {
+                weaver_json::from_str(&value).map_err(|_| {
                     LoadError::Rows(StateError::Conflict("invalid archive passwords".into()))
                 })?
             }

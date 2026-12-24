@@ -333,7 +333,7 @@ mod tests {
     // left unset inherits, and its mode and action are set.
     #[test]
     fn a_policy_kept_before_leaves_reads_as_leaves() {
-        let kept: SeedingPolicy = serde_json::from_str(
+        let kept: SeedingPolicy = weaver_json::from_str(
             r#"{"ratio_goal":2.0,"seed_time_goal_minutes":null,"inactive_goal_minutes":null,"mode":"all","action":"remove"}"#,
         )
         .unwrap();
@@ -350,12 +350,12 @@ mod tests {
             seed_time_goal_minutes: Leaf::Off,
             ..kept
         };
-        let json = serde_json::to_string(&off).unwrap();
+        let json = weaver_json::to_string(&off).unwrap();
         assert_eq!(
             json,
             r#"{"ratio_goal":2.0,"seed_time_goal_minutes":"off","mode":"all","action":"remove"}"#
         );
-        assert_eq!(serde_json::from_str::<SeedingPolicy>(&json).unwrap(), off);
+        assert_eq!(weaver_json::from_str::<SeedingPolicy>(&json).unwrap(), off);
         assert_eq!(SeedingPolicy::kept(Some(SeedingPolicy::default())), None);
         assert!(
             SeedingPolicy {

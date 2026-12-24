@@ -7,8 +7,8 @@ use aws_lc_rs::encoding::AsDer as _;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{self, EcdsaKeyPair, Ed25519KeyPair, KeyPair as _};
 use base64::Engine as _;
-use serde_json::{Value, json};
 use support::*;
+use weaver_json::{Value, json};
 use weaver_server_oidc::OidcError;
 use weaver_server_oidc::Secret;
 use weaver_server_oidc::token::{IdTokenClaims, IdTokenExpectations};
@@ -19,8 +19,10 @@ const NONCE: &str = "nonce-value-0001";
 fn provider_with(keys: Vec<Value>) -> Idp {
     let idp = Idp::start();
     let mut document = idp.discovery();
-    document["id_token_signing_alg_values_supported"] =
-        json!(["RS256", "PS256", "ES256", "ES384", "EdDSA"]);
+    document.as_object_mut().unwrap().insert(
+        "id_token_signing_alg_values_supported",
+        json!(["RS256", "PS256", "ES256", "ES384", "EdDSA"]),
+    );
     idp.mount_discovery(document);
     idp.on(
         Method::Get,
@@ -52,7 +54,7 @@ fn rsa_jwk(pair: &aws_lc_rs::rsa::KeyPair, kid: &str, alg: Option<&str>) -> Valu
         "e": b64(public.exponent().big_endian_without_leading_zero()),
     });
     if let Some(alg) = alg {
-        jwk["alg"] = alg.into();
+        jwk.as_object_mut().unwrap().insert("alg", alg);
     }
     jwk
 }
@@ -111,7 +113,10 @@ async fn hmac_keyed_with_the_providers_rsa_public_key_is_refused() {
 
     let idp = Idp::start();
     let mut document = idp.discovery();
-    document["id_token_signing_alg_values_supported"] = json!(["RS256", "HS256"]);
+    document.as_object_mut().unwrap().insert(
+        "id_token_signing_alg_values_supported",
+        json!(["RS256", "HS256"]),
+    );
     idp.mount_discovery(document);
     idp.on(
         Method::Get,

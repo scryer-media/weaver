@@ -432,12 +432,12 @@ mod tests {
             // and what an older build wrote reads back as the same number.
             (Leaf::Set(1.2_f64), "1.2"),
         ] {
-            assert_eq!(serde_json::to_string(&leaf).unwrap(), json);
-            assert_eq!(serde_json::from_str::<Leaf<f64>>(json).unwrap(), leaf);
+            assert_eq!(weaver_json::to_string(&leaf).unwrap(), json);
+            assert_eq!(weaver_json::from_str::<Leaf<f64>>(json).unwrap(), leaf);
         }
-        assert!(serde_json::from_str::<Leaf<f64>>("\"on\"").is_err());
+        assert!(weaver_json::from_str::<Leaf<f64>>("\"on\"").is_err());
         assert_eq!(
-            serde_json::from_str::<Leaf<String>>("\"any\"").unwrap(),
+            weaver_json::from_str::<Leaf<String>>("\"any\"").unwrap(),
             Leaf::Set("any".to_owned())
         );
     }
@@ -543,7 +543,7 @@ mod tests {
             assert_eq!(SeedingPolicy::mode_in_force(levels), expected, "{levels:?}");
         }
         // A policy kept with its mode as inherited reads as Any.
-        let kept: SeedingPolicy = serde_json::from_str(r#"{"ratio_goal":2.0}"#).unwrap();
+        let kept: SeedingPolicy = weaver_json::from_str(r#"{"ratio_goal":2.0}"#).unwrap();
         assert_eq!(kept.own_mode(), Any);
     }
 }

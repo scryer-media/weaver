@@ -218,12 +218,12 @@ pub fn is_script_run_token_shape(token: &str) -> bool {
     let Ok(bytes) = base64url_decode(payload) else {
         return false;
     };
-    let Ok(serde_json::Value::Object(claims)) = serde_json::from_slice(&bytes) else {
+    let Ok(weaver_json::Value::Object(claims)) = weaver_json::from_slice(&bytes) else {
         return false;
     };
     claims
         .get("run_id")
-        .is_some_and(serde_json::Value::is_string)
+        .is_some_and(weaver_json::Value::is_string)
         && claims.contains_key("instance_id")
 }
 
@@ -231,7 +231,7 @@ pub fn is_script_run_token_shape(token: &str) -> bool {
 const TOKEN_HEADER: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
 
 fn sign_claims(claims: &impl Serialize, secret: &[u8]) -> String {
-    let payload = base64url_encode(&serde_json::to_vec(claims).expect("claims serialization"));
+    let payload = base64url_encode(&weaver_json::to_vec(claims).expect("claims serialization"));
     let signing_input = format!("{TOKEN_HEADER}.{payload}");
     let signature = sign_hs256(secret, signing_input.as_bytes());
     let sig_b64 = base64url_encode(&signature);
@@ -258,7 +258,7 @@ fn verified_claims<T: serde::de::DeserializeOwned>(
     }
 
     let payload_bytes = base64url_decode(parts[1]).map_err(|_| JwtError::Malformed)?;
-    serde_json::from_slice(&payload_bytes)
+    weaver_json::from_slice(&payload_bytes)
         .map_err(|error| JwtError::InvalidClaims(error.to_string()))
 }
 

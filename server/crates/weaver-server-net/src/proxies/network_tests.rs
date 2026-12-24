@@ -226,8 +226,8 @@ fn legacy_proxy_only_and_blocked_routes_never_gain_direct_fallback() {
             };
             let route = Route::from_legacy(&legacy);
             assert_eq!(route.legacy_policy(), Some(legacy));
-            let encoded = serde_json::to_string(&route).unwrap();
-            assert_eq!(serde_json::from_str::<Route>(&encoded).unwrap(), route);
+            let encoded = weaver_json::to_string(&route).unwrap();
+            assert_eq!(weaver_json::from_str::<Route>(&encoded).unwrap(), route);
         }
     }
 }
@@ -523,7 +523,7 @@ fn system_egress_is_unique_and_immutable() {
 
 #[test]
 fn stored_policy_without_direct_permission_fails_closed() {
-    let policy: RoutingPolicy = serde_json::from_str(r#"{"proxyIds":[1]}"#).unwrap();
+    let policy: RoutingPolicy = weaver_json::from_str(r#"{"proxyIds":[1]}"#).unwrap();
     assert!(!policy.allow_direct);
     assert!(matches!(
         policy.route().legs[0].path,
@@ -802,22 +802,23 @@ fn i2p_tunnels_round_trip_through_the_stored_settings() {
         inbound_length_variance: -2,
         outbound_length_variance: 3,
     });
-    let stored = serde_json::to_string(&i2p).unwrap();
+    let stored = weaver_json::to_string(&i2p).unwrap();
     assert!(stored.contains(r#""kind":"I2p""#), "{stored}");
     assert!(
         stored.contains(r#""i2p":{"inboundQuantity":5,"outboundQuantity":2,"inboundLength":1,"outboundLength":4,"inboundLengthVariance":-2,"outboundLengthVariance":3}"#),
         "{stored}"
     );
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.kind, ProxyKind::I2p);
     assert_eq!(read.i2p, i2p.i2p);
 
-    let socks = serde_json::to_string(&profile(2, ProxyKind::Socks5)).unwrap();
+    let socks = weaver_json::to_string(&profile(2, ProxyKind::Socks5)).unwrap();
     assert!(!socks.contains("i2p"), "{socks}");
     // An I2P profile stored without tunnels reads with the defaults.
     let mut bare = profile(3, ProxyKind::I2p);
     bare.i2p = None;
-    let read: ProxyProfile = serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
+    let read: ProxyProfile =
+        weaver_json::from_str(&weaver_json::to_string(&bare).unwrap()).unwrap();
     assert_eq!(read.i2p_tunnels(), Some(I2pTunnels::default()));
     // Saving the same settings keeps the revision.
     assert_eq!(i2p.saved_revision(Some(&i2p)), Some(i2p.revision));
@@ -834,9 +835,9 @@ fn an_i2p_proxy_is_external_unless_stored_built_in() {
     let mut i2p = profile(1, ProxyKind::I2p);
     i2p.port = DEFAULT_I2P_SAM_PORT;
     assert_eq!(i2p.i2p_mode, I2pMode::External);
-    let stored = serde_json::to_string(&i2p).unwrap();
+    let stored = weaver_json::to_string(&i2p).unwrap();
     assert!(!stored.contains("i2p_mode"), "{stored}");
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::External);
     assert_eq!(i2p.check_i2p_mode(), Ok(()));
     assert_eq!(i2p.validate(), Ok(()));
@@ -845,9 +846,9 @@ fn an_i2p_proxy_is_external_unless_stored_built_in() {
     built_in.i2p_mode = I2pMode::BuiltIn;
     built_in.host.clear();
     built_in.port = 0;
-    let stored = serde_json::to_string(&built_in).unwrap();
+    let stored = weaver_json::to_string(&built_in).unwrap();
     assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
     if cfg!(target_pointer_width = "32") {
         assert_eq!(
@@ -1140,4 +1141,41 @@ fn a_route_that_reaches_i2p_reaches_nothing_else() {
             Err(NetworkRefusal::RouteI2pTorrentOnly(Consumer::Outbound)),
         );
     }
+}
+
+// A torrent holds the key of its route across restarts, so one route always
+// has the same one.
+#[test]
+fn a_routes_session_key_does_not_change_between_releases() {
+    use crate::proxies::session_key::{RouteKey, refused_key};
+
+    let ladder = LegPath::Ladder {
+        rungs: vec![Rung::Proxy { id: 7 }, Rung::Chain { ids: vec![1, 2] }],
+        direct_fallback: true,
+    };
+    let named = EgressBinding::Interface {
+        name: "t\u{fc}n\"0\\\u{7f}\n\u{2028}\u{1f310}/a".into(),
+    };
+    let address = EgressBinding::SourceAddress {
+        address: "2001:db8::1".parse().unwrap(),
+    };
+    let keys = [
+        RouteKey::of(0, &EgressBinding::System, &LegPath::Direct),
+        RouteKey::of(3, &named, &ladder),
+        RouteKey::member(u32::MAX, &address, 9),
+        refused_key(&Route::from_legacy(&RoutingPolicy {
+            proxy_ids: vec![1, 2],
+            allow_direct: true,
+            ..Default::default()
+        })),
+    ];
+    assert_eq!(
+        keys.each_ref().map(RouteKey::as_str),
+        [
+            "96dbfdc559c57275",
+            "0da7bb309f724244",
+            "04de4b782be65921",
+            "71f2974a69c65eb5"
+        ]
+    );
 }

@@ -5,8 +5,6 @@
 // and logout tokens (Back-Channel Logout 1.0 section 2.6), following
 // RFC 8725.
 
-use std::collections::HashSet;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::DecodingKey;
@@ -15,7 +13,7 @@ use crate::error::{OidcError, TokenClaim};
 use crate::keys::SigningAlgorithm;
 use crate::secret::Secret;
 
-pub(crate) type Object = serde_json::Map<String, serde_json::Value>;
+pub(crate) type Object = weaver_json::Map;
 
 // The clock difference allowed between Weaver and the provider, in seconds.
 pub const CLOCK_SKEW_SECS: i64 = 60;
@@ -49,7 +47,7 @@ pub(crate) fn read_header(token: &str, allowed: &[SigningAlgorithm]) -> Result<H
         .decode(segments[0])
         .map_err(|_| OidcError::TokenMalformed)?;
     let header = parse_strict_object(&raw).ok_or(OidcError::TokenMalformed)?;
-    let Some(alg) = header.get("alg").and_then(serde_json::Value::as_str) else {
+    let Some(alg) = header.get("alg").and_then(weaver_json::Value::as_str) else {
         return Err(OidcError::TokenMalformed);
     };
     let alg = SigningAlgorithm::from_protocol(alg)
@@ -60,7 +58,7 @@ pub(crate) fn read_header(token: &str, allowed: &[SigningAlgorithm]) -> Result<H
     }
     let optional_text = |name: &str| match header.get(name) {
         None => Ok(None),
-        Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+        Some(weaver_json::Value::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(OidcError::TokenMalformed),
     };
     Ok(Header {
@@ -78,45 +76,53 @@ pub(crate) fn verify_signature(
     keys: &[DecodingKey],
     alg: SigningAlgorithm,
 ) -> Result<Object, OidcError> {
-    let mut validation = jsonwebtoken::Validation::new(alg.jwt());
-    validation.required_spec_claims = HashSet::new();
-    validation.validate_exp = false;
-    validation.validate_nbf = false;
-    validation.validate_aud = false;
+    let (message, signature) = token.rsplit_once('.').ok_or(OidcError::TokenMalformed)?;
+    let (header, payload) = message.split_once('.').ok_or(OidcError::TokenMalformed)?;
+    check_header_members(header)?;
     let mut outcome = Err(OidcError::KeyUnknown);
     for key in keys {
-        outcome = jsonwebtoken::decode::<serde_json::Value>(token, key, &validation)
-            .map(|data| data.claims)
-            .map_err(|error| {
+        outcome = match jsonwebtoken::crypto::verify(signature, message.as_bytes(), key, alg.jwt())
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(OidcError::TokenSignatureInvalid),
+            Err(error) => {
                 use jsonwebtoken::errors::ErrorKind;
                 match error.kind() {
-                    ErrorKind::InvalidToken
-                    | ErrorKind::Base64(_)
-                    | ErrorKind::Json(_)
-                    | ErrorKind::Utf8(_) => OidcError::TokenMalformed,
-                    ErrorKind::InvalidAlgorithm => OidcError::TokenAlgorithmRejected,
-                    _ => OidcError::TokenSignatureInvalid,
+                    ErrorKind::Base64(_) => Err(OidcError::TokenMalformed),
+                    ErrorKind::InvalidAlgorithm => Err(OidcError::TokenAlgorithmRejected),
+                    _ => Err(OidcError::TokenSignatureInvalid),
                 }
-            });
+            }
+        };
         if !matches!(outcome, Err(OidcError::TokenSignatureInvalid)) {
             break;
         }
     }
     outcome?;
-    // The claims are read again, refusing duplicate member names that the
-    // decoder above would settle silently (RFC 7519 section 4).
-    let payload = token
-        .split('.')
-        .nth(1)
-        .and_then(|segment| URL_SAFE_NO_PAD.decode(segment).ok())
-        .ok_or(OidcError::TokenMalformed)?;
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| OidcError::TokenMalformed)?;
     parse_strict_object(&payload).ok_or(OidcError::TokenMalformed)
+}
+
+// Every registered header member has the type its specification gives it,
+// and the payload is encoded: `b64` is absent or true (RFC 7797).
+fn check_header_members(encoded: &str) -> Result<(), OidcError> {
+    let raw = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| OidcError::TokenMalformed)?;
+    let members: jsonwebtoken::Header =
+        weaver_json::from_slice(&raw).map_err(|_| OidcError::TokenMalformed)?;
+    match members.extras.get::<bool>("b64") {
+        Ok(None | Some(true)) => Ok(()),
+        Ok(Some(false)) | Err(_) => Err(OidcError::TokenMalformed),
+    }
 }
 
 // Parses a JSON object, refusing one that repeats a member name, so a
 // header or claim cannot be read one way here and another way elsewhere.
 pub(crate) fn parse_strict_object(bytes: &[u8]) -> Option<Object> {
-    serde_json::from_slice::<StrictObject>(bytes)
+    weaver_json::from_slice::<StrictObject>(bytes)
         .ok()
         .map(|object| object.0)
 }
@@ -143,7 +149,7 @@ impl<'de> serde::Deserialize<'de> for StrictObject {
                     if object.contains_key(&name) {
                         return Err(serde::de::Error::custom("repeated member name"));
                     }
-                    let value: serde_json::Value = map.next_value()?;
+                    let value: weaver_json::Value = map.next_value()?;
                     object.insert(name, value);
                 }
                 Ok(StrictObject(object))
@@ -182,8 +188,8 @@ pub(crate) fn check_registered(
                 claim: TokenClaim::Aud,
             });
         }
-        Some(serde_json::Value::String(aud)) => vec![aud.clone()],
-        Some(serde_json::Value::Array(items)) => items
+        Some(weaver_json::Value::String(aud)) => vec![aud.clone()],
+        Some(weaver_json::Value::Array(items)) => items
             .iter()
             .map(|item| item.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()
@@ -286,7 +292,7 @@ pub(crate) fn check_id_token(
     match claims.get("azp") {
         None if registered.audiences.len() > 1 => return Err(OidcError::TokenAzpMismatch),
         None => {}
-        Some(serde_json::Value::String(azp)) if azp == client_id => {}
+        Some(weaver_json::Value::String(azp)) if azp == client_id => {}
         Some(_) => return Err(OidcError::TokenAzpMismatch),
     }
 
@@ -300,7 +306,7 @@ pub(crate) fn check_id_token(
                 claim: TokenClaim::Nonce,
             });
         }
-        Some(serde_json::Value::String(nonce))
+        Some(weaver_json::Value::String(nonce))
             if !expected.nonce.is_empty() && expected.nonce.matches(nonce) => {}
         Some(_) => return Err(OidcError::NonceMismatch),
     }
@@ -396,9 +402,9 @@ pub(crate) fn check_logout_token(
     }
     let has_event = claims
         .get("events")
-        .and_then(serde_json::Value::as_object)
+        .and_then(weaver_json::Value::as_object)
         .and_then(|events| events.get(BACKCHANNEL_LOGOUT_EVENT))
-        .is_some_and(serde_json::Value::is_object);
+        .is_some_and(weaver_json::Value::is_object);
     if !has_event {
         return Err(OidcError::LogoutTokenEventMissing);
     }
@@ -434,7 +440,7 @@ fn token_hash(alg: SigningAlgorithm, access_token: &str) -> String {
 fn required_text(claims: &Object, claim: TokenClaim) -> Result<&str, OidcError> {
     match claims.get(claim.as_str()) {
         None => Err(OidcError::TokenClaimMissing { claim }),
-        Some(serde_json::Value::String(value)) => Ok(value),
+        Some(weaver_json::Value::String(value)) => Ok(value),
         Some(_) => Err(OidcError::TokenClaimInvalid { claim }),
     }
 }
@@ -442,7 +448,9 @@ fn required_text(claims: &Object, claim: TokenClaim) -> Result<&str, OidcError> 
 pub(crate) fn subject(claims: &Object) -> Result<Option<String>, OidcError> {
     match claims.get("sub") {
         None => Ok(None),
-        Some(serde_json::Value::String(sub)) if !sub.is_empty() && sub.len() <= MAX_SUBJECT_LEN => {
+        Some(weaver_json::Value::String(sub))
+            if !sub.is_empty() && sub.len() <= MAX_SUBJECT_LEN =>
+        {
             Ok(Some(sub.clone()))
         }
         Some(_) => Err(OidcError::TokenClaimInvalid {
@@ -454,7 +462,7 @@ pub(crate) fn subject(claims: &Object) -> Result<Option<String>, OidcError> {
 fn identifier(claims: &Object, claim: TokenClaim) -> Result<Option<String>, OidcError> {
     match claims.get(claim.as_str()) {
         None => Ok(None),
-        Some(serde_json::Value::String(value))
+        Some(weaver_json::Value::String(value))
             if !value.is_empty() && value.len() <= MAX_IDENTIFIER_LEN =>
         {
             Ok(Some(value.clone()))
@@ -467,15 +475,15 @@ fn identifier(claims: &Object, claim: TokenClaim) -> Result<Option<String>, Oidc
 fn numeric_date(claims: &Object, claim: TokenClaim) -> Result<Option<i64>, OidcError> {
     match claims.get(claim.as_str()) {
         None => Ok(None),
-        Some(serde_json::Value::Number(number)) => {
+        Some(weaver_json::Value::Number(number)) => {
             if let Some(value) = number.as_i64() {
                 return Ok(Some(value));
             }
-            match number.as_f64() {
-                Some(value) if value.is_finite() && value.abs() < 1e15 => {
-                    Ok(Some(value.floor() as i64))
-                }
-                _ => Err(OidcError::TokenClaimInvalid { claim }),
+            let value = number.as_f64();
+            if value.is_finite() && value.abs() < 1e15 {
+                Ok(Some(value.floor() as i64))
+            } else {
+                Err(OidcError::TokenClaimInvalid { claim })
             }
         }
         Some(_) => Err(OidcError::TokenClaimInvalid { claim }),
@@ -498,29 +506,29 @@ mod tests {
         );
     }
 
-    fn encode(value: &serde_json::Value) -> String {
+    fn encode(value: &weaver_json::Value) -> String {
         URL_SAFE_NO_PAD.encode(value.to_string())
     }
 
     #[test]
     fn header_rules() {
         let allowed = [SigningAlgorithm::RS256, SigningAlgorithm::ES256];
-        let token = |header: serde_json::Value| format!("{}.e30.c2ln", encode(&header));
+        let token = |header: weaver_json::Value| format!("{}.e30.c2ln", encode(&header));
         assert_eq!(
-            read_header(&token(serde_json::json!({"alg": "none"})), &allowed).unwrap_err(),
+            read_header(&token(weaver_json::json!({"alg": "none"})), &allowed).unwrap_err(),
             OidcError::TokenAlgorithmRejected
         );
         assert_eq!(
-            read_header(&token(serde_json::json!({"alg": "HS256"})), &allowed).unwrap_err(),
+            read_header(&token(weaver_json::json!({"alg": "HS256"})), &allowed).unwrap_err(),
             OidcError::TokenAlgorithmRejected
         );
         assert_eq!(
-            read_header(&token(serde_json::json!({"alg": "PS256"})), &allowed).unwrap_err(),
+            read_header(&token(weaver_json::json!({"alg": "PS256"})), &allowed).unwrap_err(),
             OidcError::TokenAlgorithmRejected
         );
         assert_eq!(
             read_header(
-                &token(serde_json::json!({"alg": "ES256", "crit": ["exp"]})),
+                &token(weaver_json::json!({"alg": "ES256", "crit": ["exp"]})),
                 &allowed
             )
             .unwrap_err(),
@@ -528,14 +536,14 @@ mod tests {
         );
         assert_eq!(
             read_header(
-                &token(serde_json::json!({"alg": "ES256", "kid": 5})),
+                &token(weaver_json::json!({"alg": "ES256", "kid": 5})),
                 &allowed
             )
             .unwrap_err(),
             OidcError::TokenMalformed
         );
         let header = read_header(
-            &token(serde_json::json!({"alg": "ES256", "kid": "k", "typ": "JWT"})),
+            &token(weaver_json::json!({"alg": "ES256", "kid": "k", "typ": "JWT"})),
             &allowed,
         )
         .unwrap();
@@ -558,7 +566,7 @@ mod tests {
 
     #[test]
     fn numeric_dates_accept_fractions_and_refuse_strings() {
-        let claims = serde_json::json!({"exp": 10, "iat": 10.9, "nbf": "10", "sub": 1e300})
+        let claims = weaver_json::json!({"exp": 10, "iat": 10.9, "nbf": "10", "sub": 1e300})
             .as_object()
             .cloned()
             .unwrap();

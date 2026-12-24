@@ -132,18 +132,18 @@ async fn read_schedules(conn: &mut SqlConn<'_>) -> Result<Vec<ScheduleEntry>, St
 }
 
 pub fn decode(json: &str) -> Result<Vec<ScheduleEntry>, StateError> {
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_str(json).map_err(|error| StateError::Database(error.to_string()))?;
+    let rows: Vec<weaver_json::Value> =
+        weaver_json::from_str(json).map_err(|error| StateError::Database(error.to_string()))?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
-            serde_json::from_value::<ScheduleEntry>(row.clone())
+            weaver_json::from_value::<ScheduleEntry>(row.clone())
                 .inspect_err(|error| {
                     let label = row
                         .get("label")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(weaver_json::Value::as_str)
                         .filter(|label| !label.is_empty())
-                        .or_else(|| row.get("id").and_then(serde_json::Value::as_str))
+                        .or_else(|| row.get("id").and_then(weaver_json::Value::as_str))
                         .unwrap_or_default();
                     tracing::warn!(rule = %label, %error, "a schedule rule could not be read and was left out");
                 })
@@ -304,7 +304,7 @@ async fn write_schedules(
         .await?;
     }
     let json =
-        serde_json::to_string(entries).map_err(|error| StateError::Database(error.to_string()))?;
+        weaver_json::to_string(entries).map_err(|error| StateError::Database(error.to_string()))?;
     conn.execute(
         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         &[SqlArg::Text("schedules".into()), SqlArg::Text(json)],

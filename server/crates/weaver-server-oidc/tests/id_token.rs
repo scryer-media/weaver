@@ -3,8 +3,8 @@
 
 mod support;
 
-use serde_json::{Value, json};
 use support::*;
+use weaver_json::{Value, json};
 use weaver_server_oidc::error::TokenClaim;
 use weaver_server_oidc::token::{IdTokenClaims, IdTokenExpectations};
 use weaver_server_oidc::{Endpoint, OidcError, Secret};
@@ -41,7 +41,7 @@ async fn ready() -> (Idp, EcKey) {
     (idp, key)
 }
 
-fn with(mut claims: Value, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
+fn with(mut claims: Value, edit: impl FnOnce(&mut weaver_json::Map)) -> Value {
     edit(claims.as_object_mut().unwrap());
     claims
 }
@@ -74,28 +74,28 @@ async fn each_claim_refusal_is_distinct() {
         (
             "wrong issuer",
             with(base.clone(), |c| {
-                c.insert("iss".into(), "https://evil.example.test/app/".into());
+                c.insert("iss", "https://evil.example.test/app/");
             }),
             OidcError::TokenIssuerMismatch,
         ),
         (
             "issuer differing by a slash",
             with(base.clone(), |c| {
-                c.insert("iss".into(), idp.issuer.trim_end_matches('/').into());
+                c.insert("iss", idp.issuer.trim_end_matches('/'));
             }),
             OidcError::TokenIssuerMismatch,
         ),
         (
             "wrong audience",
             with(base.clone(), |c| {
-                c.insert("aud".into(), "another-client".into());
+                c.insert("aud", "another-client");
             }),
             OidcError::TokenAudienceMismatch,
         ),
         (
             "audience of the wrong type",
             with(base.clone(), |c| {
-                c.insert("aud".into(), json!([CLIENT_ID, 7]));
+                c.insert("aud", json!([CLIENT_ID, 7]));
             }),
             OidcError::TokenClaimInvalid {
                 claim: TokenClaim::Aud,
@@ -104,21 +104,21 @@ async fn each_claim_refusal_is_distinct() {
         (
             "several audiences without azp",
             with(base.clone(), |c| {
-                c.insert("aud".into(), json!([CLIENT_ID, "another-client"]));
+                c.insert("aud", json!([CLIENT_ID, "another-client"]));
             }),
             OidcError::TokenAzpMismatch,
         ),
         (
             "azp of another client",
             with(base.clone(), |c| {
-                c.insert("azp".into(), "another-client".into());
+                c.insert("azp", "another-client");
             }),
             OidcError::TokenAzpMismatch,
         ),
         (
             "wrong nonce",
             with(base.clone(), |c| {
-                c.insert("nonce".into(), "another-nonce".into());
+                c.insert("nonce", "another-nonce");
             }),
             OidcError::NonceMismatch,
         ),
@@ -134,21 +134,21 @@ async fn each_claim_refusal_is_distinct() {
         (
             "expired",
             with(base.clone(), |c| {
-                c.insert("exp".into(), (n - 61).into());
+                c.insert("exp", n - 61);
             }),
             OidcError::TokenExpired,
         ),
         (
             "issued in the future",
             with(base.clone(), |c| {
-                c.insert("iat".into(), (n + 61).into());
+                c.insert("iat", n + 61);
             }),
             OidcError::TokenNotYetValid,
         ),
         (
             "not valid before a future time",
             with(base.clone(), |c| {
-                c.insert("nbf".into(), (n + 61).into());
+                c.insert("nbf", n + 61);
             }),
             OidcError::TokenNotYetValid,
         ),
@@ -182,7 +182,7 @@ async fn each_claim_refusal_is_distinct() {
         (
             "overlong sub",
             with(base.clone(), |c| {
-                c.insert("sub".into(), "s".repeat(256).into());
+                c.insert("sub", "s".repeat(256));
             }),
             OidcError::TokenClaimInvalid {
                 claim: TokenClaim::Sub,
@@ -191,7 +191,7 @@ async fn each_claim_refusal_is_distinct() {
         (
             "exp as a string",
             with(base.clone(), |c| {
-                c.insert("exp".into(), "9999999999".into());
+                c.insert("exp", "9999999999");
             }),
             OidcError::TokenClaimInvalid {
                 claim: TokenClaim::Exp,
@@ -213,9 +213,9 @@ async fn clock_skew_is_small_and_symmetric() {
     let provider = idp.provider();
     let n = now_secs();
     let claims = with(idp.id_claims(NONCE), |c| {
-        c.insert("exp".into(), (n - 59).into());
-        c.insert("iat".into(), (n + 59).into());
-        c.insert("nbf".into(), (n + 59).into());
+        c.insert("exp", n - 59);
+        c.insert("iat", n + 59);
+        c.insert("nbf", n + 59);
     });
     verify(&provider, &key.sign(&claims)).await.unwrap();
     // One second later the same token is expired.
@@ -231,8 +231,8 @@ async fn clock_skew_is_small_and_symmetric() {
 async fn several_audiences_with_this_client_as_azp_are_accepted() {
     let (idp, key) = ready().await;
     let claims = with(idp.id_claims(NONCE), |c| {
-        c.insert("aud".into(), json!([CLIENT_ID, "another-client"]));
-        c.insert("azp".into(), CLIENT_ID.into());
+        c.insert("aud", json!([CLIENT_ID, "another-client"]));
+        c.insert("azp", CLIENT_ID);
     });
     verify(&idp.provider(), &key.sign(&claims)).await.unwrap();
 }
@@ -255,7 +255,7 @@ async fn a_tampered_payload_is_refused() {
     let token = key.sign(&idp.id_claims(NONCE));
     let mut parts: Vec<String> = token.split('.').map(str::to_string).collect();
     parts[1] = b64(with(idp.id_claims(NONCE), |c| {
-        c.insert("sub".into(), "someone-else".into());
+        c.insert("sub", "someone-else");
     })
     .to_string()
     .as_bytes());
@@ -295,7 +295,10 @@ async fn hmac_keyed_with_the_client_secret_is_refused() {
     let idp = Idp::start();
     let key = EcKey::new("key-1");
     let mut document = idp.discovery();
-    document["id_token_signing_alg_values_supported"] = json!(["HS256", "ES256"]);
+    document.as_object_mut().unwrap().insert(
+        "id_token_signing_alg_values_supported",
+        json!(["HS256", "ES256"]),
+    );
     idp.mount_discovery(document);
     idp.mount_jwks(&[&key]);
     let claims = idp.id_claims(NONCE);
@@ -324,7 +327,10 @@ async fn an_algorithm_the_provider_does_not_announce_is_refused() {
     let idp = Idp::start();
     let key = EcKey::new("key-1");
     let mut document = idp.discovery();
-    document["id_token_signing_alg_values_supported"] = json!(["RS256"]);
+    document
+        .as_object_mut()
+        .unwrap()
+        .insert("id_token_signing_alg_values_supported", json!(["RS256"]));
     idp.mount_discovery(document);
     idp.mount_jwks(&[&key]);
     assert_eq!(
@@ -382,13 +388,13 @@ async fn at_hash_is_checked_when_present() {
     let provider = idp.provider();
     let access = Secret::new("access-token-0001");
     let good = with(idp.id_claims(NONCE), |c| {
-        c.insert("at_hash".into(), at_hash("access-token-0001").into());
+        c.insert("at_hash", at_hash("access-token-0001"));
     });
     verify_at(&provider, &key.sign(&good), 0, Some(&access))
         .await
         .unwrap();
     let bad = with(idp.id_claims(NONCE), |c| {
-        c.insert("at_hash".into(), at_hash("another-access-token").into());
+        c.insert("at_hash", at_hash("another-access-token"));
     });
     assert_eq!(
         verify_at(&provider, &key.sign(&bad), 0, Some(&access))
@@ -539,6 +545,87 @@ async fn repeated_header_or_claim_members_are_refused() {
     verify(&provider, &token).await.unwrap();
 }
 
+// The header members `more` after the ones every token here has, and the
+// claims `more` after a valid set.
+async fn raw_outcome(header_more: &str, claims_more: &str) -> Result<IdTokenClaims, OidcError> {
+    let (idp, key) = ready().await;
+    let header = format!(r#"{{"alg":"ES256","kid":"key-1"{header_more}}}"#);
+    let claims = idp.id_claims(NONCE).to_string();
+    let claims = format!("{}{claims_more}}}", claims.trim_end_matches('}'));
+    let token = jws_raw(&header, &claims, |input| key.raw_sign(input));
+    verify(&idp.provider(), &token).await
+}
+
+#[tokio::test]
+async fn header_members_are_held_to_their_types() {
+    for accepted in [
+        "",
+        r#","typ":"JWT""#,
+        r#","b64":true"#,
+        r#","jku":null"#,
+        r#","jku":"https://keys.example/set""#,
+        r#","own":{"a":1,"a":2}"#,
+        r#","jwk":{"kty":"oct","k":"AA","own":1}"#,
+        r#","jwk":{"kty":"unknown"}"#,
+        r#","jwk":{"kty":"oct","k":"AA","k":"AA"}"#,
+    ] {
+        raw_outcome(accepted, "").await.expect(accepted);
+    }
+    for refused in [
+        r#","b64":false"#,
+        r#","b64":null"#,
+        r#","b64":"true""#,
+        r#","jku":5"#,
+        r#","cty":[]"#,
+        r#","x5c":"AA""#,
+        r#","x5t#S256":{}"#,
+        r#","nonce":1"#,
+        r#","enc":1"#,
+        r#","jwk":5"#,
+        r#","jwk":{"kty":"oct","k":"AA","kid":5}"#,
+        r#","own":"\ud800""#,
+        r#","own":1e999"#,
+    ] {
+        assert_eq!(
+            raw_outcome(refused, "").await.err(),
+            Some(OidcError::TokenMalformed),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_member_repeated_inside_a_claim_takes_its_last_value() {
+    let claims = raw_outcome("", r#","realm":{"groups":["a"],"x":1,"groups":["b"]}"#)
+        .await
+        .unwrap()
+        .claims;
+    assert_eq!(claims["realm"].to_string(), r#"{"groups":["b"],"x":1}"#);
+}
+
+#[tokio::test]
+async fn a_claim_that_cannot_be_read_refuses_the_token() {
+    let deep = |levels: usize| format!(r#","own":{}{}"#, "[".repeat(levels), "]".repeat(levels));
+    // The claims themselves are the first of 127 levels.
+    raw_outcome("", &deep(126)).await.unwrap();
+    for refused in [
+        r#","own":"\ud800""#.to_string(),
+        r#","own":"\x""#.to_string(),
+        r#","own":1e999"#.to_string(),
+        r#","own":01"#.to_string(),
+        r#","own":[1,]"#.to_string(),
+        r#","own""#.to_string(),
+        r#","own":1} {"a":1"#.to_string(),
+        deep(127),
+    ] {
+        assert_eq!(
+            raw_outcome("", &refused).await.err(),
+            Some(OidcError::TokenMalformed),
+            "{refused}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_empty_expected_nonce_matches_nothing() {
     let (idp, key) = ready().await;
@@ -566,7 +653,7 @@ async fn an_at_hash_that_is_not_a_string_is_refused() {
     let access = Secret::new("access-token-0001");
     for value in [json!(7), json!(null), json!(["x"])] {
         let claims = with(idp.id_claims(NONCE), |c| {
-            c.insert("at_hash".into(), value);
+            c.insert("at_hash", value);
         });
         assert_eq!(
             verify_at(&idp.provider(), &key.sign(&claims), 0, Some(&access))

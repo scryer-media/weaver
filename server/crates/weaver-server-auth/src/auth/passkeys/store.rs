@@ -300,7 +300,7 @@ fn counted(row: &SqlRow) -> Result<u32, StateError> {
 }
 
 fn encode(passkey: &Passkey) -> Result<Vec<u8>, StateError> {
-    match serde_json::to_vec(passkey) {
+    match weaver_json::to_vec(passkey) {
         Ok(bytes) if bytes.len() <= MAX_CREDENTIAL_BYTES => Ok(bytes),
         Ok(_) => Err(StateError::Conflict("the passkey is too large".into())),
         Err(_) => Err(StateError::Conflict("the passkey cannot be written".into())),
@@ -309,7 +309,7 @@ fn encode(passkey: &Passkey) -> Result<Vec<u8>, StateError> {
 
 fn decode(format: i64, bytes: &[u8]) -> Result<Passkey, StateError> {
     match CredentialFormat::from_stored(format) {
-        Some(CredentialFormat::Json) => serde_json::from_slice(bytes).ok(),
+        Some(CredentialFormat::Json) => weaver_json::from_slice(bytes).ok(),
         None => None,
     }
     .ok_or_else(|| StateError::Conflict("a stored passkey cannot be read".into()))

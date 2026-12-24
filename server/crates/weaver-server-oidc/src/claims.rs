@@ -138,15 +138,15 @@ pub enum GroupsClaimProblem {
 }
 
 pub(crate) fn read_groups(claims: &Object, name: &GroupsClaimName) -> GroupsClaim {
-    let entries: Vec<&serde_json::Value> = match claims.get(name.as_str()) {
-        None | Some(serde_json::Value::Null) => return GroupsClaim::Absent,
-        Some(single @ serde_json::Value::String(_)) => {
+    let entries: Vec<&weaver_json::Value> = match claims.get(name.as_str()) {
+        None | Some(weaver_json::Value::Null) => return GroupsClaim::Absent,
+        Some(single @ weaver_json::Value::String(_)) => {
             if !name.accepts_single_string() {
                 return GroupsClaim::Malformed(GroupsClaimProblem::SingleStringNotAllowed);
             }
             vec![single]
         }
-        Some(serde_json::Value::Array(items)) => items.iter().collect(),
+        Some(weaver_json::Value::Array(items)) => items.iter().collect(),
         Some(_) => return GroupsClaim::Malformed(GroupsClaimProblem::NotAList),
     };
     if entries.len() > MAX_GROUPS {
@@ -185,7 +185,7 @@ mod tests {
         }
     }
 
-    fn groups(value: serde_json::Value, name: &str) -> GroupsClaim {
+    fn groups(value: weaver_json::Value, name: &str) -> GroupsClaim {
         let mut claims = Object::new();
         claims.insert(name.to_string(), value);
         read_groups(&claims, &GroupsClaimName::new(name).unwrap())
@@ -199,12 +199,12 @@ mod tests {
             GroupsClaim::Absent
         );
         assert_eq!(
-            groups(serde_json::Value::Null, "groups"),
+            groups(weaver_json::Value::Null, "groups"),
             GroupsClaim::Absent
         );
-        assert_eq!(groups(serde_json::json!([]), "groups"), present(&[], 0));
+        assert_eq!(groups(weaver_json::json!([]), "groups"), present(&[], 0));
         assert_eq!(
-            groups(serde_json::json!(["b", "a", "b"]), "groups"),
+            groups(weaver_json::json!(["b", "a", "b"]), "groups"),
             present(&["b", "a"], 0)
         );
     }
@@ -212,15 +212,15 @@ mod tests {
     #[test]
     fn a_single_string_counts_only_for_groups_and_roles() {
         assert_eq!(
-            groups(serde_json::json!("admins"), "groups"),
+            groups(weaver_json::json!("admins"), "groups"),
             present(&["admins"], 0)
         );
         assert_eq!(
-            groups(serde_json::json!("admins"), "roles"),
+            groups(weaver_json::json!("admins"), "roles"),
             present(&["admins"], 0)
         );
         assert_eq!(
-            groups(serde_json::json!("admins"), "weaver_groups"),
+            groups(weaver_json::json!("admins"), "weaver_groups"),
             GroupsClaim::Malformed(GroupsClaimProblem::SingleStringNotAllowed)
         );
     }
@@ -228,14 +228,14 @@ mod tests {
     #[test]
     fn malformed_shapes() {
         let cases = [
-            (serde_json::json!({"a": 1}), GroupsClaimProblem::NotAList),
-            (serde_json::json!(true), GroupsClaimProblem::NotAList),
+            (weaver_json::json!({"a": 1}), GroupsClaimProblem::NotAList),
+            (weaver_json::json!(true), GroupsClaimProblem::NotAList),
             (
-                serde_json::json!(["a", 1]),
+                weaver_json::json!(["a", 1]),
                 GroupsClaimProblem::EntryNotAString,
             ),
             (
-                serde_json::json!(["a", null]),
+                weaver_json::json!(["a", null]),
                 GroupsClaimProblem::EntryNotAString,
             ),
         ];
@@ -250,20 +250,20 @@ mod tests {
         let at_len = "y".repeat(MAX_GROUP_LEN);
         assert_eq!(
             groups(
-                serde_json::json!(["admins", "", long, "media", at_len.clone(), ""]),
+                weaver_json::json!(["admins", "", long, "media", at_len.clone(), ""]),
                 "groups"
             ),
             present(&["admins", "media", &at_len], 3)
         );
-        assert_eq!(groups(serde_json::json!(""), "groups"), present(&[], 1));
+        assert_eq!(groups(weaver_json::json!(""), "groups"), present(&[], 1));
     }
 
     #[test]
     fn too_many_entries_is_its_own_outcome() {
         let list = |count: usize| {
-            serde_json::Value::Array(
+            weaver_json::Value::Array(
                 (0..count)
-                    .map(|i| serde_json::Value::String(format!("g{i}")))
+                    .map(|i| weaver_json::Value::String(format!("g{i}")))
                     .collect(),
             )
         };
