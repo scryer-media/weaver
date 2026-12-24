@@ -7,6 +7,19 @@ const SHARE_FIELDS = `id name host port share username domain hasPassword requir
 
 export const SMB_SHARES_QUERY = gql`query SmbShares { smbShares { ${SHARE_FIELDS} } }`;
 
+/** The routes of the network, whose list changes when a share is added, renamed or removed anywhere. */
+export const SMB_SHARE_ROUTES_SUBSCRIPTION = gql`
+  subscription SmbShareRoutes {
+    networkFlow {
+      consumers {
+        id
+        name
+        kind
+      }
+    }
+  }
+`;
+
 /** The saved shares as a picker lists them. */
 export const SMB_SHARE_NAMES_QUERY = gql`
   query SmbShareNames {

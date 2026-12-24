@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useMemo, useState } from "react";
-import { useQuery } from "urql";
-import { SMB_SHARES_QUERY } from "@/graphql/shares";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useQuery, useSubscription } from "urql";
+import {
+  SMB_SHARE_ROUTES_SUBSCRIPTION,
+  SMB_SHARES_QUERY,
+} from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { ConsumerKind } from "@/lib/networking";
+import { usePageVisible } from "@/lib/page-visible";
 import { refusalMessage } from "@/lib/refusal";
 import {
   foundAddress,
@@ -33,6 +38,18 @@ import { FindServersDialog, HostSharesDialog } from "./ShareLookups";
 import { useShareEditor } from "./share-operations";
 import { TvServerScreen, TvShareScreen, TvSharesScreen } from "./TvShares";
 
+interface ShareRoutes {
+  networkFlow: {
+    consumers: { id: number; name: string; kind: ConsumerKind }[];
+  };
+}
+
+/** Which shares there are and what they are called, as one value to compare. */
+const standing = (shares: readonly { id: number; name: string }[]) =>
+  JSON.stringify(
+    shares.map(({ id, name }) => [id, name] as const).sort(([a], [b]) => a - b),
+  );
+
 /**
  * SMB shares: the servers a category's finished jobs can be sent to. Each has
  * a route of its own, edited under Networking with the others.
@@ -60,6 +77,30 @@ export function SharesPanel() {
     [data?.smbShares],
   );
   const reread = () => reexecute({ requestPolicy: "network-only" });
+
+  // A share added, renamed or removed elsewhere changes the network's routes.
+  const visible = usePageVisible();
+  const [routes] = useSubscription<ShareRoutes>({
+    query: SMB_SHARE_ROUTES_SUBSCRIPTION,
+    pause: !active || searching || !visible,
+  });
+  const routed = useMemo(
+    () =>
+      routes.data === undefined
+        ? null
+        : standing(
+            routes.data.networkFlow.consumers.filter(
+              ({ kind }) => kind === "SHARE",
+            ),
+          ),
+    [routes.data],
+  );
+  const follow = useEffectEvent((now: string) => {
+    if (data !== undefined && now !== standing(data.smbShares)) reread();
+  });
+  useEffect(() => {
+    if (routed !== null) follow(routed);
+  }, [routed]);
   const onOff = (on: boolean) => t(on ? "next.common.on" : "next.common.off");
 
   const blocks: SettingsBlock[] = [

@@ -498,6 +498,16 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
   await context.close();
 });
 
+test("a share added on another device is listed while the page is open", async () => {
+  const { page, context, errors } = await openShares();
+  await page.getByTestId("row-shares-4").waitFor();
+  await page.evaluate(() => window.androidFixture.shareAdded("Attic media"));
+  await page.getByTestId("row-shares-12").waitFor();
+  await focusOn(page, "share-server-1");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a category is sent to this device or to one share, chosen with the arrows", async () => {
   const { page, context, errors } = await open();
   await page.evaluate(() => window.androidFixture.setTorrents("on"));
