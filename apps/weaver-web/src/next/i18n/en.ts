@@ -4843,6 +4843,7 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "The server refused the sign-in",
   "next.shares.outcome.SESSION_REFUSED": "The server refused the session",
   "next.shares.outcome.ACCESS_DENIED": "The account may not use the share",
+  "next.shares.outcome.WRITE_REFUSED": "The account may not write to the share",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "The server does not offer encryption",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4851,6 +4852,8 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
   "next.shares.outcome.PROTOCOL_ERROR": "The server broke the SMB protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "The server refused access to {{path}}",
   "next.shares.failure.SHARE_GONE":
     "The category no longer sends to this share",
   "next.shares.failure.NAME_INVALID": "The share cannot hold the name",

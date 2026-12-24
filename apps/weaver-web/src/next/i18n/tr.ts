@@ -4886,6 +4886,7 @@ export const nextTr: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Sunucu oturum açmayı reddetti",
   "next.shares.outcome.SESSION_REFUSED": "Sunucu oturumu reddetti",
   "next.shares.outcome.ACCESS_DENIED": "Hesap paylaşımı kullanamaz",
+  "next.shares.outcome.WRITE_REFUSED": "Hesap paylaşıma yazamaz",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Sunucu şifreleme sunmuyor",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Sunucu şifreleme istiyor, bunun için de bir hesap gerekiyor",
@@ -4893,6 +4894,8 @@ export const nextTr: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Sunucunun yanıtları imza denetiminden geçmiyor",
   "next.shares.outcome.PROTOCOL_ERROR": "Sunucu SMB protokolünü ihlal etti",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Sunucu {{path}} erişimini reddetti",
   "next.shares.failure.SHARE_GONE": "Kategori artık bu paylaşıma göndermiyor",
   "next.shares.failure.NAME_INVALID": "Paylaşım bu adı kabul etmiyor",
   "next.shares.failure.VERIFY_FAILED":

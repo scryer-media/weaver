@@ -4949,12 +4949,15 @@ export const nextSr: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Сервер је одбио пријаву",
   "next.shares.outcome.SESSION_REFUSED": "Сервер је одбио сесију",
   "next.shares.outcome.ACCESS_DENIED": "Налог не сме да користи дељени ресурс",
+  "next.shares.outcome.WRITE_REFUSED": "Налог не сме да пише у дељени ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не нуди шифровање",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Сервер захтева шифровање, а за то је потребан налог",
   "next.shares.outcome.SHARE_NOT_FOUND": "Сервер нема такав дељени ресурс",
   "next.shares.outcome.TAMPERED": "Одговори сервера не пролазе проверу потписа",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер је прекршио SMB протокол",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер је одбио приступ путањи {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Категорија више не шаље на овај дељени ресурс",
   "next.shares.failure.NAME_INVALID": "Дељени ресурс не прихвата назив",

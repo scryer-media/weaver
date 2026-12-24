@@ -305,7 +305,12 @@ export const tvHistory = [
     progressPercent: 94,
   }),
   ended(SENT, "alpine-3.23-x86_64", "COMPLETE", {
-    outputShare: { host: "nas.lan", share: "media", path: "linux/alpine" },
+    outputShare: {
+      host: "nas.lan",
+      port: 445,
+      share: "media",
+      path: "linux/alpine",
+    },
   }),
 ];
 

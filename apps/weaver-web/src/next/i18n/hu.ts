@@ -4970,6 +4970,7 @@ export const nextHu: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED":
     "A szerver elutasította a munkamenetet",
   "next.shares.outcome.ACCESS_DENIED": "A fiók nem használhatja a megosztást",
+  "next.shares.outcome.WRITE_REFUSED": "A fiók nem írhat a megosztásra",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "A szerver nem kínál titkosítást",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4979,6 +4980,8 @@ export const nextHu: LocaleDictionary = {
     "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
   "next.shares.outcome.PROTOCOL_ERROR":
     "A szerver megsértette az SMB protokollt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "A szerver megtagadta a hozzáférést ehhez: {{path}}",
   "next.shares.failure.SHARE_GONE":
     "A kategória már nem küld erre a megosztásra",
   "next.shares.failure.NAME_INVALID": "A megosztás nem tudja tárolni a nevet",

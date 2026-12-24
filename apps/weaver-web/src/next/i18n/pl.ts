@@ -5089,6 +5089,7 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serwer odrzucił logowanie",
   "next.shares.outcome.SESSION_REFUSED": "Serwer odrzucił sesję",
   "next.shares.outcome.ACCESS_DENIED": "Konto nie może korzystać z udziału",
+  "next.shares.outcome.WRITE_REFUSED": "Konto nie może zapisywać w udziale",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serwer nie oferuje szyfrowania",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -5097,6 +5098,8 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Odpowiedzi serwera nie przechodzą kontroli podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Serwer naruszył protokół SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serwer odmówił dostępu do {{path}}",
   "next.shares.failure.SHARE_GONE": "Kategoria nie wysyła już do tego udziału",
   "next.shares.failure.NAME_INVALID": "Udział nie może przechować tej nazwy",
   "next.shares.failure.VERIFY_FAILED":

@@ -1,11 +1,13 @@
-# Signs in to a saved SMB share and reads how much room it has. Scope: ADMIN.
-# Contacts the server on the share's own route, with its saved login. Saves
-# and writes nothing. Needs the operator's yes naming the host.
+# Signs in to a saved SMB share, reads its room and tries to write. Scope: ADMIN.
+# Contacts the server on the share's own route, with its saved login. Writes
+# one small file where each category's jobs go and removes it. Saves nothing
+# in Weaver. Needs the operator's yes naming the host.
 # Variables: {"id": 1}
 mutation TestSmbShare($id: Int!) {
   testSmbShare(id: $id) {
     outcome
     freeBytes
     totalBytes
+    folder
   }
 }

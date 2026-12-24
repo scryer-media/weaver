@@ -4988,6 +4988,8 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "De server weigerde de sessie",
   "next.shares.outcome.ACCESS_DENIED":
     "Het account mag de share niet gebruiken",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Het account mag niet naar de share schrijven",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "De server biedt geen versleuteling",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4996,6 +4998,8 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "De antwoorden van de server doorstaan de handtekeningcontrole niet",
   "next.shares.outcome.PROTOCOL_ERROR": "De server schond het SMB-protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "De server weigerde toegang tot {{path}}",
   "next.shares.failure.SHARE_GONE":
     "De categorie verstuurt niet meer naar deze share",
   "next.shares.failure.NAME_INVALID": "De share kan de naam niet opslaan",

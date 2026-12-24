@@ -134,6 +134,7 @@ export type SmbShareOutcome =
   | "SIGN_IN_REFUSED"
   | "SESSION_REFUSED"
   | "ACCESS_DENIED"
+  | "WRITE_REFUSED"
   | "ENCRYPTION_UNAVAILABLE"
   | "ENCRYPTION_REQUIRED"
   | "SHARE_NOT_FOUND"
@@ -155,6 +156,7 @@ const OUTCOME_KEYS: Record<SmbShareOutcome | SmbSearchOutcome, string> = {
   SIGN_IN_REFUSED: "next.shares.outcome.SIGN_IN_REFUSED",
   SESSION_REFUSED: "next.shares.outcome.SESSION_REFUSED",
   ACCESS_DENIED: "next.shares.outcome.ACCESS_DENIED",
+  WRITE_REFUSED: "next.shares.outcome.WRITE_REFUSED",
   ENCRYPTION_UNAVAILABLE: "next.shares.outcome.ENCRYPTION_UNAVAILABLE",
   ENCRYPTION_REQUIRED: "next.shares.outcome.ENCRYPTION_REQUIRED",
   SHARE_NOT_FOUND: "next.shares.outcome.SHARE_NOT_FOUND",
@@ -251,6 +253,12 @@ export function jobFailureText(
 ): string | null {
   const { failure } = job;
   if (failure && failure.code in FAILURE_KEYS) {
+    // A refusal of one path says nothing about the rest of the share.
+    if (failure.code === "ACCESS_DENIED" && failure.file) {
+      return t("next.shares.failure.ACCESS_DENIED_PATH", {
+        path: failure.file,
+      });
+    }
     const sentence = t(sendFailureKey(failure.code));
     return failure.file ? `${sentence}: ${failure.file}` : sentence;
   }
@@ -261,7 +269,18 @@ export interface SmbShareTestResult {
   outcome: SmbShareOutcome;
   freeBytes: number | null;
   totalBytes: number | null;
+  /** The folder that may not be written in, relative to the share and empty for its root; null for every other outcome. */
+  folder: string | null;
 }
+
+/** What a test of a share came to: the sentence for it, and the folder it names. */
+export const testResultText = (
+  t: Translate,
+  { outcome, folder }: Pick<SmbShareTestResult, "outcome" | "folder">,
+): string => {
+  const sentence = t(outcomeKey(outcome));
+  return folder ? `${sentence}: ${folder}` : sentence;
+};
 
 export interface SmbHostShares {
   outcome: SmbShareOutcome;
@@ -384,15 +403,41 @@ export function hostSharesInput(
 /** Where on a share a job's files were sent. */
 export interface OutputShare {
   host: string;
+  /** Null for a job sent before it was kept. */
+  port: number | null;
   share: string;
   path: string;
 }
 
-/** The place as a file manager takes it: `\\host\share\path`. */
-export const shareLocation = ({ host, share, path }: OutputShare): string =>
-  `\\\\${[host, share, ...path.split("/")]
+/** The place as a file manager takes it, `\\host\share\path`, with the port where that is not the usual one. */
+export const shareLocation = ({
+  host,
+  port,
+  share,
+  path,
+}: OutputShare): string =>
+  `\\\\${[
+    smbAddress({ host, port: port ?? DEFAULT_SMB_PORT }),
+    share,
+    ...path.split("/"),
+  ]
     .filter((part) => part !== "")
     .join("\\")}`;
+
+/** A file a job sent to a share, listed under `folder` there: named by its path in the job's folder, and at its place on the share. */
+export function sentFile<File extends { name: string; path: string }>(
+  share: OutputShare,
+  folder: string,
+  file: File,
+): File {
+  if (!file.path.startsWith(`${folder}/`)) return file;
+  const name = file.path.slice(folder.length + 1);
+  return {
+    ...file,
+    name,
+    path: `${shareLocation(share)}\\${name.replaceAll("/", "\\")}`,
+  };
+}
 
 /** Where on a share a category's jobs are sent. */
 export interface ShareDestination {
