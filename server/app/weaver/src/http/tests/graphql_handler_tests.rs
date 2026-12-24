@@ -33,6 +33,7 @@ fn graphql_router(db: Database, security: Arc<RuntimeSecurityConfig>) -> Router 
             api_key_cache: ApiKeyCache::default(),
             session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
             security,
+            oauth: Default::default(),
         }))
 }
 

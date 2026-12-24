@@ -43,6 +43,7 @@ use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_disk::store::{Cause, Disk, Location};
+use weaver_server_rules_store::RulesStore;
 
 use super::archive::{ManifestStep, ManifestTable};
 use super::sanitize::{Guard, StoredNames};
@@ -75,6 +76,7 @@ pub(super) const STEP_DNS_PROFILES: &str = "DNS profiles";
 pub(super) const STEP_FEEDS: &str = "RSS feeds";
 pub(super) const STEP_SCRIPT_DIR: &str = "scripts directory";
 pub(super) const STEP_SCRIPT_INSTANCES: &str = "script instances";
+pub(super) const STEP_RULES: &str = "rules";
 pub(super) const STEP_HISTORY_TOTAL: &str = "history total";
 pub(super) const STEP_RECENT_HISTORY: &str = "recent history";
 pub(super) const STEP_ACTIVE_NAMES: &str = "active job names";
@@ -83,7 +85,7 @@ pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
 pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
 
 // Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 19] = [
+pub(super) const STEPS: [&str; 20] = [
     STEP_SERVERS,
     STEP_CATEGORIES,
     STEP_LOGIN,
@@ -97,6 +99,7 @@ pub(super) const STEPS: [&str; 19] = [
     STEP_FEEDS,
     STEP_SCRIPT_DIR,
     STEP_SCRIPT_INSTANCES,
+    STEP_RULES,
     STEP_HISTORY_TOTAL,
     STEP_RECENT_HISTORY,
     STEP_ACTIVE_NAMES,
@@ -446,6 +449,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
                 stored.scripts.push(instance.script.as_str().to_string());
                 stored.scripts.push(instance.name);
             }
+        },
+    ))?;
+    go(read.one(
+        STEP_RULES,
+        || RulesStore::new(db.clone()).rules(),
+        |stored, rules| {
+            stored.rules = rules.into_iter().map(|rule| (rule.id, rule.name)).collect();
         },
     ))?;
     go(read.one(

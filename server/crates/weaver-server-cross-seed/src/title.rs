@@ -21,6 +21,16 @@ pub fn title_key(name: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
+/// `text` with every character of it folded, and none left out.
+pub(crate) fn folded(text: &str) -> String {
+    let text = bounded(text);
+    let mut into = String::with_capacity(text.len());
+    for ch in text.chars() {
+        fold(ch, &mut into);
+    }
+    into
+}
+
 fn bounded(name: &str) -> &str {
     &name[..name.floor_char_boundary(MAX_NAME_BYTES)]
 }

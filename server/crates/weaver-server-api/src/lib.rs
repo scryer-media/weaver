@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod backup;
 pub mod categories;
+pub mod client_import;
 pub mod context;
 pub mod dns;
 pub mod history;
@@ -17,8 +18,10 @@ pub mod post_processing;
 pub mod posting;
 pub mod proxies;
 pub mod rss;
+pub mod rules;
 pub mod scalars;
 pub mod schema;
+pub mod script_runtimes;
 pub mod servers;
 pub mod settings;
 pub mod speed_test;

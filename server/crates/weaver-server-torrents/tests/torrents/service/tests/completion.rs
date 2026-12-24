@@ -744,10 +744,9 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
 }
 
 // A torrent laid out with no folder of its own downloads into a shared save
-// path, into a folder that was there before it: an archive of its entry
-// takes the file it lists there and the folder that empties, and the empty
-// folder claimed for it, which carries its marker. A file beside it stays,
-// and so does the save path.
+// path, into a folder that was there before it, and none is made for it: an
+// archive of its entry takes the file it lists there and the folder that
+// empties. A file beside it stays, and so does the save path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_archive_of_a_torrent_in_a_shared_folder_takes_its_files_there() {
     let data = [7_u8; 3000];
@@ -775,9 +774,8 @@ async fn an_archive_of_a_torrent_in_a_shared_folder_takes_its_files_there() {
         .unwrap();
     fetch_every_piece(&rig.service, job_id, &data).await;
     let view = rig.service.torrent(job_id).await.unwrap();
-    let claimed = PathBuf::from(view.storage_dir.unwrap());
-    assert_ne!(claimed, save);
-    assert!(claimed.is_dir());
+    assert_eq!(view.storage_dir, None);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     assert_eq!(std::fs::read(save.join("sub/a.bin")).unwrap(), data);
     rig.service.remove(job_id, false).await.unwrap();
     assert!(
@@ -796,8 +794,54 @@ async fn an_archive_of_a_torrent_in_a_shared_folder_takes_its_files_there() {
     );
     assert!(!save.join("sub").exists(), "emptied, it goes");
     assert_eq!(files_under(&save), vec![save.join("notes.txt")]);
-    assert!(!claimed.exists(), "its claimed folder goes");
     rig.service.stop().await;
+}
+
+// A removal with files stopped before it ran, of a torrent in a shared save
+// path, finished at the next start: its files go, and the save path stays,
+// with a file no torrent lists or with nothing left in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_finished_at_the_next_start_leaves_the_shared_folder() {
+    let data = [7_u8; 3000];
+    for beside in [true, false] {
+        let rig = rig(set_clock());
+        rig.service.open().await.unwrap();
+        let save = rig.dir.path().join("flat");
+        std::fs::create_dir_all(&save).unwrap();
+        if beside {
+            std::fs::write(save.join("notes.txt"), b"notes").unwrap();
+        }
+        let job_id = rig
+            .service
+            .add_opened(AddRequest {
+                placement: Placement {
+                    save_path: Some(save.to_string_lossy().into_owned()),
+                    layout: Some(ContentLayout::NoSubfolder),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Metainfo(metainfo(
+                    "placed",
+                    &[("sub/a.bin", &data)],
+                    1000,
+                    false,
+                )))
+            })
+            .await
+            .unwrap();
+        fetch_every_piece(&rig.service, job_id, &data).await;
+        assert!(save.join("sub/a.bin").is_file());
+        rig.service.stop().await;
+        rig.db.mark_torrent_retiring(job_id, true).unwrap();
+        let (db, work) = (rig.db.clone(), Location::local(rig.dir.path().join("work")));
+        let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.len(), 1);
+        assert!(save.is_dir());
+        let left: &[&str] = if beside { &["notes.txt"] } else { &[] };
+        assert_eq!(names_in(&save), left);
+    }
 }
 
 // Two torrents set straight into one save path, each over a file of its
@@ -906,7 +950,9 @@ async fn a_history_delete_of_an_unfinished_torrent_takes_what_it_lists_in_a_shar
 // A torrent's own folder that was there before it, and carries no marker,
 // goes with the last file in it; one that still holds a file no torrent
 // lists stays with it. A removal stopped before it ran, finished at the next
-// start, takes the same, and so does a delete with files of its entry.
+// start, takes the same. A delete with files of its entry takes its files
+// and leaves the folder, empty: an entry's folder may be one the torrent
+// shared, and only a marker says it was not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_folder_there_before_the_torrent_goes_once_its_files_empty_it() {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -962,7 +1008,7 @@ async fn a_folder_there_before_the_torrent_goes_once_its_files_empty_it() {
         }
         assert!(!own.join("a.bin").exists(), "{by:?}");
         assert_eq!(own.join("notes.txt").exists(), beside, "{by:?}");
-        assert_eq!(own.exists(), beside, "{by:?}");
+        assert_eq!(own.exists(), beside || by == By::Entry, "{by:?}");
         assert!(save.is_dir(), "the save path stays");
     }
 }
@@ -2845,8 +2891,8 @@ fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<Location> {
 
 // Two torrents unpack the same name into one folder: each ends with its
 // own file, the one name on its row and among what it holds, and never the
-// other's. A removal of either with its files takes its own and leaves the
-// other's as it was.
+// other's, and no folder is made for either. A removal of either with its
+// files takes its own and leaves the other's as it was, and the folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     let rig = rig(set_clock());
@@ -2859,6 +2905,13 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     fetched_and_completed(&rig, second, &second_bytes).await;
     assert_eq!(rig.db.torrent_outputs(first).unwrap(), ["small.txt"]);
     assert_eq!(rig.db.torrent_outputs(second).unwrap(), ["small (1).txt"]);
+    for job_id in [first, second] {
+        assert_eq!(
+            rig.db.get_torrent(job_id).unwrap().unwrap().storage_dir,
+            None
+        );
+    }
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     let base = resolved(&Location::local(&save));
     let (firsts, seconds) = (base.join("small.txt"), base.join("small (1).txt"));
     assert_eq!(std::fs::read(&firsts).unwrap(), SMALL_TXT);
@@ -2878,6 +2931,110 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     assert!(save.join("first.rar").exists());
     rig.service.remove(first, true).await.unwrap();
     assert!(!firsts.exists());
+    assert!(save.is_dir() && names_in(&save).is_empty());
+    rig.service.stop().await;
+}
+
+// Two torrents that unpacked into one folder beside a file of nobody's: each
+// lists its own files and what its unpacking placed, and finds no other by
+// its path, live and by its history row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_of_two_torrents_in_one_folder_has_its_own_files_and_outputs_alone() {
+    use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("foreign.mkv"), b"nobody's").unwrap();
+    let (first, first_bytes) = added_flat(&rig, "first", &save).await;
+    let (second, second_bytes) = added_flat(&rig, "second", &save).await;
+    let short = rig.service.output_files(first, 0, 10).await.unwrap();
+    assert_eq!((short.root, short.files), (save.clone(), Vec::new()));
+    fetched_and_completed(&rig, first, &first_bytes).await;
+    fetched_and_completed(&rig, second, &second_bytes).await;
+    let rar = first_bytes.len() as u64 - 300;
+    let small = SMALL_TXT.len() as u64;
+    let jobs = [
+        (first, ["first.rar", "first.mkv", "small.txt"]),
+        (second, ["second.rar", "second.mkv", "small (1).txt"]),
+    ];
+    let at = Location::local(&save);
+    let named = |name: &str| Some((at.clone(), name.to_owned()));
+    for (job_id, own) in jobs {
+        let page = rig.service.output_files(job_id, 0, 10).await.unwrap();
+        assert_eq!((&page.root, page.next), (&save, None));
+        assert_eq!(
+            page.files,
+            [
+                (0, own[0].to_owned(), rar),
+                (1, own[1].to_owned(), 300),
+                (2, own[2].to_owned(), small)
+            ]
+        );
+        assert_eq!(
+            rig.service.output_totals(job_id).await.unwrap(),
+            (3, rar + 300 + small)
+        );
+        let find = async |path: String| rig.service.listed_file(job_id, path).await.unwrap();
+        for name in own {
+            assert_eq!(find(name.to_owned()).await, named(name));
+            let whole = save.join(name).to_string_lossy().into_owned();
+            assert_eq!(find(whole).await, named(name));
+        }
+        let others = jobs.iter().filter(|(other, _)| *other != job_id);
+        for name in others.flat_map(|(_, names)| *names).chain([
+            "foreign.mkv",
+            "",
+            ".",
+            "../flat/first.rar",
+            "FIRST.MKV",
+        ]) {
+            assert_eq!(find(name.to_owned()).await, None, "{name}");
+        }
+    }
+    for (job_id, _) in jobs {
+        rig.service.remove(job_id, false).await.unwrap();
+    }
+    for (job_id, own) in jobs {
+        let listed = rig.db.history_completed_files_page(job_id.0, 0, 10);
+        let names = listed.unwrap().unwrap().files.into_iter();
+        assert_eq!(names.map(|(_, name)| name).collect::<Vec<_>>(), own);
+        for (_, names) in jobs {
+            for name in names {
+                assert_eq!(
+                    rig.db.history_file_named(job_id, name).unwrap(),
+                    own.contains(&name).then(|| (at.clone(), name.to_owned())),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(
+            rig.db.history_file_named(job_id, "foreign.mkv").unwrap(),
+            None
+        );
+    }
+    rig.service.stop().await;
+}
+
+// A torrent with a folder of its own lists and finds its files there, and
+// not a file put beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_in_its_own_folder_has_its_own_files_alone() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, dir) = with_every_piece(&rig).await;
+    std::fs::write(dir.join("foreign.mkv"), b"nobody's").unwrap();
+    let page = rig.service.output_files(job_id, 0, 10).await.unwrap();
+    assert_eq!(page.root, dir);
+    assert!(!page.files.is_empty());
+    for (_, name, length) in &page.files {
+        assert_eq!(std::fs::metadata(dir.join(name)).unwrap().len(), *length);
+        let found = rig.service.listed_file(job_id, name.clone()).await;
+        assert_eq!(found.unwrap(), Some((Location::local(&dir), name.clone())));
+    }
+    assert!(page.files.iter().all(|(_, name, _)| name != "foreign.mkv"));
+    let found = rig.service.listed_file(job_id, "foreign.mkv".to_owned());
+    assert_eq!(found.await.unwrap(), None);
     rig.service.stop().await;
 }
 
@@ -4035,15 +4192,7 @@ async fn a_complete_torrents_completed_files_are_the_wanted_files_of_its_list() 
     let whole: Vec<u8> = [&a[..], &b, &c].concat();
     fetch_every_piece(&rig.service, job_id, &whole).await;
     super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
-    let claimed = PathBuf::from(
-        rig.service
-            .torrent(job_id)
-            .await
-            .unwrap()
-            .storage_dir
-            .unwrap(),
-    );
-    assert_ne!(claimed, save);
+    assert_eq!(rig.service.torrent(job_id).await.unwrap().storage_dir, None);
 
     let all = rig
         .service

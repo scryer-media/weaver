@@ -114,6 +114,7 @@ fn app(db: &Database, queue: &TestQueue) -> Router {
             api_key_cache: keys,
             session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
             security: Arc::new(RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }))
 }
 

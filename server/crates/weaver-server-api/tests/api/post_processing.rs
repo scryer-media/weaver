@@ -597,6 +597,9 @@ async fn an_instance_that_cannot_be_saved_as_asked_is_refused() {
         r#"script: "notify.sh", trigger: QUEUE"#,
         r#"script: "notify.sh", trigger: SCAN, categories: ["movies"]"#,
         r#"script: "notify.sh", trigger: FEED, categories: ["movies"]"#,
+        r#"script: "notify.sh", trigger: RULE, categories: ["movies"]"#,
+        r#"script: "notify.sh", trigger: RULE, queueEvent: NZB_ADDED"#,
+        r#"script: "notify.sh", trigger: RULE, schedule: { times: ["01:00"] }"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, categories: [" "]"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, timeoutSeconds: 0"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, inputs: [{ name: "Host", value: "a" }, { name: "HOST", value: "b" }]"#,
@@ -1450,6 +1453,33 @@ async fn a_script_is_set_up_from_its_header_once_and_its_run_times_go_on_the_job
 }
 
 #[tokio::test]
+async fn a_schedule_job_becomes_one_a_rule_runs() {
+    let harness = TestHarness::new().await;
+    write_script(&harness, "nightly.sh", "#!/bin/sh\nexit 0\n").await;
+    let created = create_instance(
+        &harness,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { times: ["01:00"] }"#,
+    )
+    .await;
+    let moved = harness
+        .execute(&format!(
+            r#"mutation {{ updateScriptInstance(id: "{}", input: {{ script: "nightly.sh", trigger: RULE }}) {{ trigger queueEvent schedule {{ days times runAtStartup }} }} }}"#,
+            id(&created)
+        ))
+        .await;
+    assert_no_errors(&moved);
+    assert_eq!(
+        response_data(&moved)["updateScriptInstance"],
+        json!({
+            "trigger": "RULE",
+            "queueEvent": null,
+            "schedule": { "days": [], "times": [], "runAtStartup": false }
+        })
+    );
+    assert_eq!(instances(&harness).await[0]["trigger"], "RULE");
+}
+
+#[tokio::test]
 async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     let harness = TestHarness::new().await;
     write_script(
@@ -1741,6 +1771,7 @@ async fn recorded_runs_are_listed_in_pages_for_any_reader() {
                 output_truncated: false,
                 error_message: None,
                 finished_at_epoch_ms: 1_000,
+                confinement: Default::default(),
             },
             format!("{script} output").into_bytes(),
             format!("{script} output").len() as u64,
@@ -1924,6 +1955,7 @@ async fn a_run_of_a_job_still_in_the_queue_shows_the_jobs_name() {
             output_truncated: false,
             error_message: None,
             finished_at_epoch_ms: 1_000,
+            confinement: Default::default(),
         },
         b"added".to_vec(),
         5,
@@ -1981,6 +2013,7 @@ async fn record_scan_run(
             output_truncated,
             error_message: None,
             finished_at_epoch_ms: 1_000,
+            confinement: Default::default(),
         },
         output,
         written,
@@ -2119,6 +2152,135 @@ async fn a_run_says_whether_it_printed_more_than_was_kept() {
         json!([
             { "script": "over.sh", "status": "CANCELLED", "outputTruncated": true, "outputRetained": true },
             { "script": "under.sh", "status": "SUCCEEDED", "outputTruncated": false, "outputRetained": true },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn sandbox_settings_are_kept_when_left_out_and_folders_are_checked() {
+    let harness = TestHarness::new().await;
+    let save = |fields: String| {
+        let harness = &harness;
+        async move {
+            harness
+                .execute(&format!(
+                    "mutation {{ setPostProcessingSettings(input: {{
+                        executionEnabled: false, concurrency: 1, terminationGraceSeconds: 10
+                        {fields}
+                    }}) {{ confineScripts requireConfinement confinementPaths }} }}"
+                ))
+                .await
+        }
+    };
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().join("library");
+    let kept =
+        json!({ "confineScripts": true, "requireConfinement": true, "confinementPaths": [folder] });
+
+    let response = save(String::new()).await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["setPostProcessingSettings"],
+        json!({ "confineScripts": true, "requireConfinement": false, "confinementPaths": [] })
+    );
+    let response = save(format!(
+        "requireConfinement: true, confinementPaths: [{}]",
+        json!(folder)
+    ))
+    .await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["setPostProcessingSettings"], kept);
+
+    let data_dir = harness.config.read().await.data_dir.clone();
+    let holder = std::path::Path::new(&data_dir).parent().unwrap();
+    for refused in [json!("library"), json!(data_dir), json!(holder)] {
+        let response = save(format!("confinementPaths: [{refused}]")).await;
+        assert_eq!(error_code(&response), "INVALID_INPUT");
+    }
+    let inside = std::path::Path::new(&data_dir).join("library");
+    let response = save(format!("confinementPaths: [{}]", json!(inside))).await;
+    assert_eq!(error_code(&response), "SCRIPT_FOLDER_INSIDE_STATE");
+    // The stored requirement counts as much as one sent along.
+    for fields in [
+        "confineScripts: false",
+        "confineScripts: false, requireConfinement: true",
+    ] {
+        let response = save(fields.into()).await;
+        assert_eq!(error_code(&response), "SANDBOX_REQUIRED_BUT_OFF");
+    }
+
+    let response = save(String::new()).await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["setPostProcessingSettings"], kept);
+    let response = harness
+        .execute(
+            "{ postProcessingSettings { confineScripts requireConfinement confinementPaths } }",
+        )
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["postProcessingSettings"], kept);
+
+    let off = json!({ "confineScripts": false, "requireConfinement": false, "confinementPaths": [folder] });
+    for fields in ["confineScripts: false, requireConfinement: false", ""] {
+        let response = save(fields.into()).await;
+        assert_no_errors(&response);
+        assert_eq!(response_data(&response)["setPostProcessingSettings"], off);
+    }
+}
+
+#[tokio::test]
+async fn a_run_says_whether_it_was_sandboxed_and_why_not() {
+    use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
+    use weaver_server_core::post_processing::model::{
+        ScriptAdapter, ScriptEventLabel, ScriptName, ScriptResult, ScriptStatus,
+    };
+    use weaver_server_core::post_processing::output::retain_output;
+
+    let harness = TestHarness::new().await;
+    for confinement in [
+        Confinement::NotRecorded,
+        Confinement::Unconfined(UnconfinedCause::KernelTooOld),
+        Confinement::Unconfined(UnconfinedCause::TurnedOff),
+        Confinement::Enforced,
+    ] {
+        retain_output(
+            harness.db.clone(),
+            None,
+            ScriptResult {
+                script: ScriptName::new("run.sh").unwrap(),
+                instance_id: None,
+                instance_name: None,
+                event: ScriptEventLabel::Scan,
+                output_id: None,
+                background: false,
+                adapter: ScriptAdapter::Nzbget,
+                status: ScriptStatus::Succeeded,
+                exit_code: Some(0),
+                duration_ms: 5,
+                output_tail: String::new(),
+                output_truncated: false,
+                error_message: None,
+                finished_at_epoch_ms: 1_000,
+                confinement,
+            },
+            b"done".to_vec(),
+            4,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    }
+    let response = harness
+        .execute("{ scriptRuns(limit: 5) { runs { confinement unconfinedCause } } }")
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["scriptRuns"]["runs"],
+        json!([
+            { "confinement": "ENFORCED", "unconfinedCause": null },
+            { "confinement": "UNCONFINED", "unconfinedCause": "TURNED_OFF" },
+            { "confinement": "UNCONFINED", "unconfinedCause": "KERNEL_TOO_OLD" },
+            { "confinement": "NOT_RECORDED", "unconfinedCause": null },
         ])
     );
 }

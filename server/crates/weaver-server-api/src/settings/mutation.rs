@@ -55,6 +55,470 @@ async fn schedule_response(
     Ok(entries.into_iter().map(Into::into).collect())
 }
 
+// Adds the schedules `new` gives for the saved ones and puts them in force:
+// the one way they are added. Gives every schedule saved then.
+pub(crate) async fn add_schedules(
+    ctx: &Context<'_>,
+    new: impl FnOnce(
+        &[weaver_server_core::bandwidth::ScheduleEntry],
+    ) -> Vec<weaver_server_core::bandwidth::ScheduleEntry>,
+) -> Result<Vec<weaver_server_core::bandwidth::ScheduleEntry>> {
+    let db = ctx.data::<Database>()?.clone();
+    let schedules_state = ctx
+        .data::<weaver_server_core::bandwidth::schedule::SharedSchedules>()?
+        .clone();
+    let mut schedules_guard = schedules_state.write().await;
+    let mut entries = spawn_blocking_with(
+        {
+            let db = db.clone();
+            move || db.list_schedules()
+        },
+        state_error,
+    )
+    .await?;
+    let added = new(&entries);
+    if added.is_empty() {
+        return Ok(entries);
+    }
+    entries.extend(added);
+    let entries = spawn_blocking_with(
+        move || {
+            db.save_schedules(&entries)?;
+            db.list_schedules()
+        },
+        state_error,
+    )
+    .await?;
+    *schedules_guard = entries.clone();
+    Ok(entries)
+}
+
+// Saves what `input` gives of the general settings and puts it in force: the
+// one way they are saved. `_held` is the settings mutation lock, which the
+// caller holds from reading what it changes.
+pub(crate) async fn save_general_settings(
+    ctx: &Context<'_>,
+    _held: &tokio::sync::MutexGuard<'_, ()>,
+    input: GeneralSettingsInput,
+) -> Result<GeneralSettings> {
+    let config = ctx.data::<SharedConfig>()?;
+    let handle = ctx.data::<SchedulerHandle>()?;
+    let db = ctx.data::<Database>()?;
+    let normalized_intermediate_dir = normalize_settings_path_update(&input.intermediate_dir);
+    let normalized_complete_dir = normalize_settings_path_update(&input.complete_dir);
+    check_job_folders(
+        config,
+        &normalized_intermediate_dir,
+        &normalized_complete_dir,
+    )
+    .await?;
+    let cleanup_after_extract = input.cleanup_after_extract;
+    let delete_failed_job_files = input.delete_failed_job_files;
+    let history_retention_days = input
+        .history_retention_days
+        .map(|days| {
+            u32::try_from(days)
+                .ok()
+                .filter(|days| *days <= weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS)
+                .ok_or_else(|| {
+                    crate::auth::graphql_error(
+                        "INVALID_INPUT",
+                        format!(
+                            "historyRetentionDays must be between 0 and {}",
+                            weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS
+                        ),
+                    )
+                })
+        })
+        .transpose()?;
+    let max_retries = input.max_retries;
+    let propagation_delay_secs = input.propagation_delay_secs;
+    let max_concurrent_nzbs = input
+        .max_concurrent_nzbs
+        .and_then(std::num::NonZeroU32::new);
+    let enable_srrdb_lookup = input.enable_srrdb_lookup;
+    let duplicate_policy_update = input.duplicate_policy.clone();
+    let watch_folder_update = input
+        .watch_folder
+        .clone()
+        .map(normalize_watch_folder_update)
+        .transpose()?;
+    if let Some(ref watch) = watch_folder_update {
+        let mut candidate = {
+            let cfg = config.read().await;
+            cfg.watch_folder.clone()
+        };
+        if let MaybeUndefined::Value(path) = &watch.path {
+            take_folder_here(path, candidate.path.as_deref())
+                .map_err(|refused| invalid_input(refused.to_string()))?;
+        }
+        apply_watch_folder_update(&mut candidate, watch);
+        candidate.validate().map_err(invalid_input)?;
+    }
+    let seeding_update = match input.seeding {
+        MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null => Some(None),
+        // At the global level nothing is inherited.
+        MaybeUndefined::Value(policy) => Some(Some(policy.into_policy()?.at_global())),
+    };
+    let upload_cap_update = match input.upload_cap {
+        MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null => Some(None),
+        MaybeUndefined::Value(cap) => Some(Some(cap)),
+    };
+    // Turning torrents off, or choosing again how a wind-down ends: how
+    // the torrents still running end, `None` for at once.
+    let mut wind_down = None;
+    let search_update = input
+        .torrent
+        .as_ref()
+        .is_some_and(|torrent| torrent.cross_seed_search.is_some());
+    let torrent_update = match &input.torrent {
+        Some(update) => {
+            // Torrents this run of the server does not have cannot be
+            // turned on; the rest of their settings still save.
+            if update.enabled == Some(true) {
+                ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?
+                    .may_turn_on()
+                    .map_err(|refusal| {
+                        crate::auth::graphql_error("TORRENTS_UNAVAILABLE", refusal)
+                    })?;
+            }
+            let mut torrent = config.read().await.torrent.clone();
+            // A pinned port is refused rather than saved and ignored; the
+            // port it already is saves as an unchanged one.
+            if torrent.base_port_pinned
+                && update
+                    .base_port
+                    .is_some_and(|port| port != torrent.base_port)
+            {
+                return Err(graphql_error("ENV_PINNED", TORRENT_PORT_PINNED));
+            }
+            if update.enabled == Some(false) && (torrent.enabled || update.when_disabled.is_some())
+            {
+                wind_down = Some(update.when_disabled.unwrap_or_default().wind_down());
+            }
+            for (dir, saved) in [
+                (&update.session_dir, &torrent.session_dir),
+                (&update.incomplete_dir, &torrent.incomplete_dir),
+            ] {
+                if let MaybeUndefined::Value(dir) = dir {
+                    let saved = saved.as_deref().and_then(std::path::Path::to_str);
+                    take_folder_here(dir.trim(), saved)
+                        .map_err(|refused| invalid_input(refused.to_string()))?;
+                }
+            }
+            update.apply(&mut torrent);
+            let torrent = torrent
+                .checked()
+                .map_err(|errors| invalid_input(errors.join("; ")))?;
+            Some(torrent)
+        }
+        None => None,
+    };
+    // Posting turned on or off; a value it already has is no change.
+    let posting_update = match input.posting.and_then(|posting| posting.enabled) {
+        // A server without uploads cannot turn posting on, and nothing of
+        // the request is saved.
+        Some(true)
+            if ctx
+                .data_opt::<weaver_server_core::posting::UploadActivity>()
+                .is_some_and(|uploads| !uploads.available()) =>
+        {
+            return Err(graphql_error(
+                weaver_server_core::posting::UPLOADS_UNAVAILABLE,
+                "this server has no uploads",
+            ));
+        }
+        Some(enabled) if enabled != config.read().await.posting.enabled => Some(enabled),
+        _ => None,
+    };
+    let should_reconcile_watch_folder = watch_folder_update.is_some();
+    let should_update_paths =
+        !normalized_intermediate_dir.is_undefined() || !normalized_complete_dir.is_undefined();
+
+    let settings_persist = {
+        let normalized_intermediate_dir = normalized_intermediate_dir.clone();
+        let normalized_complete_dir = normalized_complete_dir.clone();
+        let watch_folder_update = watch_folder_update.clone();
+        let duplicate_policy_update = duplicate_policy_update.clone();
+        let torrent_update = torrent_update.clone();
+        let db = db.clone();
+        async move {
+            spawn_blocking_db(
+                "settings.mutation.update_settings.persist",
+                move || -> std::result::Result<(), weaver_server_core::StateError> {
+                    let mut edit = SettingsEdit::default();
+                    match &normalized_intermediate_dir {
+                        MaybeUndefined::Undefined => {}
+                        MaybeUndefined::Null => edit.remove("intermediate_dir"),
+                        MaybeUndefined::Value(v) => edit.set("intermediate_dir", v),
+                    }
+                    match &normalized_complete_dir {
+                        MaybeUndefined::Undefined => {}
+                        MaybeUndefined::Null => edit.remove("complete_dir"),
+                        MaybeUndefined::Value(v) => edit.set("complete_dir", v),
+                    }
+                    if let Some(v) = cleanup_after_extract {
+                        edit.set("cleanup_after_extract", v);
+                    }
+                    if let Some(v) = max_retries {
+                        edit.set("retry.max_retries", v);
+                    }
+                    if let Some(ref watch) = watch_folder_update {
+                        if let Some(mode) = watch.mode {
+                            edit.set("watch_folder.mode", mode.as_str());
+                        }
+                        match &watch.path {
+                            MaybeUndefined::Undefined => {}
+                            MaybeUndefined::Null => edit.remove("watch_folder.path"),
+                            MaybeUndefined::Value(path) => edit.set("watch_folder.path", path),
+                        }
+                        if let Some(value) = watch.poll_interval_secs {
+                            edit.set("watch_folder.poll_interval_secs", value);
+                        }
+                        if let Some(value) = watch.stability_secs {
+                            edit.set("watch_folder.stability_secs", value);
+                        }
+                        if let Some(value) = watch.category_from_subfolders {
+                            edit.set("watch_folder.category_from_subfolders", value);
+                        }
+                        if let Some(value) = watch.scanning_paused {
+                            edit.set("watch_folder.scanning_paused", value);
+                        }
+                    }
+                    if let Some(ref duplicate_policy) = duplicate_policy_update {
+                        if let Some(value) = duplicate_policy.strict_active_or_success {
+                            edit.set(
+                                "duplicate_policy.strict_active_or_success",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                        if let Some(value) = duplicate_policy.strict_failed_or_cancelled {
+                            edit.set(
+                                "duplicate_policy.strict_failed_or_cancelled",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                        if let Some(value) = duplicate_policy.article_layout_active_or_success {
+                            edit.set(
+                                "duplicate_policy.article_layout_active_or_success",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                        if let Some(value) = duplicate_policy.article_layout_failed_or_cancelled {
+                            edit.set(
+                                "duplicate_policy.article_layout_failed_or_cancelled",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                        if let Some(value) = duplicate_policy.article_set {
+                            edit.set(
+                                "duplicate_policy.article_set",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                        if let Some(value) = duplicate_policy.normalized_name {
+                            edit.set(
+                                "duplicate_policy.normalized_name",
+                                weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
+                            );
+                        }
+                    }
+                    if let Some(limit) = max_concurrent_nzbs {
+                        edit.set("max_concurrent_nzbs", limit);
+                    }
+                    if let Some(seconds) = propagation_delay_secs {
+                        edit.set("propagation_delay_secs", seconds);
+                    }
+                    if let Some(enabled) = enable_srrdb_lookup {
+                        edit.set("delivery_naming.enable_srrdb_lookup", enabled);
+                    }
+                    if let Some(policy) = seeding_update {
+                        edit.seeding(policy.as_ref());
+                    }
+                    if let Some(cap) = upload_cap_update {
+                        edit.upload_cap(cap);
+                    }
+                    if let Some(ref torrent) = torrent_update {
+                        edit.torrent(torrent);
+                    }
+                    if let Some(delete) = delete_failed_job_files {
+                        edit.set("delete_failed_job_files", delete);
+                    }
+                    if let Some(days) = history_retention_days {
+                        edit.set("history_retention_days", days);
+                    }
+                    if let Some(enabled) = posting_update {
+                        edit.posting(enabled);
+                    }
+                    edit.commit(&db)
+                },
+            )
+            .await
+        }
+    };
+
+    // How the torrents still running end is taken before the settings
+    // that turn torrents off are saved: any caller that hands the saved
+    // settings to the torrents before this mutation does finds it.
+    let torrents = ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>();
+    let wind_down_was = match (wind_down, torrents) {
+        (Some(wind_down), Some(torrents)) => Some(torrents.wind_down_when_off(wind_down).await),
+        _ => None,
+    };
+    let saved = persist_then_update_config(
+        config,
+        "settings.mutation.update_settings.apply",
+        settings_persist,
+        move |cfg| {
+            match &normalized_intermediate_dir {
+                MaybeUndefined::Undefined => {}
+                MaybeUndefined::Null => cfg.intermediate_dir = None,
+                MaybeUndefined::Value(intermediate_dir) => {
+                    cfg.intermediate_dir = Some(intermediate_dir.clone());
+                }
+            }
+            match &normalized_complete_dir {
+                MaybeUndefined::Undefined => {}
+                MaybeUndefined::Null => cfg.complete_dir = None,
+                MaybeUndefined::Value(complete_dir) => {
+                    cfg.complete_dir = Some(complete_dir.clone());
+                }
+            }
+            if let Some(cleanup) = cleanup_after_extract {
+                cfg.cleanup_after_extract = Some(cleanup);
+            }
+            if let Some(delete) = delete_failed_job_files {
+                cfg.delete_failed_job_files = Some(delete);
+            }
+            if let Some(days) = history_retention_days {
+                cfg.history_retention_days = Some(days);
+            }
+            if let Some(limit) = max_concurrent_nzbs {
+                cfg.max_concurrent_nzbs = Some(limit);
+            }
+            if let Some(seconds) = propagation_delay_secs {
+                cfg.propagation_delay_secs = Some(seconds);
+            }
+            if let Some(retries) = max_retries {
+                let retry = cfg
+                    .retry
+                    .get_or_insert(weaver_server_core::settings::RetryOverrides {
+                        max_retries: None,
+                        base_delay_secs: None,
+                        multiplier: None,
+                    });
+                retry.max_retries = Some(retries);
+            }
+            if let Some(enabled) = enable_srrdb_lookup {
+                cfg.delivery_naming
+                    .get_or_insert_with(Default::default)
+                    .enable_srrdb_lookup = Some(enabled);
+            }
+            if let Some(ref watch) = watch_folder_update {
+                apply_watch_folder_update(&mut cfg.watch_folder, watch);
+            }
+            if let Some(ref duplicate_policy) = duplicate_policy_update {
+                apply_duplicate_policy_update(&mut cfg.duplicate_policy, duplicate_policy);
+            }
+            if let Some(policy) = seeding_update {
+                cfg.seeding = policy;
+            }
+            if let Some(cap) = upload_cap_update {
+                cfg.upload_cap = cap;
+            }
+            // The WebRTC setting, when this save changes it.
+            let webrtc_changed = torrent_update
+                .as_ref()
+                .filter(|torrent| torrent.webrtc != cfg.torrent.webrtc)
+                .map(|torrent| torrent.webrtc);
+            if let Some(ref torrent) = torrent_update {
+                cfg.torrent = torrent.clone();
+            }
+            if let Some(enabled) = posting_update {
+                cfg.posting.enabled = enabled;
+            }
+
+            let runtime_paths = should_update_paths.then(|| {
+                (
+                    PathBuf::from(&cfg.data_dir),
+                    Location::from_text(&cfg.intermediate_dir()),
+                    Location::from_text(&cfg.complete_dir()),
+                )
+            });
+            let settings = GeneralSettings::from(&*cfg);
+            (settings, runtime_paths, webrtc_changed)
+        },
+    )
+    .await;
+    let (settings, runtime_paths, webrtc_changed) = match saved {
+        Ok(saved) => saved,
+        Err(error) => {
+            if let (Some(was), Some(torrents)) = (wind_down_was, torrents) {
+                torrents.keep_wind_down_after_failed_save(was).await;
+            }
+            return Err(error);
+        }
+    };
+
+    // A step that fails before posting is switched on leaves it as never
+    // switched on: saved off again, with nothing of it built yet.
+    let applied: Result<()> = async {
+        if let Some(seconds) = propagation_delay_secs {
+            handle
+                .set_propagation_delay(seconds)
+                .await
+                .map_err(crate::observability::scheduler_error)?;
+        }
+        if let Some(limit) = max_concurrent_nzbs {
+            handle
+                .set_max_concurrent_nzbs(limit)
+                .await
+                .map_err(crate::observability::scheduler_error)?;
+        }
+        // The pipeline re-applies the tuning on its own turn, so WebRTC's
+        // memory is counted only while the setting is on.
+        if let Some(webrtc) = webrtc_changed {
+            handle.set_webrtc(webrtc);
+        }
+
+        // Apply directory changes immediately so new jobs use them without restart.
+        if let Some((data_dir, intermediate_dir, complete_dir)) = runtime_paths {
+            let _ = handle
+                .update_runtime_paths(data_dir, intermediate_dir, complete_dir)
+                .await;
+        }
+        if should_reconcile_watch_folder {
+            let watch_folder = ctx.data::<WatchFolderService>()?;
+            watch_folder
+                .reconcile_from_config()
+                .await
+                .map_err(watch_folder_error)?;
+        }
+        crate::torrents::reconcile(ctx).await?;
+        if search_update {
+            ctx.data::<crate::rss::RssService>()?.search_changed();
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = applied {
+        if posting_update == Some(true)
+            && let Err(undo) = switch_posting_back_off(config, db).await
+        {
+            tracing::warn!(error = %undo.message, "posting could not be saved off after the settings save failed");
+        }
+        return Err(error);
+    }
+    if let Some(enabled) = posting_update {
+        let posting = ctx.data_opt::<weaver_server_core::posting::PostingService>();
+        apply_posting_switch(config, db, handle, posting, enabled).await?;
+    }
+
+    Ok(settings)
+}
+
 #[derive(Default)]
 pub(crate) struct SettingsMutation;
 
@@ -196,427 +660,8 @@ impl SettingsMutation {
         ctx: &Context<'_>,
         input: GeneralSettingsInput,
     ) -> Result<GeneralSettings> {
-        let config = ctx.data::<SharedConfig>()?;
-        let handle = ctx.data::<SchedulerHandle>()?;
-        let db = ctx.data::<Database>()?;
-        let _mutation_guard = SETTINGS_MUTATION_GUARD.lock().await;
-        let normalized_intermediate_dir = normalize_settings_path_update(&input.intermediate_dir);
-        let normalized_complete_dir = normalize_settings_path_update(&input.complete_dir);
-        check_job_folders(
-            config,
-            &normalized_intermediate_dir,
-            &normalized_complete_dir,
-        )
-        .await?;
-        let cleanup_after_extract = input.cleanup_after_extract;
-        let delete_failed_job_files = input.delete_failed_job_files;
-        let history_retention_days = input
-            .history_retention_days
-            .map(|days| {
-                u32::try_from(days)
-                    .ok()
-                    .filter(|days| {
-                        *days <= weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS
-                    })
-                    .ok_or_else(|| {
-                        crate::auth::graphql_error(
-                            "INVALID_INPUT",
-                            format!(
-                                "historyRetentionDays must be between 0 and {}",
-                                weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS
-                            ),
-                        )
-                    })
-            })
-            .transpose()?;
-        let max_retries = input.max_retries;
-        let propagation_delay_secs = input.propagation_delay_secs;
-        let max_concurrent_nzbs = input
-            .max_concurrent_nzbs
-            .and_then(std::num::NonZeroU32::new);
-        let enable_srrdb_lookup = input.enable_srrdb_lookup;
-        let duplicate_policy_update = input.duplicate_policy.clone();
-        let watch_folder_update = input
-            .watch_folder
-            .clone()
-            .map(normalize_watch_folder_update)
-            .transpose()?;
-        if let Some(ref watch) = watch_folder_update {
-            let mut candidate = {
-                let cfg = config.read().await;
-                cfg.watch_folder.clone()
-            };
-            if let MaybeUndefined::Value(path) = &watch.path {
-                take_folder_here(path, candidate.path.as_deref())
-                    .map_err(|refused| invalid_input(refused.to_string()))?;
-            }
-            apply_watch_folder_update(&mut candidate, watch);
-            candidate.validate().map_err(invalid_input)?;
-        }
-        let seeding_update = match input.seeding {
-            MaybeUndefined::Undefined => None,
-            MaybeUndefined::Null => Some(None),
-            // At the global level nothing is inherited.
-            MaybeUndefined::Value(policy) => Some(Some(policy.into_policy()?.at_global())),
-        };
-        let upload_cap_update = match input.upload_cap {
-            MaybeUndefined::Undefined => None,
-            MaybeUndefined::Null => Some(None),
-            MaybeUndefined::Value(cap) => Some(Some(cap)),
-        };
-        // Turning torrents off, or choosing again how a wind-down ends: how
-        // the torrents still running end, `None` for at once.
-        let mut wind_down = None;
-        let search_update = input
-            .torrent
-            .as_ref()
-            .is_some_and(|torrent| torrent.cross_seed_search.is_some());
-        let torrent_update = match &input.torrent {
-            Some(update) => {
-                // Torrents this run of the server does not have cannot be
-                // turned on; the rest of their settings still save.
-                if update.enabled == Some(true) {
-                    ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?
-                        .may_turn_on()
-                        .map_err(|refusal| {
-                            crate::auth::graphql_error("TORRENTS_UNAVAILABLE", refusal)
-                        })?;
-                }
-                let mut torrent = config.read().await.torrent.clone();
-                // A pinned port is refused rather than saved and ignored; the
-                // port it already is saves as an unchanged one.
-                if torrent.base_port_pinned
-                    && update
-                        .base_port
-                        .is_some_and(|port| port != torrent.base_port)
-                {
-                    return Err(graphql_error("ENV_PINNED", TORRENT_PORT_PINNED));
-                }
-                if update.enabled == Some(false)
-                    && (torrent.enabled || update.when_disabled.is_some())
-                {
-                    wind_down = Some(update.when_disabled.unwrap_or_default().wind_down());
-                }
-                for (dir, saved) in [
-                    (&update.session_dir, &torrent.session_dir),
-                    (&update.incomplete_dir, &torrent.incomplete_dir),
-                ] {
-                    if let MaybeUndefined::Value(dir) = dir {
-                        let saved = saved.as_deref().and_then(std::path::Path::to_str);
-                        take_folder_here(dir.trim(), saved)
-                            .map_err(|refused| invalid_input(refused.to_string()))?;
-                    }
-                }
-                update.apply(&mut torrent);
-                let torrent = torrent
-                    .checked()
-                    .map_err(|errors| invalid_input(errors.join("; ")))?;
-                Some(torrent)
-            }
-            None => None,
-        };
-        // Posting turned on or off; a value it already has is no change.
-        let posting_update = match input.posting.and_then(|posting| posting.enabled) {
-            // A server without uploads cannot turn posting on, and nothing of
-            // the request is saved.
-            Some(true)
-                if ctx
-                    .data_opt::<weaver_server_core::posting::UploadActivity>()
-                    .is_some_and(|uploads| !uploads.available()) =>
-            {
-                return Err(graphql_error(
-                    weaver_server_core::posting::UPLOADS_UNAVAILABLE,
-                    "this server has no uploads",
-                ));
-            }
-            Some(enabled) if enabled != config.read().await.posting.enabled => Some(enabled),
-            _ => None,
-        };
-        let should_reconcile_watch_folder = watch_folder_update.is_some();
-        let should_update_paths =
-            !normalized_intermediate_dir.is_undefined() || !normalized_complete_dir.is_undefined();
-
-        let settings_persist = {
-            let normalized_intermediate_dir = normalized_intermediate_dir.clone();
-            let normalized_complete_dir = normalized_complete_dir.clone();
-            let watch_folder_update = watch_folder_update.clone();
-            let duplicate_policy_update = duplicate_policy_update.clone();
-            let torrent_update = torrent_update.clone();
-            let db = db.clone();
-            async move {
-                spawn_blocking_db(
-                    "settings.mutation.update_settings.persist",
-                    move || -> std::result::Result<(), weaver_server_core::StateError> {
-                        let mut edit = SettingsEdit::default();
-                        match &normalized_intermediate_dir {
-                            MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => edit.remove("intermediate_dir"),
-                            MaybeUndefined::Value(v) => edit.set("intermediate_dir", v),
-                        }
-                        match &normalized_complete_dir {
-                            MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => edit.remove("complete_dir"),
-                            MaybeUndefined::Value(v) => edit.set("complete_dir", v),
-                        }
-                        if let Some(v) = cleanup_after_extract {
-                            edit.set("cleanup_after_extract", v);
-                        }
-                        if let Some(v) = max_retries {
-                            edit.set("retry.max_retries", v);
-                        }
-                        if let Some(ref watch) = watch_folder_update {
-                            if let Some(mode) = watch.mode {
-                                edit.set("watch_folder.mode", mode.as_str());
-                            }
-                            match &watch.path {
-                                MaybeUndefined::Undefined => {}
-                                MaybeUndefined::Null => edit.remove("watch_folder.path"),
-                                MaybeUndefined::Value(path) => edit.set("watch_folder.path", path),
-                            }
-                            if let Some(value) = watch.poll_interval_secs {
-                                edit.set("watch_folder.poll_interval_secs", value);
-                            }
-                            if let Some(value) = watch.stability_secs {
-                                edit.set("watch_folder.stability_secs", value);
-                            }
-                            if let Some(value) = watch.category_from_subfolders {
-                                edit.set("watch_folder.category_from_subfolders", value);
-                            }
-                            if let Some(value) = watch.scanning_paused {
-                                edit.set("watch_folder.scanning_paused", value);
-                            }
-                        }
-                        if let Some(ref duplicate_policy) = duplicate_policy_update {
-                            if let Some(value) = duplicate_policy.strict_active_or_success {
-                                edit.set(
-                                    "duplicate_policy.strict_active_or_success",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                            if let Some(value) = duplicate_policy.strict_failed_or_cancelled {
-                                edit.set(
-                                    "duplicate_policy.strict_failed_or_cancelled",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                            if let Some(value) = duplicate_policy.article_layout_active_or_success {
-                                edit.set(
-                                    "duplicate_policy.article_layout_active_or_success",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                            if let Some(value) = duplicate_policy.article_layout_failed_or_cancelled
-                            {
-                                edit.set(
-                                    "duplicate_policy.article_layout_failed_or_cancelled",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                            if let Some(value) = duplicate_policy.article_set {
-                                edit.set(
-                                    "duplicate_policy.article_set",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                            if let Some(value) = duplicate_policy.normalized_name {
-                                edit.set(
-                                    "duplicate_policy.normalized_name",
-                                    weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                );
-                            }
-                        }
-                        if let Some(limit) = max_concurrent_nzbs {
-                            edit.set("max_concurrent_nzbs", limit);
-                        }
-                        if let Some(seconds) = propagation_delay_secs {
-                            edit.set("propagation_delay_secs", seconds);
-                        }
-                        if let Some(enabled) = enable_srrdb_lookup {
-                            edit.set("delivery_naming.enable_srrdb_lookup", enabled);
-                        }
-                        if let Some(policy) = seeding_update {
-                            edit.seeding(policy.as_ref());
-                        }
-                        if let Some(cap) = upload_cap_update {
-                            edit.upload_cap(cap);
-                        }
-                        if let Some(ref torrent) = torrent_update {
-                            edit.torrent(torrent);
-                        }
-                        if let Some(delete) = delete_failed_job_files {
-                            edit.set("delete_failed_job_files", delete);
-                        }
-                        if let Some(days) = history_retention_days {
-                            edit.set("history_retention_days", days);
-                        }
-                        if let Some(enabled) = posting_update {
-                            edit.posting(enabled);
-                        }
-                        edit.commit(&db)
-                    },
-                )
-                .await
-            }
-        };
-
-        // How the torrents still running end is taken before the settings
-        // that turn torrents off are saved: any caller that hands the saved
-        // settings to the torrents before this mutation does finds it.
-        let torrents = ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>();
-        let wind_down_was = match (wind_down, torrents) {
-            (Some(wind_down), Some(torrents)) => Some(torrents.wind_down_when_off(wind_down).await),
-            _ => None,
-        };
-        let saved = persist_then_update_config(
-            config,
-            "settings.mutation.update_settings.apply",
-            settings_persist,
-            move |cfg| {
-                match &normalized_intermediate_dir {
-                    MaybeUndefined::Undefined => {}
-                    MaybeUndefined::Null => cfg.intermediate_dir = None,
-                    MaybeUndefined::Value(intermediate_dir) => {
-                        cfg.intermediate_dir = Some(intermediate_dir.clone());
-                    }
-                }
-                match &normalized_complete_dir {
-                    MaybeUndefined::Undefined => {}
-                    MaybeUndefined::Null => cfg.complete_dir = None,
-                    MaybeUndefined::Value(complete_dir) => {
-                        cfg.complete_dir = Some(complete_dir.clone());
-                    }
-                }
-                if let Some(cleanup) = cleanup_after_extract {
-                    cfg.cleanup_after_extract = Some(cleanup);
-                }
-                if let Some(delete) = delete_failed_job_files {
-                    cfg.delete_failed_job_files = Some(delete);
-                }
-                if let Some(days) = history_retention_days {
-                    cfg.history_retention_days = Some(days);
-                }
-                if let Some(limit) = max_concurrent_nzbs {
-                    cfg.max_concurrent_nzbs = Some(limit);
-                }
-                if let Some(seconds) = propagation_delay_secs {
-                    cfg.propagation_delay_secs = Some(seconds);
-                }
-                if let Some(retries) = max_retries {
-                    let retry =
-                        cfg.retry
-                            .get_or_insert(weaver_server_core::settings::RetryOverrides {
-                                max_retries: None,
-                                base_delay_secs: None,
-                                multiplier: None,
-                            });
-                    retry.max_retries = Some(retries);
-                }
-                if let Some(enabled) = enable_srrdb_lookup {
-                    cfg.delivery_naming
-                        .get_or_insert_with(Default::default)
-                        .enable_srrdb_lookup = Some(enabled);
-                }
-                if let Some(ref watch) = watch_folder_update {
-                    apply_watch_folder_update(&mut cfg.watch_folder, watch);
-                }
-                if let Some(ref duplicate_policy) = duplicate_policy_update {
-                    apply_duplicate_policy_update(&mut cfg.duplicate_policy, duplicate_policy);
-                }
-                if let Some(policy) = seeding_update {
-                    cfg.seeding = policy;
-                }
-                if let Some(cap) = upload_cap_update {
-                    cfg.upload_cap = cap;
-                }
-                // The WebRTC setting, when this save changes it.
-                let webrtc_changed = torrent_update
-                    .as_ref()
-                    .filter(|torrent| torrent.webrtc != cfg.torrent.webrtc)
-                    .map(|torrent| torrent.webrtc);
-                if let Some(ref torrent) = torrent_update {
-                    cfg.torrent = torrent.clone();
-                }
-                if let Some(enabled) = posting_update {
-                    cfg.posting.enabled = enabled;
-                }
-
-                let runtime_paths = should_update_paths.then(|| {
-                    (
-                        PathBuf::from(&cfg.data_dir),
-                        Location::from_text(&cfg.intermediate_dir()),
-                        Location::from_text(&cfg.complete_dir()),
-                    )
-                });
-                let settings = GeneralSettings::from(&*cfg);
-                (settings, runtime_paths, webrtc_changed)
-            },
-        )
-        .await;
-        let (settings, runtime_paths, webrtc_changed) = match saved {
-            Ok(saved) => saved,
-            Err(error) => {
-                if let (Some(was), Some(torrents)) = (wind_down_was, torrents) {
-                    torrents.keep_wind_down_after_failed_save(was).await;
-                }
-                return Err(error);
-            }
-        };
-
-        // A step that fails before posting is switched on leaves it as never
-        // switched on: saved off again, with nothing of it built yet.
-        let applied: Result<()> = async {
-            if let Some(seconds) = propagation_delay_secs {
-                handle
-                    .set_propagation_delay(seconds)
-                    .await
-                    .map_err(crate::observability::scheduler_error)?;
-            }
-            if let Some(limit) = max_concurrent_nzbs {
-                handle
-                    .set_max_concurrent_nzbs(limit)
-                    .await
-                    .map_err(crate::observability::scheduler_error)?;
-            }
-            // The pipeline re-applies the tuning on its own turn, so WebRTC's
-            // memory is counted only while the setting is on.
-            if let Some(webrtc) = webrtc_changed {
-                handle.set_webrtc(webrtc);
-            }
-
-            // Apply directory changes immediately so new jobs use them without restart.
-            if let Some((data_dir, intermediate_dir, complete_dir)) = runtime_paths {
-                let _ = handle
-                    .update_runtime_paths(data_dir, intermediate_dir, complete_dir)
-                    .await;
-            }
-            if should_reconcile_watch_folder {
-                let watch_folder = ctx.data::<WatchFolderService>()?;
-                watch_folder
-                    .reconcile_from_config()
-                    .await
-                    .map_err(watch_folder_error)?;
-            }
-            crate::torrents::reconcile(ctx).await?;
-            if search_update {
-                ctx.data::<crate::rss::RssService>()?.search_changed();
-            }
-            Ok(())
-        }
-        .await;
-        if let Err(error) = applied {
-            if posting_update == Some(true)
-                && let Err(undo) = switch_posting_back_off(config, db).await
-            {
-                tracing::warn!(error = %undo.message, "posting could not be saved off after the settings save failed");
-            }
-            return Err(error);
-        }
-        if let Some(enabled) = posting_update {
-            let posting = ctx.data_opt::<weaver_server_core::posting::PostingService>();
-            apply_posting_switch(config, db, handle, posting, enabled).await?;
-        }
-
-        Ok(settings)
+        let held = SETTINGS_MUTATION_GUARD.lock().await;
+        save_general_settings(ctx, &held, input).await
     }
 
     /// Hold first-run setup open until the wizard finishes it.
@@ -664,33 +709,9 @@ impl SettingsMutation {
         ctx: &Context<'_>,
         input: crate::settings::types::ScheduleInput,
     ) -> Result<Vec<crate::settings::types::Schedule>> {
-        let db = ctx.data::<Database>()?.clone();
-        let schedules_state = ctx
-            .data::<weaver_server_core::bandwidth::schedule::SharedSchedules>()?
-            .clone();
         validate_schedule_input(ctx, &input).await?;
         let entry = input.into_entry().map_err(invalid_input)?;
-        let mut schedules_guard = schedules_state.write().await;
-        let mut entries = spawn_blocking_with(
-            {
-                let db = db.clone();
-                move || db.list_schedules()
-            },
-            state_error,
-        )
-        .await?;
-        entries.push(entry);
-        let entries_for_save = entries.clone();
-        let entries = spawn_blocking_with(
-            move || {
-                db.save_schedules(&entries_for_save)?;
-                db.list_schedules()
-            },
-            state_error,
-        )
-        .await?;
-        *schedules_guard = entries.clone();
-        drop(schedules_guard);
+        let entries = add_schedules(ctx, |_| vec![entry]).await?;
         schedule_response(ctx, entries).await
     }
     #[graphql(guard = "AdminGuard")]

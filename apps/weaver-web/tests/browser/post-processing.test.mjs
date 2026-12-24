@@ -173,6 +173,88 @@ test("event script limits are a section of the configuration and save with the r
   }
 });
 
+test("a toolchain is downloaded on the line chosen, and one installed is upgraded, kept current or removed", async () => {
+  const asked = async (page) =>
+    (await daemon(page)).requests.map(({ name, variables }) => [
+      name,
+      variables,
+    ]);
+  let page = await open();
+  try {
+    const dialog = page.getByTestId("dialog-script-runtime-line");
+    // A row is a typed path or the downloaded toolchain, never both at once.
+    await page.getByTestId("script-runtime-download-GO").waitFor({
+      state: "detached",
+    });
+    await page.getByTestId("field-goInterpreterSource-option-managed").click();
+    await page
+      .getByTestId("field-goInterpreter")
+      .waitFor({ state: "detached" });
+    await page.getByTestId("script-runtime-download-GO").click();
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-1.27").waitFor();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    await page
+      .locator('[data-testid="script-runtime-GO"][data-state="INSTALLING"]')
+      .getByText("Downloading 25%")
+      .waitFor();
+    await page
+      .getByTestId("field-pythonInterpreterSource-option-managed")
+      .click();
+    await page.getByTestId("script-runtime-download-PYTHON").click();
+    // The newest line is chosen already.
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-3.15").waitFor();
+    await shot(page, "python-lines");
+    await dialog.getByTestId("field-scriptRuntimeLine").click();
+    await page.getByTestId("field-scriptRuntimeLine-option-3.13").click();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await asked(page), [
+      ["CheckScriptRuntimes", { runtime: "GO" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "GO", line: { major: 1, minor: 27 } },
+      ],
+      ["CheckScriptRuntimes", { runtime: "PYTHON" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "PYTHON", line: { major: 3, minor: 13 } },
+      ],
+    ]);
+  } finally {
+    await page.close();
+  }
+  page = await open("?runtimes");
+  try {
+    const go = page.getByTestId("script-runtime-GO");
+    await go.getByTestId("script-runtime-upgrade-GO-1.26.12").waitFor();
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").waitFor();
+    await shot(page, "toolchains");
+    // With auto-update on, the safe version is no longer the operator's to take.
+    await go.getByTestId("script-runtime-auto-update-GO").click();
+    await go
+      .getByTestId("script-runtime-upgrade-GO-1.26.12")
+      .waitFor({ state: "detached" });
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").click();
+    await go
+      .getByTestId("script-runtime-version-GO")
+      .getByText("1.27.5")
+      .waitFor();
+    await go.getByTestId("script-runtime-remove-GO").click();
+    await page.getByTestId("confirm-accept").click();
+    await page.getByTestId("script-runtime-download-GO").waitFor();
+    assert.deepEqual(await asked(page), [
+      ["SetScriptRuntimeAutoUpdate", { runtime: "GO", enabled: true }],
+      ["UpgradeScriptRuntime", { runtime: "GO", version: "1.27.5" }],
+      ["RemoveScriptRuntime", { runtime: "GO" }],
+    ]);
+    // The path typed is kept apart from the toolchain.
+    assert.equal((await stored(page)).goInterpreter, null);
+  } finally {
+    await page.close();
+  }
+});
+
 test("when instances for every category run is a setting saved with the rest of the configuration", async () => {
   const page = await open();
   try {
@@ -211,6 +293,92 @@ test("when instances for every category run is a setting saved with the rest of 
     await shot(page, "configuration");
   } finally {
     await page.close();
+  }
+});
+
+test("on a Linux server, scripts can be held to the sandbox and given more folders", async () => {
+  const elsewhere = await open();
+  try {
+    await elsewhere
+      .getByRole("region", { name: "Execution", exact: true })
+      .waitFor();
+    assert.equal(
+      await elsewhere
+        .getByRole("region", { name: "Sandbox", exact: true })
+        .count(),
+      0,
+    );
+  } finally {
+    await elsewhere.close();
+  }
+  const page = await open("?linux");
+  try {
+    const sandbox = page.getByRole("region", { name: "Sandbox", exact: true });
+    const folders = sandbox.getByRole("textbox", {
+      name: "Extra folders",
+      exact: true,
+    });
+    await folders.waitFor();
+    assert.equal(await folders.inputValue(), "/srv/library");
+    const confine = sandbox.getByRole("switch", {
+      name: "Sandbox scripts",
+      exact: true,
+    });
+    const required = sandbox.getByRole("switch", {
+      name: "Require sandbox",
+      exact: true,
+    });
+    const save = async () => {
+      await page
+        .getByRole("button", { name: "Save changes", exact: true })
+        .click();
+      await status(page, "Saved").waitFor();
+      return stored(page);
+    };
+    assert.equal(await confine.getAttribute("aria-checked"), "true");
+    await required.click();
+    await folders.fill("/srv/library\n\n  /srv/logs \n");
+    const saved = await save();
+    assert.equal(saved.confineScripts, true);
+    assert.equal(saved.requireConfinement, true);
+    assert.deepEqual(saved.confinementPaths, ["/srv/library", "/srv/logs"]);
+    await shot(page, "sandbox");
+
+    // Off, there is nothing to require and nowhere to add a folder to.
+    await confine.click();
+    assert.equal(await required.isDisabled(), true);
+    assert.equal(await required.getAttribute("aria-checked"), "false");
+    assert.equal(await folders.isDisabled(), true);
+    await shot(page, "sandbox-off");
+    const off = await save();
+    assert.equal(off.confineScripts, false);
+    assert.equal(off.requireConfinement, false);
+    assert.deepEqual(off.confinementPaths, ["/srv/library", "/srv/logs"]);
+    await confine.click();
+    assert.equal(await required.isDisabled(), false);
+    assert.equal(await folders.isDisabled(), false);
+  } finally {
+    await page.close();
+  }
+});
+
+test("only a run the host failed to sandbox is marked for it", async () => {
+  for (const [query, script] of [
+    ["?job", "Notify"],
+    ["?runs", "intake.py"],
+  ]) {
+    const page = await open(query);
+    try {
+      const marks = page.getByTestId("script-run-unconfined");
+      await marks.first().waitFor();
+      assert.deepEqual(await marks.allTextContents(), ["Unconfined"]);
+      const named = page
+        .locator("div", { has: marks })
+        .filter({ hasText: script });
+      assert.ok((await named.count()) > 0);
+    } finally {
+      await page.close();
+    }
   }
 });
 
@@ -737,6 +905,7 @@ test("a new instance starts from what the chosen script's header declares", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ]);
     await page
       .getByRole("menuitemradio", { name: "Post-processing", exact: true })
@@ -818,6 +987,39 @@ test("a new instance starts from what the chosen script's header declares", asyn
         },
       },
     ]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a job a rule runs has no event, categories or run times", async () => {
+  const page = await open("?scripts");
+  try {
+    await row(page, "Notify").waitFor();
+    await action(table(page), "Add job").click();
+    const editor = creator(page);
+    await pick(page, editor, "Script", "Cleanup · cleanup.sh");
+    await action(editor, "Script")
+      .getByText("Cleanup · cleanup.sh", { exact: true })
+      .waitFor();
+    await action(editor, "Categories").waitFor();
+    await pick(page, editor, "Trigger", "Rule");
+    await action(editor, "Categories").waitFor({ state: "detached" });
+    assert.equal(await action(editor, "Queue event").count(), 0);
+    assert.equal(await field(editor, "Run times").count(), 0);
+    await field(editor, "Job name").fill("Tidy up");
+    await action(editor, "Save").click();
+    await status(page, "Tidy up created").waitFor();
+    await rows(group(page, "Rule")).first().and(row(page, "Tidy up")).waitFor();
+    const { input } = (await daemon(page)).requests.at(-1).variables;
+    assert.equal(input.trigger, "RULE");
+    assert.equal(input.queueEvent, null);
+    assert.deepEqual(input.categories, []);
+    assert.deepEqual(input.schedule, {
+      days: [],
+      times: [],
+      runAtStartup: false,
+    });
   } finally {
     await page.close();
   }
@@ -3097,6 +3299,7 @@ test("the trigger filter asks the daemon for one kind from its first page", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ];
     assert.equal(
       await page.getByRole("menuitemradio").count(),

@@ -28,6 +28,8 @@ export function triggerLabel(t: Translate, event: string): string {
       return t("next.postProcessing.kindFeed");
     case "scheduler":
       return t("next.schedules.schedule");
+    case "rule":
+      return t("next.postProcessing.kindRule");
     default:
       return event;
   }

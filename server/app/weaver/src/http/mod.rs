@@ -12,12 +12,14 @@ mod jobs;
 mod mcp;
 mod metrics;
 mod nzbget;
+mod oauth;
 mod oidc;
 mod request_metrics;
 mod routes;
 mod setup_code;
 mod system;
 mod torrent_facade;
+mod torrent_import;
 mod upgrade_splash;
 
 use std::sync::Arc;
@@ -56,6 +58,7 @@ struct RequestAuthContext {
     api_key_cache: ApiKeyCache,
     session_token: SessionToken,
     security: Arc<RuntimeSecurityConfig>,
+    oauth: weaver_server_core::auth::oauth_server::OauthServer,
 }
 
 pub struct ServerRuntime {

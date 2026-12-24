@@ -159,6 +159,33 @@ pub struct Placement {
     pub no_download_path: bool,
 }
 
+// The folder a torrent's files go to as it is added.
+pub(super) enum AddedIn {
+    // Its own.
+    Own(String),
+    // One it shares: it has none of its own.
+    Shared(String),
+}
+
+impl AddedIn {
+    // Sets where its files are on `record`.
+    pub(super) fn put_on(&self, record: &mut TorrentRecord) {
+        (record.storage_dir, record.files_dir) = match self {
+            Self::Own(dir) => (Some(dir.clone()), None),
+            Self::Shared(dir) => (None, Some(dir.clone())),
+        };
+    }
+
+    // Gives back the folder made for a torrent that was not added; one it
+    // would have shared stays.
+    async fn give_back(&self, job_id: JobId) {
+        match self {
+            Self::Own(dir) => give_back(dir, job_id).await,
+            Self::Shared(_) => {}
+        }
+    }
+}
+
 // `placement` with its paths absolute, as qBittorrent
 // `SessionImpl::initLoadTorrentParams` makes them as a torrent is added: a
 // relative save path is under the default save path, here `default_save`,
@@ -352,6 +379,23 @@ pub(super) struct Begins {
     pub(super) snatch: Option<SnatchMade>,
     // The names its files have on disk, where the metainfo has others.
     pub(super) renamed: Renamed,
+    // The levels of its files, when they are known before its metainfo is
+    // read here.
+    pub(super) levels: Vec<FilePriority>,
+    // What it did before it was added. Its session, and so its announces,
+    // counts from zero all the same.
+    pub(super) counters: TorrentCounters,
+    pub(super) origin: Origin,
+}
+
+// Where a torrent that is added comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    // Added here: by the operator, an automation or a rule.
+    #[default]
+    Added,
+    // Another client had it, with its files and its history.
+    AnotherClient,
 }
 
 // Why a torrent was not written.
@@ -509,12 +553,13 @@ fn link_trackers(urls: &[String]) -> &[String] {
     &urls[..urls.len().min(MAX_MAGNET_TRACKERS)]
 }
 
-// The web seeds a magnet's link names (`ws=`), as it holds them until its
+// The web seeds a magnet's link names (`ws=`), or another client saved with
+// a torrent, as it holds them until its
 // metainfo is in: each that reads as a web seed URL (`web_seed_url`) and is
 // within `MAX_ADDED_WEB_SEED_URL_BYTES`, as written, once, the first
 // `MAX_ADDED_WEB_SEEDS` of them. The add is never refused for them: those
 // left out are told in one line, with how many and why and no URL.
-fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
+pub(super) fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
     let (mut long, mut invalid, mut past) = (0_usize, 0_usize, 0_usize);
     let mut kept: Vec<PendingWebSeed> = Vec::new();
     for url in urls {
@@ -540,7 +585,7 @@ fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
             past_the_limit = past,
             max_url_bytes = MAX_ADDED_WEB_SEED_URL_BYTES,
             max_web_seeds = MAX_ADDED_WEB_SEEDS,
-            "a magnet's web seeds were left out"
+            "a torrent's web seeds were left out"
         );
     }
     kept
@@ -770,8 +815,8 @@ impl TorrentService {
                         job_id,
                     )
                     .await;
-                let (dir, files_dir) = match placed {
-                    Ok(placed) => placed,
+                let folder = match placed {
+                    Ok(folder) => folder,
                     Err(error) => {
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
@@ -779,12 +824,11 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                record.storage_dir = Some(dir.clone());
-                record.files_dir = files_dir;
+                folder.put_on(&mut record);
                 let renamed = match names_of(&record, &parsed.layout).await {
                     Ok(renamed) => renamed,
                     Err(error) => {
-                        give_back(&dir, job_id).await;
+                        folder.give_back(job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
@@ -807,14 +851,14 @@ impl TorrentService {
                     Ok(torrent) => torrent,
                     Err(why) => {
                         let error = self.not_inserted(why).await;
-                        give_back(&dir, job_id).await;
+                        folder.give_back(job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
                     }
                 };
-                self.begin_added(torrent, &parsed, &left_out, &request.tags)
+                self.begin_added(torrent, &parsed, &left_out, &request.tags, Origin::Added)
                     .await;
                 Ok(job_id)
             }
@@ -906,6 +950,8 @@ impl TorrentService {
                     pending: link_web_seeds(&magnet.web_seeds),
                     snatch: None,
                     renamed: Renamed::new(),
+                    origin: Origin::Added,
+                    ..Begins::default()
                 };
                 let mut torrent = match self.insert(record, &trackers, None, begins).await {
                     Ok(torrent) => torrent,
@@ -942,13 +988,18 @@ impl TorrentService {
         parsed: &Parsed,
         left_out: &[usize],
         tags: &[String],
+        origin: Origin,
     ) {
         let job_id = torrent.record.job_id;
         self.tag_added(job_id, tags).await;
         let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
         // Raised for an add, never for a restore (qBittorrent emits
-        // `torrentAdded` from `addTorrent_impl` alone).
-        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        // `torrentAdded` from `addTorrent_impl` alone), nor for one that was
+        // added to another client long ago.
+        match origin {
+            Origin::Added => self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]),
+            Origin::AnotherClient => {}
+        }
         self.enqueue(torrent).await;
         // Answered without waiting on its route: it reads as opening
         // until its route's session is open, then goes on by itself.
@@ -968,7 +1019,7 @@ impl TorrentService {
     // A torrent just added takes the tags it was added with. It is in the
     // store already, so a tag that cannot be written leaves it untagged
     // rather than undoing the add.
-    async fn tag_added(&self, job_id: JobId, tags: &[String]) {
+    pub(super) async fn tag_added(&self, job_id: JobId, tags: &[String]) {
         let tags = tags.to_vec();
         if let Err(error) = self
             .db(move |db| db.tag_new_job(job_id, tags.iter().map(String::as_str)))
@@ -985,7 +1036,7 @@ impl TorrentService {
     // settled at the next. One that took its place before another added
     // since, and arrives after it, asks for that pass now: the turns given
     // since are out of order.
-    async fn enqueue(&self, mut torrent: Live) {
+    pub(super) async fn enqueue(&self, mut torrent: Live) {
         let mut live = self.inner.live.lock().await;
         let settings = self.settings();
         let rules = self.rules();
@@ -1321,7 +1372,7 @@ impl TorrentService {
 
     // The torrent's directory under its category's parent, taken on disk
     // now: its output name, suffixed with the job's id when that is taken.
-    pub(super) async fn claim_dir(
+    async fn claim_dir(
         &self,
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
@@ -1347,15 +1398,14 @@ impl TorrentService {
         Ok(dir.to_string())
     }
 
-    // Where a torrent's job writes, and where its files go when that is not
-    // there, as `record` asks. Without a save path or a layout that strips
-    // the folder, its files go in a folder of its own claimed under its
-    // category's directory, as weaver lays every torrent out. With a save
+    // Where a torrent's files go, as `record` asks. Without a save path or a
+    // layout that strips the folder, they go in a folder of its own claimed
+    // under its category's directory, as weaver lays every torrent out. With a save
     // path they go under it as qBittorrent lays them out
     // (`SessionImpl::addTorrent_impl`), the metainfo's layout unless asked
     // otherwise, into whatever is there already. Files with no folder of
-    // their own sit straight in the directory they go to, and the job
-    // writes in a folder of its own claimed as weaver claims one.
+    // their own sit straight in the directory they go to, and the torrent
+    // has no folder.
     async fn place(
         &self,
         settings: &TorrentSettings,
@@ -1363,7 +1413,7 @@ impl TorrentService {
         record: &TorrentRecord,
         manifest: &Manifest,
         job_id: JobId,
-    ) -> Result<(String, Option<String>), AddError> {
+    ) -> Result<AddedIn, AddError> {
         let layout = record.content_layout;
         // Absolute: `add` resolved a relative one.
         let parent = record.save_path.as_deref().map(Location::from_text);
@@ -1389,28 +1439,26 @@ impl TorrentService {
                 })
                 .await
                 .map_err(|error| AddError::State(error.to_string()))??;
-                Ok((dir.to_string(), None))
+                Ok(AddedIn::Own(dir.to_string()))
             }
             Some(parent) => {
                 Disk::local()
                     .create_dir_all(parent.clone())
                     .await
                     .map_err(unmade)?;
-                let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string())))
+                Ok(AddedIn::Shared(parent.to_string()))
             }
-            None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => Ok((
-                self.claim_dir(settings, category, manifest, job_id).await?,
-                None,
-            )),
+            None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => self
+                .claim_dir(settings, category, manifest, job_id)
+                .await
+                .map(AddedIn::Own),
             None => {
                 let parent = category_folder(settings, category)?;
                 Disk::local()
                     .create_dir_all(parent.clone())
                     .await
                     .map_err(unmade)?;
-                let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string())))
+                Ok(AddedIn::Shared(parent.to_string()))
             }
         }
     }
@@ -1498,6 +1546,9 @@ impl TorrentService {
             pending,
             snatch,
             renamed,
+            levels,
+            counters,
+            origin,
         } = begins;
         let job_id = record.job_id;
         let renamed = Arc::new(renamed);
@@ -1522,6 +1573,9 @@ impl TorrentService {
                     pending: &pending,
                     renamed: Some(&named),
                     snatch,
+                    levels: &levels,
+                    counters: Some(&counters)
+                        .filter(|counters| **counters != TorrentCounters::default()),
                 };
                 let insert =
                     || db.insert_placed_torrent(&record, &trackers, held.as_deref(), with);
@@ -1539,13 +1593,14 @@ impl TorrentService {
                         refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
                         _,
                     ) => refused,
-                    // A cross-seed's files are there already, and stay only
-                    // for a row that is: it is looked for, once.
+                    // The files of a cross-seed, or of a torrent another
+                    // client had, are there already, and stay as they are
+                    // only for a row that is: it is looked for, once.
                     Commit::Unknown(TorrentInsert::Inserted, error)
-                        if record.cross_seed.is_some()
+                        if (record.cross_seed.is_some() || origin == Origin::AnotherClient)
                             && stored().is_ok_and(|ids| ids.contains(&job_id)) =>
                     {
-                        tracing::warn!(job_id = job_id.0, %error, "a cross-seed was stored though its write was answered with an error");
+                        tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
                         TorrentInsert::Inserted
                     }
                     Commit::Unknown(TorrentInsert::Inserted, error) => return Err(error),
@@ -1558,7 +1613,7 @@ impl TorrentService {
         match inserted {
             TorrentInsert::Inserted => {
                 let now = self.inner.clock.unix_ms();
-                let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
+                let mut torrent = Live::new(record, counters, peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
                 torrent.pending_web_seeds = pending;
@@ -2123,7 +2178,7 @@ impl TorrentService {
         )
         .await?;
         let category = settings.category(record.category_id).cloned();
-        let (dir, files_dir) = self
+        let folder = self
             .place(
                 &settings,
                 category.as_ref(),
@@ -2134,13 +2189,12 @@ impl TorrentService {
             .await?;
         let (held, renamed) = {
             let mut placed = record.clone();
-            placed.storage_dir = Some(dir.clone());
-            placed.files_dir = files_dir.clone();
+            folder.put_on(&mut placed);
             placed.metainfo = Some(bytes.clone());
             let renamed = match names_of(&placed, &parsed.layout).await {
                 Ok(renamed) => renamed,
                 Err(error) => {
-                    give_back(&dir, job_id).await;
+                    folder.give_back(job_id).await;
                     return Err(error);
                 }
             };
@@ -2160,7 +2214,7 @@ impl TorrentService {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id).filter(|torrent| !torrent.removing) else {
                 drop(live);
-                give_back(&dir, job_id).await;
+                folder.give_back(job_id).await;
                 return Ok(Step::Done(Prepared::Gone));
             };
             // A ban made while it fetched holds over the fetch's list.
@@ -2187,8 +2241,7 @@ impl TorrentService {
         record.infohash_v1 = parsed.hashes.v1.map(|hash| hash.0);
         record.infohash_v2 = parsed.hashes.v2.map(|hash| hash.0);
         record.name = parsed.manifest.name.clone();
-        record.storage_dir = Some(dir.clone());
-        record.files_dir = files_dir.clone();
+        folder.put_on(&mut record);
         let mut took = Took {
             record,
             renamed: Arc::clone(&renamed),
@@ -2241,7 +2294,10 @@ impl TorrentService {
             let (v1, v2) = (took.record.infohash_v1, took.record.infohash_v2);
             let (name, bytes, private) =
                 (parsed.manifest.name.clone(), bytes.clone(), parsed.private);
-            let (dir, files_dir) = (dir.clone(), files_dir.clone());
+            let (storage_dir, files_dir) = (
+                took.record.storage_dir.clone(),
+                took.record.files_dir.clone(),
+            );
             let peers = peers.clone();
             let operator = operator.clone();
             let named = Arc::clone(&renamed);
@@ -2257,7 +2313,7 @@ impl TorrentService {
                         &name,
                         &bytes,
                         private,
-                        &dir,
+                        storage_dir.as_deref(),
                         files_dir.as_deref(),
                         &trackers,
                         &held,
@@ -2277,7 +2333,7 @@ impl TorrentService {
             // Nothing was written, and nothing of it is set on the torrent.
             Ok((PathsWritten::Leaving(other), _)) => {
                 drop(step);
-                give_back(&dir, job_id).await;
+                folder.give_back(job_id).await;
                 return Ok(Step::FilesLeaving(other));
             }
             Ok((PathsWritten::Written | PathsWritten::NoTorrent, trackers)) => trackers,

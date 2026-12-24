@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use weaver_torrent::core::Id32;
 
+use crate::title::folded;
 use crate::torrent::{Torrent, TorrentFile};
 
 // The most of a candidate's content that may be missing from a searchee, in
@@ -242,8 +243,9 @@ impl Alike {
 }
 
 // Files of one v2 root are paired first, over the whole candidate, then
-// those of one path, then of one name, then what is left: so no file is given
-// away while one that names it still waits.
+// those of one path, then of one name, then of one name but for its case and
+// accents, then what is left: so no file is given away while one that names
+// it still waits.
 fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
     let paths = by_path(searchee);
     let mut lengths: HashMap<u64, Alike> = HashMap::new();
@@ -290,6 +292,29 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
             && let Some(there) = alike.take(&mut taken)
         {
             // A name several of them have settles nothing between those.
+            let tie = if alike.files.len() == 1 {
+                Tie::ByName
+            } else {
+                Tie::Arbitrary
+            };
+            partners[index as usize] = Some((there, Some(tie)));
+        }
+    }
+    // Of the files no step before took, so one a name chose is no tie here.
+    let mut near: HashMap<(u64, String), Alike> = HashMap::new();
+    for (index, file) in searchee.content() {
+        if !taken[index as usize] {
+            near.entry((file.length, folded(file.name())))
+                .or_default()
+                .files
+                .push(index);
+        }
+    }
+    for (index, file) in candidate.content() {
+        if partners[index as usize].is_none()
+            && let Some(alike) = near.get_mut(&(file.length, folded(file.name())))
+            && let Some(there) = alike.take(&mut taken)
+        {
             let tie = if alike.files.len() == 1 {
                 Tie::ByName
             } else {

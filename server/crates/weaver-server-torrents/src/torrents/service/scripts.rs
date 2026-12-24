@@ -8,6 +8,7 @@
 // (`Application::runExternalProgram`), so the torrent never waits on it:
 // here each event is queued and the torrent goes on.
 
+use crate::jobs::JobId;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use std::path::PathBuf;
 use weaver_server_disk::store::Location;
@@ -36,38 +37,45 @@ pub(crate) fn torrent_event(
     event: QueueEvent,
     dirs: &ScriptDirs,
 ) -> EventContext {
+    torrent_context(view, dirs, |job| EventContext::from_job(job, event))
+}
+
+// What a script is told of a torrent's job, in the context `of_job` makes of
+// the job.
+fn torrent_context(
+    view: &TorrentView,
+    dirs: &ScriptDirs,
+    of_job: impl FnOnce(&JobExecutionContext) -> EventContext,
+) -> EventContext {
     let told = |at: &Location| PathBuf::from(at.to_string());
     let (holds, content) = view.places().unzip();
     // The folder its scripts run in; what it holds is where it is.
     let folder = holds.as_ref().or(dirs.complete.as_ref());
     let content = content.as_ref().map_or_default(told);
-    let mut context = EventContext::from_job(
-        &JobExecutionContext {
-            job_id: view.job_id.0,
-            name: view.name.clone(),
-            // A torrent has no NZB file, and a magnet no file at all.
-            nzb_filename: String::new(),
-            category: view.category.clone(),
-            group: None,
-            source_url: crate::post_processing::scan::source_url(&view.metadata),
-            working_directory: content.clone(),
-            final_directory: content,
-            pipeline_outcome: PipelineOutcome::Succeeded,
-            par_status: 0,
-            unpack_status: 0,
-            compatibility: CompatibilityFacts {
-                parameters: view.metadata.to_vec(),
-                total_bytes: view.wanted_bytes,
-                downloaded_bytes: view.wanted_have_bytes,
-                data_dir: dirs.data.clone(),
-                intermediate_dir: dirs.intermediate.clone(),
-                complete_dir: dirs.complete.as_ref().map(told),
-                directory_kind: folder.map_or_default(DirectoryKind::of),
-                ..Default::default()
-            },
+    let mut context = of_job(&JobExecutionContext {
+        job_id: view.job_id.0,
+        name: view.name.clone(),
+        // A torrent has no NZB file, and a magnet no file at all.
+        nzb_filename: String::new(),
+        category: view.category.clone(),
+        group: None,
+        source_url: crate::post_processing::scan::source_url(&view.metadata),
+        working_directory: content.clone(),
+        final_directory: content,
+        pipeline_outcome: PipelineOutcome::Succeeded,
+        par_status: 0,
+        unpack_status: 0,
+        compatibility: CompatibilityFacts {
+            parameters: view.metadata.to_vec(),
+            total_bytes: view.wanted_bytes,
+            downloaded_bytes: view.wanted_have_bytes,
+            data_dir: dirs.data.clone(),
+            intermediate_dir: dirs.intermediate.clone(),
+            complete_dir: dirs.complete.as_ref().map(told),
+            directory_kind: folder.map_or_default(DirectoryKind::of),
+            ..Default::default()
         },
-        event,
-    );
+    });
     if let Some(folder) = folder {
         context.cwd = told(folder);
     }
@@ -152,6 +160,19 @@ impl TorrentService {
         if !self.inner.db.queue_scripts_possible() {
             return None;
         }
+        let mut context = torrent_event(
+            &self.script_view(torrent),
+            event,
+            &self.inner.env.script_dirs,
+        );
+        for (name, value) in env {
+            context.env.insert((*name).into(), (*value).into());
+        }
+        Some(context)
+    }
+
+    // `torrent` as its scripts are told of it.
+    fn script_view(&self, torrent: &Live) -> TorrentView {
         let mut view = self.view(&self.settings(), torrent, self.inner.clock.unix_ms());
         // Its trackers as its run announces to them, for the one it goes by.
         self.track(
@@ -161,11 +182,22 @@ impl TorrentService {
             &torrent.announces(),
             &mut std::collections::HashMap::new(),
         );
-        let mut context = torrent_event(&view, event, &self.inner.env.script_dirs);
-        for (name, value) in env {
-            context.env.insert((*name).into(), (*value).into());
-        }
-        Some(context)
+        view
+    }
+
+    /// The job a rule runs a script for, as `job_id`'s torrent stands now:
+    /// what a queue event would tell of it. None when there is no such
+    /// torrent.
+    pub async fn rule_script_context(&self, job_id: JobId) -> Option<EventContext> {
+        self.ensure(&[job_id]).await;
+        let live = self.inner.live.lock().await;
+        let view = self.script_view(live.get(&job_id)?);
+        drop(live);
+        Some(torrent_context(
+            &view,
+            &self.inner.env.script_dirs,
+            EventContext::for_rule,
+        ))
     }
 
     // SEEDING_STOPPED for `torrent`, ended for `reason` before its goals

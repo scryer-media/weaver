@@ -77,6 +77,74 @@ export const NETWORKING_QUERY = gql`
     rssFeeds { id name enabled routing: route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } }
   }
 `;
+/** The saved proxies, as the first-run setup lists them. */
+export const FIRST_RUN_CONNECTIONS_QUERY = gql`
+  query FirstRunConnections {
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
+/** The saved proxies and what could be routed through them, which decide whether the setup asks for routes. */
+export const FIRST_RUN_ROUTING_QUERY = gql`
+  query FirstRunRouting {
+    networkFlow {
+      consumers {
+        kind
+      }
+    }
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
+/** The routes the first-run setup offers a saved proxy for. */
+export const FIRST_RUN_ROUTES_QUERY = gql`
+  query FirstRunRoutes {
+    networkFlow {
+      consumers {
+        key
+        id
+        name
+        kind
+        cap
+        route {
+          legs {
+            egressId
+            weight
+            path {
+              kind
+              directFallback
+              rungs {
+                kind
+                proxyId
+                poolId
+                chainIds
+              }
+            }
+          }
+          failover
+          dnsProfileId
+        }
+      }
+    }
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
 /** What a route drafted for a test is made of: the egresses, proxies and pools it may use, as the route editor reads them. */
 export const DRAFT_ROUTE_QUERY = gql`
   query DraftRoute {

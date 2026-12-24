@@ -706,7 +706,7 @@ mod tests {
                 "other",
                 b"d4:infod6:lengthi700e4:name5:b.bin12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee",
                 false,
-                &path(&theirs),
+                Some(path(&theirs).as_str()),
                 None,
                 &[],
                 &[],

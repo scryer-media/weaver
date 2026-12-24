@@ -32,6 +32,7 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::i2p::Settings as I2pSettings;
 use weaver_server_disk::store::{Disk, DiskCursor, Location, OpenMode};
+use weaver_server_rules_store::stop_restored_rules;
 
 mod i2p_names;
 
@@ -951,6 +952,7 @@ async fn import_sqlite(
         }
         validate_sqlite_counts(&mut conn, &restored).await?;
         restore_i2p_settings(&mut SqlConn::Sqlite(&mut conn)).await?;
+        stop_restored_rules(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_cap(
             &mut SqlConn::Sqlite(&mut conn),
             source_schema_version,
@@ -1058,6 +1060,7 @@ async fn import_postgres(
     }
     validate_postgres_counts(&mut tx, &restored).await?;
     restore_i2p_settings(&mut SqlConn::Postgres(&mut tx)).await?;
+    stop_restored_rules(&mut SqlConn::Postgres(&mut tx)).await?;
     repair_postgres_sequences(&mut tx).await?;
     move_older_bandwidth_cap(
         &mut SqlConn::Postgres(&mut tx),
@@ -2506,6 +2509,78 @@ mod logical_reader_tests {
             StateError::I2p(weaver_server_db::persistence::i2p::I2pFault::Refused)
         ));
         assert!(store.settings().await.unwrap() == saved);
+    }
+
+    // A restore resets what each rule matched, so an enabled rule comes back
+    // as a dry run and asks to be confirmed again. The others are as they were.
+    #[test]
+    fn an_enabled_rule_is_restored_as_a_dry_run() {
+        use weaver_server_rules_store::{
+            Candidate, CandidateState, Confirmed, DryRunReason, JobId, RuleFamily, RuleMode,
+            RuleRow, RulesStore,
+        };
+
+        let source = RulesStore::new(Database::open_in_memory().unwrap());
+        let add = |name: &str| {
+            let rego = format!("package {name}");
+            source
+                .create_rule(name, RuleFamily::Job, rego, [7; 32], None, 5, 60, 1)
+                .unwrap()
+        };
+        let enabled = add("enabled");
+        let confirmed = Confirmed {
+            revision: enabled.revision,
+            count: 1,
+        };
+        let enabled = source
+            .set_mode(enabled.id, RuleMode::Enabled, None, Some(confirmed), 2)
+            .unwrap();
+        let off = add("off");
+        let off = source
+            .set_mode(off.id, RuleMode::Disabled, None, None, 2)
+            .unwrap();
+        let edited = add("edited");
+        let edited = source
+            .set_mode(
+                edited.id,
+                RuleMode::DryRun,
+                Some(DryRunReason::Edited),
+                None,
+                2,
+            )
+            .unwrap();
+        source
+            .put_candidates(&[Candidate {
+                rule_id: enabled.id,
+                job_id: JobId(1),
+                revision: enabled.revision,
+                state: CandidateState::Acted,
+                first_match_ms: 1,
+                due_ms: None,
+            }])
+            .unwrap();
+        let archive = source.database().export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+        assert_eq!(archive.tables["rules"].rows, 3);
+        assert!(!archive.tables.contains_key("rule_candidates"));
+
+        let target = RulesStore::new(Database::open_in_memory().unwrap());
+        target
+            .database()
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        let stopped = RuleRow {
+            mode: RuleMode::DryRun,
+            dry_run_reason: Some(DryRunReason::Restored),
+            confirmed: None,
+            ..enabled.clone()
+        };
+        assert_eq!(target.rules().unwrap(), [stopped, off, edited]);
+        assert_eq!(
+            target.current_source(enabled.id).unwrap(),
+            source.current_source(enabled.id).unwrap()
+        );
+        assert_eq!(target.candidate_counts().unwrap(), []);
     }
 
     #[test]

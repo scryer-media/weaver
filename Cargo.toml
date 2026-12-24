@@ -8,8 +8,11 @@ members = [
     "server/crates/weaver-server-disk",
     "server/crates/weaver-server-db",
     "server/crates/weaver-server-migrations",
+    "server/crates/weaver-server-script-runtimes",
     "server/crates/weaver-server-settings",
     "server/crates/weaver-server-auth",
+    "server/crates/weaver-server-import",
+    "server/crates/weaver-server-import-torrents",
     "server/crates/weaver-server-oidc",
     "server/crates/weaver-server-ingest",
     "server/crates/weaver-server-jobs",
@@ -26,6 +29,9 @@ members = [
     "server/crates/weaver-server-orchestration",
     "server/crates/weaver-server-torrents",
     "server/crates/weaver-server-posting-store",
+    "server/crates/weaver-server-rules-store",
+    "server/crates/weaver-server-rules",
+    "server/crates/weaver-server-rules-jobs",
     "server/crates/weaver-server-posting",
     "server/crates/weaver-server-torrent-create",
     "server/crates/weaver-server-cross-seed",
@@ -44,6 +50,7 @@ members = [
     "engines/weaver-i2p-proto",
     "engines/weaver-i2p-router",
     "engines/weaver-i2p-router/tests/interop",
+    "engines/weaver-rules",
 ]
 exclude = ["fuzz"]
 resolver = "2"
@@ -91,6 +98,8 @@ hex = { version = "0.4", default-features = false, features = ["std"] }
 rayon = { version = "1.12", default-features = false }
 libc = { version = "0.2", default-features = false }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+# Confines the scripts Weaver runs, on Linux only.
+landlock = "=0.4.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 webpki-roots = { version = "1", default-features = false }
@@ -103,6 +112,7 @@ bitvec = { version = "1.1", default-features = false, features = ["std"] }
 weaver-torrent = { path = "engines/weaver-torrent" }
 weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
+weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"
 arc-swap = "1.9"

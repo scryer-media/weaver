@@ -20,7 +20,11 @@ use weaver_server_core::SharedPipelineState;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::jobs::model::Protocol;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::torrents::file_paths::path_hash;
+use weaver_server_core::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use weaver_server_core::torrents::service::{ActionError, TorrentService};
 use weaver_server_disk::operations::disk::{StorageCapacity, Unanswered};
 use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode};
 
@@ -276,6 +280,9 @@ pub(super) async fn upload_torrent_download_handler(
         .into_response()
 }
 
+// Where a request comes from, and what it carries.
+type Caller = (Option<Extension<ConnectInfo<SocketAddr>>>, HeaderMap);
+
 // The browser's own download of an output file: a plain navigation, so the
 // bytes stream to disk instead of through a blob the tab has to hold. A GET
 // carries no CSRF header, which is why the form POST below still exists for
@@ -284,35 +291,54 @@ pub(super) async fn job_output_file_download_get_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
     state: Option<Extension<SharedPipelineState>>,
+    Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
+    caller: Caller,
     Query(request): Query<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, state, request_auth, peer, headers, request).await
+    job_output_file_download(
+        job_id,
+        handle,
+        state,
+        torrents,
+        request_auth,
+        caller,
+        request,
+    )
+    .await
 }
 
 pub(super) async fn job_output_file_download_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
     state: Option<Extension<SharedPipelineState>>,
+    Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
+    caller: Caller,
     Form(request): Form<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, state, request_auth, peer, headers, request).await
+    job_output_file_download(
+        job_id,
+        handle,
+        state,
+        torrents,
+        request_auth,
+        caller,
+        request,
+    )
+    .await
 }
 
 async fn job_output_file_download(
     job_id: u64,
     handle: SchedulerHandle,
     state: Option<Extension<SharedPipelineState>>,
+    torrents: Option<TorrentService>,
     request_auth: super::RequestAuthContext,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
+    caller: Caller,
     request: JobOutputFileDownloadRequest,
 ) -> Response {
+    let (peer, headers) = caller;
     if let Err(refused) = require_read(
         &request_auth.db,
         &request_auth.auth_cache,
@@ -327,16 +353,22 @@ async fn job_output_file_download(
         return super::refusal_response(refused, &headers);
     }
 
-    let output_dir = match load_job_output_dir(&request_auth.db, &handle, job_id).await {
-        Ok(Some(path)) => path,
-        Ok(None) => return super::coded_status_response(StatusCode::NOT_FOUND),
-        Err(status) => return super::coded_status_response(status),
-    };
-
     let storage = state.and_then(|Extension(state)| state.storage_capacity());
-    send_output_file(storage.as_deref(), output_dir, &request.path)
-        .await
-        .unwrap_or_else(IntoResponse::into_response)
+    let requested = request.path.trim();
+    let sent = async {
+        let output = load_job_output(
+            &request_auth.db,
+            &handle,
+            torrents.as_ref(),
+            storage.as_deref(),
+            job_id,
+            requested,
+        )
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+        send_output_file(storage.as_deref(), output, requested).await
+    };
+    sent.await.unwrap_or_else(IntoResponse::into_response)
 }
 
 async fn load_job_nzb_download(
@@ -381,26 +413,89 @@ async fn load_job_nzb_download(
     }))
 }
 
-async fn load_job_output_dir(
+/// The torrents a download asks for a torrent's own files; none when the
+/// torrent service is not running.
+#[derive(Clone)]
+pub(super) struct JobTorrents(pub(super) Option<TorrentService>);
+
+// What a job's file is served from.
+enum JobOutput {
+    // An NZB job's output folder: any file in it.
+    Folder(Location),
+    // One file of a torrent's, by its name under the folder its files are
+    // in, which may hold others' files too.
+    TorrentFile { root: Location, name: String },
+}
+
+// Where the file `requested` of the job is: None when there is no such job,
+// and for a path that is no file of a torrent's.
+async fn load_job_output(
     db: &Database,
     handle: &SchedulerHandle,
+    torrents: Option<&TorrentService>,
+    storage: Option<&StorageCapacity>,
     job_id: u64,
-) -> Result<Option<Location>, StatusCode> {
-    if let Ok(info) = handle.get_job(JobId(job_id))
-        && let Some(output_dir) = info.output_dir
-    {
-        return Ok(Some(Location::from_text(&output_dir)));
+    requested: &str,
+) -> Result<Option<JobOutput>, Unsent> {
+    if let Ok(info) = handle.get_job(JobId(job_id)) {
+        match info.protocol {
+            Protocol::Torrent => {
+                if requested.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST.into());
+                }
+                if let Some(torrents) = torrents {
+                    match torrents
+                        .listed_file(JobId(job_id), requested.to_owned())
+                        .await
+                    {
+                        Ok(found) => return Ok(found.map(torrent_file)),
+                        // Gone to history since the queue was read.
+                        Err(ActionError::NotFound(_)) => {}
+                        Err(ActionError::Unanswered(why)) => return Err(Unsent::Unanswered(why)),
+                        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into()),
+                    }
+                }
+            }
+            Protocol::Nzb => {
+                if let Some(output_dir) = info.output_dir {
+                    return Ok(Some(JobOutput::Folder(Location::from_text(&output_dir))));
+                }
+            }
+        }
     }
 
-    let db = db.clone();
-    let history = tokio::task::spawn_blocking(move || db.get_job_history(job_id))
+    let history = db.clone();
+    let entry = tokio::task::spawn_blocking(move || history.job_history_output(job_id))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    match entry.protocol {
+        Protocol::Torrent => {
+            if requested.is_empty() {
+                return Err(StatusCode::BAD_REQUEST.into());
+            }
+            let (db, requested) = (db.clone(), requested.to_owned());
+            // The name is looked up as the folder's storage spells it.
+            let at = Location::from_text(entry.output_dir.as_deref().unwrap_or_default());
+            let found = StorageCapacity::request_read(storage, at, move || {
+                db.history_file_named(JobId(job_id), &requested)
+            })
+            .await
+            .map_err(Unsent::Unanswered)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(found.map(torrent_file))
+        }
+        Protocol::Nzb => Ok(entry
+            .output_dir
+            .map(|dir| JobOutput::Folder(Location::from_text(&dir)))),
+    }
+}
 
-    Ok(history
-        .and_then(|row| row.output_dir)
-        .map(|output_dir| Location::from_text(&output_dir)))
+fn torrent_file((root, name): (Location, String)) -> JobOutput {
+    JobOutput::TorrentFile { root, name }
 }
 
 // Why a file is not sent.
@@ -430,12 +525,16 @@ impl IntoResponse for Unsent {
 }
 
 // The output file a request names, found in its job's folder and opened, and
-// its length.
+// its length. A torrent's file is held to its folder as any output file is.
 fn open_output_file(
     disk: &Disk,
-    output_dir: &Location,
+    output: &JobOutput,
     requested_path: &str,
 ) -> Result<(Location, DiskFile, u64), StatusCode> {
+    let (output_dir, requested_path) = match output {
+        JobOutput::Folder(dir) => (dir, requested_path),
+        JobOutput::TorrentFile { root, name } => (root, name.as_str()),
+    };
     let status = |error: store::DiskError| io_status(error.into());
     let canonical_output_dir = disk.canonicalize_blocking(output_dir).map_err(status)?;
     // The whole of it, as the listings show it, or its name in the folder.
@@ -456,6 +555,13 @@ fn open_output_file(
     let canonical_candidate = disk.canonicalize_blocking(&candidate).map_err(status)?;
 
     if !canonical_candidate.lies_in(&canonical_output_dir) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // A link at the name of a torrent's file leads to another file, which is
+    // not the torrent's.
+    if let JobOutput::TorrentFile { name, .. } = output
+        && path_hash(&canonical_candidate) != path_hash(&canonical_output_dir.join(name))
+    {
         return Err(StatusCode::NOT_FOUND);
     }
 
@@ -487,19 +593,21 @@ fn open_sized(disk: &Disk, at: &Location) -> store::Result<(DiskFile, u64)> {
 
 async fn send_output_file(
     storage: Option<&StorageCapacity>,
-    output_dir: Location,
+    output: JobOutput,
     requested_path: &str,
 ) -> Result<Response, Unsent> {
     let requested_path = requested_path.trim().to_string();
     if requested_path.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into());
     }
-    let (at, file, length) =
-        StorageCapacity::request_read(storage, output_dir.clone(), move || {
-            open_output_file(Disk::local(), &output_dir, &requested_path)
-        })
-        .await
-        .map_err(Unsent::Unanswered)??;
+    let folder = match &output {
+        JobOutput::Folder(dir) | JobOutput::TorrentFile { root: dir, .. } => dir.clone(),
+    };
+    let (at, file, length) = StorageCapacity::request_read(storage, folder, move || {
+        open_output_file(Disk::local(), &output, &requested_path)
+    })
+    .await
+    .map_err(Unsent::Unanswered)??;
     let name = FsPath::new(at.file_name().unwrap_or_default());
     let content_type = mime_guess::from_path(name)
         .first_or_octet_stream()

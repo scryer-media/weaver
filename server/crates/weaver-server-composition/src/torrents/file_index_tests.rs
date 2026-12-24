@@ -270,7 +270,7 @@ async fn a_magnets_files_are_indexed_as_its_metainfo_arrives() {
                 "torrent 5",
                 metainfo,
                 false,
-                "/data/t5",
+                Some("/data/t5"),
                 None,
                 &[],
                 &[],

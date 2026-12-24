@@ -146,7 +146,8 @@ pub(crate) fn state_code(error: &StateError) -> &'static str {
         StateError::Database(_)
         | StateError::Io(_)
         | StateError::I2p(_)
-        | StateError::Network(_) => "INTERNAL",
+        | StateError::Network(_)
+        | StateError::Torrent(_) => "INTERNAL",
     }
 }
 

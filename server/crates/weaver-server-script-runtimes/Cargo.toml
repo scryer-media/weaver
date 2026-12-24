@@ -1,0 +1,33 @@
+[package]
+name = "weaver-server-script-runtimes"
+description = "The script toolchains Weaver installs and keeps current"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-server-net-runtime = { path = "../weaver-server-net-runtime" }
+weaver-server-postproc = { path = "../weaver-server-postproc" }
+weaver-server-settings = { path = "../weaver-server-settings" }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

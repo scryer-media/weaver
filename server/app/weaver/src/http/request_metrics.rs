@@ -35,18 +35,24 @@ pub(crate) enum RouteLabel {
     JobNzb,
     JobOutputFile,
     Backup,
+    TorrentImport,
     Login,
     Logout,
     AuthStatus,
     OidcStart,
     OidcCallback,
     OidcBackChannelLogout,
+    OauthMetadata,
+    OauthRegister,
+    OauthDecision,
+    OauthToken,
+    OauthRevoke,
     Static,
     Other,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -56,12 +62,18 @@ impl RouteLabel {
         Self::JobNzb,
         Self::JobOutputFile,
         Self::Backup,
+        Self::TorrentImport,
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
         Self::OidcStart,
         Self::OidcCallback,
         Self::OidcBackChannelLogout,
+        Self::OauthMetadata,
+        Self::OauthRegister,
+        Self::OauthDecision,
+        Self::OauthToken,
+        Self::OauthRevoke,
         Self::Static,
         Self::Other,
     ];
@@ -77,12 +89,18 @@ impl RouteLabel {
             Self::JobNzb => "/api/jobs/{job_id}/nzb",
             Self::JobOutputFile => "/api/jobs/{job_id}/output-file",
             Self::Backup => "/api/backup/*",
+            Self::TorrentImport => "/api/import/qbittorrent/*",
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
             Self::OidcStart => "/auth/oidc/start",
             Self::OidcCallback => "/auth/oidc/callback",
             Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
+            Self::OauthMetadata => super::oauth::METADATA_PATH,
+            Self::OauthRegister => "/oauth/register",
+            Self::OauthDecision => "/oauth/authorize/decision",
+            Self::OauthToken => "/oauth/token",
+            Self::OauthRevoke => "/oauth/revoke",
             Self::Static => "static",
             Self::Other => "other",
         }
@@ -99,14 +117,20 @@ impl RouteLabel {
             Self::JobNzb => 6,
             Self::JobOutputFile => 7,
             Self::Backup => 8,
-            Self::Login => 9,
-            Self::Logout => 10,
-            Self::AuthStatus => 11,
-            Self::OidcStart => 12,
-            Self::OidcCallback => 13,
-            Self::OidcBackChannelLogout => 14,
-            Self::Static => 15,
-            Self::Other => 16,
+            Self::TorrentImport => 9,
+            Self::Login => 10,
+            Self::Logout => 11,
+            Self::AuthStatus => 12,
+            Self::OidcStart => 13,
+            Self::OidcCallback => 14,
+            Self::OidcBackChannelLogout => 15,
+            Self::OauthMetadata => 16,
+            Self::OauthRegister => 17,
+            Self::OauthDecision => 18,
+            Self::OauthToken => 19,
+            Self::OauthRevoke => 20,
+            Self::Static => 21,
+            Self::Other => 22,
         }
     }
 
@@ -116,6 +140,10 @@ impl RouteLabel {
     // produces the same labels as one served at the root. Job-scoped paths are
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
+        // The one path that names the base URL last.
+        if path.strip_prefix(super::oauth::METADATA_PATH) == Some(base_url) {
+            return Self::OauthMetadata;
+        }
         let path = if !base_url.is_empty() {
             path.trim_prefix(base_url)
         } else {
@@ -136,6 +164,10 @@ impl RouteLabel {
             "/auth/oidc/start" => return Self::OidcStart,
             "/auth/oidc/callback" => return Self::OidcCallback,
             "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
+            "/oauth/register" => return Self::OauthRegister,
+            "/oauth/authorize/decision" => return Self::OauthDecision,
+            "/oauth/token" => return Self::OauthToken,
+            "/oauth/revoke" => return Self::OauthRevoke,
             "/healthz" | "/readyz" => return Self::Other,
             _ => {}
         }
@@ -145,6 +177,9 @@ impl RouteLabel {
 
         if path.starts_with("/api/backup") {
             return Self::Backup;
+        }
+        if path.starts_with("/api/import/qbittorrent/") {
+            return Self::TorrentImport;
         }
         if let Some(rest) = path.strip_prefix("/api/jobs/") {
             // ".../{job_id}/<leaf>" — the id segment is discarded, never labelled.
@@ -390,6 +425,10 @@ mod tests {
             RouteLabel::classify("/api/backup/export", ""),
             RouteLabel::Backup
         );
+        assert_eq!(
+            RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
+            RouteLabel::TorrentImport
+        );
     }
 
     #[test]
@@ -466,6 +505,15 @@ mod tests {
             RouteLabel::classify("/weaver", "/weaver"),
             RouteLabel::Static
         );
+        for base_url in ["", "/weaver"] {
+            assert_eq!(
+                RouteLabel::classify(
+                    &format!("/.well-known/oauth-authorization-server{base_url}"),
+                    base_url
+                ),
+                RouteLabel::OauthMetadata
+            );
+        }
     }
 
     #[test]

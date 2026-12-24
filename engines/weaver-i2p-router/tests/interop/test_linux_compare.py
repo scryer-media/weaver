@@ -113,15 +113,14 @@ class Comparison(unittest.TestCase):
             exercise([b"P", b"P", b"+"])
 
     def test_parallel_builds_report_missing_quantity_and_reject_reset(self):
-        ids = dict(east="a", i2pd="b", java="c")
-        with patch("lab.podman", side_effect=[b"3 1", b"5 2", b"2 2", b"5 3", b"6 4", b"4 4"]):
-            before = tunnel_counts(ids, "i2pd", True)
-            after = tunnel_counts(ids, "i2pd", True)
+        ids = dict(east="a", i2pd="b")
+        with patch("lab.podman", side_effect=[b"3 1", b"5 2", b"5 3", b"6 4"]):
+            before = tunnel_counts(ids, "i2pd")
+            after = tunnel_counts(ids, "i2pd")
         with patch.object(sys, "stdout", io.StringIO()) as output:
             report_tunnels(before, after)
         self.assertIn("east built_in=2 built_out=2 two_each_observed=yes", output.getvalue())
         self.assertIn("i2pd built_in=1 built_out=2 two_each_observed=no", output.getvalue())
-        self.assertIn("java joined_ibgw=2 joined_obep=2", output.getvalue())
         with self.assertRaises(SystemExit):
             report_tunnels(after, before)
         with patch.object(sys, "stdout", io.StringIO()), self.assertRaises(SystemExit):
@@ -200,22 +199,15 @@ class Comparison(unittest.TestCase):
             return {(1, 2): (1 if marker == b"start" else 2, 0, b"worker")}
 
         with (patch.object(sys, "stdout", io.StringIO()) as output,
-              patch.dict(linux.os.environ, WEAVER_I2P_TRACE_DROPS="1"),
               patch.object(linux, "native", return_value=nullcontext("local")),
               patch.object(linux.compare, "command", side_effect=lambda _, action: [action]),
-              patch.object(linux.compare, "java_drops", side_effect=[(1,) * 7, (2,) * 7]),
-              patch.object(linux.compare, "java_timeline"),
-              patch.object(linux.compare, "east_snapshot", side_effect=[(9, 16), (11, 19)]) as east,
               patch.object(linux.lab, "podman"), patch.object(linux.lab, "await_publication"),
               patch.object(linux, "tunnel_counts", side_effect=[before, after]),
               patch.object(linux, "snapshot", side_effect=cut) as snapshot,
               patch.object(linux.subprocess, "run"),
               patch.object(linux.subprocess, "Popen",
                            side_effect=[peer, prior, origin, router, sampler]) as popen):
-            ids = dict(pipe="app", java="relay", east="echo")
-            linux.transfer(ids, "weaver", "parallel", 2, qualify=True)
-        east.assert_called_with("echo", since=16)
-        self.assertIn("east_missing_outbound=2 east_retries=3", output.getvalue())
+            linux.transfer(dict(pipe="app"), "weaver", "parallel", 2, qualify=True)
         self.assertEqual(popen.call_args_list[1].args[0][-1], "preflight")
         self.assertEqual([call.args[1] for call in snapshot.call_args_list], [b"start", b"finish"])
         self.assertEqual(origin.stdin.getvalue(), remote + b"++++++")

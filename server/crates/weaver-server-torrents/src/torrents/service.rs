@@ -74,6 +74,7 @@ pub use completion::placing_end;
 pub use completion::{Answer, Landing as StepLanding, answering};
 pub mod disk_room;
 mod file_work;
+pub mod import;
 pub mod intake;
 pub mod live;
 pub mod magnet;
@@ -103,7 +104,7 @@ use live::{Live, Timed};
 pub(in crate::torrents) use moves::{Listed, Moved, NotMoved, move_listed};
 use queue::QueueEnd;
 #[cfg(test)]
-pub(in crate::torrents) use retire::{delete_written, deletion, listed_files};
+pub(in crate::torrents) use retire::{FilesFolder, delete_written, deletion, listed_files};
 pub use settings::{
     Categories, DHT, ENCRYPTION, Field, INACTIVE_GOAL, LSD, PEX, Presence, RATIO_GOAL, SCOPE,
     SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, ScheduleSeeding, SeedingLevels,
@@ -2284,7 +2285,8 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         wanted_bytes: view.wanted_bytes,
         remaining_bytes: view.wanted_bytes.saturating_sub(view.wanted_have_bytes),
         category: view.category,
-        output_dir: view.storage_dir,
+        // Its own folder, or where its files are when it has none.
+        output_dir: view.storage_dir.or(view.files_dir),
         // Words go as they are; a reason the service states without any goes
         // by its key, a code the downloads list puts in words.
         wait_reason: view

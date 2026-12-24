@@ -14,15 +14,17 @@ pub enum ScriptKind {
     Scan,
     Scheduler,
     Feed,
+    Rule,
 }
 
 impl ScriptKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::PostProcessing,
         Self::Queue,
         Self::Scan,
         Self::Scheduler,
         Self::Feed,
+        Self::Rule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -32,6 +34,8 @@ impl ScriptKind {
             Self::Scan => "SCAN",
             Self::Scheduler => "SCHEDULER",
             Self::Feed => "FEED",
+            // Weaver's own kind, not one of NZBGet's header words.
+            Self::Rule => "rule",
         }
     }
 }
@@ -100,6 +104,33 @@ impl QueueEvent {
         Self::JobDeleted,
         Self::RouteUp,
     ];
+
+    // Whether the event is about a download, which has a directory.
+    fn has_directory(self) -> bool {
+        match self {
+            Self::FileDownloaded
+            | Self::NzbMarked
+            | Self::NzbAdded
+            | Self::NzbNamed
+            | Self::NzbDownloaded
+            | Self::NzbDeleted
+            | Self::SeedingFinished
+            | Self::SeedingStopped
+            | Self::TorrentMarked
+            | Self::TorrentAdded
+            | Self::TorrentDownloaded
+            | Self::TorrentDeleted
+            | Self::JobAdded
+            | Self::JobDownloaded
+            | Self::JobDeleted => true,
+            Self::UrlCompleted
+            | Self::QuotaNormal
+            | Self::QuotaTrickle
+            | Self::QuotaStopped
+            | Self::RouteDown
+            | Self::RouteUp => false,
+        }
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -217,6 +248,16 @@ pub mod vars {
     pub const ROUTE_KIND: &str = "WEAVER_ROUTE_KIND";
     pub const ROUTE_NAME: &str = "WEAVER_ROUTE_NAME";
     pub const ROUTE_REASON: &str = "WEAVER_ROUTE_REASON";
+    // A rule's run: the rule that named the script job.
+    pub const RULE_ID: &str = "WEAVER_RULE_ID";
+    pub const RULE_NAME: &str = "WEAVER_RULE_NAME";
+    // A rule's run for an upload job: what it uploads (`usenet` or
+    // `torrent`), where the job stands, and the NZB it made, when it has one.
+    pub const UPLOAD_KIND: &str = "WEAVER_UPLOAD_KIND";
+    pub const UPLOAD_STATUS: &str = "WEAVER_UPLOAD_STATUS";
+    pub const UPLOAD_NZB: &str = "WEAVER_UPLOAD_NZB";
+    // A rule's run for an upload job: its tags, comma separated.
+    pub const TAGS: &str = "WEAVER_TAGS";
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
@@ -275,6 +316,7 @@ pub enum ScriptEventLabel {
     Scan,
     Scheduler(u64),
     Feed(u64),
+    Rule,
 }
 
 impl ScriptEventLabel {
@@ -285,6 +327,18 @@ impl ScriptEventLabel {
             Self::Scan => ScriptKind::Scan,
             Self::Scheduler(_) => ScriptKind::Scheduler,
             Self::Feed(_) => ScriptKind::Feed,
+            Self::Rule => ScriptKind::Rule,
+        }
+    }
+
+    // Whether what raised the event has a directory for its script to work
+    // in: a download's own, that of the job a rule names, or the one a scan's
+    // or a feed's file is in.
+    pub fn has_directory(&self) -> bool {
+        match self {
+            Self::PostProcessing | Self::Scan | Self::Rule | Self::Feed(_) => true,
+            Self::Scheduler(_) => false,
+            Self::Queue(event) => event.has_directory(),
         }
     }
 }
@@ -297,6 +351,7 @@ impl fmt::Display for ScriptEventLabel {
             Self::Scan => f.write_str("scan"),
             Self::Scheduler(id) => write!(f, "scheduler:{id}"),
             Self::Feed(id) => write!(f, "feed:{id}"),
+            Self::Rule => f.write_str("rule"),
         }
     }
 }
@@ -313,6 +368,7 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
         let event = match value.as_str() {
             "post_processing" => Some(Self::PostProcessing),
             "scan" => Some(Self::Scan),
+            "rule" => Some(Self::Rule),
             _ => value.split_once(':').and_then(|(kind, value)| match kind {
                 "queue" => QueueEvent::ALL
                     .into_iter()

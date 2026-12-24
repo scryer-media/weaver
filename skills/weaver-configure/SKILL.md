@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, and sets up the indexers searched for cross-seeds - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, or have indexers searched for cross-seeds, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, lists or revokes the apps linked with OAuth, adds a .torrent as a cross-seed of one held there, sets up the indexers searched for cross-seeds, writes, tries, enables or deletes the rules that act on jobs, and installs, updates or removes the Python and Go toolchains scripts run on - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, or install or update Python or Go for scripts.
 ---
 
-# Configure news servers and categories, add cross-seeds
+# Configure news servers, categories and script toolchains, add cross-seeds, write rules
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -17,7 +17,7 @@ is shown to the operator first and waits for a yes.
   operator agrees to, so output never lands inside the skill. Files that hold
   a login go in a private subdirectory of it.
 - Scope: `ADMIN` (**Full administration**) for every operation, reads too,
-  except `SubmitCrossSeed`: `CONTROL` is enough.
+  except `ListCategories` and `SubmitCrossSeed`: `CONTROL` is enough.
 - Local tools: `jq`.
 
 ## Operations
@@ -31,9 +31,11 @@ is shown to the operator first and waits for a yes.
 | `TestServerConnection` | `testConfiguredServerConnection` | ADMIN |
 | `PostingSwitch` | `settings` | ADMIN |
 | `SetPostingSwitch` | `updateSettings` | ADMIN |
-| `ListCategories` | `categories` | ADMIN |
+| `ListCategories` | `categories` | CONTROL |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
+| `ListConnectedApps` | `oauthConnectedApps` | ADMIN |
+| `RevokeConnectedApp` | `revokeOauthApp` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
 | `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
 | `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
@@ -41,6 +43,25 @@ is shown to the operator first and waits for a yes.
 | `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
 | `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
+| `ListRules` | `rules` | ADMIN |
+| `ReadRule` | `rule` | ADMIN |
+| `RuleSchema` | `ruleSchema`, `ruleTemplates` | ADMIN |
+| `CheckRule` | `checkRule` | ADMIN |
+| `TryRule` | `tryRule` | ADMIN |
+| `CreateRule` | `createRule` | ADMIN |
+| `SaveRule` | `saveRule` | ADMIN |
+| `SetRuleMode` | `setRuleMode` | ADMIN |
+| `RuleEnableCounts` | `ruleEnableCounts` | ADMIN |
+| `ConfirmEnableRule` | `confirmEnableRule` | ADMIN |
+| `RuleMatches` | `ruleCandidates` | ADMIN |
+| `RuleActionLog` | `ruleActions` | ADMIN |
+| `DeleteRule` | `deleteRule` | ADMIN |
+| `ScriptRuntimes` | `scriptRuntimes` | ADMIN |
+| `InstallScriptRuntime` | `installScriptRuntime` | ADMIN |
+| `UpgradeScriptRuntime` | `upgradeScriptRuntime` | ADMIN |
+| `SetScriptRuntimeAutoUpdate` | `setScriptRuntimeAutoUpdate` | ADMIN |
+| `CheckScriptRuntimes` | `checkScriptRuntimes` | ADMIN |
+| `RemoveScriptRuntime` | `removeScriptRuntime` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -66,8 +87,8 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing"). An indexer is removed only when the operator asks
-  for that one.
+  (references, "Removing"). An indexer or a rule is removed only when the operator
+  asks for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -78,6 +99,7 @@ Each file's leading comment gives its purpose and a variables example.
    - news servers, quota, connection tests, the posting switch, posting
      allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
+   - apps linked with OAuth: "Connected apps" below
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or
@@ -123,6 +145,20 @@ Each file's leading comment gives its purpose and a variables example.
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they
    can dispose of them. Do not remove them yourself.
+
+## Connected apps
+
+`ListConnectedApps`: one row per app linked with OAuth, newest first, with its
+access level (`READ`, `CONTROL`, `ADMIN`). `limit` is 50 unless given, at most
+200; `offset` reads the next page. Times are milliseconds since 1970.
+`lastUsedAt` moves when the app renews its tokens, not on every request. A
+link not renewed for 90 days has ended: it is not listed, and the app has to be
+linked again. Web UI: **Settings → Security → Connected apps**.
+
+`RevokeConnectedApp`: show the row's name, host, access level and dates, wait
+for a yes, then send its `grantId`. `true` = removed and its tokens refused at
+once. `false` = no such link: read the list again. Linking an app starts in
+that app, and the operator answers in the browser.
 
 ## Add a cross-seed
 
@@ -259,6 +295,80 @@ by the qBittorrent and NZBGet APIs and as `category` in the queue and history
 here, one made in no category in `cross-seed`, and one stored in a category
 whose own name ends in `.cross-seed` in that; one added with `SubmitCrossSeed`
 is reported in `tv`.
+
+## Rules
+
+A rule judges every job and says what to do with those it matches. The `kind`
+of a job is `torrent`, `usenet` (a download), `usenet_upload` (a post) or
+`torrent_upload` (a .torrent being made). Rules are heard in order: where two
+set the same thing, the first is the one followed. While posting is off, no
+rule judges an upload.
+
+`RuleSchema` lists what a rule may read and set. A condition of section
+`SUBJECT` reads a field every job has, one of `FACTS` a value that may be
+missing or not known yet; a rule that reads one not known yet waits for it.
+Of an upload alone: `total_articles`, `posted_articles`, `accepted_articles`,
+`failed_tries` and `reposts` of a post, `profile` and `error_code`. The
+outputs:
+
+| Output | Does |
+|---|---|
+| `add_tags`, `remove_tags` | Adds or removes tags of the job |
+| `set_upload_limit`, `set_download_limit` | Limits a torrent, in bytes per second. 0 takes the limit away. `NOT_APPLICABLE` on an upload |
+| `pause`, `resume` | Pauses or resumes the job |
+| `stop_seeding` | Stops a torrent's seeding. `NOT_APPLICABLE` on an upload |
+| `run_script` | Starts a script on the job, by the name of its instance. The instance's trigger must be a rule |
+
+1. Write the rule as a `model` (join, conditions, outputs) or as a `rego`
+   text, never both. `CheckRule` until `passed`; `refusal` says what is
+   wrong. `TryRule` on a job the operator names shows what it would do there.
+2. `CreateRule`, after a yes. A new rule is in a dry run: `RuleMatches` lists
+   what it matches, and nothing is done.
+3. To enable it, run `RuleEnableCounts` and show `matches`, `private` and
+   `shortOfGoal`. After a yes on those numbers, `ConfirmEnableRule` with the
+   same `revision` and `matches`. It acts at once on the jobs it matches.
+4. `RuleActionLog` tells what it did. `APPLIED` for a script means it was
+   started.
+
+An enabled rule acts once on each match: again only once the job has stopped
+matching and matches anew. It acts on at most `maxActionsPerRun` jobs in one
+turn, and on each only when it has matched for `graceSeconds`. `SaveRule`
+puts an enabled rule back to a dry run (`dryRunReason: EDITED`). So does
+matching at least 50 jobs more than were confirmed that are also over a
+quarter more (`MASS_MATCH`), and restoring a backup (`RESTORED`). Enable it
+again as in step 3.
+
+| `extensions.code` | Do |
+|---|---|
+| `RULE_REVISION_MOVED` | The rule was saved since. Read it again and show the change |
+| `RULE_MATCHES_MOVED` | It matches another number now, `params.found`. Run `RuleEnableCounts` again and ask again |
+| `RULE_FIELD_UNKNOWN`, `RULE_OUTPUT_UNKNOWN` | The model names what `RuleSchema` does not list in that section |
+| `RULE_NAME_TAKEN`, `RULE_NAME_INVALID` | Ask for another name |
+| `RULE_LIMIT_REACHED` | There are `maxRules` rules. One has to go first |
+
+## Python and Go for scripts
+
+In a Linux container, Weaver can download a Python and a Go toolchain into its data
+folder. `.py` and `.go` scripts then run on them, unless the script settings
+name an interpreter (`weaver-migrate`), which wins. The container image has
+neither of its own.
+
+1. `ScriptRuntimes` gives the state of both. `UNSUPPORTED` (Weaver is not in a
+   Linux container) or `UNAVAILABLE` (no build for this machine): the operator
+   installs one and names it in the script settings.
+2. `CheckScriptRuntimes` with `{"runtime": "PYTHON"}` or `{"runtime": "GO"}`,
+   then `ScriptRuntimes` until `checking` is false: `offered` holds the lines
+   to choose from, newest first.
+3. `InstallScriptRuntime`, after a yes naming the toolchain and line. Then
+   `ScriptRuntimes` until `state` is `INSTALLED`, or `FAILED` with its `error`:
+   `references/refusal-codes.md`, "Toolchains".
+
+Installed toolchains are checked with Weaver's own update check, every 6
+hours. `availableSafe` is a later patch of the installed line, installed by
+itself when `autoUpdate` is on. `availableUnsafe` is of a later line, which may
+break scripts: it is installed only with `UpgradeScriptRuntime`, after a yes
+that says so. `lineState` `NO_LONGER_LISTED` means the publisher dropped the
+installed line: it gets no safe update. The downloads leave on the **Default outbound** route.
 
 ## Stop and ask
 

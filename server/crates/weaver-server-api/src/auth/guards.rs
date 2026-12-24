@@ -107,6 +107,14 @@ impl Guard for FreshAdminGuard {
         if matches!(identity, CallerIdentity::ApiKey(_)) {
             return Ok(());
         }
+        // A linked app never passes: what it made here, an API key above
+        // all, would outlive the removal of its link.
+        if matches!(identity, CallerIdentity::OauthGrant(_)) {
+            return Err(graphql_error(
+                "FORBIDDEN",
+                "a linked app cannot make this change",
+            ));
+        }
         let CallerIdentity::Jwt(hash) = identity else {
             return Err(graphql_error(
                 "REAUTH_REQUIRED",

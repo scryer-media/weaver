@@ -14,10 +14,15 @@ use super::post_processing_query::{directory_view, read_scripts};
 use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
+use weaver_server_core::post_processing::confinement::{
+    ConfinementPathError, validate_operator_paths,
+};
 use weaver_server_core::post_processing::executor::{
     PostProcessingExecutor, strict_security_enabled,
 };
+use weaver_server_core::post_processing::instances::InstanceTrigger;
 use weaver_server_core::post_processing::instances::ScriptInstance;
+use weaver_server_core::post_processing::instances::ScriptInstanceDraft;
 use weaver_server_core::post_processing::instances::ScriptInstanceError;
 use weaver_server_core::post_processing::listing::ListingError;
 use weaver_server_core::post_processing::listing::resolve_script;
@@ -132,6 +137,94 @@ async fn view(ctx: &Context<'_>, instance: ScriptInstance) -> ScriptInstanceGql 
 #[derive(Default)]
 pub(crate) struct PostProcessingMutation;
 
+// Why the script settings were not saved.
+enum SaveSettingsError {
+    RequiredSandboxOff,
+    State(weaver_server_core::StateError),
+}
+
+impl From<weaver_server_core::StateError> for SaveSettingsError {
+    fn from(error: weaver_server_core::StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+fn script_folder_error(error: ConfinementPathError) -> async_graphql::Error {
+    match error {
+        ConfinementPathError::InsideState => {
+            graphql_error("SCRIPT_FOLDER_INSIDE_STATE", error.to_string())
+        }
+        ConfinementPathError::TooMany
+        | ConfinementPathError::TooLong
+        | ConfinementPathError::NotAbsolute
+        | ConfinementPathError::HoldsState => invalid_input(error.to_string()),
+    }
+}
+
+// Saves a directory `normalize_script_directory` passed as the source of
+// scripts, and says whether it was another one until now.
+pub(crate) async fn save_script_directory(
+    ctx: &Context<'_>,
+    script_directory: PathBuf,
+) -> Result<(PostProcessingSettingsGql, bool)> {
+    let db = ctx.data::<Database>()?.clone();
+    let saved_directory = script_directory.clone();
+    let (settings, script_directory, confinement_paths, changed) = spawn_blocking_with(
+        move || {
+            let changed = db.replace_post_processing_script_directory(&saved_directory)?;
+            Ok::<_, weaver_server_core::StateError>((
+                db.post_processing_settings()?,
+                db.post_processing_script_directory()?,
+                db.confinement_paths()?,
+                changed,
+            ))
+        },
+        state_error,
+    )
+    .await?;
+    if changed {
+        ctx.data::<PostProcessingExecutor>()?
+            .set_script_directory(script_directory.clone());
+    }
+    Ok((
+        PostProcessingSettingsGql::from_settings(
+            settings,
+            script_directory.to_string_lossy(),
+            &confinement_paths,
+            strict_security_enabled(),
+        ),
+        changed,
+    ))
+}
+
+/// Why a script job was not made.
+pub(crate) enum StoreInstanceError {
+    /// The script is not in the directory, or cannot be read there.
+    Script(ListingError),
+    Instance(ScriptInstanceError),
+}
+
+impl From<StoreInstanceError> for async_graphql::Error {
+    fn from(error: StoreInstanceError) -> Self {
+        match error {
+            StoreInstanceError::Script(error) => listing_error(error),
+            StoreInstanceError::Instance(error) => instance_error(error),
+        }
+    }
+}
+
+// Makes a script job of a script that is in `directory`, the scripts
+// directory in force.
+pub(crate) fn store_script_instance(
+    db: &Database,
+    directory: &std::path::Path,
+    draft: ScriptInstanceDraft,
+) -> std::result::Result<ScriptInstance, StoreInstanceError> {
+    resolve_script(directory, &draft.script).map_err(StoreInstanceError::Script)?;
+    db.create_script_instance(draft)
+        .map_err(StoreInstanceError::Instance)
+}
+
 #[Object]
 impl PostProcessingMutation {
     #[graphql(guard = "FreshAdminGuard")]
@@ -154,6 +247,9 @@ impl PostProcessingMutation {
             go_interpreter,
             unacceptable_extensions,
             global_scripts_run,
+            confine_scripts,
+            require_confinement,
+            confinement_paths,
         } = input;
         if unacceptable_extensions.is_null() {
             return Err(invalid_input(
@@ -170,7 +266,25 @@ impl PostProcessingMutation {
             ));
         }
         let db = ctx.data::<Database>()?.clone();
-        let (settings, script_directory) = spawn_blocking_with(
+        let confinement_paths = match confinement_paths {
+            Some(paths) => {
+                let state: Vec<PathBuf> = [PathBuf::from(
+                    &ctx.data::<SharedConfig>()?.read().await.data_dir,
+                )]
+                .into_iter()
+                .chain(db.script_confinement().config_dir().map(PathBuf::from))
+                .collect();
+                Some(
+                    spawn_blocking_with(
+                        move || validate_operator_paths(paths, &state),
+                        script_folder_error,
+                    )
+                    .await?,
+                )
+            }
+            None => None,
+        };
+        let (settings, script_directory, confinement_paths) = spawn_blocking_with(
             move || {
                 let (unacceptable_extensions, preserve_extensions) = match unacceptable_extensions {
                     async_graphql::MaybeUndefined::Undefined => (Vec::new(), true),
@@ -207,22 +321,33 @@ impl PostProcessingMutation {
                     global_scripts_run: global_scripts_run
                         .map(Into::into)
                         .unwrap_or(current.global_scripts_run),
+                    confine_scripts: confine_scripts.unwrap_or(current.confine_scripts),
+                    require_confinement: require_confinement.unwrap_or(current.require_confinement),
                 };
-                let settings = db.save_post_processing_settings_preserving_extensions(
-                    settings,
-                    preserve_extensions,
-                )?;
-                Ok::<_, weaver_server_core::StateError>((
+                if settings.require_confinement && !settings.confine_scripts {
+                    return Err(SaveSettingsError::RequiredSandboxOff);
+                }
+                let settings =
+                    db.save_script_settings(settings, preserve_extensions, confinement_paths)?;
+                Ok((
                     settings,
                     db.post_processing_script_directory()?,
+                    db.confinement_paths()?,
                 ))
             },
-            state_error,
+            |error| match error {
+                SaveSettingsError::RequiredSandboxOff => graphql_error(
+                    "SANDBOX_REQUIRED_BUT_OFF",
+                    "requireConfinement cannot be on while confineScripts is off",
+                ),
+                SaveSettingsError::State(error) => state_error(error),
+            },
         )
         .await?;
         Ok(PostProcessingSettingsGql::from_settings(
             settings,
             script_directory.to_string_lossy(),
+            &confinement_paths,
             strict_security_enabled(),
         ))
     }
@@ -297,28 +422,9 @@ impl PostProcessingMutation {
         )
         .await?;
 
-        let saved_directory = script_directory.clone();
-        let (settings, script_directory, changed) = spawn_blocking_with(
-            move || {
-                let changed = db.replace_post_processing_script_directory(&saved_directory)?;
-                Ok::<_, weaver_server_core::StateError>((
-                    db.post_processing_settings()?,
-                    db.post_processing_script_directory()?,
-                    changed,
-                ))
-            },
-            state_error,
-        )
-        .await?;
-        if changed {
-            ctx.data::<PostProcessingExecutor>()?
-                .set_script_directory(script_directory.clone());
-        }
-        Ok(PostProcessingSettingsGql::from_settings(
-            settings,
-            script_directory.to_string_lossy(),
-            strict_security_enabled(),
-        ))
+        save_script_directory(ctx, script_directory)
+            .await
+            .map(|(settings, _)| settings)
     }
 
     /// Wire a script to one trigger. The script has to be in the scripts
@@ -404,7 +510,7 @@ impl PostProcessingMutation {
         })
         .await?
         .ok_or_else(|| not_found("script job does not exist"))?;
-        if keep_schedule {
+        if keep_schedule && draft.trigger == InstanceTrigger::Schedule {
             draft.schedule = existing.schedule;
         }
         if existing.script != draft.script {

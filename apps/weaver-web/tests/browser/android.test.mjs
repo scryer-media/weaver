@@ -1197,8 +1197,16 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
   await context.close();
 });
 
+/** Walks the first-run setup to its provider step, skipping what comes before. */
+async function toProvider(page) {
+  await page.getByTestId("first-run-interests-continue").click();
+  await page.getByTestId("first-run-import-skip").click();
+  await page.getByTestId("first-run-network-skip").click();
+}
+
 test("on a TV a field reached with the arrows calls up the keyboard only on OK", async () => {
   const { page, context, errors } = await open({ query: "screen=first-run" });
+  await toProvider(page);
   const host = page.getByLabel("Host");
   await host.waitFor();
   await page.keyboard.press("ArrowRight");
@@ -1233,6 +1241,7 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
     form: null,
     query: "screen=first-run",
   });
+  await toProvider(page);
   const port = page.getByLabel("Port");
   const tls = page.getByRole("switch", { name: "Encrypted connection (TLS)" });
   await port.waitFor();
@@ -1249,6 +1258,53 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
   await tls.click();
   assert.equal(await tls.getAttribute("aria-checked"), "false");
   assert.equal(await port.inputValue(), "11119");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("the setup's scripts step saves on Continue, every interpreter at once, and nothing on Skip", async () => {
+  const { page, context, errors } = await open({
+    form: null,
+    query: "screen=first-run",
+  });
+  const saves = () =>
+    page.evaluate(() =>
+      window.androidFixture.sent
+        .filter((entry) => entry.name === "SetPostProcessingSettings")
+        .map((entry) => entry.variables),
+    );
+  await toProvider(page);
+  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByTestId("first-run-trackers-skip").click();
+  await page.getByRole("heading", { name: "Setup folders" }).waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("first-run-torrent-import-skip").click();
+  await page.getByRole("heading", { name: "Performance" }).waitFor();
+  await page.getByRole("button", { name: "Continue" }).click();
+
+  const powershell = page.getByTestId("field-first-run-powershellInterpreter");
+  await powershell.fill("/opt/pwsh");
+  await page.getByTestId("first-run-scripts-skip").click();
+  await page.getByRole("button", { name: "Open Weaver" }).waitFor();
+  assert.deepEqual(await saves(), []);
+
+  await page.getByRole("button", { name: "Back" }).click();
+  await powershell.fill("/opt/pwsh");
+  await page.getByTestId("first-run-scripts-continue").click();
+  await page.getByRole("button", { name: "Open Weaver" }).waitFor();
+  assert.deepEqual(await saves(), [
+    {
+      input: {
+        executionEnabled: false,
+        concurrency: 32,
+        terminationGraceSeconds: 10,
+        pythonInterpreter: "/usr/bin/python3",
+        powershellInterpreter: "/opt/pwsh",
+        batchInterpreter: null,
+        goInterpreter: null,
+      },
+    },
+  ]);
   assert.deepEqual(errors, []);
   await context.close();
 });

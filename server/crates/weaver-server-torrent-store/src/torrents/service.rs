@@ -72,11 +72,43 @@ pub(crate) fn finish_dir(dir: &Location, job_id: JobId) {
     }
 }
 
+/// Whose folder a torrent's files are in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesFolder {
+    /// The torrent's own, to go once empty.
+    Own,
+    /// One it shares, which stays however empty.
+    Shared {
+        /// The folder claimed for the torrent beside it, if one was.
+        claimed: Option<Location>,
+    },
+}
+
+impl FilesFolder {
+    /// By the folders the torrent's row names.
+    pub fn of(storage_dir: Option<&str>, files_dir: Option<&str>) -> Self {
+        match files_dir {
+            None => Self::Own,
+            Some(_) => Self::Shared {
+                claimed: storage_dir.map(Location::from_text),
+            },
+        }
+    }
+
+    // Whether it is the torrent's own, and the folder claimed beside it.
+    fn parts(self) -> (bool, Option<Location>) {
+        match self {
+            Self::Own => (true, None),
+            Self::Shared { claimed } => (false, claimed),
+        }
+    }
+}
+
 // What a deletion of the files takes: each listed file, whoever made it, by
 // the name it has now, and each of `outputs`, in the directory the files are
-// in. With a folder `claimed` beside it, that directory is a shared one, and
-// stays.
-pub fn deletion(files: &Files, outputs: &[String], claimed: Option<Location>) -> Deletion {
+// in, which is `folder`.
+pub fn deletion(files: &Files, outputs: &[String], folder: FilesFolder) -> Deletion {
+    let (own, claimed) = folder.parts();
     let dir = files.dir();
     let names = files.names();
     let paths = names.iter().flatten().map(|name| dir.join(name)).collect();
@@ -85,7 +117,7 @@ pub fn deletion(files: &Files, outputs: &[String], claimed: Option<Location>) ->
         owner: None,
         paths,
         made,
-        own: claimed.is_none(),
+        own,
         dir: Some(dir),
         claimed,
         work: None,
@@ -197,11 +229,7 @@ fn retiring_deletion(
     work: &Location,
 ) -> Deletion {
     let job_id = row.job_id;
-    let claimed = row
-        .files_dir
-        .as_ref()
-        .and(row.storage_dir.as_deref())
-        .map(Location::from_text);
+    let folder = FilesFolder::of(row.storage_dir.as_deref(), row.files_dir.as_deref());
     let base = row.files_dir.as_deref().or(row.storage_dir.as_deref());
     let files = match (row.metainfo.as_deref(), base) {
         (Some(bytes), Some(base)) => match metainfo::parse(bytes) {
@@ -216,10 +244,10 @@ fn retiring_deletion(
         _ => None,
     };
     let mut deletion = match files {
-        Some(files) => deletion(&files, &row.outputs, claimed),
+        Some(files) => deletion(&files, &row.outputs, folder),
         None => Deletion {
             dir: base.map(Location::from_text),
-            claimed,
+            claimed: folder.parts().1,
             ..Deletion::default()
         },
     };
@@ -464,7 +492,7 @@ pub struct ListedRemoval {
 }
 
 // Whether `at` names a place from a root: every place on a share does.
-fn named_whole<'a>(at: impl Into<LocationRef<'a>>) -> bool {
+pub(super) fn named_whole<'a>(at: impl Into<LocationRef<'a>>) -> bool {
     at.into().local_path().is_none_or(Path::is_absolute)
 }
 
@@ -551,7 +579,8 @@ fn is_plain<'a>(path: impl Into<LocationRef<'a>>) -> bool {
 // lists were left out before (`shared::remove_unshared`). The folders the
 // removals empty go, deepest first, never `base`'s own parents nor one of
 // `protected`. `base` and `dir` go only as the job's folders, once its marker
-// is all they hold: a save folder, which no marker says is the job's, stays.
+// is all they hold: a folder no marker says is the job's stays, as `dir` may
+// be one the torrent shared.
 // A folder listed to go whole goes only under `dir`; one under
 // `intermediate`, its unpacking folder, goes by its marker as an NZB job's
 // working folder does.
@@ -656,13 +685,13 @@ pub fn remove_history_files(
     let own: BTreeSet<&Location> = [dir, base].into_iter().collect();
     for folder in own.into_iter().rev() {
         let is_link = is_link(folder);
-        // Its own folder without its marker, one that was there before it,
-        // goes only when this emptied it.
-        let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id))
-            || (folder == dir && base == dir && removal.removed > 0);
+        let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id));
         if is_link || !its {
-            // One another job marked is that one's, with what is still in it.
-            if folder == dir
+            // One another job marked is that one's, and stays with what is
+            // still in it. It is said only when nothing went: a removal that
+            // took the listed files did what was asked.
+            if removal.removed == 0
+                && folder == dir
                 && !is_link
                 && matches!(output_dir_owner(dir), Some(OutputDirOwner::Job(_)))
             {

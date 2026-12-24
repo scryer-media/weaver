@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::{
-    StateError,
+    StateError, TorrentStoreFault,
     sql_runtime::{Commit, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
 };
 use weaver_server_settings::settings::model::tracker_host;
@@ -1380,7 +1380,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         name: &str,
         metainfo: &[u8],
         private: bool,
-        storage_dir: &str,
+        storage_dir: Option<&str>,
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
@@ -1761,7 +1761,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         name: &str,
         metainfo: &[u8],
         private: bool,
-        storage_dir: &str,
+        storage_dir: Option<&str>,
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
@@ -1770,6 +1770,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         renamed: &super::model::Renamed,
     ) -> Result<PathsWritten, StateError> {
         let id = stored(job_id.0)?;
+        let Some(base) = files_dir.or(storage_dir) else {
+            return Err(TorrentStoreFault::NoFolder.into());
+        };
         // The peers and bans written whole, as `PeersSaved::written` holds
         // them after: what the torrent held before is not read.
         let resume = peers
@@ -1788,7 +1791,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptBytes(infohash_v2.map(|hash| hash.to_vec())),
             SqlArg::Text(name.to_owned()),
             SqlArg::Bool(private),
-            SqlArg::Text(storage_dir.to_owned()),
+            SqlArg::OptText(storage_dir.map(str::to_owned)),
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
             title,
@@ -1809,7 +1812,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             job_id,
             metainfo,
             &names,
-            &Location::from_text(files_dir.unwrap_or(storage_dir)),
+            &Location::from_text(base),
         ));
         let i2p = on_i2p(trackers);
         let trackers = trackers.to_vec();
@@ -2321,6 +2324,11 @@ pub struct BeginsWith<'a> {
     pub renamed: Option<&'a super::model::Renamed>,
     // The item it is added for, which the add decides.
     pub snatch: Option<super::snatches::SnatchMade>,
+    // The levels of its files, by their place in its metainfo; one past the
+    // list is normal.
+    pub levels: &'a [FilePriority],
+    // What it did before it was added, when it did anything.
+    pub counters: Option<&'a TorrentCounters>,
 }
 
 pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
@@ -2448,7 +2456,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             pending,
             renamed,
             snatch,
+            levels,
+            counters,
         } = with;
+        let levels = file_priorities_str(levels);
+        let ledger = resume_update(torrent.job_id, counters)?;
         let none = super::model::Renamed::new();
         let renamed = renamed.unwrap_or(&none);
         let named: Arc<Vec<(i64, String)>> = Arc::new(
@@ -2550,6 +2562,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let named = Arc::clone(&named);
                 let peers = peers.clone();
                 let pending = pending.clone();
+                let levels = levels.clone();
+                let ledger = ledger.clone();
                 Box::pin(async move {
                     hold_paths_tx(tx).await?;
                     if let Some(existing) = torrent_by_infohash_tx(tx, &infohashes).await? {
@@ -2618,11 +2632,21 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         )
                         .await?;
                     }
+                    if let Some(levels) = levels {
+                        tx.execute(
+                            "UPDATE torrents SET file_priorities = {} WHERE job_id = {}",
+                            &[SqlArg::Text(levels), SqlArg::I64(id)],
+                        )
+                        .await?;
+                    }
                     tx.execute(
                         "INSERT INTO torrent_counters (job_id) VALUES ({})",
                         &[SqlArg::I64(job_id.0 as i64)],
                     )
                     .await?;
+                    if let Some((sql, args)) = &ledger {
+                        tx.execute(sql, args).await?;
+                    }
                     if let Some(peers) = &peers {
                         super::saved_peers::write_peers(
                             &mut tx.conn(),

@@ -85,6 +85,13 @@ export const PANEL_ENTRIES = [
     torrentOnly: true,
   },
   {
+    slug: "torrents/import",
+    group: "torrents",
+    label: "next.torrentImport.title",
+    icon: "restore",
+    torrentOnly: true,
+  },
+  {
     slug: "networking/overview",
     group: "networking",
     label: "settings.networkOverview",
@@ -124,6 +131,12 @@ export const PANEL_ENTRIES = [
     slug: "schedules",
     label: "next.settings.panel.schedules",
     icon: "schedules",
+  },
+  {
+    slug: "rules",
+    label: "next.settings.panel.rules",
+    tag: "beta",
+    icon: "rules",
   },
   {
     slug: "scripts/configuration",

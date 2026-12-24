@@ -17,6 +17,7 @@ fn request_auth(api_key_cache: ApiKeyCache) -> RequestAuthContext {
         api_key_cache,
         session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     }
 }
 

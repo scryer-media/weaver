@@ -144,6 +144,7 @@ export type FieldControl =
       placeholder?: string;
       /** Keep password managers out, for key material. */
       secret?: boolean;
+      disabled?: boolean;
       /** The text, when the field is left. */
       onCommit?: (value: string) => void;
     }
@@ -302,6 +303,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           rows={control.rows}
           placeholder={control.placeholder}
           secret={control.secret}
+          disabled={control.disabled}
           testId={testId}
         />
       );
@@ -761,7 +763,8 @@ export function useSearchReport(count: number, pending: boolean): void {
   }, [count, key, pending, registry, searching, slug]);
 }
 
-function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
+/** Blocks drawn as they are, with no search over them; the first-run setup draws them outside the settings area. */
+export function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
   return (
     <>
       {blocks.map((block) => (

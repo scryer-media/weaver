@@ -22,7 +22,7 @@ use crate::torrents::files::{self, Files};
 use crate::torrents::intake::Holds;
 use crate::torrents::layout::{PieceFile, PieceLayout, layout_of};
 use crate::torrents::relocate::{Existing, Shares};
-use crate::torrents::service::{Listed, delete_written, deletion, move_listed};
+use crate::torrents::service::{FilesFolder, Listed, delete_written, deletion, move_listed};
 use crate::torrents::store::{Kept, TorrentStore};
 use weaver_server_disk::store::Location;
 use weaver_torrent::storage::{
@@ -900,7 +900,11 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
     shim.store.forget_now();
 
-    let written = deletion(shim.store.files(), &["out/member.txt".to_owned()], None);
+    let written = deletion(
+        shim.store.files(),
+        &["out/member.txt".to_owned()],
+        FilesFolder::Own,
+    );
     delete_written(&written, &Default::default());
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -936,7 +940,7 @@ fn deleting_a_torrents_files_takes_those_there_before_it() {
     let dir = shim.dir.path().to_path_buf();
     shim.store.forget_now();
     delete_written(
-        &deletion(shim.store.files(), &[], None),
+        &deletion(shim.store.files(), &[], FilesFolder::Own),
         &Default::default(),
     );
 
@@ -964,7 +968,7 @@ fn deleting_a_torrents_files_takes_the_copies_its_job_left() {
         std::fs::write(folder.join(move_copy_name(7, 0)), b"part").unwrap();
     }
     std::fs::write(dir.join("stays").join(move_copy_name(8, 0)), b"part").unwrap();
-    let mut written = deletion(shim.store.files(), &[], None);
+    let mut written = deletion(shim.store.files(), &[], FilesFolder::Own);
     written.owner = Some(JobId(7));
     let stays = Location::local(dir.join("stays/c.bin"));
     written.paths.retain(|path| *path != stays);
@@ -998,7 +1002,7 @@ fn deleting_a_torrents_files_leaves_a_folder_where_a_file_was() {
         &deletion(
             shim.store.files(),
             &["out/inner/member.txt".to_owned()],
-            None,
+            FilesFolder::Own,
         ),
         &Default::default(),
     );
@@ -1036,7 +1040,7 @@ fn deleting_a_torrents_files_leaves_a_folder_or_link_where_an_output_was() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("linked")).unwrap();
 
-    let written = deletion(shim.store.files(), &outputs, None);
+    let written = deletion(shim.store.files(), &outputs, FilesFolder::Own);
     let listed: Vec<String> = crate::torrents::service::listed_files(&written)
         .into_iter()
         .map(|file| file.path)
@@ -1084,7 +1088,11 @@ fn deleting_a_torrents_files_follows_no_link_inside_its_folder() {
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("sub")).unwrap();
 
     delete_written(
-        &deletion(shim.store.files(), &["sub/member.txt".to_owned()], None),
+        &deletion(
+            shim.store.files(),
+            &["sub/member.txt".to_owned()],
+            FilesFolder::Own,
+        ),
         &Default::default(),
     );
     assert!(!dir.join("b.bin").exists(), "its own file goes");
@@ -1131,7 +1139,7 @@ fn deleting_a_torrents_files_never_follows_a_link_outside() {
     std::os::unix::fs::symlink(elsewhere.path().join("deep"), dir.join("mid/deep")).unwrap();
 
     delete_written(
-        &deletion(shim.store.files(), &[], None),
+        &deletion(shim.store.files(), &[], FilesFolder::Own),
         &Default::default(),
     );
     assert!(

@@ -805,7 +805,7 @@ impl TorrentService {
     }
 
     // Not async: a landing moves files, and the end of a move begins one.
-    fn start_landing(&self, job_id: JobId, landing: HeldLanding) {
+    pub(super) fn start_landing(&self, job_id: JobId, landing: HeldLanding) {
         let Ok(work) = self.inner.file_work.begin() else {
             return;
         };

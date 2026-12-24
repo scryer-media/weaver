@@ -836,6 +836,8 @@ impl PostingService {
                 live.requeue_when_stopped(false);
                 live.stop(StopReason::Hold);
             }
+            // Followers of the jobs are told that posting went off.
+            self.inner.changed();
             self.inner.wake.notify_one();
         }
         Ok(())

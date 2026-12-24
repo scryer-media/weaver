@@ -63,11 +63,15 @@ fn context(job_id: u64, working_directory: PathBuf) -> JobExecutionContext {
         group: None,
         source_url: None,
         working_directory: working_directory.clone(),
-        final_directory: working_directory,
+        final_directory: working_directory.clone(),
         pipeline_outcome: PipelineOutcome::Succeeded,
         par_status: 2,
         unpack_status: 2,
-        compatibility: Default::default(),
+        // A sandboxed script writes only where downloads are kept.
+        compatibility: CompatibilityFacts {
+            complete_dir: Some(working_directory),
+            ..Default::default()
+        },
     }
 }
 
@@ -101,6 +105,7 @@ fn request(
         timeout,
         termination_grace: Duration::from_millis(100),
         interpreters: InterpreterConfig::default(),
+        confinement: Default::default(),
         supervisor_executable: Some(supervisor()),
     }
 }
@@ -186,6 +191,221 @@ fn finished_job(db: &Database, job_id: u64, working_directory: &Path) {
         archived_at: None,
     })
     .unwrap();
+}
+
+// What the kernel here does with a script, whichever it is, is what the run
+// says of itself.
+#[tokio::test]
+async fn a_confined_script_reaches_only_its_own_folders() {
+    use weaver_server_core::post_processing::confinement::{
+        Confinement, SCRIPT_TEMP_DIR, UnconfinedCause,
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let working = data.path().join("work");
+    let shared = data.path().join("shared");
+    fs::create_dir(&working).unwrap();
+    fs::create_dir(&shared).unwrap();
+    fs::write(data.path().join("weaver.db"), "state").unwrap();
+    let script = write_script(
+        data.path(),
+        "reach.sh",
+        "#!/bin/sh\nprintf '%s' \"$TMPDIR\" > temp.txt\nprintf kept > \"$TMPDIR/own.txt\" && printf yes > own.txt\ncat ../weaver.db > state.txt\nprintf yes > ../shared/wrote.txt\nprintf yes > ../scripts/log.txt\nprintf '%s' \"$NZBOP_TEMPDIR\" > option.txt\nexit 0\n",
+    );
+    let mut request = request(data.path(), &script, working.clone(), Some(OUT_OF_REACH));
+    request.context.compatibility.data_dir = Some(data.path().to_path_buf());
+    request.confinement.paths = [shared.clone()].into();
+    let result = execute_script(request, None).await.unwrap();
+
+    assert_eq!(result.exit_code, Some(0));
+    let read = |name: &str| fs::read_to_string(working.join(name)).unwrap();
+    assert_eq!(read("own.txt"), "yes");
+    assert_eq!(fs::read_to_string(shared.join("wrote.txt")).unwrap(), "yes");
+    assert_eq!(
+        fs::read_to_string(data.path().join("scripts/log.txt")).unwrap(),
+        "yes"
+    );
+    let own_temp = PathBuf::from(read("temp.txt"));
+    let private = own_temp
+        .parent()
+        .is_some_and(|parent| parent.ends_with(SCRIPT_TEMP_DIR));
+    match result.confinement {
+        Confinement::Enforced => {
+            assert_eq!(read("state.txt"), "");
+            assert!(private);
+            assert!(!own_temp.exists());
+            assert_eq!(read("option.txt"), read("temp.txt"));
+        }
+        Confinement::Unconfined(cause) => {
+            assert_eq!(read("state.txt"), "state");
+            assert!(!private);
+            assert_eq!(
+                cause == UnconfinedCause::NotLinux,
+                !cfg!(target_os = "linux")
+            );
+        }
+        Confinement::NotRecorded => panic!("a launched run says how it was confined"),
+    }
+    assert!(
+        fs::read_dir(data.path().join(SCRIPT_TEMP_DIR))
+            .into_iter()
+            .flatten()
+            .next()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_required_sandbox_that_cannot_be_had_starts_nothing() {
+    use weaver_server_core::post_processing::confinement::{Confinement, ConfinementMode};
+    use weaver_server_core::post_processing::runner::RunnerError;
+
+    let data = tempfile::tempdir().unwrap();
+    let working = data.path().join("work");
+    fs::create_dir(&working).unwrap();
+    let script = write_script(
+        data.path(),
+        "required.sh",
+        "#!/bin/sh\nprintf yes > ran.txt\nexit 0\n",
+    );
+    let mut request = request(data.path(), &script, working.clone(), Some(OUT_OF_REACH));
+    request.confinement.mode = ConfinementMode::Required;
+    let ran = working.join("ran.txt");
+    match execute_script(request, None).await {
+        Ok(result) => {
+            assert_eq!(result.confinement, Confinement::Enforced);
+            assert!(ran.exists());
+        }
+        Err(RunnerError::ConfinementRequired(_)) => assert!(!ran.exists()),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+// Turned off, the script runs as it would without a sandbox and the run says
+// whose choice that was.
+#[tokio::test]
+async fn a_sandbox_turned_off_is_not_applied() {
+    use weaver_server_core::post_processing::confinement::{
+        Confinement, ConfinementMode, SCRIPT_TEMP_DIR, UnconfinedCause,
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let working = data.path().join("work");
+    fs::create_dir(&working).unwrap();
+    fs::write(data.path().join("weaver.db"), "state").unwrap();
+    let script = write_script(
+        data.path(),
+        "free.sh",
+        "#!/bin/sh\ncat ../weaver.db > state.txt\nexit 0\n",
+    );
+    let mut request = request(data.path(), &script, working.clone(), Some(OUT_OF_REACH));
+    request.context.compatibility.data_dir = Some(data.path().to_path_buf());
+    request.confinement.mode = ConfinementMode::Off;
+    let result = execute_script(request, None).await.unwrap();
+
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(
+        result.confinement,
+        Confinement::Unconfined(UnconfinedCause::TurnedOff)
+    );
+    assert_eq!(
+        fs::read_to_string(working.join("state.txt")).unwrap(),
+        "state"
+    );
+    assert!(!data.path().join(SCRIPT_TEMP_DIR).exists());
+}
+
+// A run for an event without a directory of its own works in its private
+// temporary directory when confined, and where it always did when not.
+#[tokio::test]
+async fn a_confined_run_without_a_directory_works_in_its_own() {
+    use weaver_server_core::post_processing::confinement::{Confinement, SCRIPT_TEMP_DIR};
+    use weaver_server_core::post_processing::model::{QueueEvent, ScriptEventLabel};
+    use weaver_server_core::post_processing::runner::{ExecutionSpec, execute_spec};
+
+    let data = tempfile::tempdir().unwrap();
+    let script = write_script(data.path(), "where.sh", "#!/bin/sh\npwd -P\nexit 0\n");
+    let mut request = request(
+        data.path(),
+        &script,
+        data.path().to_path_buf(),
+        Some(OUT_OF_REACH),
+    );
+    request.context.compatibility.data_dir = Some(data.path().to_path_buf());
+    let result = execute_spec(
+        ExecutionSpec {
+            manifest: request.manifest,
+            root: request.root,
+            options: Vec::new(),
+            cwd: data.path().to_path_buf(),
+            env: Default::default(),
+            argv: Vec::new(),
+            timeout: request.timeout,
+            termination_grace: request.termination_grace,
+            kind: ScriptEventLabel::Queue(QueueEvent::QuotaStopped),
+            run_id: request.identity.run_id.clone(),
+            identity: request.identity,
+            facts: request.context.compatibility,
+            interpreters: request.interpreters,
+            confinement: request.confinement,
+            supervisor_executable: request.supervisor_executable,
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.exit_code, Some(0));
+    let worked_in = PathBuf::from(String::from_utf8(result.output).unwrap().trim());
+    let data_dir = fs::canonicalize(data.path()).unwrap();
+    match result.confinement {
+        Confinement::Enforced => {
+            assert_eq!(worked_in.parent(), Some(&*data_dir.join(SCRIPT_TEMP_DIR)));
+        }
+        Confinement::Unconfined(_) => assert_eq!(worked_in, data_dir),
+        Confinement::NotRecorded => panic!("a launched run says how it was confined"),
+    }
+}
+
+// The refusal reaches the job's recorded run, with its cause.
+#[tokio::test]
+async fn a_required_sandbox_is_read_from_the_settings_and_recorded() {
+    use weaver_server_core::post_processing::confinement::Confinement;
+
+    let data = tempfile::tempdir().unwrap();
+    let working = data.path().join("work");
+    fs::create_dir(&working).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.save_post_processing_settings(&PostProcessingSettings {
+        execution_enabled: true,
+        require_confinement: true,
+        ..PostProcessingSettings::default()
+    })
+    .unwrap();
+    let script = write_script(
+        data.path(),
+        "required.sh",
+        "#!/bin/sh\nprintf yes > ran.txt\nexit 0\n",
+    );
+    let instances = vec![instance(&db, &script)];
+    let report = executor(&db, data.path())
+        .execute_job(907, instances, context(907, working.clone()), None, None)
+        .await
+        .unwrap();
+    let [result] = report.results.as_slice() else {
+        panic!("one script, one result");
+    };
+    let ran = working.join("ran.txt").exists();
+    match result.confinement {
+        Confinement::Enforced => assert!(ran),
+        Confinement::Unconfined(_) => {
+            assert!(!ran);
+            assert_eq!(result.status, ScriptStatus::Failed);
+            assert!(result.error_message.is_some());
+        }
+        Confinement::NotRecorded => panic!("the run says how it was confined"),
+    }
 }
 
 #[tokio::test]
@@ -558,6 +778,7 @@ async fn the_executor_runs_instances_in_order_and_rolls_the_worst_outcome_up() {
 
     let mut job_context = context(101, working_directory.clone());
     job_context.final_directory = final_directory.clone();
+    job_context.compatibility.complete_dir = Some(final_directory.clone());
     let report = executor(&db, data.path())
         .execute_job(101, list, job_context, None, None)
         .await
@@ -1300,11 +1521,13 @@ async fn cancelling_a_job_stops_a_script_nothing_waits_for() {
     assert_eq!(recorded[0].status, ScriptStatus::Cancelled);
 }
 
-// No process starts in a folder on a share: a script told of one starts in
-// Weaver's data folder, and in its own folder when there is no data folder
-// on this machine. One told of a folder here starts in it.
+// No process starts in a folder on a share: an unconfined script told of one
+// starts in Weaver's data folder, and in its own folder when there is no data
+// folder on this machine. One told of a folder here starts in it.
 #[tokio::test]
 async fn a_script_told_of_a_folder_on_a_share_starts_in_a_folder_on_this_machine() {
+    use weaver_server_core::post_processing::confinement::ConfinementMode;
+
     let dir = tempfile::tempdir().unwrap();
     let job = dir.path().join("job");
     let data = dir.path().join("data");
@@ -1330,6 +1553,7 @@ async fn a_script_told_of_a_folder_on_a_share_starts_in_a_folder_on_this_machine
 
         let mut request = request(dir.path(), &script, folder.clone(), None);
         request.context.compatibility = facts.clone();
+        request.confinement.mode = ConfinementMode::Off;
         let spec = ExecutionSpec {
             manifest: request.manifest.clone(),
             root: request.root.clone(),
@@ -1344,6 +1568,7 @@ async fn a_script_told_of_a_folder_on_a_share_starts_in_a_folder_on_this_machine
             identity: request.identity.clone(),
             facts,
             interpreters: request.interpreters.clone(),
+            confinement: request.confinement.clone(),
             supervisor_executable: request.supervisor_executable.clone(),
         };
         let as_post_processing = execute_script(request, None).await.unwrap();

@@ -5,6 +5,7 @@
 // instances that each run one script on one trigger.
 
 pub mod callbacks;
+pub use weaver_server_postproc::post_processing::confinement;
 pub use weaver_server_postproc::post_processing::directives;
 pub mod effects;
 pub mod events;
@@ -19,6 +20,7 @@ pub mod output;
 pub mod preset;
 pub mod quota_events;
 pub mod route_events;
+pub mod rule;
 pub mod run_metrics;
 pub use weaver_server_postproc::post_processing::runner;
 pub mod scan;

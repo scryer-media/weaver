@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::disk_room::OwedLanding;
 use super::file_work::Working;
 use super::intake::{OUTSIDE_SAVE_FOLDERS, is_whole, named_place};
 use super::retire::{Shown, held_of, held_tops};
@@ -32,7 +33,7 @@ use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model;
 use weaver_server_torrent_store::torrents::metainfo::names_moved;
-use weaver_server_torrent_store::torrents::service::{Deletion, Links, deletion};
+use weaver_server_torrent_store::torrents::service::{Deletion, FilesFolder, Links, deletion};
 
 impl TorrentService {
     /// Move the torrent's directory under `parent`, where it goes on
@@ -356,15 +357,20 @@ impl TorrentService {
                 }
                 MoveFor::Location | MoveFor::Landing | MoveFor::Name(_) => OwedMove::Stays,
             };
-            match (torrent.store.clone(), torrent.record.storage_dir.clone()) {
+            let record = &torrent.record;
+            let from = match (&record.files_dir, &record.storage_dir) {
+                (Some(shared), _) => Some(FilesAt::Shared(Location::from_text(shared))),
+                (None, Some(own)) => Some(FilesAt::Own(Location::from_text(own))),
+                (None, None) => None,
+            };
+            match (torrent.store.clone(), from) {
                 (Some(_), Some(_)) if *made_for == MoveFor::Location && torrent.lands_later() => {
                     Ok(Asked::LandsThere)
                 }
-                (Some(store), Some(dir)) => Ok(Asked::Moves(
+                (Some(store), Some(from)) => Ok(Asked::Moves(
                     MovedFrom {
                         store,
-                        storage: Location::from_text(&dir),
-                        placed: torrent.record.files_dir.as_deref().map(Location::from_text),
+                        from,
                         held: torrent.files_missing,
                         ends,
                     },
@@ -441,23 +447,25 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         let MovedFrom {
             store,
-            storage: from,
-            placed,
+            from,
             held,
             ends,
         } = at;
-        if let Some(placed) = placed {
-            return self
-                .move_placed(
-                    job_id,
-                    store,
-                    &placed,
-                    parent,
-                    (made_for.existing(), ends),
-                    owed,
-                )
-                .await;
-        }
+        let from = match from {
+            FilesAt::Own(dir) => dir,
+            FilesAt::Shared(placed) => {
+                return self
+                    .move_placed(
+                        job_id,
+                        store,
+                        &placed,
+                        parent,
+                        (made_for.existing(), ends),
+                        owed,
+                    )
+                    .await;
+            }
+        };
         let current = from
             .file_name()
             .and_then(|name| name.to_str())
@@ -769,7 +777,7 @@ impl TorrentService {
     // `to` (libtorrent `torrent::move_storage` moves every file of a
     // torrent from its save path to the new one), with what unpacking
     // placed beside them, and its row follows in the one write the move
-    // itself makes (`move_listed`). The directory claimed for it stays
+    // itself makes (`move_listed`). A directory claimed for it stays
     // where it was.
     async fn move_placed(
         &self,
@@ -1124,7 +1132,7 @@ impl TorrentService {
             // it ends, and a write it refuses holds it anew. What it finds
             // is judged once it ends.
             self.end_disk_room(torrent);
-            self.rejudge_after_check(torrent, &session, &handle);
+            self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
         }
         Ok(false)
     }
@@ -1380,7 +1388,7 @@ impl TorrentService {
                 if let Some(torrent) = self.inner.live.lock().await.get_mut(&job_id) {
                     self.end_disk_room(torrent);
                     if checked.is_ok() {
-                        self.rejudge_after_check(torrent, &session, &handle);
+                        self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
                     }
                 }
                 checked
@@ -1494,6 +1502,14 @@ impl MoveFor {
     }
 }
 
+// The folder a torrent's files are in.
+enum FilesAt {
+    // Its own, which moves with them.
+    Own(Location),
+    // One it shares, which they leave.
+    Shared(Location),
+}
+
 // What a move asked of a torrent comes to.
 enum Asked {
     // Its files move from there now, and the folder it downloaded in goes
@@ -1507,9 +1523,7 @@ enum Asked {
 // The files of a torrent about to move, where they are.
 struct MovedFrom {
     store: Arc<TorrentStore>,
-    storage: Location,
-    // The folder they were placed in, outside `storage`.
-    placed: Option<Location>,
+    from: FilesAt,
     // They are missing, and it is held for them.
     held: bool,
     // What the move makes of the one the torrent owes.
@@ -1719,7 +1733,7 @@ impl Left {
             existing == Existing::Replace,
         );
         // The folder counts as the torrent's own by its marker alone.
-        let deletion = deletion(files, &outputs, Some(dir));
+        let deletion = deletion(files, &outputs, FilesFolder::Shared { claimed: Some(dir) });
         Ok(Self {
             outputs,
             deletion,
@@ -1761,7 +1775,7 @@ impl Left {
 // The torrent a move of placed files is for.
 pub(in crate::torrents) struct Listed<'a> {
     pub(in crate::torrents) job_id: JobId,
-    // The folder claimed for it, which stays where it is.
+    // The folder claimed for it, if one was, which stays where it is.
     pub(in crate::torrents) storage: Option<&'a str>,
     // What unpacking placed beside its files, as its row names them.
     pub(in crate::torrents) outputs: &'a [String],

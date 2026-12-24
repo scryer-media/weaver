@@ -33,7 +33,8 @@ use super::auth::{
 
 const FLOW_COOKIE_NAME: &str = "weaver_oidc";
 const FLOW_PATH: &str = "/auth/oidc";
-const MAX_RETURN_PATH_BYTES: usize = 1024;
+// Room for another app's whole authorization request, its addresses encoded.
+const MAX_RETURN_PATH_BYTES: usize = 8 * 1024;
 const LOGOUT_BODY_LIMIT_BYTES: usize = 16 * 1024;
 // The page that links an account and shows how it went.
 const SETTINGS_PATH: &str = "/settings/security";
@@ -348,7 +349,7 @@ fn counts_as_failure(reason: SignInReason) -> bool {
 // The browser origin a navigation comes from, which its session is then bound
 // to. The page that asked names it when it may; otherwise it is the address
 // the request was sent to. `None` when another site's page asked.
-fn page_origin(
+pub(super) fn page_origin(
     security: &RuntimeSecurityConfig,
     peer: SocketAddr,
     headers: &HeaderMap,

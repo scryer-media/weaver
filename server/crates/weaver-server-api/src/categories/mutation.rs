@@ -40,6 +40,109 @@ async fn check_dest_dir(dest_dir: Option<&str>, saved: Option<&str>) -> Result<(
     }
 }
 
+// The category `input` asks for, before it has an id. Refused only for its
+// name or its torrent settings.
+fn new_category(input: CategoryInput) -> Result<CategoryConfig> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err(graphql_error(
+            "INVALID_INPUT",
+            "category name must not be empty",
+        ));
+    }
+    let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
+    validate_category_name(&name, dest_dir.as_deref())?;
+    let fields = input.torrent_fields(&name, None)?;
+
+    // Made by the one owner of making a category, which a torrent add
+    // that names a new one makes it through too.
+    Ok(CategoryConfig {
+        dest_dir,
+        aliases: input.aliases,
+        seeding: fields.seeding,
+        torrent_route: fields.torrent_route,
+        unpack: fields.unpack,
+        upload_cap: fields.upload_cap,
+        content_layout: fields.content_layout,
+        incomplete: fields.incomplete,
+        ..CategoryConfig::named(name.clone())
+    })
+}
+
+async fn after_categories_added(ctx: &Context<'_>) -> Result<()> {
+    reconcile_watch_folder(ctx).await?;
+    // A category is a torrent route's consumer.
+    crate::proxies::refresh(ctx).await?;
+    crate::torrents::reconcile(ctx).await
+}
+
+/// What adding one of several categories came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CategoryAddition {
+    Added,
+    /// Saved without this folder, which jobs cannot be delivered to.
+    AddedWithoutFolder(String),
+    /// A category has the name already, and is left as it is.
+    AlreadySaved,
+    /// The name cannot be a category's.
+    NameRefused,
+}
+
+/// Adds a category for each name, with the folder it is given, one outcome
+/// for each in order. What follows a new category runs once, after the last.
+pub(crate) async fn add_named_categories(
+    ctx: &Context<'_>,
+    categories: Vec<(String, Option<String>)>,
+) -> Result<Vec<CategoryAddition>> {
+    let config = ctx.data::<SharedConfig>()?;
+    let db = ctx.data::<Database>()?;
+    let held = category_writes().await;
+    let mut added = false;
+    let stored = async {
+        let mut outcomes = Vec::with_capacity(categories.len());
+        for (name, dest_dir) in categories {
+            let (dest_dir, refused_dir) = match check_dest_dir(dest_dir.as_deref(), None).await {
+                Ok(()) => (dest_dir, None),
+                Err(_) => (None, dest_dir),
+            };
+            // Only the name can still be refused: the input gives nothing
+            // else to check.
+            let Ok(category) = new_category(CategoryInput {
+                name,
+                dest_dir,
+                ..Default::default()
+            }) else {
+                outcomes.push(CategoryAddition::NameRefused);
+                continue;
+            };
+            outcomes.push(
+                match make_category(&held, config, db, category)
+                    .await
+                    .map_err(state_error)?
+                {
+                    Made::New(category) => {
+                        info!(id = category.id, name = %category.name, "category added");
+                        added = true;
+                        refused_dir.map_or(
+                            CategoryAddition::Added,
+                            CategoryAddition::AddedWithoutFolder,
+                        )
+                    }
+                    Made::There(_) => CategoryAddition::AlreadySaved,
+                },
+            );
+        }
+        Ok(outcomes)
+    }
+    .await;
+    drop(held);
+    // The categories made before a failure are put in force too.
+    if added {
+        after_categories_added(ctx).await?;
+    }
+    stored
+}
+
 #[Object]
 impl CategoriesMutation {
     /// Add a new category.
@@ -49,31 +152,9 @@ impl CategoriesMutation {
         let db = ctx.data::<Database>()?;
         let held = category_writes().await;
 
-        let name = input.name.trim().to_string();
-        if name.is_empty() {
-            return Err(graphql_error(
-                "INVALID_INPUT",
-                "category name must not be empty",
-            ));
-        }
-        let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
-        validate_category_name(&name, dest_dir.as_deref())?;
-        check_dest_dir(dest_dir.as_deref(), None).await?;
-        let fields = input.torrent_fields(&name, None)?;
-
-        // Made by the one owner of making a category, which a torrent add
-        // that names a new one makes it through too.
-        let category = CategoryConfig {
-            dest_dir,
-            aliases: input.aliases,
-            seeding: fields.seeding,
-            torrent_route: fields.torrent_route,
-            unpack: fields.unpack,
-            upload_cap: fields.upload_cap,
-            content_layout: fields.content_layout,
-            incomplete: fields.incomplete,
-            ..CategoryConfig::named(name.clone())
-        };
+        let category = new_category(input)?;
+        check_dest_dir(category.dest_dir.as_deref(), None).await?;
+        let name = category.name.clone();
         let added = match make_category(&held, config, db, category)
             .await
             .map_err(state_error)?
@@ -91,10 +172,7 @@ impl CategoriesMutation {
         let added = Category::from(&added);
 
         info!(id, name = %name, "category added");
-        reconcile_watch_folder(ctx).await?;
-        // A category is a torrent route's consumer.
-        crate::proxies::refresh(ctx).await?;
-        crate::torrents::reconcile(ctx).await?;
+        after_categories_added(ctx).await?;
         Ok(added)
     }
     /// Update a category by ID.

@@ -4,14 +4,38 @@
 
 | Item | How |
 |---|---|
-| News servers | `weaver-configure` (`references/servers.md` there) |
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
+| Schedules: pause and resume, speed limit, server on and off, quota on and off, history clean-up | first-run setup; else the Weaver web UI |
 | Post-processing scripts | this skill, as `POST_PROCESSING` jobs |
 | Queue, history, downloads in progress | not imported: finish them in SABnzbd or re-add them in Weaver |
-| Everything else (RSS, schedules, sorting, notifications) | not covered here; the Weaver web UI |
+| Everything else (RSS, sorting, notifications) | not covered here; the Weaver web UI |
 
-Weaver has no import path for SABnzbd: not `sabnzbd.ini`, not its queue or
-history.
+First-run setup reads `sabnzbd.ini`, which the operator uploads in the web UI.
+A folder under `~/`, or a relative one, is read under the home folder of the
+user Weaver runs as; a category's relative folder is under the complete folder.
+A folder is saved only when it exists on the Weaver host under that path and
+Weaver's setting for it is empty: a folder that is set is kept, except Weaver's
+own first scripts folder. A category whose folder does not exist is saved
+without one. A category's priority,
+post-processing level and `None` script do not carry over. SABnzbd's queue and
+history are not imported.
+
+When SABnzbd ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete, watched and scripts folders and the category folders are then
+looked for, and saved, where the mapping puts them.
+
+A schedule arrives on or off as it was in SABnzbd. A speed limit in percent is
+worked out from the config's own line speed. A server schedule is saved only
+when that server is in Weaver. Not imported: watched-folder scans, RSS fetches,
+shutdown, restart, backup, and pause or resume of one category or priority.
+
+A script of the config that is already in Weaver's scripts directory can be
+imported as a **disabled** job under the script's file name, for the categories
+that used it. Check `ListScriptJobs` before creating a second one.
 
 ## Scripts
 

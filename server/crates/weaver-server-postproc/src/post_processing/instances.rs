@@ -437,6 +437,12 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
             };
             inputs.push((name.as_str().to_string(), stored));
         }
+        // A rule names the job to run it, so it has no time of its own.
+        if draft.trigger == InstanceTrigger::Rule && !draft.schedule.is_empty() {
+            return Err(ScriptInstanceError::Invalid(
+                "a script job a rule runs has no schedule",
+            ));
+        }
         // Only a schedule job has run times; switching a job to another
         // trigger lets go of them.
         let schedule = if draft.trigger == InstanceTrigger::Schedule {

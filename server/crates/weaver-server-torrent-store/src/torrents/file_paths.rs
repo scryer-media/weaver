@@ -22,7 +22,9 @@
 // of them is a marked torrent's (`leaving_tx`). Whichever of the two commits
 // first, the other sees it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -41,7 +43,7 @@ use super::model::Renamed;
 use super::persistence::{RetiringMark, stored};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among};
 use super::relocate::place_key;
-use super::service::resolved;
+use super::service::{named_whole, resolved};
 
 // The row of `duplicate_backfill_state` the pass keeps its place in.
 pub const BACKFILL_KEY: &str = "torrent-file-paths/v1";
@@ -53,6 +55,14 @@ pub const BACKFILL_PAGE_SQL: &str = "SELECT m.job_id AS job_id, CAST(length(m.me
         AND NOT EXISTS (SELECT 1 FROM torrent_file_paths p WHERE p.job_id = m.job_id) \
       ORDER BY m.job_id LIMIT {}";
 
+// The rows of one torrent for the file at a path, by the path's digest.
+pub const LISTED_AT_SQL: &str =
+    "SELECT file_index FROM torrent_file_paths WHERE path_hash = {} AND job_id = {}";
+
+// Whether unpacking placed a file by a name for a torrent.
+pub const PLACED_NAME_SQL: &str =
+    "SELECT 1 AS found FROM torrent_outputs WHERE job_id = {} AND name = {}";
+
 // What a path is known by: the first 16 bytes of BLAKE3 over it, its parts
 // joined by `/` with case and Unicode form folded, so no spelling a disk
 // takes for the same file hides one.
@@ -62,6 +72,46 @@ pub fn path_hash(path: &Location) -> PathHash {
     let mut hash = PathHash::default();
     hash.copy_from_slice(&blake3::hash(place_key(path).as_bytes()).as_bytes()[..16]);
     hash
+}
+
+// The name, its parts joined by `/`, that `requested` gives a file under
+// `root`: a path from there, or an absolute one under `root` as it is given
+// or as the filesystem spells it. None for one that is not under it, or
+// that goes up on its way. Reads the filesystem: run off the runtime.
+pub fn name_under(root: &Location, requested: &str) -> Option<String> {
+    let whole = Location::from_text(requested);
+    let under = if named_whole(&whole) {
+        whole
+            .strip_prefix(root)
+            .or_else(|| whole.strip_prefix(&resolved(root)))?
+    } else {
+        Cow::Borrowed(Path::new(requested))
+    };
+    let mut name = String::new();
+    for part in under.components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                if !name.is_empty() {
+                    name.push('/');
+                }
+                name.push_str(part.to_str()?);
+            }
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir => return None,
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+// What a torrent's rows say of a name under the folder its files are in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NamedFile {
+    // Its own files that may be at that name, by their index in the
+    // metainfo's listing: a digest folds case, so each is still to be
+    // compared by its name.
+    pub files: Vec<u32>,
+    // Whether its unpacking placed one there.
+    pub placed: bool,
 }
 
 // Where each of a torrent's files is, by its index in the metainfo's
@@ -504,6 +554,16 @@ pub trait TorrentFilePathsQueries {
     /// thread that may block: it opens and reads the batch's metainfo.
     fn index_stored_paths(&self, pass: &mut FilePathsBackfill) -> Result<bool, StateError>;
 
+    /// What the rows of `job_id` have at `name` under `root`, the folder
+    /// its files are in: one read by each table's index. For a thread that
+    /// may block.
+    fn torrent_file_named(
+        &self,
+        job_id: JobId,
+        root: &Location,
+        name: &str,
+    ) -> Result<NamedFile, StateError>;
+
     /// Whether the stored rows of `job_id` equal its layout.
     #[cfg(any(test, feature = "test-support"))]
     fn path_rows_hold(&self, job_id: JobId) -> Result<bool, StateError>;
@@ -566,6 +626,40 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
                     indexed: 0,
                     unreadable: 0,
                 }))
+        })
+    }
+
+    fn torrent_file_named(
+        &self,
+        job_id: JobId,
+        root: &Location,
+        name: &str,
+    ) -> Result<NamedFile, StateError> {
+        let id = stored(job_id.0)?;
+        let hash = path_hash(&resolved(root).join(name));
+        let name = name.to_owned();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                LISTED_AT_SQL,
+                &[SqlArg::Bytes(hash.to_vec()), SqlArg::I64(id)],
+            )
+            .await?;
+            let mut files = Vec::with_capacity(rows.len());
+            for row in &rows {
+                if let Some(PathOf::File(file)) = PathOf::of_index(row.i64("file_index")?) {
+                    files.push(file);
+                }
+            }
+            let placed = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                PLACED_NAME_SQL,
+                &[SqlArg::I64(id), SqlArg::Text(name)],
+            )
+            .await?
+            .is_some();
+            Ok(NamedFile { files, placed })
         })
     }
 

@@ -1245,6 +1245,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "convert_case"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6245d59a3e82a7fc217c5828a6692dbc6dfb63a0c8c90495621f7b9d79704a0e"
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1623,7 +1629,7 @@ dependencies = [
  "asn1-rs",
  "displaydoc",
  "nom",
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-traits",
  "rusticata-macros",
 ]
@@ -3135,6 +3141,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3227,6 +3244,12 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lru"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 
 [[package]]
 name = "lru-slab"
@@ -3451,6 +3474,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "msvc_spectre_libs"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38e3f71c44a52a8713f0c55900692a7e134aa21215ed7b712153393c859c135e"
+dependencies = [
+ "msvc_spectre_libs_build",
+]
+
+[[package]]
+name = "msvc_spectre_libs_build"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e460d0eb124c23a30f828ce19c3d86db8220d56d94db6c0d595d65ac46c6b861"
+dependencies = [
+ "cc",
+ "ohno",
+]
+
+[[package]]
 name = "multer"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3583,7 +3625,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-complex",
  "num-integer",
  "num-iter",
@@ -3596,6 +3638,16 @@ name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -3641,7 +3693,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
 ]
@@ -3767,6 +3819,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ohno"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c95e897d481f32f97d545789383effbe1ced9e9ddeaae0ef1d38327d229ac69d"
+dependencies = [
+ "ohno_macros",
+ "typeid",
+]
+
+[[package]]
+name = "ohno_macros"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fc22ab93ce1fd5ec95e065320ee4debf24349e19b19192767ab83b004738064"
+dependencies = [
+ "ohno_macros_impl",
+]
+
+[[package]]
+name = "ohno_macros_impl"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab8fd31071be9d00b7cba5c5be4bbd8bb853cfaeaf275fd1f310436c42a44f0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4598,6 +4680,29 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "regorus"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec9c3ac0d614c8f87448b86c8ddef36c8affce3d2c5deea81b7c28c812e4bfb8"
+dependencies = [
+ "anyhow",
+ "indexmap",
+ "lazy_static",
+ "lru",
+ "msvc_spectre_libs",
+ "num-bigint 0.5.1",
+ "num-traits",
+ "parking_lot 0.13.0",
+ "rand 0.10.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "spin 0.12.3",
+ "thiserror 2.0.21",
+ "vstd",
+]
 
 [[package]]
 name = "reqwest"
@@ -5495,6 +5600,12 @@ name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
+
+[[package]]
+name = "spin"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 
 [[package]]
 name = "spinning_top"
@@ -6409,6 +6520,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6582,6 +6699,71 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "verus_builtin"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "856c9979b5ed3b75a2371d8667602da1839ab0cbb3720a2c1c8a182bcdb27cf7"
+
+[[package]]
+name = "verus_builtin_macros"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "466bb5ed102507ccbcd002410e73716c9eb27b602980d81bbd176860ace8a89b"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+ "verus_prettyplease",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_prettyplease"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71956c0dcf55f57fd5a5335fff16981f7e0912d2e887914518c5a64fe36c063c"
+dependencies = [
+ "proc-macro2",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_state_machines_macros"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f78ea16629331605a440e9e0a259dd3492a78212186ba82253ad0988127407f"
+dependencies = [
+ "indexmap",
+ "proc-macro2",
+ "quote",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_syn"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d8b53574934e1f608dfccd809ce17f3733d6eb99c14ce8220326121929e1637"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
+name = "vstd"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5391d6f656ab9a485169f7e9fe87d3db1f0a6aa116fcb630dd0bef224170e7"
+dependencies = [
+ "verus_builtin",
+ "verus_builtin_macros",
+ "verus_state_machines_macros",
+]
 
 [[package]]
 name = "vswhom"
@@ -6780,7 +6962,11 @@ dependencies = [
  "weaver-server-api",
  "weaver-server-core",
  "weaver-server-disk",
+ "weaver-server-import",
+ "weaver-server-import-torrents",
  "weaver-server-oidc",
+ "weaver-server-rules-jobs",
+ "weaver-server-rules-store",
  "weaver-yenc",
  "webview2-com",
  "windows",
@@ -6983,6 +7169,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-rules"
+version = "0.18.2"
+dependencies = [
+ "blake3",
+ "regorus",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "weaver-server-api"
 version = "0.18.2"
 dependencies = [
@@ -7012,10 +7207,15 @@ dependencies = [
  "weaver-nntp",
  "weaver-nzb",
  "weaver-posting",
+ "weaver-rules",
  "weaver-server-core",
  "weaver-server-db",
  "weaver-server-disk",
+ "weaver-server-import",
  "weaver-server-oidc",
+ "weaver-server-rules",
+ "weaver-server-rules-jobs",
+ "weaver-server-rules-store",
  "weaver-torrent",
  "weaver-tunnel",
  "weaver-yenc",
@@ -7140,8 +7340,10 @@ dependencies = [
  "weaver-server-net",
  "weaver-server-net-runtime",
  "weaver-server-oidc",
+ "weaver-server-posting-store",
  "weaver-server-postproc",
  "weaver-server-rss",
+ "weaver-server-rules-store",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
@@ -7167,6 +7369,7 @@ dependencies = [
  "base64 0.23.1",
  "blake3",
  "blake3-scryer-media",
+ "bytes",
  "chrono",
  "criterion",
  "flate2",
@@ -7206,6 +7409,9 @@ dependencies = [
  "weaver-server-pipeline",
  "weaver-server-posting",
  "weaver-server-posting-store",
+ "weaver-server-rules-jobs",
+ "weaver-server-rules-store",
+ "weaver-server-script-runtimes",
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
@@ -7291,6 +7497,25 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-settings",
+]
+
+[[package]]
+name = "weaver-server-import"
+version = "0.18.2"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "weaver-server-import-torrents"
+version = "0.18.2"
+dependencies = [
+ "sha1 0.11.0",
+ "sha2",
+ "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
@@ -7618,7 +7843,9 @@ dependencies = [
  "chrono",
  "getrandom 0.4.4",
  "hex",
+ "landlock",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -7635,6 +7862,7 @@ dependencies = [
  "weaver-server-ingest",
  "weaver-server-jobs",
  "weaver-server-net",
+ "weaver-server-posting-store",
  "weaver-server-rss",
  "weaver-server-settings",
  "windows-sys 0.101.0",
@@ -7651,6 +7879,76 @@ dependencies = [
  "sha2",
  "tokio",
  "weaver-server-db",
+]
+
+[[package]]
+name = "weaver-server-rules"
+version = "0.18.2"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-rules",
+ "weaver-server-composition",
+ "weaver-server-db",
+ "weaver-server-rules-store",
+]
+
+[[package]]
+name = "weaver-server-rules-jobs"
+version = "0.18.2"
+dependencies = [
+ "async-trait",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "weaver-rules",
+ "weaver-server-composition",
+ "weaver-server-disk",
+ "weaver-server-jobs",
+ "weaver-server-pipeline",
+ "weaver-server-posting",
+ "weaver-server-posting-store",
+ "weaver-server-rules",
+ "weaver-server-rules-store",
+ "weaver-server-settings",
+ "weaver-server-torrent-create",
+ "weaver-server-torrents",
+]
+
+[[package]]
+name = "weaver-server-rules-store"
+version = "0.18.2"
+dependencies = [
+ "thiserror 2.0.21",
+ "weaver-server-composition",
+ "weaver-server-db",
+]
+
+[[package]]
+name = "weaver-server-script-runtimes"
+version = "0.18.2"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flate2",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-server-base",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-net-runtime",
+ "weaver-server-postproc",
+ "weaver-server-settings",
 ]
 
 [[package]]

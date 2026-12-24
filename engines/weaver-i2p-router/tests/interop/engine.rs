@@ -11,6 +11,7 @@ pub mod router;
 pub use router::*;
 mod compare;
 mod demand;
+mod faults;
 mod store;
 
 use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY as SHA1, SHA256, digest};
@@ -160,8 +161,14 @@ static SAMPLES: std::sync::Mutex<std::collections::VecDeque<String>> =
 const KEPT_SAMPLES: usize = 256;
 
 /// Keeps limit samples from the router this test builds, and prints each
-/// as it comes with `WEAVER_I2P_TRACE_LIMITS=1`.
+/// as it comes with `WEAVER_I2P_TRACE_LIMITS=1`. The sink is set once per
+/// process, however many tests ask for it.
 fn sample_limits() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(set_sample_sink);
+}
+
+fn set_sample_sink() {
     let live = std::env::var_os("WEAVER_I2P_TRACE_LIMITS").is_some_and(|on| on == "1");
     set_limit_sink(Box::new(move |sample| {
         if live {
@@ -210,6 +217,35 @@ impl Drop for OnFailure {
             report("failed", &self.0.borrow());
         }
     }
+}
+
+/// The router a kill reports on: the newest one handed to `report_on_term`.
+static WATCHED: std::sync::Mutex<Option<tokio::sync::watch::Receiver<driver::Diagnostics>>> =
+    std::sync::Mutex::new(None);
+
+/// Prints the report when the lab batch ends this process at a cell's
+/// budget, then exits as `timeout` would. A killed run otherwise leaves no
+/// counters or limit samples. A later router replaces an earlier one.
+fn report_on_term(diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    *WATCHED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(diagnostics);
+    ONCE.call_once(|| {
+        let mut term = signal(SignalKind::terminate()).unwrap();
+        tokio::spawn(async move {
+            term.recv().await;
+            let watched = WATCHED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(diagnostics) = watched {
+                report("killed", &diagnostics.borrow());
+            }
+            std::process::exit(124);
+        });
+    });
 }
 
 async fn listen(peer: &mut Peer, mode: &str) {
@@ -446,6 +482,7 @@ async fn private_stream_bulk() {
     .unwrap();
     let mut state = control.diagnostics();
     let _report = OnFailure(control.diagnostics());
+    report_on_term(control.diagnostics());
     let mut changes = control.diagnostics();
     let watcher = tokio::spawn(async move {
         let mut last = None;

@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+//! What a form may ask, the rule it becomes, and how it is stored.
+
+use std::collections::BTreeSet;
+
+use weaver_rules::builder::{
+    Coded, Comparison, DecodeError, EncodeError, Join, MAX_CONDITIONS, MAX_MODEL_BYTES,
+    MAX_OPERAND_BYTES, MAX_SET_ITEMS, Model, OperandKind, Problem, Problems, RowProblem, Section,
+    comparisons, decode, encode, schema, write,
+};
+use weaver_rules::job::{Job, Unmeasured};
+use weaver_rules::{
+    Family, Field, HeadKind, Input, Observation, Outcome, Scalar, ScalarKind, check,
+};
+
+mod form;
+mod thing;
+
+use form::{ID, all, among, condition, decided, judge, list, output, sound};
+use thing::{Decision, Reason, Thing};
+
+/// The operand of each case, and values on both sides of it.
+struct Case {
+    value: &'static str,
+    values: Vec<&'static str>,
+    inputs: Vec<Scalar>,
+}
+
+fn text(text: &str) -> Scalar {
+    Scalar::Text(text.into())
+}
+
+fn texts(items: &[&str]) -> Scalar {
+    Scalar::TextList(items.iter().map(|item| (*item).into()).collect())
+}
+
+fn case(field: &Field) -> Case {
+    let case = |value, values: &[&'static str], inputs| Case {
+        value,
+        values: values.to_vec(),
+        inputs,
+    };
+    match field.kind {
+        ScalarKind::Bool => case("", &[], vec![Scalar::Bool(true), Scalar::Bool(false)]),
+        ScalarKind::Int => case("-5", &[], [-6, -5, 7].map(Scalar::Int).to_vec()),
+        // Past what a float can tell apart.
+        ScalarKind::Uint => case(
+            "9007199254740993",
+            &[],
+            [
+                9_007_199_254_740_992,
+                9_007_199_254_740_993,
+                9_007_199_254_740_994,
+            ]
+            .map(Scalar::Uint)
+            .to_vec(),
+        ),
+        ScalarKind::Float => case(
+            "0.250000",
+            &[],
+            [-0.5, 0.25, 0.3].map(Scalar::Float).to_vec(),
+        ),
+        ScalarKind::Text if !field.choices.is_empty() => case(
+            field.choices[0],
+            &field.choices[..1],
+            field.choices.iter().map(|choice| text(choice)).collect(),
+        ),
+        ScalarKind::Text => case(
+            "am",
+            &["am", "sofa"],
+            ["am", "lamp", "sofa", ""].map(text).to_vec(),
+        ),
+        ScalarKind::TextList if !field.choices.is_empty() => case(
+            field.choices[0],
+            &field.choices[..1],
+            vec![
+                texts(&field.choices[..2]),
+                texts(&field.choices[1..]),
+                texts(&[]),
+            ],
+        ),
+        ScalarKind::TextList => case(
+            "red",
+            &["red", "blue"],
+            vec![texts(&["old", "red"]), texts(&["old"]), texts(&[])],
+        ),
+    }
+}
+
+/// Whether a comparison holds, worked out without a rule.
+fn holds(comparison: Comparison, case: &Case, value: Option<&Scalar>) -> bool {
+    let Some(value) = value else {
+        return comparison == Comparison::HasNoValue;
+    };
+    let order = || match value {
+        Scalar::Int(value) => value.cmp(&case.value.parse().unwrap()),
+        Scalar::Uint(value) => value.cmp(&case.value.parse().unwrap()),
+        Scalar::Float(value) => value.total_cmp(&case.value.parse().unwrap()),
+        Scalar::Text(value) => (**value).cmp(case.value),
+        Scalar::Bool(_) | Scalar::TextList(_) => panic!("{value:?} has no order"),
+    };
+    let one_of = || matches!(value, Scalar::Text(value) if case.values.contains(&&**value));
+    let contains = || match value {
+        Scalar::Text(value) => value.contains(case.value),
+        Scalar::TextList(items) => items.iter().any(|item| **item == *case.value),
+        _ => panic!("{value:?} contains nothing"),
+    };
+    let items = || match value {
+        Scalar::TextList(items) => items,
+        _ => panic!("{value:?} is no list"),
+    };
+    let any = || items().iter().any(|item| case.values.contains(&&**item));
+    match comparison {
+        Comparison::IsTrue => *value == Scalar::Bool(true),
+        Comparison::IsFalse => *value == Scalar::Bool(false),
+        Comparison::Equals => order().is_eq(),
+        Comparison::NotEquals => order().is_ne(),
+        Comparison::GreaterThan => order().is_gt(),
+        Comparison::GreaterOrEqual => order().is_ge(),
+        Comparison::LessThan => order().is_lt(),
+        Comparison::LessOrEqual => order().is_le(),
+        Comparison::IsOneOf => one_of(),
+        Comparison::IsNotOneOf => !one_of(),
+        Comparison::Contains => contains(),
+        Comparison::NotContains => !contains(),
+        Comparison::ContainsAny => any(),
+        Comparison::ContainsNone => !any(),
+        Comparison::IsEmpty => items().is_empty(),
+        Comparison::IsNotEmpty => !items().is_empty(),
+        Comparison::HasValue => true,
+        Comparison::HasNoValue => false,
+    }
+}
+
+fn matched<F: Family>(outcome: Outcome<F>) -> bool {
+    match outcome {
+        Outcome::Decided(_) => true,
+        Outcome::NoMatch => false,
+        Outcome::Held(facts) => panic!("held for {facts:?}"),
+        Outcome::Failed(failure) => panic!("failed: {failure:?}"),
+    }
+}
+
+/// Every comparison of every field and fact, on values that satisfy it, that
+/// do not, and that are not there.
+fn every_comparison<F: Family>(flag: &str, unknown: F::Reason) {
+    for (section, fields) in [(Section::Subject, F::FIELDS), (Section::Facts, F::FACTS)] {
+        for field in fields {
+            let case = case(field);
+            for &(comparison, _) in comparisons(field) {
+                let model = all(
+                    vec![weaver_rules::builder::Condition {
+                        value: case.value.to_owned(),
+                        ..among(section, field.name, comparison, &case.values)
+                    }],
+                    vec![output(flag, "")],
+                );
+                let about = format!("{} {}", field.name, comparison.as_str());
+
+                let checked = check::<F>(ID, &sound::<F>(&model)).expect(&about);
+                let read = BTreeSet::from([field.name]);
+                let (fields, facts) = match section {
+                    Section::Subject => (read, BTreeSet::new()),
+                    Section::Facts => (BTreeSet::new(), read),
+                };
+                assert_eq!((checked.reads.fields, checked.reads.facts), (fields, facts));
+
+                let on = |value: Option<&Scalar>| {
+                    let mut input = Input::<F>::new();
+                    match (section, value) {
+                        (Section::Subject, Some(value)) => input.field(field.name, value.clone()),
+                        (Section::Subject, None) => panic!("{about} is always there"),
+                        (Section::Facts, Some(value)) => {
+                            input.fact(field.name, Observation::Known(value.clone()));
+                        }
+                        (Section::Facts, None) => input.fact(field.name, Observation::Absent),
+                    }
+                    matched(judge(&model, &input))
+                };
+                let mut seen = BTreeSet::new();
+                let missing = field.missing.then_some(None);
+                for value in case.inputs.iter().map(Some).chain(missing) {
+                    let expected = holds(comparison, &case, value);
+                    assert_eq!(on(value), expected, "{about} on {value:?}");
+                    seen.insert(expected);
+                }
+                assert_eq!(seen.len(), 2, "{about} was not seen both ways");
+
+                if field.missing {
+                    let mut input = Input::<F>::new();
+                    input.fact(field.name, Observation::Unknown(unknown));
+                    let outcome = judge(&model, &input);
+                    assert!(matches!(outcome, Outcome::Held(_)), "{about}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_comparison_of_a_thing_means_what_it_says() {
+    every_comparison::<Thing>("keep", Reason::NotYet);
+}
+
+#[test]
+fn every_comparison_of_a_job_means_what_it_says() {
+    every_comparison::<Job>("pause", Unmeasured::NotRead);
+}
+
+#[test]
+fn a_form_joins_its_conditions() {
+    let conditions = vec![
+        condition(Section::Subject, "size", Comparison::GreaterThan, "10"),
+        condition(Section::Subject, "name", Comparison::Equals, "lamp"),
+        condition(Section::Facts, "done", Comparison::IsTrue, ""),
+    ];
+    for held in 0..8 {
+        let on = |bit: u32| held >> bit & 1 == 1;
+        let mut input = Input::<Thing>::new();
+        input.field("size", Scalar::Uint(if on(0) { 11 } else { 10 }));
+        input.field("name", text(if on(1) { "lamp" } else { "sofa" }));
+        input.fact("done", Observation::Known(Scalar::Bool(on(2))));
+        for (join, expected) in [(Join::All, held == 7), (Join::Any, held != 0)] {
+            let model = Model {
+                join,
+                ..all(conditions.clone(), vec![output("keep", "")])
+            };
+            assert_eq!(matched(judge(&model, &input)), expected, "{join:?} {held}");
+        }
+    }
+}
+
+#[test]
+fn a_form_sets_every_type_of_output() {
+    let model = all(
+        vec![condition(
+            Section::Subject,
+            "size",
+            Comparison::Equals,
+            "40",
+        )],
+        vec![
+            output("keep", ""),
+            output("limit", "0250"),
+            output("note", "a note"),
+            list("labels", &["red", "old"]),
+        ],
+    );
+    let decision = decided(judge(&model, &thing::thing()));
+    let expected = Decision {
+        keep: true,
+        limit: Some(250),
+        note: Some("a note".to_owned()),
+        labels: vec!["red".to_owned(), "old".to_owned()],
+    };
+    assert_eq!(decision, expected);
+}
+
+#[test]
+fn a_form_is_written_the_same_each_time() {
+    let model = Model {
+        join: Join::Any,
+        ..all(
+            vec![
+                condition(Section::Facts, "free", Comparison::NotEquals, "007"),
+                among(Section::Subject, "name", Comparison::IsOneOf, &["b", "a"]),
+            ],
+            vec![output("keep", ""), output("limit", "5")],
+        )
+    };
+    let rego = r#"package weaver.thing.rule_3
+
+import rego.v1
+
+matched if {
+    object.get(input.facts, "free", null) != null
+    input.facts.free != 7
+}
+
+matched if {
+    input.thing.name in {"b", "a"}
+}
+
+keep := true if matched
+
+limit := 5 if matched
+"#;
+    assert_eq!(write::<Thing>(ID, &model).unwrap(), rego);
+}
+
+#[test]
+fn any_text_a_rule_can_hold_arrives_as_it_was_typed() {
+    let typed = "a \"b\" \\ \\n ${c} `d` {e} é 漢 🦀";
+    let model = all(
+        vec![
+            condition(Section::Subject, "name", Comparison::Equals, typed),
+            condition(Section::Subject, "category", Comparison::Contains, typed),
+            among(
+                Section::Facts,
+                "tracker_hosts",
+                Comparison::ContainsAny,
+                &[typed],
+            ),
+        ],
+        vec![output("run_script", typed), list("add_tags", &[typed])],
+    );
+    let mut input = Input::<Job>::new();
+    input.field("name", text(typed));
+    input.field("category", text(&format!("<{typed}>")));
+    input.fact("tracker_hosts", Observation::Known(texts(&[typed])));
+    let decision = decided(judge(&model, &input));
+    assert_eq!(decision.run_script.as_deref(), Some(typed));
+    assert_eq!(decision.add_tags, [typed.into()]);
+}
+
+fn problem_of(field: &str, value: &str) -> Option<Problem> {
+    let model = all(
+        vec![condition(
+            Section::Subject,
+            field,
+            Comparison::Equals,
+            value,
+        )],
+        vec![output("keep", "")],
+    );
+    let problems = write::<Thing>(ID, &model).err()?;
+    assert_eq!((problems.outputs.len(), problems.whole), (0, None));
+    assert_eq!(problems.conditions.len(), 1);
+    Some(problems.conditions[0].problem)
+}
+
+#[test]
+fn a_number_is_read_as_it_was_typed() {
+    use Problem::*;
+    let long = "0".repeat(MAX_OPERAND_BYTES + 1);
+    for (field, typed, expected) in [
+        ("size", "", Some(Unfinished)),
+        ("size", " 1", Some(NotANumber)),
+        ("size", "1e3", Some(NotANumber)),
+        ("size", "+1", Some(NotANumber)),
+        ("size", "-", Some(NotANumber)),
+        ("size", ".5", Some(NotANumber)),
+        ("size", "5.", Some(NotANumber)),
+        ("size", "1.2.3", Some(NotANumber)),
+        ("size", "١", Some(NotANumber)),
+        ("size", "1.5", Some(NotWhole)),
+        ("size", "-1.5", Some(NotWhole)),
+        ("size", "-1", Some(Negative)),
+        ("size", "-0", None),
+        ("size", "1.0", None),
+        ("size", "18446744073709551615", None),
+        ("size", "18446744073709551616", Some(TooLarge)),
+        ("size", &long, Some(TooLong)),
+        ("shift", "-9223372036854775808", None),
+        ("shift", "-9223372036854775809", Some(TooLarge)),
+        ("shift", "9223372036854775807", None),
+        ("shift", "9223372036854775808", Some(TooLarge)),
+        ("shift", "0.5", Some(NotWhole)),
+        ("weight", "-0.123456", None),
+        ("weight", "0.1234567", Some(TooLong)),
+        ("weight", "18446744073709551616", Some(TooLarge)),
+    ] {
+        assert_eq!(problem_of(field, typed), expected, "{field} {typed}");
+    }
+}
+
+#[test]
+fn a_text_is_bounded_and_must_fit_a_rule() {
+    use Problem::*;
+    let longest = "x".repeat(MAX_OPERAND_BYTES);
+    let long = "x".repeat(MAX_OPERAND_BYTES + 1);
+    for (field, typed, expected) in [
+        ("name", "", None),
+        ("name", &longest, None),
+        ("name", &long, Some(TooLong)),
+        ("name", "a\nb", Some(Unrepresentable)),
+        ("name", "a\0b", Some(Unrepresentable)),
+        ("name", "a\u{85}b", Some(Unrepresentable)),
+        ("name", "a\u{2028}b", Some(Unrepresentable)),
+        ("name", "a\u{2029}b", Some(Unrepresentable)),
+        ("color", "", Some(Unfinished)),
+        ("color", "red", None),
+        ("color", "green", Some(NotAChoice)),
+        ("nothing", "red", Some(Unfinished)),
+        // Offered, but not to be compared this way.
+        ("fragile", "true", Some(Unfinished)),
+    ] {
+        assert_eq!(problem_of(field, typed), expected, "{field} {typed:?}");
+    }
+}
+
+#[test]
+fn a_set_reports_its_first_problem() {
+    use Problem::*;
+    let long = "x".repeat(MAX_OPERAND_BYTES + 1);
+    let most = vec!["x"; MAX_SET_ITEMS];
+    let more = vec!["x"; MAX_SET_ITEMS + 1];
+    for (values, expected) in [
+        (vec![], Some(Empty)),
+        (vec!["x", ""], Some(Empty)),
+        (vec!["\n", "", &long], Some(TooLong)),
+        (vec!["x", "\n"], Some(Unrepresentable)),
+        (most, None),
+        (more, Some(TooMany)),
+    ] {
+        let model = all(
+            vec![among(
+                Section::Subject,
+                "labels",
+                Comparison::ContainsAny,
+                &values,
+            )],
+            vec![output("keep", "")],
+        );
+        let found = write::<Thing>(ID, &model).err();
+        let found = found.map(|problems| problems.conditions[0].problem);
+        assert_eq!(found, expected, "{values:?}");
+    }
+}
+
+#[test]
+fn an_item_of_a_list_must_be_a_choice() {
+    use Problem::*;
+    let statuses = schema::<Job>();
+    let statuses = statuses
+        .fields
+        .iter()
+        .find(|field| field.name == "tracker_statuses")
+        .unwrap();
+    for choice in statuses.choices {
+        assert_eq!(status_problem(&[choice]), [None; 4], "{choice}");
+    }
+    assert_eq!(status_problem(&["Working"]), [Some(NotAChoice); 4]);
+    assert_eq!(status_problem(&[""]), [Some(Unfinished); 4]);
+}
+
+/// What is wrong with a tracker status in each comparison that takes one.
+fn status_problem(typed: &[&str]) -> [Option<Problem>; 4] {
+    [
+        Comparison::Contains,
+        Comparison::NotContains,
+        Comparison::ContainsAny,
+        Comparison::ContainsNone,
+    ]
+    .map(|comparison| {
+        let row = weaver_rules::builder::Condition {
+            value: typed[0].to_owned(),
+            ..among(Section::Facts, "tracker_statuses", comparison, typed)
+        };
+        let problems = write::<Job>(ID, &all(vec![row], vec![output("pause", "")])).err()?;
+        Some(problems.conditions[0].problem)
+    })
+}
+
+#[test]
+fn an_output_keeps_to_its_bounds() {
+    use Problem::*;
+    for (row, expected) in [
+        (output("nothing", ""), Unfinished),
+        (output("limit", ""), Unfinished),
+        (output("limit", "1001"), TooLarge),
+        (output("note", ""), Empty),
+        (output("note", "nine byte"), TooLong),
+        (list("labels", &[]), Empty),
+        (list("labels", &["a", "b", "c", "d"]), TooMany),
+        (list("labels", &["sevenby"]), TooLong),
+    ] {
+        let model = all(
+            vec![condition(Section::Facts, "done", Comparison::IsTrue, "")],
+            vec![output("keep", ""), row],
+        );
+        let problems = write::<Thing>(ID, &model).unwrap_err();
+        let expected = Problems {
+            outputs: vec![RowProblem {
+                row: 1,
+                problem: expected,
+            }],
+            ..Problems::default()
+        };
+        assert_eq!(problems, expected, "{model:?}");
+    }
+}
+
+#[test]
+fn every_problem_of_a_form_is_reported() {
+    let good = condition(Section::Facts, "done", Comparison::IsTrue, "");
+    let bad = condition(Section::Subject, "size", Comparison::Equals, "x");
+    let row = |row, problem| RowProblem { row, problem };
+
+    let none = write::<Thing>(ID, &all(vec![], vec![])).unwrap_err();
+    assert_eq!(none.whole, Some(Problem::Empty));
+
+    let mut conditions = vec![good; MAX_CONDITIONS];
+    conditions.push(bad);
+    let model = all(
+        conditions,
+        vec![
+            output("keep", ""),
+            output("limit", "x"),
+            output("limit", "1"),
+            output("keep", ""),
+        ],
+    );
+    let expected = Problems {
+        conditions: vec![row(MAX_CONDITIONS, Problem::NotANumber)],
+        outputs: vec![
+            row(1, Problem::NotANumber),
+            row(2, Problem::Duplicate),
+            row(3, Problem::Duplicate),
+        ],
+        whole: Some(Problem::TooMany),
+    };
+    assert_eq!(write::<Thing>(ID, &model), Err(expected));
+}
+
+/// Forms that take the most of one bound each.
+fn largest() -> [Model; 3] {
+    let quotes = "\"".repeat(MAX_OPERAND_BYTES);
+    let widest = vec![quotes.as_str(); MAX_SET_ITEMS];
+    let short = "\"".repeat(120);
+    let many = vec![short.as_str(); MAX_SET_ITEMS];
+    let rows = |section, name, comparison, values: &[&str], count| {
+        vec![among(section, name, comparison, values); count]
+    };
+    let outputs = vec![output("pause", "")];
+    [
+        all(
+            rows(Section::Subject, "name", Comparison::IsNotOneOf, &widest, 7),
+            outputs.clone(),
+        ),
+        all(
+            rows(
+                Section::Facts,
+                "tracker_hosts",
+                Comparison::ContainsNone,
+                &many,
+                MAX_CONDITIONS,
+            ),
+            outputs.clone(),
+        ),
+        Model {
+            join: Join::Any,
+            ..all(
+                rows(
+                    Section::Facts,
+                    "tracker_hosts",
+                    Comparison::ContainsNone,
+                    &many,
+                    MAX_CONDITIONS,
+                ),
+                outputs,
+            )
+        },
+    ]
+}
+
+#[test]
+fn the_largest_form_that_can_be_stored_is_a_sound_job_rule() {
+    for model in largest() {
+        let stored = encode(&model).unwrap();
+        assert!(stored.len() > MAX_MODEL_BYTES * 7 / 8, "{}", stored.len());
+        sound::<Job>(&model);
+    }
+}
+
+fn full() -> Model {
+    Model {
+        join: Join::Any,
+        conditions: Comparison::ALL
+            .iter()
+            .zip(Section::ALL.iter().cycle())
+            .map(|(comparison, section)| weaver_rules::builder::Condition {
+                value: "é \"1\"".to_owned(),
+                ..among(*section, "name", *comparison, &["", "漢", "x"])
+            })
+            .collect(),
+        outputs: vec![output("limit", "5"), list("labels", &["red", ""])],
+    }
+}
+
+#[test]
+fn a_form_is_stored_and_read_back() {
+    let empty = all(vec![], vec![]);
+    assert_eq!(encode(&empty).unwrap(), [1, 1, 0, 0, 0, 0]);
+    for model in [full(), empty] {
+        assert_eq!(decode(&encode(&model).unwrap()), Ok(model));
+    }
+}
+
+#[test]
+fn a_form_too_large_to_store_is_refused() {
+    let form = |length| {
+        all(
+            vec![],
+            vec![output("a", &"x".repeat(length)), output("b", "")],
+        )
+    };
+    let rest = encode(&form(0)).unwrap().len();
+    let most = encode(&form(MAX_MODEL_BYTES - rest)).unwrap();
+    assert_eq!(most.len(), MAX_MODEL_BYTES);
+    assert!(decode(&most).is_ok());
+    let past = encode(&form(MAX_MODEL_BYTES - rest + 1));
+    assert_eq!(past, Err(EncodeError::TooLarge));
+    assert_eq!(
+        decode(&vec![1; MAX_MODEL_BYTES + 1]),
+        Err(DecodeError::TooLarge)
+    );
+}
+
+#[test]
+fn a_damaged_form_is_an_error() {
+    let bytes = encode(&full()).unwrap();
+    for end in 0..bytes.len() {
+        assert_eq!(decode(&bytes[..end]), Err(DecodeError::Truncated), "{end}");
+    }
+    // Any byte changed to anything gives a form or an error, never a panic.
+    for at in 0..bytes.len() {
+        for byte in 0..=u8::MAX {
+            let mut damaged = bytes.clone();
+            damaged[at] = byte;
+            if let Ok(model) = decode(&damaged) {
+                assert_eq!(encode(&model).unwrap(), damaged);
+            }
+        }
+    }
+
+    let unknown = |what| Err(DecodeError::UnknownCode { what });
+    let row =
+        |section, comparison| [1, 1, 1, 0, section, comparison, 0, 0, 0, 0, 0, 0, 0, 0].to_vec();
+    for (bytes, expected) in [
+        (vec![2, 1, 0, 0, 0, 0], Err(DecodeError::UnknownVersion)),
+        (vec![1, 3, 0, 0, 0, 0], unknown(Coded::Join)),
+        (row(3, 1), unknown(Coded::Section)),
+        (row(1, 19), unknown(Coded::Comparison)),
+        (vec![1, 1, 0, 0, 0, 0, 0], Err(DecodeError::Trailing)),
+        // More conditions than the bytes hold, then a longer text.
+        (vec![1, 1, 255, 255, 0, 0], Err(DecodeError::Truncated)),
+        (
+            vec![1, 1, 0, 0, 1, 0, 255, 255, 0, 0, 0, 0],
+            Err(DecodeError::Truncated),
+        ),
+        (
+            vec![1, 1, 0, 0, 1, 0, 1, 0, 0xff, 0, 0, 0, 0],
+            Err(DecodeError::NotText),
+        ),
+    ] {
+        assert_eq!(decode(&bytes), expected, "{bytes:?}");
+    }
+}
+
+#[test]
+fn every_code_is_read_back_from_its_text() {
+    fn all<T: Copy + PartialEq + core::fmt::Debug>(
+        known: &[T],
+        as_str: fn(T) -> &'static str,
+        parse: fn(&str) -> Option<T>,
+    ) {
+        let texts: BTreeSet<_> = known.iter().map(|code| as_str(*code)).collect();
+        assert_eq!(texts.len(), known.len());
+        for code in known {
+            assert_eq!(parse(as_str(*code)), Some(*code));
+            // The text is the variant's own name.
+            let name = as_str(*code).replace('_', "").to_lowercase();
+            assert_eq!(name, format!("{code:?}").to_lowercase());
+        }
+        assert_eq!(parse(""), None);
+    }
+    all(Section::ALL, Section::as_str, Section::parse);
+    all(Join::ALL, Join::as_str, Join::parse);
+    all(Comparison::ALL, Comparison::as_str, Comparison::parse);
+    all(OperandKind::ALL, OperandKind::as_str, OperandKind::parse);
+    all(Problem::ALL, Problem::as_str, Problem::parse);
+}
+
+#[test]
+fn the_schema_lists_the_whole_catalog() {
+    let schema = schema::<Thing>();
+    let names: Vec<_> = schema
+        .fields
+        .iter()
+        .map(|field| (field.section, field.name))
+        .collect();
+    let subject = Thing::FIELDS
+        .iter()
+        .map(|field| (Section::Subject, field.name));
+    let facts = Thing::FACTS
+        .iter()
+        .map(|field| (Section::Facts, field.name));
+    assert_eq!(names, subject.chain(facts).collect::<Vec<_>>());
+
+    let color = &schema.fields[4];
+    assert_eq!(color.choices, ["red", "blue"]);
+    let offered = [
+        (Comparison::Equals, OperandKind::Text),
+        (Comparison::NotEquals, OperandKind::Text),
+        (Comparison::IsOneOf, OperandKind::TextSet),
+        (Comparison::IsNotOneOf, OperandKind::TextSet),
+    ];
+    assert_eq!(color.comparisons, offered);
+    let done = schema.fields.iter().find(|field| field.name == "done");
+    let offered = [
+        Comparison::IsTrue,
+        Comparison::IsFalse,
+        Comparison::HasValue,
+        Comparison::HasNoValue,
+    ]
+    .map(|comparison| (comparison, OperandKind::None));
+    assert_eq!(done.unwrap().comparisons, offered);
+
+    assert_eq!(schema.heads.len(), Thing::HEADS.len());
+    assert_eq!(schema.heads[1].kind, HeadKind::Uint { max: 1000 });
+    assert!(!schema.heads[1].destructive);
+    assert_eq!(schema.max_conditions, MAX_CONDITIONS);
+    assert_eq!(schema.max_set_items, MAX_SET_ITEMS);
+    assert_eq!(schema.max_operand_bytes, MAX_OPERAND_BYTES);
+}

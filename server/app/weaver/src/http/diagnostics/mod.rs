@@ -811,6 +811,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
         redact: true,
     },
     GraphqlComponent {
+        file: "rules.json",
+        fields: &[("rules", None)],
+        redact: true,
+    },
+    GraphqlComponent {
         file: SERVICE_LOG_FILE,
         fields: &[("serviceLogs", Some(SERVICE_LOG_ARGUMENTS))],
         redact: false,

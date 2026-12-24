@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::completion::HeldLanding;
 use super::live::Live;
 use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
@@ -214,6 +215,17 @@ impl Drop for PlaceLook {
             .disk_waits_moved
             .send_modify(|moved| *moved += 1);
     }
+}
+
+// Whether a check that finds a torrent complete makes the move it owes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwedLanding {
+    // The check owed as it joined its session (`Live::check_owed`), the first
+    // of a torrent imported as complete.
+    Lands,
+    // Any other: a failed move may be followed by a check, which would make
+    // that move again without end. It waits for the next start (`land_owed`).
+    Waits,
 }
 
 impl TorrentService {
@@ -514,12 +526,15 @@ impl TorrentService {
     // or has its download held, seeding. A run ended or replaced by then is
     // judged as it starts. Until the judgement, the run is one that goes on
     // (`seeding_run`): a pass made meanwhile holds only its download, as
-    // the judgement does, and never pauses it as a start.
+    // the judgement does, and never pauses it as a start. A torrent found
+    // whole that owes the move to its save folder makes it now, as `owed`
+    // says.
     pub fn rejudge_after_check(
         &self,
         torrent: &mut Live,
         session: &Arc<weaver_torrent::Session>,
         handle: &Arc<weaver_torrent::ManagedTorrent>,
+        owed: OwedLanding,
     ) {
         let job_id = torrent.record.job_id;
         torrent.rechecked = Some(Arc::clone(handle));
@@ -561,7 +576,16 @@ impl TorrentService {
             service.rejudge_start(torrent);
             service.inner.raise_ready(job_id);
             let moved = torrent.disk_held != was;
+            let lands = match owed {
+                OwedLanding::Lands => torrent.landing_to().is_some() && !torrent.removing,
+                OwedLanding::Waits => false,
+            };
             drop(live);
+            // It completed before this check, so no end of a download is
+            // raised with it.
+            if lands {
+                service.start_landing(job_id, HeldLanding::default());
+            }
             // A hold the judgement began or ended is a wait moved, heard as
             // one the start rule's wait began is.
             if moved {

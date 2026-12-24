@@ -27,7 +27,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 
-pub(super) type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
+/// What came of each torrent a request named.
+pub type Outcome = BTreeMap<JobId, Result<(), ActionError>>;
 
 /// How many removed torrents a batch takes out before it writes their
 /// history rows, in one transaction, and lets them go. It bounds how long
@@ -879,7 +880,7 @@ fn deletes_files(origin: CancellationOrigin) -> bool {
 
 // The ids of `job_ids` among the live torrents, once each in the order
 // named; each one missing is not found.
-fn present_among<V>(
+pub(super) fn present_among<V>(
     live: &BTreeMap<JobId, V>,
     job_ids: &[JobId],
     outcome: &mut Outcome,
@@ -904,7 +905,7 @@ fn ids_of<T>(changes: &[(JobId, T)]) -> Vec<JobId> {
 }
 
 // A write that failed fails every torrent it was for.
-fn failed(mut outcome: Outcome, job_ids: &[JobId], error: &StateError) -> Outcome {
+pub(super) fn failed(mut outcome: Outcome, job_ids: &[JobId], error: &StateError) -> Outcome {
     for &job_id in job_ids {
         outcome.insert(job_id, Err(ActionError::State(error.to_string())));
     }

@@ -1064,7 +1064,7 @@ mod tests {
                     "magnet",
                     b"d4:infod4:name6:magnetee",
                     false,
-                    "/torrents/magnet",
+                    Some("/torrents/magnet"),
                     None,
                     &[],
                     &[],

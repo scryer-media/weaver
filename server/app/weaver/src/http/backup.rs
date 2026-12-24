@@ -343,6 +343,7 @@ pub(super) async fn backup_inspect_handler(
         api_key_cache: api_key_cache.clone(),
         session_token: super::SessionToken(session_token.clone()),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     if let Err(refused) = super::auth::require_fresh_admin(
         &request_auth,
@@ -408,6 +409,7 @@ pub(super) async fn backup_restore_handler(
         api_key_cache: api_key_cache.clone(),
         session_token: super::SessionToken(session_token.clone()),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     if let Err(refused) = super::auth::require_fresh_admin(
         &request_auth,

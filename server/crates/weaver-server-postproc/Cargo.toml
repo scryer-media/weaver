@@ -28,6 +28,7 @@ weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-history = { path = "../weaver-server-history" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }
+weaver-server-posting-store = { path = "../weaver-server-posting-store" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-rss = { path = "../weaver-server-rss" }
@@ -35,6 +36,10 @@ weaver-server-auth = { path = "../weaver-server-auth" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

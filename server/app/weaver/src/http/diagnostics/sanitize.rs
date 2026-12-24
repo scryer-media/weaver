@@ -13,8 +13,8 @@
 //
 // - The table is read from the database once, after the package is
 //   collected: the servers, categories, schedules, proxies, proxy pools,
-//   egress interfaces, scripts, feeds, the login, the sign-in provider and
-//   every account; every
+//   egress interfaces, scripts, rules, feeds, the login, the sign-in provider
+//   and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
 //   derives from each name; and the host's directories, user and host name.
@@ -89,6 +89,7 @@ use weaver_server_core::proxies::{
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_disk::store::{Disk, Location};
+use weaver_server_rules_store::RuleId;
 
 use super::archive::{Component, Form};
 
@@ -108,7 +109,7 @@ const LOG_STEM_STAND_IN: &str = "weaver";
 
 // What the manifest says about the stand-ins, so a reader knows the names in
 // the package are not real.
-pub(super) const SANITIZED_NOTE: &str = "Provider, proxy, egress, schedule, script, feed, \
+pub(super) const SANITIZED_NOTE: &str = "Provider, proxy, egress, schedule, script, rule, feed, \
      job, file, title, category, metadata, directory, login, user and host names are stable \
      stand-ins: the same name is the same stand-in in every file, and a spelling two names \
      share is the first one's stand-in. Names are read for every active job and the 2,000 most \
@@ -277,6 +278,7 @@ pub(super) struct StoredNames {
     // Every script file in the scripts directory, every script an instance
     // runs, and every instance's own name.
     pub(super) scripts: Vec<String>,
+    pub(super) rules: Vec<(RuleId, String)>,
 }
 
 // What the read did not cover, when it did not cover everything: the jobs
@@ -474,6 +476,7 @@ const STAND_IN_WORDS: &[&str] = &[
     "dns-list",
     "dns-profile",
     "script",
+    "rule",
     "feed",
     "name",
     "host",
@@ -1459,6 +1462,9 @@ impl StandIns {
         let scripts: BTreeSet<&String> = stored.scripts.iter().collect();
         for (index, script) in scripts.into_iter().enumerate() {
             table.name(script, &format!("script-{}", index + 1));
+        }
+        for (id, name) in &stored.rules {
+            table.name(name, &format!("rule-{}", id.0));
         }
         for dir in &stored.script_dirs {
             for spelling in dir_spellings(Path::new(dir)) {

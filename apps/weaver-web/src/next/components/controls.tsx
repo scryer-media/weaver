@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -12,6 +13,7 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { usePasswordManagerIgnore } from "@/lib/password-manager";
 import { cn } from "@/lib/utils";
+import { Eyebrow } from "./chrome";
 import { Icon, type IconName } from "./icons";
 import { Menu, MenuCheckItem, MenuItem } from "./Menu";
 import { testIds } from "@/next/testids";
@@ -478,7 +480,13 @@ export function Select<T extends string>({
   testId,
 }: {
   value: T;
-  options: readonly { value: T; label: string; icon?: ReactNode }[];
+  /** Options that share a `group` sit together under its name. */
+  options: readonly {
+    value: T;
+    label: string;
+    icon?: ReactNode;
+    group?: string;
+  }[];
   onChange: (next: T) => void;
   label: string;
   /** What the trigger says while the value is none of the options. */
@@ -545,23 +553,30 @@ export function Select<T extends string>({
         className={cn("fixed overflow-y-auto", menuClassName)}
         style={placement ?? undefined}
       >
-        {options.map((option) => (
-          <MenuItem
-            key={option.value}
-            selected={option.value === value}
-            testId={
-              testId === undefined
-                ? undefined
-                : testIds.option(testId, option.value)
-            }
-            onSelect={() => {
-              onChange(option.value);
-              setPlacement(null);
-            }}
-          >
-            {option.icon}
-            <span className="truncate">{option.label}</span>
-          </MenuItem>
+        {options.map((option, index) => (
+          <Fragment key={option.value}>
+            {option.group === undefined ||
+            option.group === options[index - 1]?.group ? null : (
+              <Eyebrow tone="rail" className="px-3 pt-3 pb-1 wv-touch:px-4">
+                {option.group}
+              </Eyebrow>
+            )}
+            <MenuItem
+              selected={option.value === value}
+              testId={
+                testId === undefined
+                  ? undefined
+                  : testIds.option(testId, option.value)
+              }
+              onSelect={() => {
+                onChange(option.value);
+                setPlacement(null);
+              }}
+            >
+              {option.icon}
+              <span className="truncate">{option.label}</span>
+            </MenuItem>
+          </Fragment>
         ))}
       </Menu>
     </div>
@@ -760,6 +775,7 @@ export function TextField({
   autoFocus,
   secret,
   list,
+  inputMode,
   testId,
 }: {
   value: string;
@@ -771,6 +787,8 @@ export function TextField({
   type?: "text" | "password" | "url";
   /** The id of a `<datalist>` of suggestions; the field then reads as a combobox. */
   list?: string;
+  /** The keyboard a phone shows for the field. */
+  inputMode?: "numeric";
   /** Keep password managers out. Defaults to on for a password that is not the Weaver login. */
   secret?: boolean;
   onBlur?: () => void;
@@ -793,6 +811,7 @@ export function TextField({
       autoFocus={autoFocus}
       type={type}
       list={list}
+      inputMode={inputMode}
       aria-label={label}
       placeholder={placeholder}
       value={value}
@@ -980,6 +999,7 @@ export function TextArea({
   rows = 3,
   className,
   secret,
+  disabled,
   onBlur,
   testId,
 }: {
@@ -989,6 +1009,7 @@ export function TextArea({
   placeholder?: string;
   rows?: number;
   className?: string;
+  disabled?: boolean;
   /** Keep password managers out, for key material. */
   secret?: boolean;
   onBlur?: () => void;
@@ -1001,12 +1022,13 @@ export function TextArea({
       data-testid={testId}
       aria-label={label}
       placeholder={placeholder}
+      disabled={disabled}
       rows={rows}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
         className,
       )}
     />

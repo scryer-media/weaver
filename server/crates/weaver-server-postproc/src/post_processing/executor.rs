@@ -536,12 +536,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             let _ = started.send(());
         }
 
-        let interpreters = InterpreterConfig {
-            python: settings.python_interpreter.clone().map(PathBuf::from),
-            powershell: settings.powershell_interpreter.clone().map(PathBuf::from),
-            batch: settings.batch_interpreter.clone().map(PathBuf::from),
-            go: settings.go_interpreter.clone().map(PathBuf::from),
-        };
+        let interpreters = self.db.script_runtime().interpreters(&settings);
         let termination_grace = Duration::from_secs(settings.termination_grace_seconds.max(1));
 
         let run_started = Instant::now();
@@ -801,6 +796,19 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         {
             return not_started(failed_result(entry, adapter, started, error.to_string()));
         }
+        let db = self.db.clone();
+        let (settings, confinement) = match tokio::task::spawn_blocking(move || {
+            db.confinement_policy(&settings)
+                .map(|policy| (settings, policy))
+        })
+        .await
+        .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+        {
+            Ok(read) => read,
+            Err(error) => {
+                return not_started(failed_result(entry, adapter, started, error.to_string()));
+            }
+        };
         let timeout = entry.time_limit(&settings);
         // The run is live, and its token good, until this is dropped when the
         // attempt is over.
@@ -820,6 +828,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             timeout: Some(timeout),
             termination_grace,
             interpreters: interpreters.clone(),
+            confinement,
             supervisor_executable: self.supervisor_executable.clone(),
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(64);
@@ -852,6 +861,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     output_truncated: result.output_truncated,
                     error_message: result.error_message,
                     finished_at_epoch_ms: now_epoch_ms(),
+                    confinement: result.confinement,
                 };
                 Attempt::Ran(
                     match super::output::retain_output(
@@ -872,7 +882,10 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                     },
                 )
             }
-            Err(error) => not_started(failed_result(entry, adapter, started, error.to_string())),
+            Err(error) => not_started(ScriptResult {
+                confinement: error.confinement(),
+                ..failed_result(entry, adapter, started, error.to_string())
+            }),
         }
     }
 
@@ -1076,6 +1089,7 @@ fn unavailable_result(
         output_truncated: false,
         error_message: Some(error.to_string()),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 
@@ -1100,6 +1114,7 @@ fn failed_result(
         output_truncated: false,
         error_message: Some(message),
         finished_at_epoch_ms: now_epoch_ms(),
+        confinement: Default::default(),
     }
 }
 

@@ -194,6 +194,62 @@ fn intent_and_counters_update_in_place() {
     assert!(!db.update_torrent_counters(JobId(4), &counters).unwrap());
 }
 
+// A torrent's file levels and what it did before it was added are written
+// with its row, and a torrent that is refused leaves none of them.
+#[test]
+fn a_torrents_levels_and_totals_are_written_with_its_row() {
+    let db = Database::open_in_memory().unwrap();
+    let levels = [
+        FilePriority::High,
+        FilePriority::Ignored,
+        FilePriority::Normal,
+    ];
+    let counters = TorrentCounters {
+        uploaded_bytes: 7_000_000_000,
+        downloaded_bytes: 3_500_000_000,
+        active_duration_s: 900,
+        finished_duration_s: 600,
+        last_activity_ms: Some(8_500),
+        ..TorrentCounters::default()
+    };
+    let insert = |id, hash, counters: &TorrentCounters| {
+        db.insert_placed_torrent(
+            &torrent(id, Some([hash; 20]), None),
+            &[],
+            None,
+            BeginsWith {
+                levels: &levels,
+                counters: Some(counters),
+                ..BeginsWith::default()
+            },
+        )
+    };
+    assert_eq!(
+        insert(1, 1, &counters).unwrap().confirmed().unwrap(),
+        TorrentInsert::Inserted
+    );
+    assert!(db.get_torrent(JobId(1)).unwrap().is_some());
+    // Normal ones at the end are not kept.
+    assert_eq!(db.torrent_file_priorities(JobId(1)).unwrap(), levels[..2]);
+    assert_eq!(db.get_torrent_counters(JobId(1)).unwrap(), Some(counters));
+
+    // Refused for its hash, and for a total no column holds.
+    assert_eq!(
+        insert(2, 1, &counters).unwrap().confirmed().unwrap(),
+        TorrentInsert::Duplicate(JobId(1))
+    );
+    let past = TorrentCounters {
+        uploaded_bytes: u64::MAX,
+        ..counters
+    };
+    assert!(insert(3, 3, &past).is_err());
+    for id in [2, 3] {
+        assert_eq!(db.get_torrent(JobId(id)).unwrap(), None);
+        assert!(db.torrent_file_priorities(JobId(id)).unwrap().is_empty());
+        assert_eq!(db.get_torrent_counters(JobId(id)).unwrap(), None);
+    }
+}
+
 #[test]
 fn a_v1_infohash_admits_one_job() {
     let db = Database::open_in_memory().unwrap();
@@ -294,7 +350,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             "torrent 5",
             b"d4:infodee",
             false,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &more,
             &[],
@@ -341,7 +397,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             "torrent 5",
             b"d4:infodee",
             true,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &[],
             &[],
@@ -586,7 +642,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             "torrent 5",
             b"d4:infodee",
             false,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &[],
             &[],
@@ -1993,7 +2049,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             "torrent 2",
             &second,
             true,
-            "/data/t2",
+            Some("/data/t2"),
             None,
             &second_trackers,
             &[],
@@ -2977,4 +3033,35 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
         })
         .unwrap();
     assert_eq!((status.as_str(), lifecycle.as_str()), ("queued", "active"));
+}
+
+// A magnet's metainfo that comes with no folder for its files is refused by
+// its cause, and nothing of it is written.
+#[test]
+fn metainfo_with_no_folder_for_its_files_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(5, Some([5; 20]), None), &[])
+        .unwrap();
+    let refused = db.set_torrent_metainfo(
+        JobId(5),
+        Some([5; 20]),
+        None,
+        "torrent 5",
+        b"d4:infodee",
+        false,
+        None,
+        None,
+        &[],
+        &[],
+        None,
+        &[],
+        &Default::default(),
+    );
+    assert!(matches!(
+        refused,
+        Err(crate::StateError::Torrent(
+            crate::TorrentStoreFault::NoFolder
+        ))
+    ));
+    assert_eq!(db.get_torrent(JobId(5)).unwrap().unwrap().metainfo, None);
 }

@@ -231,13 +231,14 @@ fn is_bare_script_candidate(path: &Path, stat: &Stat) -> bool {
 fn read_utf8_limited(path: &Path, limit: u64) -> Result<String, ListingError> {
     let stat = Disk::local().stat_blocking(&Location::local(path))?;
     if stat.len > limit {
-        return Err(ListingError::Io(io::Error::other(
-            "script manifest exceeds the 1 MiB limit",
-        )));
+        return Err(ManifestError::TooLarge.into());
     }
     let bytes = read_first(path, limit + 1)?;
-    String::from_utf8(bytes)
-        .map_err(|_| ListingError::Io(io::Error::other("script manifest is not valid UTF-8")))
+    // It may have grown since its size was asked for.
+    if bytes.len() as u64 > limit {
+        return Err(ManifestError::TooLarge.into());
+    }
+    String::from_utf8(bytes).map_err(|_| ManifestError::NotUtf8.into())
 }
 
 fn read_first(path: &Path, most: u64) -> io::Result<Vec<u8>> {
