@@ -269,8 +269,19 @@ export interface SmbHostShares {
   outcome: SmbShareOutcome;
   shares: string[];
 }
+  /** The folder that may not be written in, relative to the share and empty for its root; null for every other outcome. */
+  folder: string | null;
 
 export interface SmbServerFound {
+/** What a test of a share came to: the sentence for it, and the folder it names. */
+export const testResultText = (
+  t: Translate,
+  { outcome, folder }: Pick<SmbShareTestResult, "outcome" | "folder">,
+): string => {
+  const sentence = t(outcomeKey(outcome));
+  return folder ? `${sentence}: ${folder}` : sentence;
+};
+
   id: number;
   addresses: string[];
   port: number;

@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Response, Value};
+use std::sync::Arc;
+
+use async_graphql::{Request, Response, Value};
 use serde_json::json;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::JobHistoryRow;
 use weaver_server_core::categories::ShareDestination;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
-use weaver_server_core::shares::SharesPersistenceQueries;
+use weaver_server_core::shares::{
+    MemoryShare, Share, ShareConfig, ShareConnector, ShareError, SharesPersistenceQueries,
+};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -198,6 +202,64 @@ async fn a_test_without_a_password_answers_that_the_sign_in_is_refused() {
         response_data(&tested)["testSmbShare"],
         json!({ "outcome": "SIGN_IN_REFUSED", "freeBytes": null, "totalBytes": null })
     );
+}
+
+// Every share is this one.
+struct Connector(Arc<MemoryShare>);
+
+#[async_trait::async_trait]
+impl ShareConnector for Connector {
+    async fn connect(&self, _share: &ShareConfig) -> Result<Share, ShareError> {
+        Ok(self.0.share())
+    }
+}
+
+#[tokio::test]
+async fn a_refused_test_names_the_folder_the_jobs_go_to() {
+    let h = TestHarness::new().await;
+    let share = add_share(&h, "Attic").await;
+    let test = async |memory: &Arc<MemoryShare>| {
+        let connector: Arc<dyn ShareConnector> = Arc::new(Connector(Arc::clone(memory)));
+        let query = format!(
+            "mutation {{ testSmbShare(id: {share}) {{ outcome freeBytes totalBytes folder }} }}"
+        );
+        let response = h
+            .schema
+            .execute(Request::new(query).data(CallerScope::Local).data(connector))
+            .await;
+        assert_no_errors(&response);
+        response_data(&response)["testSmbShare"].clone()
+    };
+    let refused = |folder| {
+        json!({
+            "outcome": "WRITE_REFUSED", "freeBytes": null, "totalBytes": null, "folder": folder
+        })
+    };
+    let memory = Arc::new(MemoryShare::new(1 << 20));
+
+    // No category sends here yet: the root is what is tried.
+    memory.fail_next_write(ShareError::AccessDenied);
+    assert_eq!(test(&memory).await, refused(""));
+
+    assert_no_errors(
+        &h.execute(&format!(
+            r#"mutation {{ addCategory(input: {{
+                name: "tv", shareDest: {{ shareId: {share}, folder: "library/tv" }}
+            }}) {{ id }} }}"#
+        ))
+        .await,
+    );
+    memory.fail_next_write(ShareError::AccessDenied);
+    assert_eq!(test(&memory).await, refused("library/tv"));
+
+    // Only a refused write names one.
+    let passed = test(&memory).await;
+    assert_eq!(passed["outcome"], "OK");
+    assert_eq!(passed["folder"], json!(null));
+    memory.fail_next_write(ShareError::NoRoom);
+    let full = test(&memory).await;
+    assert_ne!(full["outcome"], "WRITE_REFUSED");
+    assert_eq!(full["folder"], json!(null));
 }
 
 #[tokio::test]

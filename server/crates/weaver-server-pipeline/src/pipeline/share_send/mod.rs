@@ -39,13 +39,9 @@ const LAST_RETRY: Duration = Duration::from_secs(10 * 60);
 // How much of one file goes to the share between two checkpoints of it.
 const CHECKPOINT_EVERY: u64 = 64 * 1024 * 1024;
 
-// How a send gets a connection to a saved share.
-#[async_trait::async_trait]
-pub trait ShareConnector: Send + Sync {
-    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError>;
-}
+pub use crate::shares::ShareConnector;
 
-// Connects over the share's saved route.
+// Connects over the share's saved route, on the routes as they are then.
 pub(crate) struct RoutedShares(pub(crate) crate::SharedPipelineState);
 
 #[async_trait::async_trait]

@@ -9514,6 +9514,12 @@ enum SpeedTestFailureCode {
 	HTTP_STATUS
 	TLS_VERIFICATION
 	UNRESOLVED
+	"""
+	The folder the account may not write in, one of those the categories
+	send to, relative to the share and `/`-separated, and empty for the
+	share's root; null unless the outcome is WRITE_REFUSED.
+	"""
+	folder: String
 	ADDRESS_NOT_ALLOWED
 	EGRESS_QUOTA_USED
 	NO_LEG_UP

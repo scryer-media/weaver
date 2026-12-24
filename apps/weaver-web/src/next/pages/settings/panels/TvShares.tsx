@@ -11,6 +11,7 @@ import {
   serverName,
   sharePlace,
   signInNeeds,
+  testResultText,
   type SmbServerFound,
   type SmbShare,
   type SmbShareForm,
@@ -452,14 +453,14 @@ export function TvShareScreen({
                     outcome={result.outcome}
                   >
                     {result.freeBytes === null || result.totalBytes === null
-                      ? t(outcomeKey(result.outcome))
+                      ? testResultText(t, result)
                       : t("next.shares.room", {
                           free: formatSize(result.freeBytes),
                           total: formatSize(result.totalBytes),
                         })}
                   </TvNote>
                 ) : (
-                  <TvAlert>{t(outcomeKey(result.outcome))}</TvAlert>
+                  <TvAlert>{testResultText(t, result)}</TvAlert>
                 )}
               </div>
             )}

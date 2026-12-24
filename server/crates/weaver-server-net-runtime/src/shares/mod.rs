@@ -7,7 +7,7 @@ pub mod listing;
 pub mod outcome;
 pub mod persistence;
 pub mod probe;
-pub use dial::{SHARE_CONNECTIONS, ShareRouteDial, connect_share};
+pub use dial::{RoutedConnector, SHARE_CONNECTIONS, ShareConnector, ShareRouteDial, connect_share};
 pub use listing::{MAX_LISTED_SHARES, RoutedLister, ShareHost, ShareLister, list_host_shares};
 pub use outcome::{About, ProtocolFault, SendFailure, SendOutcome};
 pub use persistence::{SavedShare, ShareStoreError, SharesPersistenceQueries};

@@ -35,8 +35,9 @@ sends its jobs, and removes it. A share no category names is written at its
 root. A folder that is not there yet is not made: the nearest one above it is
 written in. A file an interrupted test left goes with the next test.
 
-It answers an `outcome`, and with `OK` also `freeBytes` and
-`totalBytes`. It is not an error, so `gql.sh` exits 0: decide on `outcome`.
+It answers an `outcome`, with `OK` also `freeBytes` and `totalBytes`, and
+with `WRITE_REFUSED` also `folder`. It is not an error, so `gql.sh` exits 0:
+decide on `outcome`.
 
 | `outcome` | Tell the operator |
 |---|---|
@@ -48,7 +49,7 @@ It answers an `outcome`, and with `OK` also `freeBytes` and
 | `SIGN_IN_REFUSED` | The username or password is refused, or no password is saved. |
 | `SESSION_REFUSED` | The server turned the session away without refusing the username or password. One cause: the server requires encryption and offers only SMB 2, which has none. |
 | `ACCESS_DENIED` | The account may not use the share. |
-| `WRITE_REFUSED` | The account may read the share and not write where the jobs go. Give it write access on the server. |
+| `WRITE_REFUSED` | The account may read the share and not write in `folder`, where a category sends its jobs; `""` is the root of the share. Give it write access there on the server. |
 | `ENCRYPTION_UNAVAILABLE` | `requireEncryption` is on and the server does not encrypt. |
 | `ENCRYPTION_REQUIRED` | The server requires encryption, and signed the account in as a guest, which cannot have it. Use an account of the server. |
 | `SHARE_NOT_FOUND` | The server has no share of that name. |

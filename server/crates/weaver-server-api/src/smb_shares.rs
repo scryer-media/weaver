@@ -10,9 +10,9 @@ use weaver_server_core::jobs::share_send::SendWait;
 use weaver_server_core::persistence::error::{Refusal, StateError};
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::shares::{
-    About, DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, SavedShare, SendFailure,
-    SendOutcome, ShareConfig, ShareError, ShareInvalid, SharePath, ShareStoreError,
-    ShareTestRefused, SharesPersistenceQueries, Space, connect_share, test_share,
+    About, DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, RoutedConnector, SavedShare,
+    SendFailure, SendOutcome, ShareConfig, ShareConnector, ShareError, ShareInvalid, SharePath,
+    ShareStoreError, ShareTestRefused, SharesPersistenceQueries, Space, test_share,
 };
 use weaver_server_core::{Database, SchedulerHandle};
 
@@ -278,6 +278,10 @@ pub struct SmbShareTestResult {
     pub free_bytes: Option<u64>,
     /// The size of the share; null unless the outcome is OK.
     pub total_bytes: Option<u64>,
+    /// The folder the account may not write in, one of those the categories
+    /// send to, relative to the share and `/`-separated, and empty for the
+    /// share's root; null unless the outcome is WRITE_REFUSED.
+    pub folder: Option<String>,
 }
 
 // The folders of the share the categories send their jobs to.
@@ -291,17 +295,24 @@ fn folders_on(categories: &[CategoryConfig], share_id: u32) -> BTreeSet<String> 
 }
 
 async fn tested(
-    handle: &SchedulerHandle,
+    ctx: &Context<'_>,
     share: &ShareConfig,
     folders: &BTreeSet<String>,
-) -> std::result::Result<Space, ShareTestRefused> {
-    let runtime = handle
-        .proxy_runtime()
-        .ok_or(ShareError::Dial(DialRefused::RouteDown))?;
-    let connection = connect_share(Arc::clone(&runtime.network), share).await?;
+) -> Result<std::result::Result<Space, ShareTestRefused>> {
+    let connector = match ctx.data_opt::<Arc<dyn ShareConnector>>() {
+        Some(connector) => Arc::clone(connector),
+        None => match ctx.data::<SchedulerHandle>()?.proxy_runtime() {
+            Some(runtime) => Arc::new(RoutedConnector(Arc::clone(&runtime.network))),
+            None => return Ok(Err(ShareError::Dial(DialRefused::RouteDown).into())),
+        },
+    };
+    let connection = match connector.connect(share).await {
+        Ok(connection) => connection,
+        Err(error) => return Ok(Err(error.into())),
+    };
     let answer = test_share(&connection, folders).await;
     connection.close().await;
-    answer
+    Ok(answer)
 }
 
 // A category's folder on a share, as the share library writes it.
@@ -420,18 +431,22 @@ impl SmbSharesMutation {
             let config = ctx.data::<SharedConfig>()?.read().await;
             folders_on(&config.categories, id)
         };
-        let outcome = match tested(ctx.data::<SchedulerHandle>()?, &share, &folders).await {
+        let (outcome, folder) = match tested(ctx, &share, &folders).await? {
             Ok(space) => {
                 return Ok(SmbShareTestResult {
                     outcome: SmbShareTestOutcome::Ok,
                     free_bytes: Some(space.free_bytes),
                     total_bytes: Some(space.total_bytes),
+                    folder: None,
                 });
             }
-            Err(ShareTestRefused::WriteRefused) => SmbShareTestOutcome::WriteRefused,
-            Err(ShareTestRefused::Share(error)) => {
-                SendOutcome::of(error, About::Whole(&share.name)).into()
+            Err(ShareTestRefused::WriteRefused { folder }) => {
+                (SmbShareTestOutcome::WriteRefused, Some(folder.to_string()))
             }
+            Err(ShareTestRefused::Share(error)) => (
+                SendOutcome::of(error, About::Whole(&share.name)).into(),
+                None,
+            ),
             Err(ShareTestRefused::NoRandomness) => {
                 return Err(crate::auth::graphql_error(
                     "INTERNAL",
@@ -443,6 +458,7 @@ impl SmbSharesMutation {
             outcome,
             free_bytes: None,
             total_bytes: None,
+            folder,
         })
     }
 }

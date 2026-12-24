@@ -20,8 +20,9 @@ const MAX_LISTED_ENTRIES: usize = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareTestRefused {
-    // The share answers, and the account may not write in a folder of it.
-    WriteRefused,
+    // The share answers, and the account may not write in this folder, one of
+    // those asked for, relative to the share: the root has no names.
+    WriteRefused { folder: SharePath },
     Share(ShareError),
     // The system gave no random bytes to name the file by.
     NoRandomness,
@@ -51,16 +52,16 @@ pub async fn test_share(
         .chain(folders.is_empty().then_some(&root))
         .take(MAX_TESTED_FOLDERS);
     for folder in folders {
-        let folder =
+        let asked =
             SharePath::parse(folder, NamePolicy::Refuse).map_err(ShareError::NameInvalid)?;
-        let (folder, listing) = nearest(share, folder).await?;
+        let (folder, listing) = nearest(share, asked.clone()).await?;
         if tested.contains(&folder) {
             continue;
         }
         if let Some(listing) = listing {
             sweep(share, &folder, listing).await;
         }
-        write_in(share, &folder).await?;
+        write_in(share, &folder, &asked).await?;
         tested.insert(folder);
     }
     Ok(space)
@@ -127,7 +128,12 @@ async fn sweep(share: &Share, folder: &SharePath, mut listing: Listing) {
     }
 }
 
-async fn write_in(share: &Share, folder: &SharePath) -> Result<(), ShareTestRefused> {
+// Writes a small file in `folder` and removes it, for the folder asked for.
+async fn write_in(
+    share: &Share,
+    folder: &SharePath,
+    asked: &SharePath,
+) -> Result<(), ShareTestRefused> {
     let mut random = [0u8; TEST_FILE_SUFFIX / 2];
     getrandom::fill(&mut random).map_err(|_| ShareTestRefused::NoRandomness)?;
     let mut name = TEST_FILE_PREFIX.to_string();
@@ -138,7 +144,9 @@ async fn write_in(share: &Share, folder: &SharePath) -> Result<(), ShareTestRefu
     let name = ShareName::new(&name, NamePolicy::Refuse).map_err(ShareError::NameInvalid)?;
     let file = folder.join(&name);
     let refused = |error| match error {
-        ShareError::AccessDenied | ShareError::ReadOnly => ShareTestRefused::WriteRefused,
+        ShareError::AccessDenied | ShareError::ReadOnly => ShareTestRefused::WriteRefused {
+            folder: asked.clone(),
+        },
         error => ShareTestRefused::Share(error),
     };
     // A write that fails removes its file itself.
@@ -194,10 +202,25 @@ mod tests {
             memory.fail_next_write(refused);
             assert_eq!(
                 test_share(&memory.share(), &folders([])).await,
-                Err(ShareTestRefused::WriteRefused)
+                Err(ShareTestRefused::WriteRefused { folder: path("") })
             );
             assert!(names(&memory, "").is_empty());
         }
+    }
+
+    // The folder asked for is named, not the one above it that was written in.
+    #[tokio::test]
+    async fn a_refused_write_names_the_folder_it_was_for() {
+        let memory = MemoryShare::new(1 << 20);
+        let share = memory.share();
+        share.create_dir(&path("library")).await.unwrap();
+        memory.fail_next_write(ShareError::AccessDenied);
+        assert_eq!(
+            test_share(&share, &folders(["library/tv"])).await,
+            Err(ShareTestRefused::WriteRefused {
+                folder: path("library/tv")
+            })
+        );
     }
 
     // A send makes the folders it needs, so the one above is asked and

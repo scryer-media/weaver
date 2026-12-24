@@ -8,5 +8,6 @@ mutation TestSmbShare($id: Int!) {
     outcome
     freeBytes
     totalBytes
+    folder
   }
 }

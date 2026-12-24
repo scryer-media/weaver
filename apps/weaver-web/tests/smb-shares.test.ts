@@ -22,6 +22,7 @@ import {
   smbAddress,
   smbShareForm,
   smbShareInput,
+  testResultText,
   type ShareSendFailureCode,
   type SmbAddressProblem,
   type SmbSearchOutcome,
@@ -53,6 +54,18 @@ test("a job's place on a share reads as a file manager takes it", () => {
   assert.equal(
     shareLocation({ host: "tower.lan", share: "media", path: "" }),
     "\\\\tower.lan\\media",
+  );
+});
+
+test("a refused test says which folder, and nothing for the share's root", () => {
+  const text = (outcome: SmbShareOutcome, folder: string | null) =>
+    testResultText(englishTranslate, { outcome, folder });
+  const refused = nextEn["next.shares.outcome.WRITE_REFUSED"];
+  assert.equal(text("WRITE_REFUSED", "library/tv"), `${refused}: library/tv`);
+  assert.equal(text("WRITE_REFUSED", ""), refused);
+  assert.equal(
+    text("SIGN_IN_REFUSED", null),
+    nextEn["next.shares.outcome.SIGN_IN_REFUSED"],
   );
 });
 
