@@ -6898,6 +6898,7 @@ type QueryRoot {
 	the last check found. Contacts nobody.
 	"""
 	scriptRuntimes: [ScriptRuntime!]!
+	"""
 	Every saved SMB share, by id.
 	"""
 	smbShares: [SmbShare!]!
