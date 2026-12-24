@@ -375,6 +375,13 @@ opt-level = 3
 [profile.rc.package.zstd-sys]
 opt-level = 3
 
+# The rules engine: every job is judged by every rule that selects it.
+[profile.rc.package.regorus]
+opt-level = 3
+
+[profile.rc.package.weaver-rules]
+opt-level = 3
+
 [profile.rc.package.libsqlite3-sys]
 opt-level = 3
 
