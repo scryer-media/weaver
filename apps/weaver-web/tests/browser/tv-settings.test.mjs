@@ -1349,6 +1349,28 @@ const cutHeadings = (page) =>
       .map(([heading, box]) => `${heading.textContent} at ${box.top - edge}`);
   });
 
+/** The rows that a heading held at the top of the scrolling area covers in part. */
+const coveredRows = (page) =>
+  page.evaluate(() => {
+    const area = document.querySelector("[data-remote-first].overflow-y-auto");
+    if (area === null) return [];
+    const edge = area.getBoundingClientRect().top;
+    const held = [...area.querySelectorAll("[data-heading]")].find(
+      (heading) =>
+        getComputedStyle(heading).position === "sticky" &&
+        Math.abs(heading.getBoundingClientRect().top - edge) <= 1.5,
+    );
+    if (held === undefined) return [];
+    const line = held.getBoundingClientRect().bottom;
+    return [...area.querySelectorAll(".border-b:not([data-heading])")]
+      .map((row) => [row, row.getBoundingClientRect()])
+      .filter(
+        ([, box]) =>
+          box.height <= 120 && box.top < line - 1.5 && box.bottom > line + 1.5,
+      )
+      .map(([row]) => row.textContent);
+  });
+
 test("no heading of a scrolled panel is cut in two, at any stop down it and back up", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
@@ -1378,6 +1400,7 @@ test("no heading of a scrolled panel is cut in two, at any stop down it and back
         const before = await page.evaluateHandle(() => document.activeElement);
         await page.keyboard.press(key);
         assert.deepEqual(await cutHeadings(page), [], `${slug}, ${key}`);
+        assert.deepEqual(await coveredRows(page), [], `${slug}, ${key}`);
         held += await page.evaluate(
           () =>
             [...document.querySelectorAll("[data-heading]")].filter(
@@ -1395,6 +1418,37 @@ test("no heading of a scrolled panel is cut in two, at any stop down it and back
     assert.ok(held > 0, `${slug} has headings held at its top`);
     await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
   }
+  await close();
+});
+
+test("what stands after a panel's last control comes whole into view, under a whole row", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "backup");
+  await page.getByTestId("field-autoTime").waitFor();
+  await page.keyboard.press("ArrowRight");
+  const scrolled = () =>
+    page.evaluate(() => {
+      const area = document.querySelector(
+        "[data-remote-first].overflow-y-auto",
+      );
+      return [document.activeElement.outerHTML, area?.scrollTop ?? 0].join();
+    });
+  for (let before = ""; before !== (await scrolled());) {
+    before = await scrolled();
+    await page.keyboard.press("ArrowDown");
+  }
+  const [text, foot] = await page.evaluate(() => {
+    const area = document.querySelector("[data-remote-first].overflow-y-auto");
+    const last = [...area.querySelectorAll("[data-heading]")].at(-1);
+    return [
+      last.parentElement.lastElementChild.getBoundingClientRect().bottom,
+      area.getBoundingClientRect().bottom,
+    ];
+  });
+  assert.ok(text <= foot + 1, `it ends at ${text} of ${foot}`);
+  assert.deepEqual(await coveredRows(page), []);
+  assert.deepEqual(await cutHeadings(page), []);
   await close();
 });
 
@@ -1497,6 +1551,35 @@ test("right from the list of settings comes to the first rule, and to Add rule w
   await close();
 });
 
+test("right from the list of settings comes to the first control of every panel, wherever its row is", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  for (const [slug, first] of [
+    ["general", "appearance-palette-"],
+    ["torrents/general", "field-"],
+    ["schedules", "add-schedules"],
+    ["backup", "field-"],
+  ]) {
+    await panel(page, slug);
+    await page.locator(`main [data-testid^="${first}"]`).first().waitFor();
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const at = document.activeElement;
+        const body = at.closest("[data-remote-first]");
+        return [
+          body !== null,
+          [...body.querySelectorAll("button, input, select")].indexOf(at),
+        ];
+      }),
+      [true, 0],
+      slug,
+    );
+    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
+  }
+  await close();
+});
+
 test("a category just made has the focus once it is listed", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -1551,35 +1634,6 @@ test("the arrows go past a rule's code until OK opens it, and out of it again", 
   };
   await settings(page);
   await panel(page, "rules");
-test("right from the list of settings comes to the first control of every panel, wherever its row is", async () => {
-  const { page, close } = await open();
-  await settings(page);
-  for (const [slug, first] of [
-    ["general", "appearance-palette-"],
-    ["torrents/general", "field-"],
-    ["schedules", "add-schedules"],
-    ["backup", "field-"],
-  ]) {
-    await panel(page, slug);
-    await page.locator(`main [data-testid^="${first}"]`).first().waitFor();
-    await page.keyboard.press("ArrowRight");
-    assert.deepEqual(
-      await page.evaluate(() => {
-        const at = document.activeElement;
-        const body = at.closest("[data-remote-first]");
-        return [
-          body !== null,
-          [...body.querySelectorAll("button, input, select")].indexOf(at),
-        ];
-      }),
-      [true, 0],
-      slug,
-    );
-    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
-  }
-  await close();
-});
-
   await enter("add-rules");
   await enter("rule-template-option-tag-private");
   await enter("rule-editor-tab-REGO");

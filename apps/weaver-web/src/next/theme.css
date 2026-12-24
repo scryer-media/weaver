@@ -683,6 +683,15 @@ html[data-weaver-android="tv"] .flex-1.overflow-y-auto {
   scroll-padding-block: 40px calc(var(--wv-safe-y) + 6px);
 }
 
+/* Room at the end of an area, so that its last text can be reached with a whole
+ * row at the top; see `wholeTop` in lib/android-focus.ts. */
+[data-remote-room]::after {
+  display: block;
+  flex: none;
+  height: var(--wv-remote-room);
+  content: "";
+}
+
 html[data-weaver-android="tv"] .wv-safe-screen {
   padding: var(--wv-safe-y) var(--wv-safe-x);
 }
