@@ -4,7 +4,7 @@
 // The `/api/*` handlers' refusals before they do any work: each keeps its
 // status and carries the same stable code the GraphQL endpoint uses.
 
-use super::super::graphql::refusal;
+use super::super::refusal_code::RefusalCode;
 use super::*;
 
 const READ_KEY: &str = "fixture-refusal-read-key";
@@ -54,7 +54,10 @@ async fn job_downloads_refuse_with_a_code() {
 
     let (status, payload) = send(app.clone(), request("GET", "/api/jobs/1/nzb", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::AUTHENTICATION_REQUIRED);
+    assert_eq!(
+        payload["code"],
+        RefusalCode::AuthenticationRequired.as_str()
+    );
 
     let output_file = Request::builder()
         .method("POST")
@@ -65,7 +68,7 @@ async fn job_downloads_refuse_with_a_code() {
         .unwrap();
     let (status, payload) = send(app, output_file).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY);
+    assert_eq!(payload["code"], RefusalCode::InvalidApiKey.as_str());
 }
 
 #[tokio::test]
@@ -79,7 +82,10 @@ async fn auth_actions_refuse_with_a_code() {
         .route("/api/auth/signout-all", post(auth::sign_out_all_handler))
         .layer(axum::extract::connect_info::MockConnectInfo(peer_addr))
         .layer(Extension(auth::LoginRateLimiter::default()))
-        .layer(Extension(request_auth(api_key_cache(READ_KEY, "read"))));
+        .layer(Extension(request_auth(api_key_cache(
+            READ_KEY,
+            CallerScope::Read,
+        ))));
 
     let verify = Request::builder()
         .method("POST")
@@ -91,7 +97,10 @@ async fn auth_actions_refuse_with_a_code() {
         .unwrap();
     let (status, payload) = send(app.clone(), verify).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::AUTHENTICATION_REQUIRED);
+    assert_eq!(
+        payload["code"],
+        RefusalCode::AuthenticationRequired.as_str()
+    );
 
     let (status, payload) = send(
         app.clone(),
@@ -99,7 +108,7 @@ async fn auth_actions_refuse_with_a_code() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY);
+    assert_eq!(payload["code"], RefusalCode::InvalidApiKey.as_str());
 
     let (status, payload) = send(
         app,
@@ -107,7 +116,7 @@ async fn auth_actions_refuse_with_a_code() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(payload["code"], refusal::FORBIDDEN);
+    assert_eq!(payload["code"], RefusalCode::Forbidden.as_str());
 }
 
 #[tokio::test]
@@ -123,11 +132,11 @@ async fn backup_reads_refuse_with_a_code() {
         rss,
         std::env::temp_dir(),
     );
-    let keys = api_key_cache(READ_KEY, "read");
+    let keys = api_key_cache(READ_KEY, CallerScope::Read);
     keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(ADMIN_KEY),
         id: 43,
-        scope: "admin".to_string(),
+        scope: CallerScope::Admin,
     });
     let app = Router::new()
         .route("/api/backup/status", get(backup::backup_status_handler))
@@ -140,7 +149,10 @@ async fn backup_reads_refuse_with_a_code() {
 
     let (status, payload) = send(app.clone(), request("GET", "/api/backup/status", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::AUTHENTICATION_REQUIRED);
+    assert_eq!(
+        payload["code"],
+        RefusalCode::AuthenticationRequired.as_str()
+    );
 
     let (status, payload) = send(
         app.clone(),
@@ -148,7 +160,7 @@ async fn backup_reads_refuse_with_a_code() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(payload["code"], refusal::FORBIDDEN);
+    assert_eq!(payload["code"], RefusalCode::Forbidden.as_str());
 
     // An administrator without the one-time download token is refused too.
     let (status, payload) = send(
@@ -161,7 +173,7 @@ async fn backup_reads_refuse_with_a_code() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(payload["code"], refusal::FORBIDDEN);
+    assert_eq!(payload["code"], RefusalCode::Forbidden.as_str());
 }
 
 #[tokio::test]
@@ -174,12 +186,12 @@ async fn diagnostics_refuse_with_a_code() {
         .expect("an unknown key is refused");
     let (status, payload) = refusal_of(*refused).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY);
+    assert_eq!(payload["code"], RefusalCode::InvalidApiKey.as_str());
 
     let mut headers = HeaderMap::new();
     headers.insert("x-api-key", HeaderValue::from_static(READ_KEY));
     let refused = diagnostics::admin_caller(
-        &request_auth(api_key_cache(READ_KEY, "read")),
+        &request_auth(api_key_cache(READ_KEY, CallerScope::Read)),
         None,
         &headers,
     )
@@ -188,7 +200,7 @@ async fn diagnostics_refuse_with_a_code() {
     .expect("a read key is refused");
     let (status, payload) = refusal_of(*refused).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(payload["code"], refusal::FORBIDDEN);
+    assert_eq!(payload["code"], RefusalCode::Forbidden.as_str());
 }
 
 // A refusal that names no code of its own carries the one its status means,

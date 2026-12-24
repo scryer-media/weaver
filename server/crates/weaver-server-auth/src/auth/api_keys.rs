@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use weaver_server_db::persistence::StateError;
+use weaver_server_base::security::CallerScope;
 use weaver_server_db::persistence::connection::Database;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use weaver_server_db::persistence::{ApiKeyStoreFault, StateError};
 
 // A row in the `api_keys` table.
 #[derive(Debug, Clone)]
 pub struct ApiKeyRow {
     pub id: i64,
     pub name: String,
-    pub scope: String,
+    pub scope: CallerScope,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
 }
@@ -19,7 +20,7 @@ pub struct ApiKeyRow {
 pub struct ApiKeyAuthRow {
     pub key_hash: [u8; 32],
     pub id: i64,
-    pub scope: String,
+    pub scope: CallerScope,
 }
 
 pub trait AuthApiKeysQueries {
@@ -27,7 +28,7 @@ pub trait AuthApiKeysQueries {
         &self,
         name: &str,
         key_hash: &[u8; 32],
-        scope: &str,
+        scope: CallerScope,
     ) -> Result<i64, StateError>;
     fn lookup_api_key(&self, key_hash: &[u8; 32]) -> Result<Option<ApiKeyRow>, StateError>;
     fn list_api_keys(&self) -> Result<Vec<ApiKeyRow>, StateError>;
@@ -42,12 +43,12 @@ impl AuthApiKeysQueries for Database {
         &self,
         name: &str,
         key_hash: &[u8; 32],
-        scope: &str,
+        scope: CallerScope,
     ) -> Result<i64, StateError> {
         let datastore = self.datastore();
         let name = name.to_string();
         let key_hash = key_hash.to_vec();
-        let scope = scope.to_string();
+        let scope = stored_scope(scope)?;
         let created_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -64,7 +65,7 @@ impl AuthApiKeysQueries for Database {
                 &[
                     SqlArg::Text(name),
                     SqlArg::OptBytes(Some(key_hash)),
-                    SqlArg::Text(scope),
+                    SqlArg::Text(scope.to_string()),
                     SqlArg::I64(created_at),
                 ],
             )
@@ -74,7 +75,9 @@ impl AuthApiKeysQueries for Database {
         })
     }
 
-    // Look up an API key by its SHA-256 hash.
+    // Look up an API key by its SHA-256 hash. A key whose stored scope is not
+    // a known one is `ApiKeyStoreFault::UnknownScope`: it has no scope to run
+    // with, so its caller refuses it.
     fn lookup_api_key(&self, key_hash: &[u8; 32]) -> Result<Option<ApiKeyRow>, StateError> {
         let datastore = self.datastore();
         let key_hash = key_hash.to_vec();
@@ -86,12 +89,13 @@ impl AuthApiKeysQueries for Database {
                 &[SqlArg::OptBytes(Some(key_hash))],
             )
             .await?
-            .map(api_key_row_from_sql)
+            .map(|row| api_key_row_from_sql(&row))
             .transpose()
         })
     }
 
-    // List all API keys (without hashes).
+    // List all API keys (without hashes). A key with an unknown stored scope
+    // is refused at every use, and is left out with a warning.
     fn list_api_keys(&self) -> Result<Vec<ApiKeyRow>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
@@ -102,7 +106,7 @@ impl AuthApiKeysQueries for Database {
                 &[],
             )
             .await?;
-            rows.into_iter().map(api_key_row_from_sql).collect()
+            known_scopes(rows, api_key_row_from_sql)
         })
     }
 
@@ -115,22 +119,19 @@ impl AuthApiKeysQueries for Database {
                 &[],
             )
             .await?;
-            rows.into_iter()
-                .map(|row| {
-                    let key_hash_bytes = row.opt_bytes("key_hash")?.ok_or_else(|| {
-                        StateError::Database("api key hash cannot be NULL".to_string())
-                    })?;
-                    let key_hash =
-                        <[u8; 32]>::try_from(key_hash_bytes.as_slice()).map_err(|_| {
-                            StateError::Database("api key hash must be 32 bytes".to_string())
-                        })?;
-                    Ok(ApiKeyAuthRow {
-                        key_hash,
-                        id: row.i64("id")?,
-                        scope: row.text("scope")?,
-                    })
+            known_scopes(rows, |row| {
+                let key_hash_bytes = row.opt_bytes("key_hash")?.ok_or_else(|| {
+                    StateError::Database("api key hash cannot be NULL".to_string())
+                })?;
+                let key_hash = <[u8; 32]>::try_from(key_hash_bytes.as_slice()).map_err(|_| {
+                    StateError::Database("api key hash must be 32 bytes".to_string())
+                })?;
+                Ok(ApiKeyAuthRow {
+                    key_hash,
+                    id: row.i64("id")?,
+                    scope: scope_from_stored(&row.text("scope")?)?,
                 })
-                .collect()
+            })
         })
     }
 
@@ -163,13 +164,55 @@ impl AuthApiKeysQueries for Database {
     }
 }
 
-fn api_key_row_from_sql(
-    row: weaver_server_db::persistence::sql_runtime::SqlRow,
-) -> Result<ApiKeyRow, StateError> {
+// `api_keys.scope` as a scope. `integration` is the column's first value and
+// still its default; it is a control key.
+fn scope_from_stored(stored: &str) -> Result<CallerScope, ApiKeyStoreFault> {
+    match stored {
+        "read" => Ok(CallerScope::Read),
+        "control" | "integration" => Ok(CallerScope::Control),
+        "admin" => Ok(CallerScope::Admin),
+        _ => Err(ApiKeyStoreFault::UnknownScope),
+    }
+}
+
+// A scope as `api_keys.scope` holds it. A key is never given the scope of a
+// local caller or a script run.
+fn stored_scope(scope: CallerScope) -> Result<&'static str, ApiKeyStoreFault> {
+    match scope {
+        CallerScope::Read => Ok("read"),
+        CallerScope::Control => Ok("control"),
+        CallerScope::Admin => Ok("admin"),
+        CallerScope::Local | CallerScope::ScriptRun => Err(ApiKeyStoreFault::ScopeNotForKeys),
+    }
+}
+
+// The rows `read` takes, without those of an unknown scope: one such key
+// neither stops the others from loading nor is let in.
+fn known_scopes<T>(
+    rows: Vec<SqlRow>,
+    read: impl Fn(&SqlRow) -> Result<T, StateError>,
+) -> Result<Vec<T>, StateError> {
+    let mut known = Vec::new();
+    for row in rows {
+        match read(&row) {
+            Ok(value) => known.push(value),
+            Err(StateError::ApiKey(ApiKeyStoreFault::UnknownScope)) => {
+                tracing::warn!(
+                    id = row.i64("id")?,
+                    "an API key's stored scope is not a known one; the key is refused"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(known)
+}
+
+fn api_key_row_from_sql(row: &SqlRow) -> Result<ApiKeyRow, StateError> {
     Ok(ApiKeyRow {
         id: row.i64("id")?,
         name: row.text("name")?,
-        scope: row.text("scope")?,
+        scope: scope_from_stored(&row.text("scope")?)?,
         created_at: row.i64("created_at")?,
         last_used_at: row.opt_i64("last_used_at")?,
     })

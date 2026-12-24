@@ -23,7 +23,6 @@ use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use tokio::sync::watch;
 
-use crate::LoadError;
 use crate::jobs::JobId;
 use crate::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 use crate::pipeline::graph::job::Storage;
@@ -48,6 +47,7 @@ use crate::torrents::tee::{Parts, Plan, Reading, Tee};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
 };
+use crate::{LoadError, StateError};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
@@ -716,7 +716,7 @@ impl TorrentService {
         torrent: &mut Live,
         parsed: &Parsed,
         left_out: &[usize],
-    ) -> Result<bool, String> {
+    ) -> Result<bool, GiveError> {
         let made = self
             .metainfo_made(
                 &torrent.record,
@@ -769,7 +769,7 @@ impl TorrentService {
             {
                 return MetainfoMade {
                     described: None,
-                    store: Err(state_error(error)),
+                    store: Err(GiveError::Levels(error)),
                 };
             }
         }
@@ -806,7 +806,11 @@ impl TorrentService {
 
     // The torrent of `give_metainfo` given what `metainfo_made` made of
     // it: true when its store holds every file it wants.
-    pub(super) fn give_made(&self, torrent: &mut Live, made: MetainfoMade) -> Result<bool, String> {
+    pub(super) fn give_made(
+        &self,
+        torrent: &mut Live,
+        made: MetainfoMade,
+    ) -> Result<bool, GiveError> {
         if let Some(described) = made.described {
             described.give(torrent);
         }
@@ -825,7 +829,7 @@ impl TorrentService {
         job_id: JobId,
         made: Making,
         levels: &[FilePriority],
-    ) -> Result<Option<(TorrentStore, bool, bool)>, String> {
+    ) -> Result<Option<(TorrentStore, bool, bool)>, GiveError> {
         // Off the runtime, as a restore makes it: it reads the database and
         // the files. One that panics fails the torrent.
         let making = {
@@ -834,21 +838,13 @@ impl TorrentService {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service.store::<!>(job_id, made, Err)
                 }))
-                .unwrap_or_else(|_| {
-                    Err(Unmade::Fails(
-                        "making the torrent's store panicked".to_string(),
-                    ))
-                })
+                .map_err(|_| GiveError::StorePanicked)
             })
         };
-        let (store, notes) =
-            making
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|unmade| match unmade {
-                    Unmade::Fails(error) => error,
-                    Unmade::Waits(never) => never,
-                })?;
+        let (store, notes) = making.await??.map_err(|unmade| match unmade {
+            Unmade::Fails(error) => GiveError::Store(error),
+            Unmade::Waits(never) => never,
+        })?;
         for note in &notes {
             note.say(job_id);
         }
@@ -3262,5 +3258,21 @@ impl Described {
 // when it has no store to make.
 pub(super) struct MetainfoMade {
     described: Option<Described>,
-    store: Result<Option<(TorrentStore, bool, bool)>, String>,
+    store: Result<Option<(TorrentStore, bool, bool)>, GiveError>,
+}
+
+// Why a torrent could not be given its metainfo, by cause.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum GiveError {
+    // The levels of the files left out were not written.
+    #[error(transparent)]
+    Levels(StateError),
+    // The task that makes the store did not finish.
+    #[error(transparent)]
+    MakerStopped(#[from] tokio::task::JoinError),
+    #[error("making the torrent's store panicked")]
+    StorePanicked,
+    // The store could not be made, in the words of `TorrentService::store`.
+    #[error("{0}")]
+    Store(String),
 }

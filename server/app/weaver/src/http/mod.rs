@@ -17,6 +17,7 @@ mod oauth;
 mod oidc;
 mod pairing;
 mod passkey;
+mod refusal_code;
 mod request_metrics;
 mod routes;
 mod sabnzbd;
@@ -52,6 +53,8 @@ pub(crate) use self::auth::hash_to_hex;
 pub(crate) use self::metrics::PrometheusMetricsExporter;
 pub(crate) use self::request_metrics::HttpMetricsHandle;
 pub(crate) use self::upgrade_splash::UpgradeSplash;
+
+use self::refusal_code::RefusalCode;
 
 #[derive(Clone)]
 struct SessionToken(Arc<String>);
@@ -133,10 +136,10 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 // The `error_response` body with a stable `code` beside the sentence, for a
 // refusal a machine client has to tell apart. Clients match the code; the
 // sentence is for people and may be reworded.
-fn coded_error_response(status: StatusCode, code: &str, message: &str) -> Response {
+fn coded_error_response(status: StatusCode, code: RefusalCode, message: &str) -> Response {
     (
         status,
-        Json(serde_json::json!({ "code": code, "error": message })),
+        Json(serde_json::json!({ "code": code.as_str(), "error": message })),
     )
         .into_response()
 }
@@ -145,15 +148,15 @@ fn coded_error_response(status: StatusCode, code: &str, message: &str) -> Respon
 // own: not found, bad input, a conflict, an upload past its limit, too many
 // attempts, a password check that is due, or a fault. Any other status has
 // none.
-fn status_code_name(status: StatusCode) -> Option<&'static str> {
+fn status_code_name(status: StatusCode) -> Option<RefusalCode> {
     match status {
-        StatusCode::NOT_FOUND => Some("NOT_FOUND"),
-        StatusCode::BAD_REQUEST => Some("INVALID_INPUT"),
-        StatusCode::CONFLICT => Some("CONFLICT"),
-        StatusCode::PAYLOAD_TOO_LARGE => Some("UPLOAD_TOO_LARGE"),
-        StatusCode::TOO_MANY_REQUESTS => Some("RATE_LIMITED"),
-        StatusCode::PRECONDITION_REQUIRED => Some("REAUTH_REQUIRED"),
-        StatusCode::INTERNAL_SERVER_ERROR => Some("INTERNAL"),
+        StatusCode::NOT_FOUND => Some(RefusalCode::NotFound),
+        StatusCode::BAD_REQUEST => Some(RefusalCode::InvalidInput),
+        StatusCode::CONFLICT => Some(RefusalCode::Conflict),
+        StatusCode::PAYLOAD_TOO_LARGE => Some(RefusalCode::UploadTooLarge),
+        StatusCode::TOO_MANY_REQUESTS => Some(RefusalCode::RateLimited),
+        StatusCode::PRECONDITION_REQUIRED => Some(RefusalCode::ReauthRequired),
+        StatusCode::INTERNAL_SERVER_ERROR => Some(RefusalCode::Internal),
         _ => None,
     }
 }
@@ -163,7 +166,7 @@ fn status_code_name(status: StatusCode) -> Option<&'static str> {
 // one.
 fn coded_status_response(status: StatusCode) -> Response {
     match status_code_name(status) {
-        Some(code) => (status, Json(serde_json::json!({ "code": code }))).into_response(),
+        Some(code) => (status, Json(serde_json::json!({ "code": code.as_str() }))).into_response(),
         None => status.into_response(),
     }
 }
@@ -193,27 +196,26 @@ pub(crate) enum Refused {
 // `FORBIDDEN` for a scope. A status that is no refusal keeps its bare
 // response.
 fn refusal_response(refused: Refused, headers: &HeaderMap) -> Response {
-    use graphql::refusal;
     match refused {
         Refused::Caller(status @ StatusCode::UNAUTHORIZED)
             if headers.contains_key(header::AUTHORIZATION) || headers.contains_key("x-api-key") =>
         {
-            coded_error_response(status, refusal::INVALID_API_KEY, "invalid API key")
+            coded_error_response(status, RefusalCode::InvalidApiKey, "invalid API key")
         }
         Refused::Caller(status @ StatusCode::UNAUTHORIZED) => coded_error_response(
             status,
-            refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "authentication required",
         ),
         Refused::Caller(status @ StatusCode::FORBIDDEN) => coded_error_response(
             status,
-            refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         ),
         Refused::Caller(other) => other.into_response(),
         Refused::Scope => coded_error_response(
             StatusCode::FORBIDDEN,
-            refusal::FORBIDDEN,
+            RefusalCode::Forbidden,
             "this API key's scope does not allow this request",
         ),
     }

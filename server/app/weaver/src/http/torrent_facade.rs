@@ -419,7 +419,7 @@ impl TorrentFacadeContext {
             super::auth::lookup_api_key_auth(&inner.db, &inner.api_key_cache, key_hash).await?;
         Ok(row.map(|row| {
             super::auth::queue_touch_api_key_last_used(&inner.db, row.id);
-            super::auth::caller_scope_from_api_key_scope(&row.scope)
+            row.scope
         }))
     }
 

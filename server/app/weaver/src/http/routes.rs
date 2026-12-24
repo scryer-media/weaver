@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use weaver_server_core::auth::generate_api_key;
+use weaver_server_core::auth::repository::{SETUP_PENDING_SETTING_KEY, SetupPending};
 use weaver_server_core::security::{HttpAuthority, RuntimeSecurityConfig};
 
 use super::setup_code::FirstSetup;
@@ -160,11 +161,12 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
     let setup_challenge = if security.authenticated_access_mode()
         && auth_cache.snapshot().is_none()
         && db
-            .get_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)
+            .get_setting(SETUP_PENDING_SETTING_KEY)
             .ok()
             .flatten()
             .as_deref()
-            == Some("pending")
+            .and_then(SetupPending::parse)
+            == Some(SetupPending::Pending)
     {
         match super::setup_code::first_setup(&security) {
             FirstSetup::Code => {

@@ -12,6 +12,8 @@ use axum::response::{IntoResponse, Response};
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::runtime::restart::RestartController;
 
+use super::refusal_code::RefusalCode;
+
 // How long the accepted response is given to reach the browser before the
 // process starts tearing itself down. The page polls for the server coming
 // back, so it has to learn the restart was accepted before it stops answering.
@@ -56,7 +58,7 @@ pub(super) async fn restart_handler(
             .reason
             .unwrap_or_else(|| "this deployment cannot restart Weaver".to_string());
         tracing::warn!(reason, "refused a restart request");
-        return super::coded_error_response(StatusCode::CONFLICT, "CONFLICT", &reason);
+        return super::coded_error_response(StatusCode::CONFLICT, RefusalCode::Conflict, &reason);
     }
 
     tracing::info!(

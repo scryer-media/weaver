@@ -45,7 +45,7 @@ use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 
 use super::diagnostics::DiagnosticsSources;
-use super::graphql::refusal;
+use super::refusal_code::RefusalCode;
 use catalog::Catalog;
 use server::WeaverMcpServer;
 
@@ -120,7 +120,7 @@ pub(super) async fn mcp_handler(
     if !request_auth.security.mcp_enabled() {
         return refusal_response(
             StatusCode::FORBIDDEN,
-            refusal::MCP_DISABLED,
+            RefusalCode::McpDisabled,
             "the Weaver MCP endpoint is turned off in Settings > Security",
         );
     }
@@ -134,7 +134,7 @@ pub(super) async fn mcp_handler(
     ) {
         return refusal_response(
             StatusCode::FORBIDDEN,
-            refusal::MCP_ORIGIN_NOT_ALLOWED,
+            RefusalCode::McpOriginNotAllowed,
             "this Origin may not call the Weaver MCP endpoint",
         );
     }
@@ -167,14 +167,14 @@ pub(super) async fn mcp_handler(
         Err(BodyRefusal::TooLarge) => {
             return refusal_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                refusal::MCP_REQUEST_TOO_LARGE,
+                RefusalCode::McpRequestTooLarge,
                 "the MCP request body is too large",
             );
         }
         Err(BodyRefusal::Unreadable) => {
             return refusal_response(
                 StatusCode::BAD_REQUEST,
-                refusal::MCP_REQUEST_BODY_UNREADABLE,
+                RefusalCode::McpRequestBodyUnreadable,
                 "the MCP request body could not be read",
             );
         }
@@ -242,13 +242,13 @@ fn caller_refusal(status: StatusCode, headers: &HeaderMap) -> Response {
 fn api_key_required(offered: bool) -> Response {
     let (code, message, challenge) = if offered {
         (
-            refusal::MCP_API_KEY_INVALID,
+            RefusalCode::McpApiKeyInvalid,
             "the API key is invalid or no longer authorized",
             "Bearer error=\"invalid_token\"",
         )
     } else {
         (
-            refusal::MCP_API_KEY_REQUIRED,
+            RefusalCode::McpApiKeyRequired,
             "the Weaver MCP endpoint accepts only an API key, as a bearer token or X-API-Key",
             "Bearer",
         )
@@ -261,7 +261,7 @@ fn api_key_required(offered: bool) -> Response {
     response
 }
 
-fn refusal_response(status: StatusCode, code: &str, message: &str) -> Response {
+fn refusal_response(status: StatusCode, code: RefusalCode, message: &str) -> Response {
     let mut response = super::coded_error_response(status, code, message);
     response
         .headers_mut()

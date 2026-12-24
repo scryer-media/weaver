@@ -2118,6 +2118,16 @@ pub struct Holds {
 #[cfg(any(test, feature = "test-support"))]
 pub type Tiers = Vec<Vec<String>>;
 
+// A write of what a torrent holds, by when its files move.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldWrite {
+    // Before they move (`hold_destination`).
+    BeforeMove,
+    // Once they moved (`sync_held`).
+    AfterMove,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Seams {
@@ -2190,9 +2200,8 @@ pub struct Seams {
     // job, in the order the fetches were asked for. `None` is a fetch that
     // announces to the link's own trackers.
     pub resolve_tiers: Mutex<Vec<(JobId, Option<Tiers>)>>,
-    // A write of what a torrent holds is refused, 1 once its files moved
-    // (`sync_held`), 2 before they move (`hold_destination`).
-    pub sync_held_fails: std::sync::atomic::AtomicU8,
+    // The write of what a torrent holds that is refused, while it is set.
+    pub sync_held_fails: Mutex<Option<HeldWrite>>,
     // Run once a torrent's store has counted a piece and the settle is told,
     // right before its session hears the piece is stored and counts it.
     pub piece_counted_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,

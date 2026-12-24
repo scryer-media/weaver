@@ -35,25 +35,20 @@ impl AuthMutation {
         let db = ctx.data::<Database>()?;
         let raw_key = generate_api_key();
         let key_hash = hash_api_key(&raw_key);
-        let scope_str = match scope {
-            ApiKeyScope::Read => "read",
-            ApiKeyScope::Control => "control",
-            ApiKeyScope::Admin => "admin",
-        };
         let db = db.clone();
         let name_clone = name.clone();
         let id = spawn_blocking_with(
-            move || db.insert_api_key(&name_clone, &key_hash, scope_str),
+            move || db.insert_api_key(&name_clone, &key_hash, scope.into()),
             state_error,
         )
         .await?;
         ctx.data::<ApiKeyCache>()?.upsert(ApiKeyAuthRow {
             key_hash,
             id,
-            scope: scope_str.to_string(),
+            scope: scope.into(),
         });
 
-        info!(id, name = %name, scope = scope_str, "API key created");
+        info!(id, name = %name, scope = ?scope, "API key created");
 
         Ok(CreateApiKeyResult {
             key: ApiKey {
@@ -87,12 +82,7 @@ impl AuthMutation {
             .map(|row| ApiKey {
                 id: row.id,
                 name: row.name,
-                scope: match row.scope.as_str() {
-                    "read" => ApiKeyScope::Read,
-                    "control" | "integration" => ApiKeyScope::Control,
-                    "admin" => ApiKeyScope::Admin,
-                    _ => ApiKeyScope::Control,
-                },
+                scope: row.scope.into(),
                 created_at: row.created_at as f64 * 1000.0,
                 last_used_at: row.last_used_at.map(|value| value as f64 * 1000.0),
             })

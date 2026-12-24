@@ -17,15 +17,7 @@ impl AuthQuery {
     /// trusted network) is `ADMIN`. Read from the request, never the database.
     #[graphql(guard = "ReadGuard")]
     async fn caller_scope(&self, ctx: &Context<'_>) -> Result<crate::auth::types::ApiKeyScope> {
-        use crate::auth::types::ApiKeyScope;
-        use weaver_server_core::auth::CallerScope;
-        Ok(match ctx.data::<CallerScope>()? {
-            CallerScope::Local | CallerScope::Admin => ApiKeyScope::Admin,
-            CallerScope::Control => ApiKeyScope::Control,
-            // A script run reaches only its allowlist, which leaves this field
-            // out; it is named here so the match stays whole.
-            CallerScope::Read | CallerScope::ScriptRun => ApiKeyScope::Read,
-        })
+        Ok((*ctx.data::<weaver_server_core::auth::CallerScope>()?).into())
     }
 
     /// The sign-in provider's settings.
@@ -211,12 +203,7 @@ impl AuthQuery {
             .map(|r| ApiKey {
                 id: r.id,
                 name: r.name,
-                scope: match r.scope.as_str() {
-                    "read" => ApiKeyScope::Read,
-                    "control" | "integration" => ApiKeyScope::Control,
-                    "admin" => ApiKeyScope::Admin,
-                    _ => ApiKeyScope::Control,
-                },
+                scope: r.scope.into(),
                 created_at: r.created_at as f64,
                 last_used_at: r.last_used_at.map(|t| t as f64),
             })

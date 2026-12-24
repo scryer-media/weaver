@@ -146,6 +146,7 @@ pub(crate) fn state_code(error: &StateError) -> &'static str {
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::ApiKey(_)
         | StateError::NoRandomBytes(_) => "INTERNAL",
     }
 }

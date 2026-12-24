@@ -20,11 +20,10 @@ use weaver_server_core::Protocol;
 use weaver_server_core::rss::{AnnounceRefusal, Announced, Announcement};
 
 use super::mcp::{BodyRefusal, read_body};
+use super::refusal_code::RefusalCode;
 
 // Of a name and two links, each many times as long as any is.
 pub(super) const MAX_ANNOUNCE_BODY_BYTES: usize = 64 * 1024;
-
-pub(super) const ANNOUNCES_FULL: &str = "ANNOUNCES_FULL";
 
 // The caller is resolved before any of the body is read. A key is taken from
 // a header alone: a URL ends up in logs.
@@ -74,9 +73,9 @@ pub(super) async fn announce_handler(
         Ok(Announced::Taken) => StatusCode::ACCEPTED.into_response(),
         Ok(Announced::Nothing) => StatusCode::NO_CONTENT.into_response(),
         Err(refusal @ AnnounceRefusal::Off) => {
-            not_now(Protocol::Torrent.names().disabled_code, &refusal)
+            not_now(RefusalCode::Disabled(Protocol::Torrent), &refusal)
         }
-        Err(refusal @ AnnounceRefusal::Full) => not_now(ANNOUNCES_FULL, &refusal),
+        Err(refusal @ AnnounceRefusal::Full) => not_now(RefusalCode::AnnouncesFull, &refusal),
         Err(AnnounceRefusal::State(error)) => {
             tracing::error!(%error, "an announced release could not be looked up");
             super::status_error_response(
@@ -87,7 +86,7 @@ pub(super) async fn announce_handler(
     }
 }
 
-fn not_now(code: &str, refusal: &AnnounceRefusal) -> Response {
+fn not_now(code: RefusalCode, refusal: &AnnounceRefusal) -> Response {
     super::coded_error_response(StatusCode::SERVICE_UNAVAILABLE, code, &refusal.to_string())
 }
 

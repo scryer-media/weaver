@@ -19,6 +19,7 @@ use crate::http::graphql::refusal;
 use crate::http::mcp::catalog::{Operation, OperationKind};
 use crate::http::mcp::confirm::{self, CONFIRM_TTL, Redemption, TOKEN_CHARS};
 use crate::http::mcp::server::{graphql_value, json_error, json_result, text_result};
+use crate::http::refusal_code::RefusalCode;
 
 fn schema(confirmable: bool) -> Value {
     let mut properties = json!({
@@ -83,7 +84,7 @@ fn run(context: ToolContext, mut arguments: Arguments, expected: OperationKind) 
             let mut facts = Map::new();
             facts.insert("tool".into(), json!(operation.kind.tool()));
             return Ok(coded_error_with(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput.as_str(),
                 refusal::MCP_OPERATION_KIND_MISMATCH,
                 "This operation runs through the other run tool.",
                 facts,
@@ -131,13 +132,13 @@ fn confirm_or_refuse(
             None
         }
         Redemption::Unknown => Some(coded_error_with(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput.as_str(),
             refusal::MCP_CONFIRMATION_UNKNOWN,
             "This confirmation is unknown, expired or used; call again without it for a new one.",
             Map::new(),
         )),
         Redemption::Mismatch => Some(coded_error_with(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput.as_str(),
             refusal::MCP_CONFIRMATION_MISMATCH,
             "This confirmation was for a different call and is now spent; confirm the changed call again.",
             Map::new(),

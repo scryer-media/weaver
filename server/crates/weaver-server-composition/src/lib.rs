@@ -104,7 +104,8 @@ pub use operations::{
     RollupMetricsHistoryPoint, StableStateExport,
 };
 pub use persistence::{
-    Database, LoadError, NetworkStoreFault, Refusal, StateError, TorrentStoreFault,
+    ApiKeyStoreFault, Database, LoadError, NetworkStoreFault, Refusal, StateError,
+    TorrentStoreFault,
 };
 pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 pub use runtime::affinity::{

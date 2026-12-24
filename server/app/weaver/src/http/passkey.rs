@@ -25,6 +25,7 @@ use super::auth::{
     LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, login_client_id,
     open_browser_session, signed_in_answer,
 };
+use super::refusal_code::RefusalCode;
 
 // An assertion is a few kilobytes at most.
 const BODY_LIMIT_BYTES: usize = 64 * 1024;
@@ -73,12 +74,12 @@ impl Refusal {
         let (status, code, message) = match self {
             Self::BrowserRequest => (
                 StatusCode::FORBIDDEN,
-                "INVALID_BROWSER_REQUEST",
+                RefusalCode::InvalidBrowserRequest,
                 "a single valid Origin is required",
             ),
             Self::ProxyProtocol => (
                 StatusCode::BAD_REQUEST,
-                "INVALID_PROXY_PROTOCOL",
+                RefusalCode::InvalidProxyProtocol,
                 "invalid proxy protocol header",
             ),
             Self::RateLimited => {
@@ -89,7 +90,7 @@ impl Refusal {
             }
             Self::Unreadable => (
                 StatusCode::BAD_REQUEST,
-                "PASSKEY_REQUEST_INVALID",
+                RefusalCode::PasskeyRequestInvalid,
                 "the passkey answer cannot be read",
             ),
             Self::Passkey(refusal) => {
@@ -103,7 +104,7 @@ impl Refusal {
                     | PasskeyRefusal::TooMany
                     | PasskeyRefusal::NotFound => StatusCode::BAD_REQUEST,
                 };
-                (status, refusal.code(), refusal.message())
+                (status, RefusalCode::Passkey(refusal), refusal.message())
             }
             Self::Failed => {
                 return super::status_error_response(

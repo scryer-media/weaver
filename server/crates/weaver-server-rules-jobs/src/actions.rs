@@ -584,6 +584,7 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
+        | StateError::ApiKey(_)
         | StateError::NoRandomBytes(_) => ActionResult::Failed,
     }
 }

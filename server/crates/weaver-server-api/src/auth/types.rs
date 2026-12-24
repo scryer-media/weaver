@@ -5,12 +5,36 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use async_graphql::{Enum, Error, ErrorExtensions, InputObject, SimpleObject};
+use weaver_server_core::auth::CallerScope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ApiKeyScope {
     Read,
     Control,
     Admin,
+}
+
+impl From<ApiKeyScope> for CallerScope {
+    fn from(scope: ApiKeyScope) -> Self {
+        match scope {
+            ApiKeyScope::Read => Self::Read,
+            ApiKeyScope::Control => Self::Control,
+            ApiKeyScope::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<CallerScope> for ApiKeyScope {
+    fn from(scope: CallerScope) -> Self {
+        match scope {
+            CallerScope::Local | CallerScope::Admin => Self::Admin,
+            CallerScope::Control => Self::Control,
+            // A script run reaches only its allowlist, which leaves out every
+            // field that shows a scope; it is named here so the match stays
+            // whole.
+            CallerScope::Read | CallerScope::ScriptRun => Self::Read,
+        }
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]

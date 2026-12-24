@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
 
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, LoginAuthCache, hash_api_key};
+use weaver_server_core::auth::{
+    ApiKeyAuthRow, ApiKeyCache, CallerScope, LoginAuthCache, hash_api_key,
+};
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::metrics::PipelineMetrics;
@@ -258,11 +260,14 @@ fn rig_around(
     let complete = dir.path().join("complete");
     let config = config(&complete);
     let keys = ApiKeyCache::default();
-    for (id, key, scope) in [(1, ADMIN, "admin"), (2, READER, "read")] {
+    for (id, key, scope) in [
+        (1, ADMIN, CallerScope::Admin),
+        (2, READER, CallerScope::Read),
+    ] {
         keys.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_owned(),
+            scope,
         });
     }
     if let Some(torrents) = &torrents {
@@ -2906,7 +2911,7 @@ async fn rig_with_a_control_key() -> (Rig, PathBuf, PathBuf) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let tv = rig._dir.path().join("media").join("tv");
@@ -2949,7 +2954,7 @@ async fn an_add_refused_for_its_save_folder_fetches_no_url() {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let elsewhere = rig._dir.path().join("elsewhere");
@@ -5784,7 +5789,7 @@ fn with_control_key(rig: &Rig) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
 }
 

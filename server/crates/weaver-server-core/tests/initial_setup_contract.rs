@@ -15,7 +15,7 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::repository::{
     BrowserSession, InitialAuthenticatedSetup, InitialSetupOutcome, SETUP_COMPLETED_SETTING_KEY,
-    SETUP_PENDING_SETTING_KEY,
+    SETUP_PENDING_SETTING_KEY, SetupPending,
 };
 
 fn session(label: &str) -> BrowserSession {
@@ -58,6 +58,13 @@ fn assert_contract(db: &Database) {
     assert!(db.get_auth_credentials().unwrap().is_none());
 
     db.mark_initial_setup_pending().unwrap();
+    let pending = db.get_setting(SETUP_PENDING_SETTING_KEY).unwrap();
+    assert_eq!(pending.as_deref(), Some("pending"));
+    assert_eq!(
+        pending.as_deref().and_then(SetupPending::parse),
+        Some(SetupPending::Pending)
+    );
+    assert_eq!(SetupPending::parse("done"), None);
     let duplicate = session("collision");
     db.create_browser_session(&duplicate).unwrap();
     let mut failing = setup("collision");

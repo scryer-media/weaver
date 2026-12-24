@@ -115,6 +115,31 @@ pub const SETTING_TRUSTED_PROXIES: &str = "trusted_proxies";
 pub const SETTING_MCP_ENABLED: &str = "mcp_enabled";
 // Whether devices other than the one the app runs on may be paired with it.
 pub const SETTING_OTHER_DEVICES: &str = "other_devices";
+
+// What the settings table holds of an on/off switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredSwitch {
+    On,
+    Off,
+    // Neither: only the switch's own mutation writes it, so the row is damaged.
+    Damaged,
+}
+
+impl StoredSwitch {
+    pub fn parse(stored: &str) -> Self {
+        match stored.trim() {
+            "true" => Self::On,
+            "false" => Self::Off,
+            _ => Self::Damaged,
+        }
+    }
+
+    // `enabled` as it is stored.
+    pub const fn stored(enabled: bool) -> &'static str {
+        if enabled { "true" } else { "false" }
+    }
+}
+
 type NetworkPolicySnapshot = (Vec<IpNet>, Vec<IpNet>);
 
 // How browsers are admitted, chosen in the first-run wizard and editable in
@@ -875,10 +900,10 @@ impl RuntimeSecurityConfig {
     // Settle the stored "Allow other devices" switch. Absent is off, and so
     // is a value only damage could have left.
     pub fn apply_stored_other_devices(&self, stored: Option<&str>) {
-        let enabled = match stored.map(str::trim) {
-            None | Some("false") => false,
-            Some("true") => true,
-            Some(_) => {
+        let enabled = match stored.map(StoredSwitch::parse) {
+            None | Some(StoredSwitch::Off) => false,
+            Some(StoredSwitch::On) => true,
+            Some(StoredSwitch::Damaged) => {
                 tracing::warn!(
                     "stored {SETTING_OTHER_DEVICES} is not true or false; other devices are refused"
                 );
@@ -1622,6 +1647,17 @@ mod tests {
         assert!(clone.mcp_enabled(), "absent is on");
         security.apply_stored_mcp_enabled(Some("maybe"));
         assert!(!clone.mcp_enabled(), "damage turns it off");
+    }
+
+    #[test]
+    fn a_stored_switch_reads_back_and_knows_damage() {
+        for (enabled, switch) in [(true, StoredSwitch::On), (false, StoredSwitch::Off)] {
+            assert_eq!(StoredSwitch::parse(StoredSwitch::stored(enabled)), switch);
+        }
+        assert_eq!(StoredSwitch::parse(" true "), StoredSwitch::On);
+        for damaged in ["", "yes", "TRUE", "1"] {
+            assert_eq!(StoredSwitch::parse(damaged), StoredSwitch::Damaged);
+        }
     }
 
     fn app_security(stored: Option<&str>) -> RuntimeSecurityConfig {

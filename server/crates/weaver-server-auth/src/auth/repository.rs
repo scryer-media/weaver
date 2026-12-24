@@ -8,6 +8,29 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime};
 pub const SETUP_COMPLETED_SETTING_KEY: &str = "auth.setup_completed_v1";
 pub const SETUP_PENDING_SETTING_KEY: &str = "auth.setup_pending_v1";
 
+// What `SETUP_PENDING_SETTING_KEY` holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupPending {
+    // First-time setup waits for its administrator.
+    Pending,
+}
+
+impl SetupPending {
+    // `None` for a value that says no setup is pending, as an absent one does.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "pending" => Some(Self::Pending),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InitialAuthenticatedSetup {
     pub username: String,
@@ -154,7 +177,7 @@ impl AuthRepositoryQueries for Database {
             SqlRuntime::run_in_transaction(&datastore, "mark_initial_setup_pending", |tx| {
                 Box::pin(async move {
                     for (key, value) in [
-                        (SETUP_PENDING_SETTING_KEY, "pending"),
+                        (SETUP_PENDING_SETTING_KEY, SetupPending::Pending.as_str()),
                         (weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION, weaver_server_base::security::AUTHENTICATED_POLICY_REVISION),
                     ] {
                         tx.execute(

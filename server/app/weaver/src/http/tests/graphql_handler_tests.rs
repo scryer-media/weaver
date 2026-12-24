@@ -5,6 +5,7 @@
 // status and carries a stable code a machine client can match.
 
 use super::super::graphql::refusal;
+use super::super::refusal_code::RefusalCode;
 use super::*;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
@@ -39,8 +40,12 @@ fn graphql_router(db: Database, security: Arc<RuntimeSecurityConfig>) -> Router 
 
 fn db_with_key() -> Database {
     let db = Database::open_in_memory().unwrap();
-    db.insert_api_key("fixture-graphql", &hash_api_key(VALID_KEY), "admin")
-        .unwrap();
+    db.insert_api_key(
+        "fixture-graphql",
+        &hash_api_key(VALID_KEY),
+        CallerScope::Admin,
+    )
+    .unwrap();
     db
 }
 
@@ -69,8 +74,9 @@ async fn send(app: Router, request: Request<Body>) -> (StatusCode, serde_json::V
 #[test]
 fn refusal_codes_are_distinct_screaming_snake() {
     let mut seen = std::collections::BTreeSet::new();
-    for code in refusal::ALL {
-        assert!(seen.insert(*code), "duplicate code {code}");
+    let own = RefusalCode::OWN.iter().map(|code| code.as_str());
+    for code in own.chain(refusal::ALL.iter().copied()) {
+        assert!(seen.insert(code), "duplicate code {code}");
         assert!(
             !code.is_empty()
                 && code
@@ -78,6 +84,55 @@ fn refusal_codes_are_distinct_screaming_snake() {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'),
             "{code} is not SCREAMING_SNAKE"
         );
+    }
+}
+
+// A key is let in by the scope its row holds, `integration` rows as control
+// keys, and one whose row holds no known scope is refused as no key at all.
+#[tokio::test]
+async fn a_key_whose_stored_scope_is_unknown_is_refused() {
+    use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
+
+    for (stored, scope) in [
+        ("read", Some("READ")),
+        ("control", Some("CONTROL")),
+        ("integration", Some("CONTROL")),
+        ("admin", Some("ADMIN")),
+        ("readonly", None),
+        ("Admin", None),
+        ("", None),
+    ] {
+        let db = db_with_key();
+        let datastore = db.datastore();
+        db.run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "UPDATE api_keys SET scope = {}",
+                &[SqlArg::Text(stored.to_owned())],
+            )
+            .await?;
+            Ok(())
+        })
+        .unwrap();
+        let app = graphql_router(db, Arc::new(RuntimeSecurityConfig::default()));
+        let request = Request::builder()
+            .method("POST")
+            .uri("/graphql")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {VALID_KEY}"))
+            .body(Body::from(r#"{"query":"{ callerScope }"}"#))
+            .unwrap();
+        let (status, payload) = send(app, request).await;
+        match scope {
+            Some(scope) => {
+                assert_eq!(status, StatusCode::OK, "{stored}: {payload}");
+                assert_eq!(payload["data"]["callerScope"], scope, "{stored}");
+            }
+            None => {
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{stored}: {payload}");
+                assert_eq!(payload["code"], "INVALID_API_KEY", "{stored}");
+            }
+        }
     }
 }
 
@@ -106,7 +161,11 @@ async fn wrong_x_api_key_is_refused_with_invalid_api_key_code() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY, "{payload}");
+    assert_eq!(
+        payload["code"],
+        RefusalCode::InvalidApiKey.as_str(),
+        "{payload}"
+    );
 }
 
 #[tokio::test]
@@ -205,7 +264,11 @@ async fn a_refused_key_costs_no_body_read() {
         .unwrap();
     let (status, payload) = send(app, request).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY, "{payload}");
+    assert_eq!(
+        payload["code"],
+        RefusalCode::InvalidApiKey.as_str(),
+        "{payload}"
+    );
     assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -226,7 +289,7 @@ async fn no_credentials_cost_no_body_read() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
     assert_eq!(
         payload["code"],
-        refusal::AUTHENTICATION_REQUIRED,
+        RefusalCode::AuthenticationRequired.as_str(),
         "{payload}"
     );
     assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -250,7 +313,11 @@ async fn a_browser_cookie_with_a_refused_key_is_still_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{payload}");
-    assert_eq!(payload["code"], refusal::INVALID_API_KEY, "{payload}");
+    assert_eq!(
+        payload["code"],
+        RefusalCode::InvalidApiKey.as_str(),
+        "{payload}"
+    );
 }
 
 #[tokio::test]
@@ -272,7 +339,11 @@ async fn a_declared_length_over_the_cap_is_refused_unread() {
         .unwrap();
     let (status, payload) = send(app, request).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{payload}");
-    assert_eq!(payload["code"], refusal::REQUEST_TOO_LARGE, "{payload}");
+    assert_eq!(
+        payload["code"],
+        RefusalCode::RequestTooLarge.as_str(),
+        "{payload}"
+    );
     assert_eq!(pulled.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -295,7 +366,11 @@ async fn an_undeclared_body_past_the_cap_is_cut_off() {
         .unwrap();
     let (status, payload) = send(app, request).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{payload}");
-    assert_eq!(payload["code"], refusal::REQUEST_TOO_LARGE, "{payload}");
+    assert_eq!(
+        payload["code"],
+        RefusalCode::RequestTooLarge.as_str(),
+        "{payload}"
+    );
     let pulled = pulled.load(std::sync::atomic::Ordering::SeqCst);
     assert!(pulled <= cap + chunk, "pulled {pulled} past a cap of {cap}");
 }

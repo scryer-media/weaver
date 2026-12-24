@@ -19,7 +19,7 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{
-    ApiKeyCache, DevicePlatform, LoginAuthCache, PairedDeviceQueries, hash_api_key,
+    ApiKeyCache, CallerScope, DevicePlatform, LoginAuthCache, PairedDeviceQueries, hash_api_key,
 };
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
@@ -29,6 +29,7 @@ use super::server::{self, ResultCap};
 use super::{MCP_MAX_REQUEST_BODY_BYTES, McpState, mcp_handler};
 use crate::http::diagnostics::{DiagnosticsSources, MetricsRender};
 use crate::http::graphql::refusal;
+use crate::http::refusal_code::RefusalCode;
 use crate::http::{RequestAuthContext, SessionToken};
 
 const HOST: &str = "weaver.lan:9090";
@@ -98,9 +99,9 @@ fn bare_schema() -> weaver_server_api::WeaverSchema {
 fn db_with_keys() -> Database {
     let db = Database::open_in_memory().unwrap();
     for (name, key, scope) in [
-        ("fixture-mcp-read", READ_KEY, "read"),
-        ("fixture-mcp-control", CONTROL_KEY, "control"),
-        ("fixture-mcp-admin", ADMIN_KEY, "admin"),
+        ("fixture-mcp-read", READ_KEY, CallerScope::Read),
+        ("fixture-mcp-control", CONTROL_KEY, CallerScope::Control),
+        ("fixture-mcp-admin", ADMIN_KEY, CallerScope::Admin),
     ] {
         db.insert_api_key(name, &hash_api_key(key), scope).unwrap();
     }
@@ -164,7 +165,7 @@ async fn an_access_token_is_not_an_api_key() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], refusal::MCP_API_KEY_INVALID);
+    assert_eq!(body["code"], RefusalCode::McpApiKeyInvalid.as_str());
 }
 
 fn rpc_request(bearer: Option<&str>, origin: Option<&str>, body: Value) -> Request<Body> {
@@ -321,7 +322,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
 
@@ -335,7 +336,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
     assert_eq!(
         headers[header::WWW_AUTHENTICATE],
@@ -353,7 +354,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
 
     // A malformed header is an offered credential that is not accepted.
@@ -368,7 +369,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
 
     // A key is checked before the body is read.
@@ -419,7 +420,7 @@ async fn a_turned_off_endpoint_refuses_before_any_other_work() {
             &headers,
             &body,
             StatusCode::FORBIDDEN,
-            refusal::MCP_DISABLED,
+            RefusalCode::McpDisabled.as_str(),
         );
         assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
         assert!(
@@ -445,7 +446,7 @@ async fn the_mcp_variable_overrides_the_stored_switch() {
         &headers,
         &body,
         StatusCode::FORBIDDEN,
-        refusal::MCP_DISABLED,
+        RefusalCode::McpDisabled.as_str(),
     );
 
     // A saved change reaches the running router: the switch is shared state.
@@ -455,7 +456,7 @@ async fn the_mcp_variable_overrides_the_stored_switch() {
     assert_eq!(status, StatusCode::OK);
     security.set_stored_mcp_enabled(false);
     let (status, _, body) = send(&router, rpc_request(Some(ADMIN_KEY), None, initialize())).await;
-    assert_eq!(body["code"], refusal::MCP_DISABLED, "{body}");
+    assert_eq!(body["code"], RefusalCode::McpDisabled.as_str(), "{body}");
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
@@ -497,7 +498,7 @@ async fn mcp_refuses_a_browser_session() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
 }
@@ -533,7 +534,7 @@ async fn mcp_refuses_the_android_apps_own_window() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
 }
 
@@ -562,7 +563,7 @@ async fn mcp_refuses_a_paired_device() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
 }
 
@@ -616,7 +617,7 @@ async fn mcp_refuses_a_foreign_origin_and_serves_a_missing_or_same_origin() {
         &headers,
         &body,
         StatusCode::FORBIDDEN,
-        refusal::MCP_ORIGIN_NOT_ALLOWED,
+        RefusalCode::McpOriginNotAllowed.as_str(),
     );
 
     for origin in [None, Some(format!("http://{HOST}"))] {
@@ -640,7 +641,7 @@ async fn mcp_refuses_an_oversized_body_declared_or_streamed() {
         &headers,
         &body,
         StatusCode::PAYLOAD_TOO_LARGE,
-        refusal::MCP_REQUEST_TOO_LARGE,
+        RefusalCode::McpRequestTooLarge.as_str(),
     );
 
     let mut request = rpc_request(Some(ADMIN_KEY), None, json!({}));
@@ -654,7 +655,7 @@ async fn mcp_refuses_an_oversized_body_declared_or_streamed() {
         &headers,
         &body,
         StatusCode::PAYLOAD_TOO_LARGE,
-        refusal::MCP_REQUEST_TOO_LARGE,
+        RefusalCode::McpRequestTooLarge.as_str(),
     );
 
     // A body of exactly the cap is read: here it is padding around a valid

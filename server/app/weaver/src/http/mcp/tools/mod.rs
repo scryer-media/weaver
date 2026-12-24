@@ -35,6 +35,7 @@ use super::confirm::Confirmations;
 use super::server::json_error;
 use crate::http::diagnostics::DiagnosticsSources;
 use crate::http::graphql::refusal;
+use crate::http::refusal_code::RefusalCode;
 
 // Serialized bytes a `run_query` or `run_mutation` result may hold.
 pub(crate) const RESULT_MAX_BYTES: usize = 32 * 1024;
@@ -248,7 +249,7 @@ pub(super) fn capped_result(value: &Value, max_bytes: usize) -> CallToolResult {
 pub(super) fn admit_diagnostics(context: &ToolContext) -> Option<CallToolResult> {
     (!context.caller.scope.is_admin()).then(|| {
         coded_error(
-            "FORBIDDEN",
+            RefusalCode::Forbidden.as_str(),
             refusal::MCP_ADMIN_REQUIRED,
             "Diagnostics need an API key with the ADMIN scope.",
         )

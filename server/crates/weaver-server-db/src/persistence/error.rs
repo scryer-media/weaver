@@ -45,6 +45,10 @@ pub enum StateError {
     #[error("{0}")]
     Torrent(TorrentStoreFault),
 
+    // An API key's row whose scope cannot be read or written.
+    #[error("{0}")]
+    ApiKey(ApiKeyStoreFault),
+
     // The system's random source gave nothing, so what was to be drawn from
     // it was not made.
     #[error("the system's random source failed: {0}")]
@@ -61,6 +65,21 @@ pub enum TorrentStoreFault {
 impl From<TorrentStoreFault> for StateError {
     fn from(fault: TorrentStoreFault) -> Self {
         Self::Torrent(fault)
+    }
+}
+
+// Why an API key's scope cannot be read or written, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ApiKeyStoreFault {
+    #[error("a stored API key's scope is not a known one")]
+    UnknownScope,
+    #[error("an API key cannot be given this scope")]
+    ScopeNotForKeys,
+}
+
+impl From<ApiKeyStoreFault> for StateError {
+    fn from(fault: ApiKeyStoreFault) -> Self {
+        Self::ApiKey(fault)
     }
 }
 
@@ -115,6 +134,7 @@ impl StateError {
             | Self::I2p(_)
             | Self::Network(_)
             | Self::Torrent(_)
+            | Self::ApiKey(_)
             | Self::NoRandomBytes(_) => None,
         }
     }
@@ -151,6 +171,7 @@ impl From<&StateError> for WriteFailed {
                 | StateError::I2p(_)
                 | StateError::Network(_)
                 | StateError::Torrent(_)
+                | StateError::ApiKey(_)
                 | StateError::NoRandomBytes(_) => false,
             },
         }

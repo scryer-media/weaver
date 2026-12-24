@@ -938,8 +938,15 @@ impl TorrentService {
             });
             let held = held_of(storage.as_deref(), files.as_deref(), tops.as_ref());
             #[cfg(any(test, feature = "test-support"))]
-            if seams.sync_held_fails.load(Ordering::Relaxed) == if adding { 2 } else { 1 } {
-                return Err(StateError::Database("the held paths were refused".into()));
+            {
+                let write = if adding {
+                    super::HeldWrite::BeforeMove
+                } else {
+                    super::HeldWrite::AfterMove
+                };
+                if *super::locked(&seams.sync_held_fails) == Some(write) {
+                    return Err(StateError::Database("the held paths were refused".into()));
+                }
             }
             if adding {
                 return db.add_torrent_held(job_id, &held);

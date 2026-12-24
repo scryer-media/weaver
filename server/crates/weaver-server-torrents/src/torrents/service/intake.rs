@@ -944,7 +944,7 @@ impl TorrentService {
                 }
                 self.spawn_attach(job_id).await;
             }
-            Err(error) => self.fail(job_id, error).await,
+            Err(error) => self.fail(job_id, error.to_string()).await,
         }
         self.inner.counters.event(TorrentEvent::Added);
         self.publish_added(job_id).await;
@@ -2365,7 +2365,7 @@ impl TorrentService {
             Some(None | Some(Ok(false))) => {}
             Some(Some(Ok(true))) => self.inner.signal.look(job_id),
             Some(Some(Err(error))) => {
-                self.fail(job_id, error).await;
+                self.fail(job_id, error.to_string()).await;
                 return Ok(Prepared::Gone);
             }
         }
