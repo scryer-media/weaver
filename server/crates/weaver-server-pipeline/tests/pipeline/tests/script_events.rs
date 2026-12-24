@@ -3,7 +3,7 @@
 
 use weaver_server_composition::post_processing::{
     effects::{JobScriptEffects, PostProcessingEffectsQueries},
-    events::PostProcessingEventsCancelEventScriptsQueries,
+    events::{EventContext, PostProcessingEventsCancelEventScriptsQueries},
     instances::{InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft},
     model::{PostProcessingSettings, QueueEvent, ScriptEventLabel, ScriptName, ScriptStatus},
     output::PostProcessingOutputQueries,
@@ -473,4 +473,41 @@ async fn an_nzb_job_raises_its_nzb_events_and_their_job_twins() {
     assert_eq!(generic.env["NZBNA_EVENT"], "JOB_DELETED");
     assert_eq!(generic.env["NZBNA_DELETESTATUS"], "MANUAL");
     assert_eq!(generic.env["NZBNA_NZBNAME"], "deleted");
+}
+
+// The queue's row tells a rule's script what the pipeline tells a queue
+// event's of the same job, less the server's folders.
+#[tokio::test]
+async fn the_queues_row_tells_a_script_what_the_pipeline_does() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let job_id = JobId(9170);
+    let mut spec = standalone_job_spec("ruled", &[("one.bin".to_owned(), 10)]);
+    spec.category = Some("iso".into());
+    spec.password = Some("hidden".into());
+    spec.metadata = vec![
+        ("priority".to_owned(), "HIGH".to_owned()),
+        (
+            weaver_server_composition::post_processing::scan::SOURCE_URL_KEY.to_owned(),
+            "http://indexer.test/1".to_owned(),
+        ),
+    ]
+    .into();
+    insert_active_job(&mut pipeline, job_id, spec).await;
+    let state = &pipeline.shared_state;
+    assert!(state.script_job(JobId(9171)).is_none());
+
+    let told = EventContext::for_rule(&state.script_job(job_id).unwrap());
+    let raised = queue_context(&pipeline, job_id, QueueEvent::NzbDownloaded).unwrap();
+    assert_eq!(told.job_id, raised.job_id);
+    assert_eq!(told.category, raised.category);
+    assert_eq!(told.cwd, raised.cwd);
+    assert_eq!(told.facts.password, raised.facts.password);
+    assert_eq!(told.facts.parameters, raised.facts.parameters);
+    assert_eq!(told.facts.total_bytes, raised.facts.total_bytes);
+    assert_eq!(told.facts.downloaded_bytes, raised.facts.downloaded_bytes);
+    assert!(told.facts.complete_dir.is_none());
+    let mut env = raised.env;
+    env.remove("NZBNA_EVENT");
+    assert_eq!(told.env, env);
 }

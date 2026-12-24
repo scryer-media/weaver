@@ -1,0 +1,46 @@
+# Judges one job by a rule and says what it would do. Stores and does nothing.
+# source: as for CheckRule. jobId: a job of the queue, or an upload. Scope: ADMIN.
+# Variables: {"jobId": 10001, "source": {"model": {"join": "ALL",
+#   "conditions": [{"section": "SUBJECT", "name": "private",
+#     "comparison": "IS_TRUE"}],
+#   "outputs": [{"name": "add_tags", "values": ["private"]}]}}}
+mutation TryRule($source: RuleSourceInput!, $jobId: Int!) {
+  tryRule(source: $source, jobId: $jobId) {
+    outcome
+    actions {
+      kind
+      text
+      bytesPerSecond
+    }
+    unknownFacts {
+      name
+      reason
+    }
+    failure {
+      kind
+      output
+      outputProblem
+      sizeBytes
+      limitBytes
+    }
+    refusal {
+      diagnostics {
+        code
+        line
+        column
+        text
+      }
+      form {
+        conditions {
+          row
+          problem
+        }
+        outputs {
+          row
+          problem
+        }
+        whole
+      }
+    }
+  }
+}

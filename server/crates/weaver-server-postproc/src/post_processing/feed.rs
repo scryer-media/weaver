@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::events::{EventContext, has_subscriber, run_event};
+use super::events::{About, EventContext, has_subscriber, run_event};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::model::{ScriptEventLabel, ScriptStatus};
 use super::runner::CompatibilityFacts;
@@ -33,6 +33,7 @@ pub async fn transform_feed<D: PostprocDatabase>(
     let admitted = tokio::task::spawn_blocking(move || {
         let instances = attached_instances(&admission_db, &attached)?;
         let context = EventContext {
+            about: About::Other,
             job_id: None,
             event: ScriptEventLabel::Feed(u64::from(feed_id)),
             category: None,

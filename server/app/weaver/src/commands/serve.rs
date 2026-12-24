@@ -35,6 +35,14 @@ pub(crate) async fn run(
     let started_at = std::time::Instant::now();
     #[cfg(target_os = "android")]
     crate::android_host::start();
+    // Listed before any script starts, and removed once the port is ours.
+    let left_over_script_dirs = {
+        let data_dir = PathBuf::from(&config.data_dir);
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::post_processing::confinement::left_over_temp_dirs(&data_dir)
+        })
+        .await?
+    };
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -316,6 +324,7 @@ pub(crate) async fn run(
     // Create and start the pipeline.
     let maintenance_complete_dir = complete_dir.clone();
     let disk_probe_dir = data_dir.clone();
+    let script_runtimes_dir = data_dir.clone();
     // Opened by the disk probe task below once the probe has run or been
     // skipped. Database maintenance and the free-space samplers wait on it,
     // so their first disk work does not land on top of the probe's.
@@ -541,6 +550,11 @@ pub(crate) async fn run(
             .into());
         }
     };
+    tokio::task::spawn_blocking(move || {
+        for directory in left_over_script_dirs {
+            weaver_server_core::post_processing::confinement::remove_temp_dir(&directory);
+        }
+    });
     // Scripts run on this host and call back on the address that was actually
     // bound. An address that means "every interface" is not one to connect
     // to, so loopback stands in for it.
@@ -548,6 +562,14 @@ pub(crate) async fn run(
         Ok(bound) => db.set_script_api_url(script_api_url(bound, &base_url)),
         Err(error) => warn!(%error, "could not read the bound address; scripts cannot call back"),
     }
+    // The toolchains scripts run on are known before any script starts.
+    let script_runtimes = {
+        let (data_dir, db, proxies) = (script_runtimes_dir, db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::script_runtime_source::open_for_scripts(&data_dir, &db, proxies)
+        })
+        .await??
+    };
     // Scheduled scripts start only once the callback address is installed: the
     // evaluator's first tick launches startup jobs, and a job launched before
     // this point would run without its API address and token.
@@ -555,6 +577,19 @@ pub(crate) async fn run(
         db.clone(),
         shared_config.clone(),
     );
+    // The operator's rules judge the queue, the torrents and the uploads, all
+    // of which are there by now. A rule may start a script, so they too wait
+    // for the callback address.
+    let rules = weaver_server_rules_jobs::RulesServer::start(
+        db.clone(),
+        handle.clone(),
+        torrents.clone(),
+        Some(weaver_server_rules_jobs::Uploads {
+            posting: posting.clone(),
+            creator: Some(torrent_create.clone()),
+        }),
+        shared_config.clone(),
+    )?;
     let starter_lists =
         weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
@@ -662,8 +697,10 @@ pub(crate) async fn run(
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
+            script_runtimes: Some(script_runtimes.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
+            rules: Some(Arc::clone(rules.rules())),
             oidc_sign_in: Some(weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(
                 proxies.clone(),
             )),
@@ -703,7 +740,7 @@ pub(crate) async fn run(
             proxies.network.i2p_route_key().is_ok()
         })
     };
-    let update_check_task = update_check.start_background_loop();
+    let update_check_task = update_check.start_background_loop(Some(script_runtimes));
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
     let metrics_history_task = shutdown::spawn_metrics_history_task(handle.clone(), db.clone());
@@ -720,6 +757,7 @@ pub(crate) async fn run(
         shared_config.clone(),
         startup_disk_work.clone(),
         posting.clone(),
+        Arc::clone(rules.rules()),
     );
 
     // The UI's restart button reaches the serve loop through this handle; the
@@ -866,6 +904,7 @@ pub(crate) async fn run(
                 waited_shutdown_write("backup in progress", backup.shutdown()),
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
+            stop_rules(&rules).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -912,6 +951,7 @@ pub(crate) async fn run(
             // server failing it. The torrent client stops first, before the
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
+            stop_rules(&rules).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -977,6 +1017,7 @@ pub(crate) async fn run(
         waited_shutdown_write("schedule actions", schedule_task.shutdown()),
     );
     // Before the network stops; see the HTTP shutdown arm above.
+    stop_rules(&rules).await;
     stop_posting(&posting).await;
     stop_torrent_create(&torrent_create).await;
     stop_torrents(torrents.as_ref()).await;
@@ -1039,6 +1080,11 @@ async fn stop_torrents(torrents: Option<&weaver_server_core::torrents::service::
 // A torrent job's hash stops; the job is queued again at the next start.
 async fn stop_torrent_create(service: &weaver_server_core::torrent_create::TorrentCreateService) {
     bounded_shutdown_step("torrent creation", service.shutdown()).await;
+}
+
+// The scripts rules started stop, then the pass, before what it acts on does.
+async fn stop_rules(rules: &weaver_server_rules_jobs::RulesServer) {
+    bounded_shutdown_step("rules", rules.stop()).await;
 }
 
 // The posting run stops after the article in flight, its state and staging

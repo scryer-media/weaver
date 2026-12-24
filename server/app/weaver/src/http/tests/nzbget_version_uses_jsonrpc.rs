@@ -1927,6 +1927,7 @@ fn nzbget_script_result(
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1,
+        confinement: Default::default(),
     }
 }
 
@@ -5323,8 +5324,10 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        script_runtimes: None,
         posting: None,
         torrent_create: None,
+        rules: None,
         oidc_sign_in: None,
     });
     let app = nzbget_test_router(

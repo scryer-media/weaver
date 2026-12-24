@@ -138,6 +138,7 @@ test("instances are grouped by trigger, and the queue's by event, each in run or
       runOrder: 0,
     }),
     instance("nightly", { trigger: "SCHEDULER", runOrder: 0 }),
+    instance("tidy", { trigger: "RULE", runOrder: 0 }),
   ]);
   assert.deepEqual(
     groups.map((group) => [group.id, group.instances.map((entry) => entry.id)]),
@@ -147,6 +148,7 @@ test("instances are grouped by trigger, and the queue's by event, each in run or
       ["QUEUE:NZB_DELETED", ["deleted"]],
       ["SCHEDULER", ["nightly"]],
       ["FEED", ["feed"]],
+      ["RULE", ["tidy"]],
     ],
   );
 });
@@ -169,6 +171,7 @@ test("a group's heading names the trigger, and the event for the queue", () => {
   assert.equal(triggerTitle(t, "QUEUE", null), "Queue");
   assert.equal(triggerTitle(t, "SCHEDULER", null), "Schedule");
   assert.equal(triggerTitle(t, "FEED", "NZB_ADDED"), "Feed");
+  assert.equal(triggerTitle(t, "RULE", null), "Rule");
 });
 
 test("a move trades places with the next row of the same group and sends the whole trigger", () => {
@@ -555,12 +558,27 @@ test("what is sent leaves out what the trigger has no use for", () => {
   );
 });
 
+test("a job a rule runs is sent with no event, category or schedule", () => {
+  const sent = inputFromForm({
+    ...newInstanceForm(NOTIFY),
+    trigger: "RULE",
+    queueEvent: "NZB_DELETED",
+    categories: ["tv"],
+    schedule: { times: "04:00", days: ["mon"], startup: true },
+  });
+  assert.equal(sent.trigger, "RULE");
+  assert.equal(sent.queueEvent, null);
+  assert.deepEqual(sent.categories, []);
+  assert.deepEqual(sent.schedule, NO_SCHEDULE);
+});
+
 test("only a download's triggers can be narrowed to a category", () => {
   assert.equal(categoryScoped("POST_PROCESSING"), true);
   assert.equal(categoryScoped("QUEUE"), true);
   assert.equal(categoryScoped("SCAN"), false);
   assert.equal(categoryScoped("SCHEDULER"), false);
   assert.equal(categoryScoped("FEED"), false);
+  assert.equal(categoryScoped("RULE"), false);
 });
 
 test("an instance sent back from its row keeps its secret links and changes only what was asked", () => {

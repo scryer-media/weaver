@@ -33,7 +33,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 pub use weaver_server_pipeline::torrents::service::resolved;
 pub(in crate::torrents) use weaver_server_pipeline::torrents::service::{
-    Deletion, delete_written, deletion, listed_files,
+    Deletion, FilesFolder, delete_written, deletion, listed_files,
 };
 pub use weaver_server_pipeline::torrents::service::{
     finish_retiring, held_key, held_of, held_tops,
@@ -856,14 +856,11 @@ impl TorrentService {
             db: self.inner.db.clone(),
             job_id: torrent.record.job_id,
             store: torrent.store.clone(),
-            // A torrent placed in a shared folder has a folder of its own
-            // claimed beside it, and the shared one is never its to remove.
-            claimed: torrent
-                .record
-                .files_dir
-                .as_ref()
-                .and(torrent.record.storage_dir.as_deref())
-                .map(PathBuf::from),
+            // A folder a torrent's files share is never its to remove.
+            folder: FilesFolder::of(
+                torrent.record.storage_dir.as_deref(),
+                torrent.record.files_dir.as_deref(),
+            ),
             work: self.inner.env.work.clone(),
             made: None,
         }
@@ -989,7 +986,7 @@ pub(in crate::torrents) struct WrittenOf {
     db: Database,
     job_id: JobId,
     store: Option<Arc<TorrentStore>>,
-    claimed: Option<PathBuf>,
+    folder: FilesFolder,
     work: PathBuf,
     // What its row says its unpacking placed, when its batch read that for
     // all of them at once (`Database::torrents_made`); read here otherwise.
@@ -1042,7 +1039,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
         tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");
         Vec::new()
     });
-    let mut deletion = deletion(store.files(), &outputs, of.claimed.clone());
+    let mut deletion = deletion(store.files(), &outputs, of.folder.clone());
     deletion.owner = Some(job_id);
     // With or without a tee: one whose unpacked files were not placed
     // keeps its directory past it. It goes only as the torrent's job's.

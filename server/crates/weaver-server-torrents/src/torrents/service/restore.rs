@@ -1496,6 +1496,12 @@ impl TorrentService {
             ) else {
                 return None;
             };
+            let checkpoint = store.initial_checkpoint(placed(&torrent.record));
+            // One stored complete whose pieces nothing vouches for is judged
+            // once its session's check of its files ends, as when Weaver
+            // stopped before the first check of an import had ended.
+            torrent.check_owed |=
+                checkpoint.is_none() && torrent.complete() && !torrent.record.seed_mode;
             let rule = torrent.rule(&rules);
             let ratelimits =
                 ratelimits_of(&torrent.record, settings.upload_cap(&torrent.record, rule));
@@ -1504,14 +1510,10 @@ impl TorrentService {
                 bytes,
                 layout,
                 intake,
-                torrent.record.storage_dir.clone().unwrap_or_default(),
+                files_dir_of(&torrent.record).to_string_lossy().into_owned(),
                 self.held_back(&settings, &rules, torrent, now),
                 ratelimits,
-                (
-                    store.initial_checkpoint(placed(&torrent.record)),
-                    torrent.record.seed_mode,
-                    store,
-                ),
+                (checkpoint, torrent.record.seed_mode, store),
                 identity_of(rule, &torrent.identity),
                 torrent.seen,
                 PeerTerms::of(&settings, rule),
@@ -1860,8 +1862,9 @@ impl TorrentService {
                         service.publish_job(job_id).await;
                     }));
                 }
-                // A recheck made while it was in no session is judged once
-                // this session's check of its files ends.
+                // A recheck made while it was in no session, or a check its
+                // store needs (`joining`), is judged once this session's
+                // check of its files ends.
                 if std::mem::take(&mut torrent.check_owed) {
                     self.rejudge_after_check(torrent, &session, &handle);
                 }

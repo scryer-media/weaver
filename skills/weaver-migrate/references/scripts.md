@@ -14,8 +14,12 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
   **Settings → Scripts → Configuration**, **Scripts directory**.
 - A script file directly in the directory is named by its file name
   (`notify.py`). An NZBGet package folder with `manifest.json` is named by its
-  manifest `name`. `DiscoveredScripts` lists the names, and `problems` lists
-  files it could not read.
+  folder name, not its manifest `name`. `DiscoveredScripts` lists the names, and
+  `problems` lists files it could not read.
+- Importing `nzbget.conf` takes NZBGet's names and saves Weaver's: a package's
+  manifest `name` becomes its folder name, and `Notify` becomes `Notify.sh`. A
+  name that several scripts have is refused as `SCRIPT_AMBIGUOUS`, with their
+  number in `candidates`.
 
 ## Execution switch
 
@@ -34,6 +38,7 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 | `SCAN` | an NZB is added, before it is queued | none |
 | `SCHEDULER` | at its schedule's times | none |
 | `FEED` | an RSS feed is fetched, before Weaver reads it | none |
+| `RULE` | a rule names it, for one job; nothing else starts it | none |
 
 Torrents never run `POST_PROCESSING`. A finished torrent raises
 `TORRENT_DOWNLOADED` and `JOB_DOWNLOADED`; nothing waits for a torrent's
@@ -52,7 +57,8 @@ becomes several jobs.
 ## Job settings
 
 - `categories`: empty runs for every category. Only `POST_PROCESSING` and
-  `QUEUE` jobs can be narrowed.
+  `QUEUE` jobs can be narrowed. A `RULE` job also takes no schedule and no
+  `queueEvent`.
 - `globalScriptsRun`: `ALWAYS` runs every-category jobs, then the category's
   own. `ONLY_WITHOUT_CATEGORY_SCRIPTS`: a category with its own jobs runs only
   those.
@@ -66,10 +72,10 @@ becomes several jobs.
 
 | Extension | Started as |
 |---|---|
-| `.py` | `pythonInterpreter`, else `python3` |
+| `.py` | `pythonInterpreter`, else the Python Weaver installed, else `python3` |
 | `.ps1` | `pwsh -NoProfile -NonInteractive -File` |
 | `.bat` `.cmd` | `batchInterpreter`, else `COMSPEC`, else `cmd.exe`, with `/D /S /C` |
-| `.go` | `go run`: one file, standard library only, no module download |
+| `.go` | `go run`: one file, standard library only, no module download; `goInterpreter`, else the Go Weaver installed, else `go` |
 | other | executed directly; on Unix a non-executable file with a `#!` line runs through it |
 
 - Working directory: the download's final folder (`POST_PROCESSING`), else
@@ -77,6 +83,31 @@ becomes several jobs.
 - Host environment: only `PATH HOME USERPROFILE SYSTEMROOT WINDIR COMSPEC
   PATHEXT TEMP TMP TMPDIR LANG LC_ALL TZ`. Anything else a script read from
   the old client's environment is gone: make it an input.
+- Sandbox, on a Linux host whose kernel has Landlock: a script reads and runs
+  only the system folders, its interpreter and Weaver's program folder. It
+  writes only its own folder (the package, or the scripts directory), the
+  download's folders wherever they are (not one that is a link, holds Weaver's
+  data or config folder, or is inside either and outside its download
+  folders), the complete folder unless it holds the intermediate one, a
+  temporary folder of its own (`TMPDIR TEMP TMP NZBOP_TEMPDIR`, removed after
+  the run) and `confinementPaths`. Anything else, `HOME` and Weaver's own
+  folder included, is permission denied. The network is not limited.
+- Sandboxed, a run without a download (schedule, route, quota, URL) works in
+  that temporary folder: files it leaves in its working directory are gone
+  after the run.
+- A script that writes elsewhere (a media library, a log folder): name the
+  folder in `confinementPaths` with `SetScriptSettings`. A list replaces the
+  saved one: send the present folders too. Absolute, at most 32, none holding
+  Weaver's data or config folder, none inside either
+  (`SCRIPT_FOLDER_INSIDE_STATE`).
+- `confinement` on a run: `ENFORCED`, `UNCONFINED` (`unconfinedCause`:
+  `NOT_LINUX` `KERNEL_TOO_OLD` `DISABLED` `REFUSED` `TURNED_OFF`) or
+  `NOT_RECORDED`.
+  `UNCONFINED` scripts still run, unless `requireConfinement` is true
+  (default false): then the run fails and nothing is started.
+- `confineScripts` (default true) false turns the sandbox off for every script.
+  With `requireConfinement` true it is refused (`SANDBOX_REQUIRED_BUT_OFF`):
+  send both false.
 
 ## Variables, every trigger
 
@@ -146,6 +177,12 @@ Arguments (SABnzbd order): `1` final folder, `2` NZB file name, `3` job name,
   DUPEKEY DUPESCORE DUPEMODE` (each `NZBNP_`-prefixed).
 - `SCHEDULER`: `NZBSP_TASKID`.
 - `FEED`: `NZBFP_FEEDID`, `NZBFP_FILENAME`.
+- `RULE`: what `QUEUE` gets for the job, a torrent's four included, without
+  `NZBNA_EVENT`; and `WEAVER_RULE_ID`, `WEAVER_RULE_NAME`. `WEAVER_TRIGGER` is
+  `rule`. On an upload: `WEAVER_JOB_ID` `WEAVER_JOB_NAME` `WEAVER_DIRECTORY`,
+  the rule's two, `WEAVER_TAGS` (comma separated), `WEAVER_UPLOAD_KIND`
+  (`usenet`, `torrent`), `WEAVER_UPLOAD_STATUS` and, once it has an NZB, `WEAVER_UPLOAD_NZB`; no
+  `WEAVER_CATEGORY` and no `NZBNA_*`.
 
 No `SAB_*` job variables and no `NZBPP_*` outside `POST_PROCESSING`.
 
@@ -175,7 +212,7 @@ So `94` is a failure. A later job sees earlier results in
 | `FINALDIR=path` | yes | no | no |
 | `NZBNAME` `CATEGORY` `PRIORITY` `TOP` `PAUSED` `DUPEKEY` `DUPESCORE` `DUPEMODE` | no | no | yes |
 
-Scheduler and feed scripts: no commands. A command not allowed logs
+Scheduler, feed and rule scripts: no commands. A command not allowed logs
 `Command X is not allowed for <event>`; a malformed one logs
 `Invalid command`.
 

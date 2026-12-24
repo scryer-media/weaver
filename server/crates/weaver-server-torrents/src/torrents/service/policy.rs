@@ -11,13 +11,14 @@
 // ledgers and checkpoints queued on the torrents' lanes, the stops as one
 // write, and the removals.
 
+use super::batch::{Outcome, failed, present_among};
 use super::checkpoints::{CheckpointSave, CheckpointTaken, Resume, take_checkpoint};
 use super::disk_room::{DiskHeld, PlaceBatch, StartHold};
 use super::live::Live;
 use super::queue::QueueEnd;
 use super::scripts::Ending;
 use super::settings::{TorrentSettings, WindDown};
-use super::{TorrentService, queued, ratelimits_of, take_turn};
+use super::{ActionError, TorrentService, queued, ratelimits_of, take_turn};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldSet;
@@ -27,7 +28,7 @@ use crate::settings::model::TorrentConfig;
 use crate::settings::{Seeding, SeedingAction};
 use crate::torrents::persistence::TorrentSeedWrites;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
-use crate::torrents::status::{self, Queued, Turn};
+use crate::torrents::status::{self, Engine, Queued, Turn};
 use crate::torrents::{FilePriority, KeptIntent, TorrentIntent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -221,6 +222,27 @@ pub(super) fn goal_met(
     status::goal_left(&policy, &torrent.counters, torrent.have_bytes, now)
         .is_none()
         .then_some(policy)
+}
+
+// Whether a torrent's seeding may be stopped: it holds every piece it wants,
+// is not stopped already and is not forced, which keeps it seeding.
+fn may_stop_seeding(torrent: &Live) -> Result<(), ActionError> {
+    let refused = |reason: &str| Err(ActionError::Invalid(reason.to_owned()));
+    if torrent.record.intent() == TorrentIntent::Stopped {
+        return refused("the torrent is already stopped");
+    }
+    if torrent.record.kept == KeptIntent::AwaitingCheck
+        || matches!(torrent.engine, Engine::Checking)
+    {
+        return refused("the torrent's files are being checked");
+    }
+    if !torrent.seeding() || torrent.files_missing {
+        return refused("the torrent does not hold every piece it wants");
+    }
+    if torrent.record.forced {
+        return refused("the torrent is forced to seed");
+    }
+    Ok(())
 }
 
 /// How the download queue and its holds stand the torrent, for its turn.
@@ -569,7 +591,8 @@ impl TorrentService {
             self.walk(&mut live, None, UP_TO_GOALS, &cx, &mut gathered)
                 .await;
             self.queue_taken(&mut live, &mut gathered);
-            self.write_stops(&mut gathered).await;
+            // Warned of where it failed: a pass has no caller to answer.
+            let _ = self.write_stops(&mut gathered).await;
             if gathered.removals.is_empty() {
                 let standings = std::mem::take(&mut gathered.standings);
                 let seats = self.seat_queue(&settings, &holds, standings);
@@ -1009,31 +1032,28 @@ impl TorrentService {
 
     // The kept intents of the torrents a walk stopped, in one transaction
     // off the runtime, `live` held across it as for every intent write: a
-    // resume taken between the two would otherwise be written over.
-    async fn write_stops(&self, gathered: &mut Gathered) {
+    // resume taken between the two would otherwise be written over. A write
+    // that failed is warned of here; the torrents stay stopped until a
+    // restart.
+    async fn write_stops(&self, gathered: &mut Gathered) -> Result<(), StateError> {
         if gathered.wound_down.is_empty() && gathered.met.is_empty() {
-            return;
+            return Ok(());
         }
         gathered.writes += 1;
         let wound_down = std::mem::take(&mut gathered.wound_down);
         let met = std::mem::take(&mut gathered.met);
-        let db = self.inner.db.clone();
-        match tokio::task::spawn_blocking(move || {
-            db.update_torrent_intents(&[
-                (KeptIntent::WoundDown, &wound_down),
-                (KeptIntent::Intent(TorrentIntent::Stopped), &met),
-            ])
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(error = %error, "could not keep the stops of torrents done");
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "could not keep the stops of torrents done");
-            }
+        let written = self
+            .db(move |db| {
+                db.update_torrent_intents(&[
+                    (KeptIntent::WoundDown, &wound_down),
+                    (KeptIntent::Intent(TorrentIntent::Stopped), &met),
+                ])
+            })
+            .await;
+        if let Err(error) = &written {
+            tracing::warn!(error = %error, "could not keep the stops of torrents done");
         }
+        written
     }
 
     // What a pass queued, landed: its seed-mode rows, its ledgers, then its
@@ -1095,6 +1115,54 @@ impl TorrentService {
         }
     }
 
+    /// Stops each torrent that holds every piece it wants, as the goals
+    /// policy stops one whose seeding goal is met: the stops of one call are
+    /// one write, one pass of the queue and one publish. One still
+    /// downloading, being checked, with files missing, forced or already
+    /// stopped is refused. A resume runs it again, until a goal of its own is met.
+    pub async fn stop_seeding(&self, job_ids: &[JobId]) -> Outcome {
+        self.ensure(job_ids).await;
+        let settings = self.settings();
+        let rules = self.rules();
+        let holds = self.holds();
+        let cx = Self::context(&settings, &rules, &holds, self.inner.clock.unix_ms());
+        let mut gathered = Gathered::default();
+        let mut outcome = Outcome::new();
+        {
+            let mut live = self.live_for_edit(job_ids).await;
+            let mut stopped = Vec::new();
+            for job_id in present_among(&live, job_ids, &mut outcome) {
+                let Some(torrent) = live.get_mut(&job_id) else {
+                    continue;
+                };
+                if let Err(refused) = may_stop_seeding(torrent) {
+                    outcome.insert(job_id, Err(refused));
+                    continue;
+                }
+                let told = self.apply(
+                    torrent,
+                    Intent::GoalMet(SeedingAction::Stop),
+                    &cx,
+                    &mut gathered,
+                );
+                debug_assert!(told.is_none(), "its session is told by its turn");
+                outcome.insert(job_id, Ok(()));
+                stopped.push(job_id);
+            }
+            if stopped.is_empty() {
+                return outcome;
+            }
+            self.queue_taken(&mut live, &mut gathered);
+            if let Err(error) = self.write_stops(&mut gathered).await {
+                outcome = failed(outcome, &stopped, &error);
+            }
+        }
+        self.land(gathered).await;
+        self.apply_queue().await;
+        self.publish().await;
+        outcome
+    }
+
     /// A seeding torrent whose seeding goal is met does what its policy
     /// says, and one done downloading stops while torrents wind down to the
     /// downloads alone: the goals policy over every torrent. The tick
@@ -1114,7 +1182,8 @@ impl TorrentService {
             self.walk(&mut live, None, &[&Goals], &cx, &mut gathered)
                 .await;
             self.queue_taken(&mut live, &mut gathered);
-            self.write_stops(&mut gathered).await;
+            // Warned of where it failed: a pass has no caller to answer.
+            let _ = self.write_stops(&mut gathered).await;
         }
         let removals = std::mem::take(&mut gathered.removals);
         self.land(gathered).await;

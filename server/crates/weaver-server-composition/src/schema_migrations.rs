@@ -1827,7 +1827,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 187);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 190);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3886,6 +3886,18 @@ mod tests {
             (shared::UNINDEXED_SQL.to_owned(), None),
             (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
             (
+                file_paths::LISTED_AT_SQL.to_owned(),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (
+                file_paths::PLACED_NAME_SQL.to_owned(),
+                Some("sqlite_autoindex_torrent_outputs_"),
+            ),
+            (
+                crate::torrents::persistence::HISTORY_FILE_AT_SQL.to_owned(),
+                Some("sqlite_autoindex_job_history_files_"),
+            ),
+            (
                 shared::PLACED_SQL
                     .replacen("{path}", "h.path", 1)
                     .replacen("{among}", "'a', 'b'", 1),
@@ -5453,6 +5465,156 @@ mod tests {
                 !plan.iter().any(|step| step.starts_with("SCAN")),
                 "{query}: {plan:?}"
             );
+        }
+        pool.close().await;
+    }
+
+    // Every row of `sql`, each as one text.
+    async fn texts(pool: &SqlitePool, sql: &'static str) -> Vec<String> {
+        sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_189_keeps_every_instance_and_what_refers_to_it() {
+        // Written against the order of their ids, so an order taken from the
+        // key shows.
+        const INSTANCES: &str =
+            "SELECT id || '|' || name || '|' || script || '|' || trigger_kind || '|'
+                    || trigger_detail || '|' || enabled || '|' || blocking || '|'
+                    || COALESCE(timeout_seconds, 'none') || '|' || schedule_days || '|'
+                    || schedule_times || '|' || run_at_startup || '|' || run_order || '|'
+                    || created_at_ms || '|' || updated_at_ms
+             FROM script_instances ORDER BY rowid";
+        const INPUTS: &str = "SELECT instance_id || '|' || name || '|' || value || '|'
+                    || COALESCE(secret_id, 'none') || '|' || COALESCE(sealed_value, 'none')
+                    || '|' || position
+             FROM script_instance_inputs ORDER BY rowid";
+        const CATEGORIES: &str = "SELECT instance_id || '|' || category
+             FROM script_instance_categories ORDER BY rowid";
+        const FEEDS: &str = "SELECT feed_id || '|' || instance_id || '|' || run_order
+             FROM feed_scripts ORDER BY rowid";
+        const OUTPUTS: &str = "SELECT id || '|' || COALESCE(job_id, 'none') || '|' || event || '|'
+                    || script || '|' || seq || '|' || raw_bytes || '|' || truncated || '|'
+                    || hex(output) || '|' || stored_bytes || '|' || result_json || '|'
+                    || status || '|' || created_at || '|' || COALESCE(instance_id, 'none')
+             FROM script_outputs ORDER BY rowid";
+        const INDEXES: &str = "SELECT name || '|' || tbl_name || '|' || COALESCE(sql, 'key')
+             FROM sqlite_master
+             WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'
+               AND tbl_name IN ('script_instances', 'script_instance_inputs',
+                                'script_instance_categories', 'feed_scripts', 'script_outputs')
+             ORDER BY name";
+        const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
+                    || f.\"to\" || '|' || f.on_delete
+             FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
+             WHERE m.type = 'table' ORDER BY 1";
+        const ALL: [&str; 7] = [
+            INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("rule-trigger.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(188), true)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO script_instances VALUES
+                 ('z', 'After', 'a.sh', 'post_processing', '', 1, 1, 60, '', '', 0, 4, 1, 2),
+                 ('m', 'Added', 'b.sh', 'queue', 'NZB_ADDED', 0, 0, NULL, '', '', 0, 3, 3, 4),
+                 ('a', 'Scan', 'c.sh', 'scan', '', 1, 1, NULL, '', '', 0, 2, 5, 6),
+                 ('k', 'Night', 'd.sh', 'schedule', '', 1, 0, 9, 'mon', '07:00', 1, 1, 7, 8),
+                 ('b', 'Feed', 'e.sh', 'feed', '', 1, 1, NULL, '', '', 0, 0, 9, 10);
+             INSERT INTO secrets VALUES ('s', 'Key', 'key', 'sealed-key', 1, 1);
+             INSERT INTO script_instance_inputs VALUES
+                 ('z', 'Plain', 'value', NULL, NULL, 1),
+                 ('z', 'Linked', '', 's', NULL, 0),
+                 ('b', 'Sealed', '', NULL, 'sealed-own', 0);
+             INSERT INTO script_instance_categories VALUES ('z', 'tv'), ('m', 'books');
+             INSERT INTO rss_feeds (id, name, url) VALUES (7, 'feed', 'https://example.invalid/');
+             INSERT INTO feed_scripts VALUES (7, 'b', 0);
+             INSERT INTO script_outputs VALUES
+                 ('two', 1, 'post_processing', 'a.sh', 2, 3, 0, X'0102', 2, '{}', 'succeeded', 5, 'z'),
+                 ('one', NULL, 'feed:7', 'e.sh', 1, 3, 1, X'03', 1, '{}', 'failed', 4, 'b'),
+                 ('old', 1, 'scan', 'gone.sh', 3, 0, 0, X'', 0, '{}', 'succeeded', 6, NULL);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut before = Vec::new();
+        for sql in ALL {
+            before.push(texts(&pool, sql).await);
+        }
+        assert_eq!(
+            before.iter().take(5).map(Vec::len).collect::<Vec<_>>(),
+            [5, 3, 2, 1, 3]
+        );
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        for (sql, before) in ALL.into_iter().zip(before) {
+            assert_eq!(texts(&pool, sql).await, before, "{sql}");
+        }
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let add = "INSERT INTO script_instances
+                       (id, name, script, trigger_kind, enabled, blocking, run_order,
+                        created_at_ms, updated_at_ms)
+                   VALUES (?, 'n', 'f.sh', ?, 1, 1, 5, 1, 1)";
+        sqlx::query(add)
+            .bind("r")
+            .bind("rule")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query(add)
+                .bind("x")
+                .bind("cron")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        pool.close().await;
+    }
+
+    // Migration 190 adds the folders scripts may write, with none in it.
+    #[tokio::test]
+    async fn sqlite_migration_190_adds_the_script_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-script-folders.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(189), true)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM script_confinement_paths")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+        for (place, inserted) in [(0, true), (0, false)] {
+            let result = sqlx::query(
+                "INSERT INTO script_confinement_paths (position, path) VALUES (?, '/library')",
+            )
+            .bind(place)
+            .execute(&pool)
+            .await;
+            assert_eq!(result.is_ok(), inserted);
         }
         pool.close().await;
     }

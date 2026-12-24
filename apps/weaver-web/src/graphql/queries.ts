@@ -2673,6 +2673,36 @@ export const FINISH_FIRST_RUN_SETUP_MUTATION = gql`
   }
 `;
 
+/** Turns torrents on or off as the setup's interests say. */
+export const SAVE_FIRST_RUN_TORRENTS_MUTATION = gql`
+  mutation SaveFirstRunTorrents($enabled: Boolean!) {
+    updateSettings(input: { torrent: { enabled: $enabled } }) {
+      torrent {
+        enabled
+      }
+    }
+  }
+`;
+
+/** The tracker rules there are, and what the setup offers for a new one. */
+export const FIRST_RUN_TRACKERS_QUERY = gql`
+  query FirstRunTrackers {
+    trackerRules {
+      id
+      name
+      hostPatterns
+    }
+    trackerHosts
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
+
 // --- Access-model notice ---
 
 export const SECURITY_UPGRADE_NOTICE_QUERY = gql`
@@ -3352,6 +3382,9 @@ const POST_PROCESSING_SETTINGS_FIELDS = gql`
     unacceptableExtensions
     strictSecurityRefusesExecution
     globalScriptsRun
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 `;
 
@@ -3414,6 +3447,15 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
+/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+export const SERVER_PLATFORM_QUERY = gql`
+  query ServerPlatform {
+    platformNetworking {
+      platform
+    }
+  }
+`;
+
 export const POST_PROCESSING_SETTINGS_QUERY = gql`
   query PostProcessingSettings {
     postProcessingSettings {
@@ -3421,6 +3463,120 @@ export const POST_PROCESSING_SETTINGS_QUERY = gql`
     }
   }
   ${POST_PROCESSING_SETTINGS_FIELDS}
+`;
+
+const SCRIPT_RUNTIME_FIELDS = gql`
+  fragment ScriptRuntimeFields on ScriptRuntime {
+    runtime
+    state
+    version
+    lineState
+    received
+    total
+    error {
+      code
+      message
+    }
+    autoUpdate
+    availableSafe
+    availableUnsafe
+    offered {
+      line {
+        major
+        minor
+      }
+      version
+    }
+    checking
+    checkError {
+      code
+      message
+    }
+  }
+`;
+
+/** What the first-run setup's scripts step shows, and the limits its save has to repeat. */
+export const FIRST_RUN_SCRIPTS_QUERY = gql`
+  query FirstRunScripts {
+    postProcessingSettings {
+      scriptDirectory
+      executionEnabled
+      concurrency
+      terminationGraceSeconds
+      pythonInterpreter
+      powershellInterpreter
+      batchInterpreter
+      goInterpreter
+    }
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+/** The toolchains the daemon installs for scripts. */
+export const SCRIPT_RUNTIMES_QUERY = gql`
+  query ScriptRuntimes {
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const INSTALL_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation InstallScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $line: ScriptRuntimeLineInput
+  ) {
+    installScriptRuntime(runtime: $runtime, line: $line) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const UPGRADE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation UpgradeScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $version: String!
+  ) {
+    upgradeScriptRuntime(runtime: $runtime, version: $version) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const SET_SCRIPT_RUNTIME_AUTO_UPDATE_MUTATION = gql`
+  mutation SetScriptRuntimeAutoUpdate(
+    $runtime: ScriptRuntimeName!
+    $enabled: Boolean!
+  ) {
+    setScriptRuntimeAutoUpdate(runtime: $runtime, enabled: $enabled) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const CHECK_SCRIPT_RUNTIMES_MUTATION = gql`
+  mutation CheckScriptRuntimes($runtime: ScriptRuntimeName) {
+    checkScriptRuntimes(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const REMOVE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation RemoveScriptRuntime($runtime: ScriptRuntimeName!) {
+    removeScriptRuntime(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
 `;
 
 /** What runs, and the categories an instance can be narrowed to. */
@@ -3646,6 +3802,7 @@ export const POST_PROCESSING_RESULTS_QUERY = gql`
       errorMessage
       finishedAtEpochMs
       background
+      unconfinedCause
     }
   }
 `;
@@ -3686,6 +3843,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         outputRetained
         errorMessage
         finishedAtEpochMs
+        unconfinedCause
       }
       nextBefore
       total
@@ -3849,6 +4007,74 @@ export const SET_UNACCEPTABLE_EXTENSIONS_MUTATION = gql`
 export const SET_UNWANTED_EXTENSION_ACTION_MUTATION = gql`
   mutation SetUnwantedExtensionAction($action: UnwantedExtensionAction!) {
     setUnwantedExtensionAction(action: $action)
+  }
+`;
+
+/** What another client's config file holds. Passwords and script option values are never sent back. */
+export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
+  mutation PreviewClientConfig($input: ClientConfigInput!) {
+    previewClientConfig(input: $input) {
+      client
+      servers {
+        host
+        port
+        alreadySaved
+      }
+      folders {
+        kind
+        path
+        state
+      }
+      categories {
+        name
+        folder
+        alreadySaved
+      }
+      limits {
+        downloadBytesPerSecond
+        uploadBytesPerSecond
+      }
+      schedules {
+        days
+        time
+        enabled
+        action
+        detail
+        state
+      }
+      scripts {
+        fileName
+        state
+      }
+      torrentSettings {
+        setting
+        value
+      }
+      skipped {
+        reason
+        count
+      }
+    }
+  }
+`;
+
+export const APPLY_CLIENT_CONFIG_MUTATION = gql`
+  mutation ApplyClientConfig(
+    $input: ClientConfigInput!
+    $sections: [ImportSection!]!
+  ) {
+    applyClientConfig(input: $input, sections: $sections) {
+      sections {
+        section
+        applied
+        alreadySaved
+        refused {
+          name
+          code
+          candidates
+        }
+      }
+    }
   }
 `;
 

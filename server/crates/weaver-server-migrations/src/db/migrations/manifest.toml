@@ -2938,3 +2938,54 @@ kind = "sql"
 file = "migrations/0187_oauth_server/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 188
+description = "Rules, their sources, matches and actions"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_rules/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_rules/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 189
+description = "A script instance that waits for a rule to name it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_script_rule_trigger/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_script_rule_trigger/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 190
+description = "Folders the operator opens to scripts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0190_script_confinement_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0190_script_confinement_paths/postgres.sql"
+engine = "postgres"
+scope = "all"

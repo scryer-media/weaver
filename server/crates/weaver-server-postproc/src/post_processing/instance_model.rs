@@ -19,6 +19,8 @@ pub enum InstanceTrigger {
     Scan,
     Schedule,
     Feed,
+    // Nothing starts it: a rule names it for one job, by id.
+    Rule,
 }
 
 impl InstanceTrigger {
@@ -29,10 +31,12 @@ impl InstanceTrigger {
             Self::Scan => ScriptKind::Scan,
             Self::Schedule => ScriptKind::Scheduler,
             Self::Feed => ScriptKind::Feed,
+            Self::Rule => ScriptKind::Rule,
         }
     }
 
-    // Whether `event` is one this trigger starts on.
+    // Whether `event` is one this trigger starts on. A rule's run is handed
+    // the instance it names, so not even that starts one.
     pub fn starts_on(self, event: &ScriptEventLabel) -> bool {
         match (self, event) {
             (Self::PostProcessing, ScriptEventLabel::PostProcessing)
@@ -57,6 +61,7 @@ impl InstanceTrigger {
             Self::Scan => ("scan", ""),
             Self::Schedule => ("schedule", ""),
             Self::Feed => ("feed", ""),
+            Self::Rule => ("rule", ""),
         }
     }
 
@@ -70,6 +75,7 @@ impl InstanceTrigger {
             "scan" => Some(Self::Scan),
             "schedule" => Some(Self::Schedule),
             "feed" => Some(Self::Feed),
+            "rule" => Some(Self::Rule),
             _ => None,
         }
     }

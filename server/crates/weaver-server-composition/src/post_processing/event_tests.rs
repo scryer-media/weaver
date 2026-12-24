@@ -49,6 +49,7 @@ fn queue_instance(event: QueueEvent) -> ScriptInstanceDraft {
 
 fn event(job_id: u64, event: QueueEvent) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: Some(job_id),
         event: ScriptEventLabel::Queue(event),
         category: None,
@@ -58,6 +59,21 @@ fn event(job_id: u64, event: QueueEvent) -> EventContext {
         instances: None,
         scratch: None,
     }
+}
+
+// An event queued before `about` was stored is still read.
+#[test]
+fn a_stored_event_that_says_not_what_it_is_about_is_read() {
+    let mut upload = event(1, QueueEvent::NzbAdded);
+    upload.about = About::Upload;
+    let mut stored = serde_json::to_value(&upload).unwrap();
+    let read = |stored: &serde_json::Value| {
+        let read: EventContext = serde_json::from_str(&stored.to_string()).unwrap();
+        (read.about, read.job_id)
+    };
+    assert_eq!(read(&stored), (About::Upload, Some(1)));
+    assert!(stored.as_object_mut().unwrap().remove("about").is_some());
+    assert_eq!(read(&stored), (About::Other, Some(1)));
 }
 
 #[test]

@@ -231,6 +231,79 @@ async fn paused_and_resumed(links: Mount) {
     );
 }
 
+// What stops a seed that has met what was asked of it.
+#[derive(Clone, Copy)]
+enum StoppedBy {
+    Goal,
+    Call,
+}
+
+// A seed its goal stops tells the tracker that accepted `started` that it
+// stopped, with what this run sent, and not the one that refused it. The
+// next run is a start of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_its_goal_stopped() {
+    stopped_and_resumed(StoppedBy::Goal).await;
+}
+
+// Asked to stop seeding, it tells its trackers what a goal's stop tells.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_asked_to_stop_seeding() {
+    stopped_and_resumed(StoppedBy::Call).await;
+}
+
+async fn stopped_and_resumed(by: StoppedBy) {
+    let refusal = b"d14:failure reason2:noe".to_vec();
+    let (refusing, mut refused) = tracker_answering(refusal).await;
+    let mut seed = Announced::beside(false, HARD_LINKS, Some((&refusing, &mut refused))).await;
+    let goal = |ratio| {
+        Some(SeedingPolicy {
+            seed_time_counting: Default::default(),
+            ratio_goal: ratio,
+            seed_time_goal_minutes: Leaf::Off,
+            inactive_goal_minutes: Leaf::Off,
+            mode: Leaf::Set(SeedingGoalMode::Any),
+            action: Leaf::Set(SeedingAction::Stop),
+        })
+    };
+    match by {
+        StoppedBy::Goal => {
+            let service = seed.service();
+            service
+                .set_policy_override(seed.job_id, goal(Leaf::Set(0.0)))
+                .await
+                .unwrap();
+            service.tick().await;
+            // Let on again by the resume below.
+            service
+                .set_policy_override(seed.job_id, goal(Leaf::Off))
+                .await
+                .unwrap();
+        }
+        StoppedBy::Call => {
+            let outcome = seed.service().stop_seeding(&[seed.job_id]).await;
+            assert_eq!(outcome[&seed.job_id], Ok(()));
+        }
+    }
+    let row = seed.held.rig.db.get_torrent(seed.job_id).unwrap().unwrap();
+    assert_eq!(row.kept, KeptIntent::Intent(TorrentIntent::Stopped));
+    let stopped = seed.after(1).await;
+    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(from(&stopped), from(&seed.started));
+
+    seed.service().resume(seed.job_id).await.unwrap();
+    let again = seed.after(2).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    announces_answered(seed.service(), seed.job_id).await;
+    let (events_heard, last) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "stopped", "started", "stopped"]);
+    assert_eq!(told(&last), as_seed("stopped", 0), "{last}");
+    assert!(
+        events(&refused).iter().all(|event| event == "started"),
+        "{refused:?}"
+    );
+}
+
 // A move to another route is no start: no `stopped`, no second `started`,
 // the counters go on under the same peer id and key, and the tracker is asked
 // no sooner than it would have been.

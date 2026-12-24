@@ -443,6 +443,7 @@ pub fn append_history_pagination(sql: &mut String, args: &mut Vec<SqlArg>, filte
 // row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryFileState {
+    pub protocol: weaver_server_jobs::jobs::model::Protocol,
     pub output_dir: Option<String>,
     pub archived_at: Option<i64>,
     // How many files the folder held when the entry was archived, and their

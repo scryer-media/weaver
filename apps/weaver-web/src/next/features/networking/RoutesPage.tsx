@@ -3,12 +3,10 @@
 
 import { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { SAVE_ROUTE } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
   isTorrentConsumer,
-  routeInput,
   routeProblem,
   type NetworkFlow,
   type NetworkRoute,
@@ -34,6 +32,7 @@ import {
 import { useRouteDnsProfiles } from "./dns-choices";
 import { consumerState, consumerType, TYPE_KEYS } from "./flow-facts";
 import { RouteEditor } from "./RouteEditor";
+import { saveRoute } from "./save-route";
 import { stateColor, stateLabel, StatusMark } from "./presentation";
 import { RecordStatus } from "../../components/cards";
 import { PhoneSortChip } from "../../components/phone-chips";
@@ -340,11 +339,7 @@ export function RouteDialog({
   const dnsProfiles = useRouteDnsProfiles();
 
   const save = async () => {
-    const failure = await action(SAVE_ROUTE, {
-      kind: consumer.kind,
-      id: consumer.id,
-      input: routeInput(route),
-    });
+    const failure = await saveRoute(action, consumer, route);
     if (failure) {
       setError(failure);
     } else {

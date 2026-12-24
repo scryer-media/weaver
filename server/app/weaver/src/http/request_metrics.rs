@@ -35,6 +35,7 @@ pub(crate) enum RouteLabel {
     JobNzb,
     JobOutputFile,
     Backup,
+    TorrentImport,
     Login,
     Logout,
     AuthStatus,
@@ -51,7 +52,7 @@ pub(crate) enum RouteLabel {
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -61,6 +62,7 @@ impl RouteLabel {
         Self::JobNzb,
         Self::JobOutputFile,
         Self::Backup,
+        Self::TorrentImport,
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
@@ -87,6 +89,7 @@ impl RouteLabel {
             Self::JobNzb => "/api/jobs/{job_id}/nzb",
             Self::JobOutputFile => "/api/jobs/{job_id}/output-file",
             Self::Backup => "/api/backup/*",
+            Self::TorrentImport => "/api/import/qbittorrent/*",
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
@@ -114,19 +117,20 @@ impl RouteLabel {
             Self::JobNzb => 6,
             Self::JobOutputFile => 7,
             Self::Backup => 8,
-            Self::Login => 9,
-            Self::Logout => 10,
-            Self::AuthStatus => 11,
-            Self::OidcStart => 12,
-            Self::OidcCallback => 13,
-            Self::OidcBackChannelLogout => 14,
-            Self::OauthMetadata => 15,
-            Self::OauthRegister => 16,
-            Self::OauthDecision => 17,
-            Self::OauthToken => 18,
-            Self::OauthRevoke => 19,
-            Self::Static => 20,
-            Self::Other => 21,
+            Self::TorrentImport => 9,
+            Self::Login => 10,
+            Self::Logout => 11,
+            Self::AuthStatus => 12,
+            Self::OidcStart => 13,
+            Self::OidcCallback => 14,
+            Self::OidcBackChannelLogout => 15,
+            Self::OauthMetadata => 16,
+            Self::OauthRegister => 17,
+            Self::OauthDecision => 18,
+            Self::OauthToken => 19,
+            Self::OauthRevoke => 20,
+            Self::Static => 21,
+            Self::Other => 22,
         }
     }
 
@@ -173,6 +177,9 @@ impl RouteLabel {
 
         if path.starts_with("/api/backup") {
             return Self::Backup;
+        }
+        if path.starts_with("/api/import/qbittorrent/") {
+            return Self::TorrentImport;
         }
         if let Some(rest) = path.strip_prefix("/api/jobs/") {
             // ".../{job_id}/<leaf>" — the id segment is discarded, never labelled.
@@ -417,6 +424,10 @@ mod tests {
         assert_eq!(
             RouteLabel::classify("/api/backup/export", ""),
             RouteLabel::Backup
+        );
+        assert_eq!(
+            RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
+            RouteLabel::TorrentImport
         );
     }
 

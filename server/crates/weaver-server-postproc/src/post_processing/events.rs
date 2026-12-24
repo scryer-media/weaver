@@ -10,6 +10,7 @@ use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
@@ -17,19 +18,22 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::confinement::Confinement;
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
 use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::listing::DiscoveredScript;
 use super::model::{
-    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult, ScriptStatus,
+    PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
+    ScriptStatus, vars,
 };
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
-    JobExecutionContext, RunIdentity, execute_spec,
+    JobExecutionContext, ManagedInterpreters, RunIdentity, execute_spec,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_posting_store::{UploadJobRow, UploadKind};
 
 // Rows of a job still in the queue: an NZB job's in `active_jobs`, a
 // torrent's in `torrents`. Each `{}` is the job id.
@@ -247,7 +251,23 @@ pub struct ScriptRuntime {
     pub background: BackgroundLane,
     pub(super) tests: super::test_run::TestRuns,
     pub(super) live: std::sync::Arc<super::callbacks::LiveRuns>,
+    managed_interpreters: std::sync::OnceLock<Arc<dyn ManagedInterpreters>>,
     pub trim: super::output::RetentionTrim,
+    pub confinement: super::confinement::ConfinementState,
+}
+
+impl ScriptRuntime {
+    // The toolchains Weaver installs, handed over once at start-up.
+    pub fn set_managed_interpreters(&self, managed: Arc<dyn ManagedInterpreters>) {
+        if self.managed_interpreters.set(managed).is_err() {
+            tracing::error!("the managed interpreters were set twice");
+        }
+    }
+
+    // What a script starting now is run with.
+    pub(super) fn interpreters(&self, settings: &PostProcessingSettings) -> InterpreterConfig {
+        InterpreterConfig::resolve(settings, self.managed_interpreters.get().map(Arc::as_ref))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -335,9 +355,27 @@ impl Drop for RunRegistration {
     }
 }
 
+// The name of the job an event is about.
+const JOB_NAME: &str = "WEAVER_JOB_NAME";
+
+// What an event is about, which decides the variables its scripts are told.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    // A download, a torrent, or no job at all.
+    #[default]
+    Other,
+    // An upload job, which has no category, no timeline and none of a
+    // download's variables.
+    Upload,
+}
+
 // Snapshot of an event's inputs. Jobless events have no synthetic job id.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventContext {
+    // An event stored without it is about no upload.
+    #[serde(default)]
+    pub about: About,
     pub job_id: Option<u64>,
     pub event: ScriptEventLabel,
     pub category: Option<String>,
@@ -357,6 +395,51 @@ pub struct EventContext {
 
 impl EventContext {
     pub fn from_job(context: &JobExecutionContext, event: QueueEvent) -> Self {
+        let mut raised = Self::about_job(context, ScriptEventLabel::Queue(event));
+        raised
+            .env
+            .insert("NZBNA_EVENT".into(), event.as_str().into());
+        raised
+    }
+
+    // What a rule's run is told of a job: all a queue event tells but which
+    // event it was, for none was raised.
+    pub fn for_rule(context: &JobExecutionContext) -> Self {
+        Self::about_job(context, ScriptEventLabel::Rule)
+    }
+
+    // What a rule's run is told of an upload job: weaver's own variables
+    // alone. It runs in the folder the job's file names are relative to.
+    pub fn for_upload_rule(job: &UploadJobRow) -> Self {
+        let kind = match job.kind {
+            UploadKind::Usenet => "usenet",
+            UploadKind::Torrent => "torrent",
+        };
+        let mut env = BTreeMap::from([
+            (JOB_NAME.to_string(), job.name.clone()),
+            (vars::UPLOAD_KIND.to_string(), kind.to_string()),
+            (
+                vars::UPLOAD_STATUS.to_string(),
+                job.status.as_str().to_string(),
+            ),
+        ]);
+        if let Some(nzb) = &job.nzb_path {
+            env.insert(vars::UPLOAD_NZB.to_string(), nzb.clone());
+        }
+        Self {
+            about: About::Upload,
+            job_id: Some(job.id),
+            event: ScriptEventLabel::Rule,
+            category: None,
+            cwd: PathBuf::from(&job.base_dir),
+            env,
+            facts: CompatibilityFacts::default(),
+            instances: None,
+            scratch: None,
+        }
+    }
+
+    fn about_job(context: &JobExecutionContext, event: ScriptEventLabel) -> Self {
         let parameter = |key: &str, fallback: &str| {
             context
                 .compatibility
@@ -367,7 +450,6 @@ impl EventContext {
                 .unwrap_or_else(|| fallback.into())
         };
         let env = [
-            ("NZBNA_EVENT", event.as_str().into()),
             ("NZBNA_NZBID", context.job_id.to_string()),
             ("NZBNA_LASTID", context.job_id.to_string()),
             ("NZBNA_NZBNAME", context.name.clone()),
@@ -405,8 +487,9 @@ impl EventContext {
         .map(|(key, value)| (key.into(), value))
         .collect();
         Self {
+            about: About::Other,
             job_id: Some(context.job_id),
-            event: ScriptEventLabel::Queue(event),
+            event,
             category: context.category.clone(),
             cwd: context.working_directory.clone(),
             env,
@@ -436,12 +519,17 @@ impl EventContext {
             .into_iter()
             .find_map(|key| self.env.get(key))
         {
-            env.insert("WEAVER_JOB_NAME".into(), name.clone());
+            env.insert(JOB_NAME.into(), name.clone());
         }
-        env.insert(
-            "WEAVER_CATEGORY".into(),
-            self.category.clone().unwrap_or_default(),
-        );
+        match self.about {
+            About::Other => {
+                env.insert(
+                    "WEAVER_CATEGORY".into(),
+                    self.category.clone().unwrap_or_default(),
+                );
+            }
+            About::Upload => {}
+        }
         env.insert(
             "WEAVER_DIRECTORY".into(),
             self.cwd.to_string_lossy().into_owned(),
@@ -450,15 +538,26 @@ impl EventContext {
     }
 
     // Every variable the script is told: weaver's own, then the event's.
-    // A queue event of a job also carries the job's tags, comma separated
-    // as `NZBPP_TAGS` is (qBittorrent passes a torrent's as `%G`). They are
-    // the tags in `facts`, read again as each script starts, not the ones
-    // the job had when the event was queued. A jobless event has none.
+    // A queue event of a job, or a rule's run for one, also carries the
+    // job's tags, comma separated as `NZBPP_TAGS` is (qBittorrent passes a
+    // torrent's as `%G`), under weaver's own name when the job is an upload.
+    // They are the tags in `facts`, read again as each script starts, not
+    // the ones the job had when the event was queued. A jobless event has
+    // none.
     pub(super) fn script_env(&self) -> BTreeMap<String, String> {
         let mut env = self.weaver_env();
         env.extend(self.env.clone());
-        if self.job_id.is_some() && matches!(self.event, ScriptEventLabel::Queue(_)) {
-            env.insert("NZBNA_TAGS".into(), self.facts.tags.join(","));
+        if self.job_id.is_some()
+            && matches!(
+                self.event,
+                ScriptEventLabel::Queue(_) | ScriptEventLabel::Rule
+            )
+        {
+            let name = match self.about {
+                About::Other => "NZBNA_TAGS",
+                About::Upload => vars::TAGS,
+            };
+            env.insert(name.into(), self.facts.tags.join(","));
         }
         env
     }
@@ -619,9 +718,16 @@ pub async fn run_event<D: PostprocDatabase>(
             let effects = db.job_script_effects(job_id)?;
             effects.merge_parameters(&mut context.facts.parameters);
             context.facts.marked_bad |= effects.marked_bad;
-            if effects.marked_bad
-                && !matches!(context.event, ScriptEventLabel::Queue(event) if event.marked())
-            {
+            // A rule named its instance for this job, bad or not.
+            let runs_when_bad = match context.event {
+                ScriptEventLabel::Queue(event) => event.marked(),
+                ScriptEventLabel::Rule => true,
+                ScriptEventLabel::PostProcessing
+                | ScriptEventLabel::Scan
+                | ScriptEventLabel::Scheduler(_)
+                | ScriptEventLabel::Feed(_) => false,
+            };
+            if effects.marked_bad && !runs_when_bad {
                 break;
             }
         }
@@ -737,6 +843,7 @@ async fn run_entry<D: PostprocDatabase>(
         background,
     ));
     let mut not_started = script.is_err();
+    let mut confinement = Confinement::NotRecorded;
     let (adapter, status, exit_code, (output, output_bytes), output_truncated, error_message) =
         match script {
             // Nothing ran, so nothing failed: the operator is told, and whatever
@@ -762,12 +869,25 @@ async fn run_entry<D: PostprocDatabase>(
                             .map(|identity| (inputs, identity))
                             .map_err(|error| error.to_string())
                     });
+                let prepared = match prepared {
+                    Err(error) => Err(error),
+                    Ok((inputs, identity)) => {
+                        let (db, settings) = (db.clone(), settings.clone());
+                        tokio::task::spawn_blocking(move || db.confinement_policy(&settings))
+                            .await
+                            .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+                            .map(|policy| (inputs, identity, policy))
+                            .map_err(|error| error.to_string())
+                    }
+                };
                 let execution = match prepared {
                     Err(error) => {
                         not_started = true;
                         Err(error)
                     }
-                    Ok((inputs, mut identity)) => {
+                    Ok((inputs, mut identity, mut policy)) => {
+                        // A run with a scratch folder works in it.
+                        policy.scratch_dir = context.scratch.is_some().then(|| context.cwd.clone());
                         let env = context.script_env();
                         let timeout = entry.time_limit(&settings);
                         // The run is live, and its token good, until this is
@@ -794,15 +914,8 @@ async fn run_entry<D: PostprocDatabase>(
                             run_id,
                             identity,
                             facts: context.facts.clone(),
-                            interpreters: InterpreterConfig {
-                                python: settings.python_interpreter.as_ref().map(PathBuf::from),
-                                powershell: settings
-                                    .powershell_interpreter
-                                    .as_ref()
-                                    .map(PathBuf::from),
-                                batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
-                                go: settings.go_interpreter.as_ref().map(PathBuf::from),
-                            },
+                            interpreters: db.script_runtime().interpreters(&settings),
+                            confinement: policy,
                             supervisor_executable,
                         };
                         let (sender, receiver) = mpsc::channel(64);
@@ -813,9 +926,13 @@ async fn run_entry<D: PostprocDatabase>(
                         execution
                             .map(|mut result| {
                                 requests.settle(&mut result);
+                                confinement = result.confinement;
                                 result
                             })
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| {
+                                confinement = error.confinement();
+                                error.to_string()
+                            })
                     }
                 };
                 match execution {
@@ -859,6 +976,7 @@ async fn run_entry<D: PostprocDatabase>(
         output_truncated,
         error_message,
         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        confinement,
     };
     super::run_metrics::record_finished(&result, !not_started);
     let result = super::output::retain_output(
@@ -870,13 +988,19 @@ async fn run_entry<D: PostprocDatabase>(
         settings.event_scripts.clone(),
     )
     .await?;
+    // An upload has no timeline: nothing would show the entry, or delete it
+    // with the job.
+    let timeline = match context.about {
+        About::Other => context.job_id,
+        About::Upload => None,
+    };
     if matches!(
         result.status,
         ScriptStatus::Failed
             | ScriptStatus::TimedOut
             | ScriptStatus::Cancelled
             | ScriptStatus::Interrupted
-    ) && let Some(job_id) = context.job_id
+    ) && let Some(job_id) = timeline
         && let Err(error) = db.insert_job_event(
             job_id,
             result.finished_at_epoch_ms,
@@ -1414,6 +1538,7 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     #[cfg(any(test, feature = "test-support"))]
     async fn admitted_so_far(&self) {
         let marker = EventContext {
+            about: About::Other,
             job_id: None,
             event: ScriptEventLabel::Queue(QueueEvent::UrlCompleted),
             category: None,
@@ -1475,6 +1600,10 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The script writes there, which a confined one is not otherwise let.
+        let settings = self.post_processing_settings().unwrap();
+        self.save_script_settings(settings, true, Some(vec![out.to_path_buf()]))
+            .unwrap();
         let supervisor = out.join("supervisor.sh");
         let binary = std::env::current_exe().unwrap();
         let binary = binary.to_str().unwrap().replace('\'', "'\"'\"'");

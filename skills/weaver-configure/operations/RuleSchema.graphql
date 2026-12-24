@@ -1,0 +1,50 @@
+# What a rule may read and set, with the comparisons, choices and bounds.
+# Also the rules offered to start from. Scope: ADMIN.
+# Variables: none.
+query RuleSchema {
+  ruleSchema {
+    fields {
+      section
+      name
+      kind
+      choices
+      comparisons {
+        comparison
+        operand
+      }
+    }
+    outputs {
+      name
+      kind
+      destructive
+      max
+      maxItems
+      maxBytes
+    }
+    maxConditions
+    maxSetItems
+    maxOperandBytes
+    maxNameBytes
+    maxRules
+    keptRevisions
+    maxPage
+  }
+  ruleTemplates {
+    id
+    model {
+      join
+      conditions {
+        section
+        name
+        comparison
+        value
+        values
+      }
+      outputs {
+        name
+        value
+        values
+      }
+    }
+  }
+}

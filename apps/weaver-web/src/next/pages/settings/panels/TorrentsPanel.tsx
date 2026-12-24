@@ -9,7 +9,6 @@ import {
   APPLY_TRACKER_FILE_MUTATION,
   DELETE_TRACKER_RULE_MUTATION,
   PREVIEW_TRACKER_FILE_MUTATION,
-  SAVE_TRACKER_RULE_MUTATION,
   TORRENT_ROUTES_QUERY,
   TORRENT_SETTINGS_QUERY,
   TRACKER_HOSTS_QUERY,
@@ -33,15 +32,7 @@ import {
   type TorrentExposure,
 } from "@/lib/torrents";
 import type { ResolvedBy } from "@/lib/test-via";
-import {
-  announceHosts,
-  domainPattern,
-  patternParts,
-  patternsOf,
-  torrentTrackers,
-  trackerHost,
-  typedPattern,
-} from "@/lib/tracker-hosts";
+import { patternsOf } from "@/lib/tracker-hosts";
 import { cn, toBase64 } from "@/lib/utils";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Dialog } from "../../../components/Dialog";
@@ -59,7 +50,6 @@ import {
   PrimaryButton,
   SecondaryButton,
   Segmented,
-  Select,
   TextField,
   Toggle,
 } from "../../../components/controls";
@@ -76,17 +66,27 @@ import {
 } from "../framework";
 import { useCrossSeedIndexers } from "./CrossSeedIndexers";
 import {
+  DISCOVERY_SWITCHES,
+  HostPicker,
+  NEW_TRACKER_RULE,
+  hostsSummary,
+  useSaveTrackerRule,
+  withHosts,
+  type PeerTransport,
+  type TorrentClient,
+  type TorrentEncryption,
+  type TrackerRuleForm,
+} from "../../../features/torrents/tracker-rules";
+import {
   GoalControl,
   INHERIT,
   durationText,
   globalUploadCapField,
   leafFrom,
-  leafInput,
   leafValue,
   seedingAtGlobal,
   seedingFields,
   seedingFrom,
-  seedingInherits,
   seedingEffectiveText,
   seedingInput,
   uploadCapField,
@@ -180,84 +180,10 @@ interface TrackerFilePreview {
   fingerprint: string;
 }
 
-type TorrentClient = "WEAVER" | "QBITTORRENT";
-
 const TORRENT_CLIENTS: readonly { value: TorrentClient; label: string }[] = [
   { value: "WEAVER", label: "Weaver" },
   { value: "QBITTORRENT", label: "qBittorrent" },
 ];
-
-interface TrackerRuleForm {
-  name: string;
-  hostPatterns: string[];
-  seeding: SeedingPolicy;
-  neverPause: boolean;
-  unpack: boolean | null;
-  client: TorrentClient | null;
-  torrentRoute: boolean;
-  dht: boolean | null;
-  pex: boolean | null;
-  lsd: boolean | null;
-  webrtc: boolean | null;
-  encryption: TorrentEncryption | null;
-  peerTcp: boolean | null;
-  peerUtp: boolean | null;
-  preferDownloading: PeerTransport | null;
-  preferSeeding: PeerTransport | null;
-  uploadCap: Leaf<number>;
-  forced: boolean;
-  /** A certificate and key pasted to replace the rule's; both blank keeps it. */
-  certificatePem: string;
-  privateKeyPem: string;
-  /** The rule's certificate is to be cleared. */
-  sslCleared: boolean;
-  /** The rule's archive passwords are to be cleared. */
-  passwordsCleared: boolean;
-}
-
-const NEW_TRACKER_RULE: TrackerRuleForm = {
-  name: "",
-  hostPatterns: [],
-  seeding: seedingFrom(null),
-  neverPause: false,
-  unpack: null,
-  client: null,
-  torrentRoute: false,
-  dht: null,
-  pex: null,
-  lsd: null,
-  webrtc: null,
-  encryption: null,
-  peerTcp: null,
-  peerUtp: null,
-  preferDownloading: null,
-  preferSeeding: null,
-  uploadCap: INHERIT,
-  forced: false,
-  certificatePem: "",
-  privateKeyPem: "",
-  sslCleared: false,
-  passwordsCleared: false,
-};
-
-/** The rule's peer sources beside its trackers, each switched on its own. */
-const DISCOVERY_SWITCHES = [
-  {
-    key: "dht",
-    label: "next.torrents.trackerRuleDht",
-    keywords: "dht peer discovery private",
-  },
-  {
-    key: "pex",
-    label: "next.torrents.trackerRulePex",
-    keywords: "pex peer exchange private",
-  },
-  {
-    key: "lsd",
-    label: "next.torrents.trackerRuleLsd",
-    keywords: "lsd local peer discovery private",
-  },
-] as const;
 
 /** A rule can restrict these settings, but only the global switch can enable them. */
 const RULE_SWITCHES = [
@@ -357,19 +283,6 @@ function hasAdvanced(rule: TrackerRule): boolean {
   );
 }
 
-/** The certificate a rule's save sends: pasted, cleared, or left out to keep the rule's. */
-function sslInput(form: TrackerRuleForm) {
-  if (form.certificatePem.trim() !== "" || form.privateKeyPem.trim() !== "") {
-    return {
-      ssl: {
-        certificatePem: form.certificatePem,
-        privateKeyPem: form.privateKeyPem,
-      },
-    };
-  }
-  return form.sslCleared ? { ssl: null } : {};
-}
-
 /**
  * A rule's goals in one line, as its row shows them: each goal in effect,
  * the ones it inherits from the global settings dimmed.
@@ -429,263 +342,6 @@ function goalsCell(
       </span>
     </span>
   ));
-}
-
-type HostSource = "known" | "custom" | "file";
-
-/**
- * A rule's hosts, each a row to tick: ones a torrent has announced to, typed,
- * or the trackers a .torrent file names, read in the browser. A typed domain
- * covers every host under it. A file replaces the list with its trackers: a
- * private one ticks every tracker it names, a public one its main tracker
- * only. The hosts a bound tracker file covers stay ticked.
- */
-function HostPicker({
-  t,
-  value,
-  onChange,
-  known,
-  locked,
-  lockedBy,
-}: {
-  t: Translate;
-  value: readonly string[];
-  onChange: (patterns: string[]) => void;
-  known: readonly string[];
-  locked: readonly string[];
-  lockedBy: string | null;
-}) {
-  const [source, setSource] = useState<HostSource>(
-    known.length > 0 ? "known" : "custom",
-  );
-  // Rows offered but not ticked, kept so a host unticked can be ticked again.
-  const [offered, setOffered] = useState<string[]>([]);
-  const [typed, setTyped] = useState("");
-  const [file, setFile] = useState<{ name: string; private: boolean } | null>(
-    null,
-  );
-  const [fileError, setFileError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const rows = [...new Set([...value, ...offered])];
-
-  const tick = (pattern: string, on: boolean) => {
-    onChange(
-      on
-        ? [...new Set([...value, pattern])]
-        : value.filter((kept) => kept !== pattern),
-    );
-  };
-  const add = (patterns: readonly string[], ticked: readonly string[]) => {
-    setOffered((current) => [...new Set([...current, ...patterns])]);
-    onChange([...new Set([...value, ...ticked])]);
-  };
-
-  const read = async (picked: File) => {
-    const trackers = torrentTrackers(
-      new Uint8Array(await picked.arrayBuffer()),
-    );
-    const mainHost = trackers?.main ? trackerHost(trackers.main) : null;
-    const main = mainHost ? domainPattern(mainHost) : null;
-    const patterns = trackers
-      ? [
-          ...new Set([
-            ...(main ? [main] : []),
-            ...announceHosts(trackers.all).map(domainPattern),
-          ]),
-        ]
-      : [];
-    setFileError(
-      trackers === null
-        ? t("next.torrents.trackerRuleFileInvalid")
-        : patterns.length === 0
-          ? t("next.torrents.trackerRuleFileEmpty")
-          : null,
-    );
-    setFile(trackers ? { name: picked.name, private: trackers.private } : null);
-    // A file chosen replaces the list with its trackers, so a second file
-    // never adds to the first; the hosts a bound tracker file locks stay.
-    setOffered(patterns);
-    onChange([
-      ...new Set([
-        ...locked,
-        ...(trackers?.private ? patterns : main ? [main] : []),
-      ]),
-    ]);
-  };
-
-  const addTyped = () => {
-    const pattern = typedPattern(typed);
-    if (pattern !== "") {
-      add([pattern], [pattern]);
-      setTyped("");
-    }
-  };
-
-  const label = t("next.torrents.trackerRuleHosts");
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {rows.length > 0 ? (
-        <div
-          className="flex min-w-0 flex-col border border-wv-control"
-          data-testid="tracker-rule-hosts"
-        >
-          {rows.map((pattern) => {
-            const { host, under } = patternParts(pattern);
-            const fixed = locked.includes(pattern);
-            const ticked = value.includes(pattern);
-            return (
-              <div
-                key={pattern}
-                data-testid={`tracker-rule-host-${pattern}`}
-                onClick={() => (fixed ? undefined : tick(pattern, !ticked))}
-                className={cn(
-                  "flex min-w-0 items-center gap-3 border-b border-wv-hairline px-3 py-[7px] last:border-b-0",
-                  fixed
-                    ? "cursor-default"
-                    : "cursor-pointer hover:bg-wv-cell-hover",
-                )}
-              >
-                <CheckBox
-                  checked={ticked}
-                  disabled={fixed}
-                  label={host}
-                  onChange={(on) => tick(pattern, on)}
-                />
-                <span className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg">
-                  {host}
-                </span>
-                <span className="min-w-0 truncate text-[12px] text-wv-muted">
-                  {fixed && lockedBy
-                    ? t("next.torrents.trackerRuleHostLocked", {
-                        name: lockedBy,
-                      })
-                    : t(
-                        under
-                          ? "next.torrents.trackerRuleHostUnder"
-                          : "next.torrents.trackerRuleHostOnly",
-                      )}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
-      <Segmented<HostSource>
-        value={source}
-        label={label}
-        onChange={setSource}
-        className="self-start"
-        options={[
-          {
-            value: "known",
-            label: t("next.torrents.trackerRuleHostKnown"),
-            disabled: known.length === 0,
-          },
-          { value: "custom", label: t("next.torrents.trackerRuleHostCustom") },
-          { value: "file", label: t("next.torrents.trackerRuleHostFile") },
-        ]}
-      />
-      {source === "known" ? (
-        <Select
-          value=""
-          label={label}
-          placeholder={t("next.torrents.trackerRuleHostChoose")}
-          onChange={(pattern) => add([pattern], [pattern])}
-          className="font-wv-mono text-[12px]"
-          menuClassName="max-h-[320px]"
-          options={known
-            .filter((pattern) => !value.includes(pattern))
-            .map((pattern) => ({ value: pattern, label: pattern }))}
-        />
-      ) : source === "custom" ? (
-        <div className="flex min-w-0 items-center gap-2">
-          <TextField
-            value={typed}
-            label={label}
-            placeholder="tracker.example"
-            onChange={setTyped}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                addTyped();
-              }
-            }}
-            className="min-w-0 flex-1"
-          />
-          <SecondaryButton
-            onClick={addTyped}
-            disabled={typedPattern(typed) === ""}
-          >
-            {t("next.torrents.trackerRuleHostAdd")}
-          </SecondaryButton>
-        </div>
-      ) : (
-        <>
-          <div className="flex h-[34px] min-w-0 items-center gap-3">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".torrent,application/x-bittorrent"
-              aria-label={t("next.torrents.trackerRuleHostFile")}
-              className="hidden"
-              onChange={(event) => {
-                const picked = event.target.files?.[0] ?? null;
-                // Cleared so the same file can be chosen again.
-                event.target.value = "";
-                if (picked) {
-                  void read(picked);
-                }
-              }}
-            />
-            <SecondaryButton
-              icon="chooseFile"
-              onClick={() => fileRef.current?.click()}
-            >
-              {t("next.torrents.trackerRuleChooseFile")}
-            </SecondaryButton>
-            {file ? (
-              <span
-                className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg"
-                title={file.name}
-              >
-                {file.name}
-              </span>
-            ) : null}
-          </div>
-          {fileError ? (
-            <span className="text-[12px] text-wv-error-text">{fileError}</span>
-          ) : null}
-          {file && !fileError ? (
-            <span className="text-[12px] leading-[1.45] text-pretty text-wv-muted">
-              {t(
-                file.private
-                  ? "next.torrents.trackerRuleFilePrivate"
-                  : "next.torrents.trackerRuleFilePublic",
-              )}
-            </span>
-          ) : null}
-        </>
-      )}
-      <span className="text-[12px] leading-[1.45] text-pretty text-wv-muted">
-        {t(
-          value.length === 0
-            ? "next.torrents.trackerRuleHostsNone"
-            : "next.torrents.trackerRuleCovers",
-        )}
-      </span>
-    </div>
-  );
-}
-
-/** A rule's hosts as its row shows them: the first, and how many more. */
-function hostsSummary(t: Translate, patterns: readonly string[]): string {
-  const first = patterns[0] ? patternParts(patterns[0]).host : EM_DASH;
-  return patterns.length > 1
-    ? t("next.torrents.trackerRuleHostsMore", {
-        host: first,
-        count: patterns.length - 1,
-      })
-    : first;
 }
 
 /** A preview's field names, as the editor labels them. */
@@ -1125,7 +781,7 @@ function useTrackerRules(
   const [{ data }, reexecute] = useQuery<{ trackerRules: TrackerRule[] }>({
     query: TRACKER_RULES_QUERY,
   });
-  const [, saveRule] = useMutation(SAVE_TRACKER_RULE_MUTATION);
+  const saveRule = useSaveTrackerRule();
   const [, deleteRule] = useMutation(DELETE_TRACKER_RULE_MUTATION);
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
   const [form, setForm] = useState<TrackerRuleForm>(NEW_TRACKER_RULE);
@@ -1209,36 +865,10 @@ function useTrackerRules(
 
   const save = async () => {
     setBusy(true);
-    const result = await saveRule({
-      id: editingId === "new" ? null : editingId,
-      input: {
-        name: form.name.trim(),
-        hostPatterns: form.hostPatterns,
-        seeding: seedingInherits(form.seeding)
-          ? null
-          : seedingInput(form.seeding),
-        neverPause: form.neverPause,
-        unpack: form.unpack,
-        client: form.client,
-        torrentRoute: form.torrentRoute,
-        dht: form.dht,
-        pex: form.pex,
-        lsd: form.lsd,
-        webrtc: form.webrtc,
-        encryption: form.encryption,
-        peerTcp: form.peerTcp,
-        peerUtp: form.peerUtp,
-        preferDownloading: form.preferDownloading,
-        preferSeeding: form.preferSeeding,
-        uploadCap: leafInput(form.uploadCap),
-        forced: form.forced,
-        ...sslInput(form),
-        clearArchivePasswords: form.passwordsCleared,
-      },
-    });
+    const result = await saveRule(editingId === "new" ? null : editingId, form);
     setBusy(false);
-    if (result.error) {
-      setError(result.error.graphQLErrors[0]?.message ?? result.error.message);
+    if (result.kind === "refused") {
+      setError(result.message);
       return;
     }
     setEditingId(null);
@@ -1566,16 +1196,11 @@ function useTrackerRules(
                           known={known}
                           locked={editing?.bound?.hostPatterns ?? []}
                           lockedBy={editing?.bound?.name ?? null}
+                          helperLines
                           onChange={(hostPatterns) =>
-                            setForm((current) => ({
-                              ...current,
-                              hostPatterns,
-                              // A new rule is named after its first host until a name is typed.
-                              name:
-                                current.name.trim() === "" && hostPatterns[0]
-                                  ? patternParts(hostPatterns[0]).host
-                                  : current.name,
-                            }))
+                            setForm((current) =>
+                              withHosts(current, hostPatterns),
+                            )
                           }
                         />
                       ),
@@ -2018,9 +1643,6 @@ function useTrackerRules(
 
   return { block, overlays };
 }
-
-type TorrentEncryption = "ALLOWED" | "PREFERRED" | "REQUIRE" | "DISABLED";
-type PeerTransport = "TCP" | "UTP";
 
 interface TorrentConnection {
   enabled: boolean;

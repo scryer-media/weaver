@@ -186,6 +186,33 @@ const historyItem = (id: number, name: string, state: string) => ({
   deleteOperation: null,
 });
 
+const scriptSetup = {
+  scriptDirectory: "/data/scripts",
+  executionEnabled: false,
+  concurrency: 32,
+  terminationGraceSeconds: 10,
+  pythonInterpreter: "/usr/bin/python3",
+  powershellInterpreter: null,
+  batchInterpreter: null,
+  goInterpreter: null,
+};
+/** A toolchain the daemon offers to install. */
+const scriptRuntime = (runtime: "PYTHON" | "GO") => ({
+  runtime,
+  state: "NOT_INSTALLED",
+  version: null,
+  lineState: null,
+  received: null,
+  total: null,
+  error: null,
+  autoUpdate: false,
+  availableSafe: null,
+  availableUnsafe: null,
+  offered: [],
+  checking: false,
+  checkError: null,
+});
+
 const answers: Record<string, unknown> = {
   NextHistoryPage: {
     historyPage: {
@@ -224,7 +251,16 @@ const answers: Record<string, unknown> = {
     },
   },
   FirstRunSetup: { firstRunSetup: { pending: true } },
+  SaveFirstRunTorrents: { updateSettings: { torrent: { enabled: true } } },
   Servers: { servers: [] },
+  FirstRunConnections: { proxyProfiles: [] },
+  Categories: { categories: [] },
+  SystemInfo: { systemInfo: { configuredStorage: [] } },
+  FirstRunScripts: {
+    postProcessingSettings: scriptSetup,
+    scriptRuntimes: [scriptRuntime("PYTHON"), scriptRuntime("GO")],
+  },
+  SetPostProcessingSettings: { setPostProcessingSettings: scriptSetup },
   UnacceptableExtensions: {
     postProcessingSettings: {
       unacceptableExtensions: ["exe"],

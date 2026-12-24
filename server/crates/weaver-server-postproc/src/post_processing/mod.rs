@@ -14,6 +14,7 @@ mod model_tests;
 
 pub mod admission_persistence;
 pub mod callbacks;
+pub mod confinement;
 pub mod database;
 pub mod effects;
 pub mod events;
@@ -24,6 +25,7 @@ pub mod instances;
 pub mod job_repository;
 pub mod output;
 pub mod preset;
+pub mod rule;
 pub mod run_metrics;
 pub mod runner;
 #[cfg(any(test, all(unix, feature = "test-support")))]

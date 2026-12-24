@@ -238,13 +238,14 @@ pub(super) async fn run_root_field(
 ) -> Result<(serde_json::Value, Vec<String>), String> {
     let query = root_query(shape, field, arguments)?;
     // A bundle is read by people other than the admin who made it: no
-    // job's RSS link or id goes into it.
+    // job's RSS link or id goes into it, and no part of a rule's text.
     let response = schema
         .execute(
             Request::new(query)
                 .data(scope)
                 .data(identity)
-                .data(weaver_server_api::HideRssLinks),
+                .data(weaver_server_api::HideRssLinks)
+                .data(weaver_server_api::rules::types::HideRuleText),
         )
         .await;
     let errors: Vec<String> = response.errors.iter().map(ToString::to_string).collect();

@@ -1,0 +1,40 @@
+# One rule with its text and, when it was made with a form, that form.
+# rule is null when there is none of that id. Scope: ADMIN.
+# Variables: {"id": 1}
+query ReadRule($id: Int!) {
+  rule(id: $id) {
+    rule {
+      id
+      name
+      mode
+      dryRunReason
+      revision
+      position
+      maxActionsPerRun
+      graceSeconds
+      confirmed {
+        revision
+        matches
+      }
+    }
+    rego
+    form {
+      missing
+      model {
+        join
+        conditions {
+          section
+          name
+          comparison
+          value
+          values
+        }
+        outputs {
+          name
+          value
+          values
+        }
+      }
+    }
+  }
+}

@@ -437,6 +437,89 @@ async fn a_row_holds_the_list_fields_only() {
     );
 }
 
+// A row gives its trackers' hosts, never an address, and the states they are
+// in; it moves when either does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_gives_the_hosts_and_states_of_its_trackers() {
+    use crate::torrents::{NamedBy, TrackerStatus};
+
+    let mut view = one_view().await;
+    let tracker = |tier, url: &str, status| TorrentTracker {
+        tier,
+        url: url.to_owned(),
+        named_by: NamedBy::Torrent,
+        status,
+        updating: false,
+        last_announce_ms: None,
+        next_announce_ms: None,
+        min_announce_ms: None,
+        message: None,
+        i2p_cause: None,
+        seeders: None,
+        leechers: None,
+        downloaded: None,
+        peers: None,
+        fails: 0,
+        resolved_by: None,
+    };
+    view.trackers = vec![
+        tracker(
+            0,
+            "https://Tracker.One.test/SECRETKEY/announce",
+            TrackerStatus::Working,
+        ),
+        tracker(
+            1,
+            "udp://two.test:80/announce?passkey=SECRETKEY",
+            TrackerStatus::NotContacted,
+        ),
+        tracker(
+            2,
+            "http://tracker.one.test/other",
+            TrackerStatus::NotContacted,
+        ),
+        tracker(3, "no address", TrackerStatus::Unsupported),
+    ];
+    let snapshot = Snapshot::default();
+    let put = |view: &TorrentView| {
+        snapshot.put_one(view.job_id, Some(view), snapshot.stamp());
+        snapshot.row(view.job_id).unwrap()
+    };
+    let first = put(&view);
+    let hosts: Vec<&str> = first.trackers.hosts.iter().map(|host| &**host).collect();
+    assert_eq!(hosts, ["tracker.one.test", "two.test"]);
+    let statuses: Vec<TrackerStatus> = first.trackers.statuses.iter().collect();
+    assert_eq!(
+        statuses,
+        [
+            TrackerStatus::NotContacted,
+            TrackerStatus::Working,
+            TrackerStatus::Unsupported,
+        ]
+    );
+    assert!(!first.trackers.statuses.contains(TrackerStatus::Disabled));
+
+    view.trackers[2].status = TrackerStatus::Unreachable;
+    let second = put(&view);
+    assert!(second.moved > first.moved && second.listed > first.listed);
+    assert!(
+        second
+            .trackers
+            .statuses
+            .contains(TrackerStatus::Unreachable)
+    );
+    // The addresses stand, so their hosts are not made again.
+    assert!(Arc::ptr_eq(&second.trackers.hosts, &first.trackers.hosts));
+
+    view.trackers[1].url = "udp://three.test:80/announce".to_owned();
+    let third = put(&view);
+    assert!(third.moved > second.moved && third.listed > second.listed);
+    assert_eq!(
+        *third.trackers.hosts,
+        ["tracker.one.test".into(), "three.test".into()]
+    );
+}
+
 // A publish of every torrent that read them before a newer reading of one
 // landed does not take that one back, nor bring back one a newer reading
 // found gone, nor drop one added after it began; tags read after it stay.

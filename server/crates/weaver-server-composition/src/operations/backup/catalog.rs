@@ -145,6 +145,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("secrets", Export, Replace),
     table!("script_instance_inputs", Export, Replace),
     table!("script_instance_categories", Export, Replace),
+    // Folders the operator opens to scripts.
+    table!("script_confinement_paths", Export, Replace),
     table!("feed_scripts", Export, RequireEmpty),
     table!("duplicate_job_snapshots", Export, RequireEmpty),
     table!("job_fingerprints", Export, RequireEmpty),
@@ -211,6 +213,13 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("upload_torrent_texts", ResetOnRestore, RequireEmpty),
     table!("upload_job_passwords", ResetOnRestore, RequireEmpty),
     table!("posting_profiles", Export, Replace),
+    // Rules are configuration, each with its text. What matched one and what
+    // was done name jobs a restore does not bring back, so an enabled rule
+    // comes back as a dry run.
+    table!("rules", Export, Replace),
+    table!("rule_sources", Export, Replace),
+    table!("rule_candidates", ResetOnRestore, Replace),
+    table!("rule_actions", ResetOnRestore, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),

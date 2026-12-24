@@ -14,5 +14,8 @@ query ScriptSettings {
     powershellInterpreter
     batchInterpreter
     goInterpreter
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 }

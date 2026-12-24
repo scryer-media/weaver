@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 slow-tests = ["weaver-server-pipeline/slow-tests"]
-test-support = ["weaver-server-pipeline/test-support", "weaver-server-orchestration/test-support", "weaver-server-torrents/test-support"]
+test-support = ["weaver-server-pipeline/test-support", "weaver-server-orchestration/test-support", "weaver-server-torrents/test-support", "weaver-server-script-runtimes/test-support"]
 e2e-local-trackers = ["weaver-server-pipeline/e2e-local-trackers"]
 
 [dependencies]
@@ -25,8 +25,10 @@ artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag =
     "verification",
 ] }
 argon2 = { workspace = true }
+async-trait = { workspace = true }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 httpdate = { workspace = true }
@@ -58,6 +60,8 @@ weaver-server-posting = { path = "../weaver-server-posting" }
 weaver-server-oidc = { path = "../weaver-server-oidc" }
 weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
+weaver-server-script-runtimes = { path = "../weaver-server-script-runtimes" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
 weaver-torrent = { workspace = true }
@@ -67,6 +71,7 @@ zstd = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
 async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
 axum = { workspace = true }

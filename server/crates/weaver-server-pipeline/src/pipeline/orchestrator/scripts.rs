@@ -16,6 +16,69 @@ use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+// What a script is told of a queue job, whoever holds the job.
+struct ScriptJob<'a> {
+    job_id: JobId,
+    name: &'a str,
+    category: Option<&'a str>,
+    metadata: &'a [(String, String)],
+    password: Option<&'a str>,
+    total_bytes: u64,
+    downloaded_bytes: u64,
+    working_dir: &'a std::path::Path,
+}
+
+impl ScriptJob<'_> {
+    // The server's own folders are left out, for the caller to put in.
+    fn context(self) -> JobExecutionContext {
+        JobExecutionContext {
+            job_id: self.job_id.0,
+            name: self.name.to_owned(),
+            nzb_filename: format!("{}.nzb", self.name),
+            category: self.category.map(str::to_owned),
+            group: None,
+            source_url: crate::post_processing::scan::source_url(self.metadata),
+            working_directory: self.working_dir.to_path_buf(),
+            final_directory: self.working_dir.to_path_buf(),
+            pipeline_outcome: PipelineOutcome::Succeeded,
+            par_status: 0,
+            unpack_status: 0,
+            compatibility: CompatibilityFacts {
+                parameters: self.metadata.to_vec(),
+                password: self.password.map(str::to_owned),
+                total_bytes: self.total_bytes,
+                downloaded_bytes: self.downloaded_bytes,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl SharedPipelineState {
+    /// What a script is told of the queue's own job `job_id`, as its row
+    /// states it now; the server's folders are left out. None when the queue
+    /// has no such job. It never waits on the pipeline.
+    pub fn script_job(&self, job_id: JobId) -> Option<JobExecutionContext> {
+        self.read_queue(|queue| {
+            let view = queue.row(job_id)?.view(&queue.globals);
+            let job = view.job();
+            Some(
+                ScriptJob {
+                    job_id,
+                    name: &job.name,
+                    category: job.category.as_deref(),
+                    metadata: &job.metadata,
+                    password: job.password.as_deref(),
+                    total_bytes: job.total_bytes,
+                    downloaded_bytes: job.downloaded_bytes,
+                    working_dir: std::path::Path::new(job.output_dir.as_deref()?),
+                }
+                .context(),
+            )
+        })
+    }
+}
+
 impl Pipeline {
     pub(crate) fn queue_script_context(
         &self,
@@ -40,32 +103,21 @@ impl Pipeline {
         downloaded_bytes: u64,
         event: QueueEvent,
     ) -> EventContext {
-        EventContext::from_job(
-            &JobExecutionContext {
-                job_id: job_id.0,
-                name: spec.name.clone(),
-                nzb_filename: format!("{}.nzb", spec.name),
-                category: spec.category.clone(),
-                group: None,
-                source_url: crate::post_processing::scan::source_url(&spec.metadata),
-                working_directory: working_dir.to_path_buf(),
-                final_directory: working_dir.to_path_buf(),
-                pipeline_outcome: PipelineOutcome::Succeeded,
-                par_status: 0,
-                unpack_status: 0,
-                compatibility: CompatibilityFacts {
-                    parameters: spec.metadata.to_vec(),
-                    password: spec.password.clone(),
-                    total_bytes: spec.total_bytes,
-                    downloaded_bytes,
-                    intermediate_dir: Some(self.intermediate_dir.clone()),
-                    complete_dir: Some(self.complete_dir.clone()),
-                    data_dir: Some(self.script_data_dir.clone()),
-                    ..Default::default()
-                },
-            },
-            event,
-        )
+        let mut job = ScriptJob {
+            job_id,
+            name: &spec.name,
+            category: spec.category.as_deref(),
+            metadata: &spec.metadata,
+            password: spec.password.as_deref(),
+            total_bytes: spec.total_bytes,
+            downloaded_bytes,
+            working_dir,
+        }
+        .context();
+        job.compatibility.intermediate_dir = Some(self.intermediate_dir.clone());
+        job.compatibility.complete_dir = Some(self.complete_dir.clone());
+        job.compatibility.data_dir = Some(self.script_data_dir.clone());
+        EventContext::from_job(&job, event)
     }
 
     pub(crate) fn raise_queue_script_event(

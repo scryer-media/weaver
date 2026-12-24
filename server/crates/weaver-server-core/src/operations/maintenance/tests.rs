@@ -292,11 +292,88 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
         std::sync::Arc::new(|| None),
     );
     let posting = crate::posting::PostingService::start(db.clone(), env, true).await;
+    let rules = rules_over(&db, &config);
 
-    run_history_retention(&db, &config, &posting).await;
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
     assert!(store.job(id).unwrap().is_some());
 
     config.write().await.posting.enabled = true;
-    run_history_retention(&db, &config, &posting).await;
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
     assert!(store.job(id).unwrap().is_none());
+}
+
+fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs::RulesServer {
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    let handle = crate::SchedulerHandle::new(
+        events,
+        crate::SharedPipelineState::new(crate::PipelineMetrics::new(), Vec::new()),
+    );
+    weaver_server_rules_jobs::RulesServer::start(db.clone(), handle, None, None, config.clone())
+        .unwrap()
+}
+
+// What rules did follows the history's setting: kept for good at none, else
+// gone once past it, more than one batch of them in one pass.
+#[tokio::test]
+async fn history_retention_prunes_what_rules_did() {
+    use crate::settings::service::SettingsServiceQueries;
+    use weaver_server_rules_store::{
+        ActionFilter, ActionKind, ActionResult, ActionValue, JobId, NewAction, PRUNE_BATCH,
+        RuleFamily, RulesStore,
+    };
+
+    let db = Database::open_in_memory().unwrap();
+    let store = RulesStore::new(db.clone());
+    let rego = "package weaver.rules\n".to_owned();
+    let rule = store
+        .create_rule("old", RuleFamily::Job, rego, [0; 32], None, 1, 0, 1)
+        .unwrap();
+    let now_ms = i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let action = |at_ms| NewAction {
+        rule_id: rule.id,
+        revision: rule.revision,
+        job_id: JobId(1),
+        kind: ActionKind::Pause,
+        value: ActionValue::None,
+        result: ActionResult::Applied,
+        at_ms,
+    };
+    let old: Vec<NewAction> = (0..=i64::from(PRUNE_BATCH)).map(action).collect();
+    for batch in old.chunks(100) {
+        store.record_actions(batch).unwrap();
+    }
+    store.record_actions(&[action(now_ms)]).unwrap();
+
+    let mut config = db.load_config().unwrap();
+    config.history_retention_days = Some(0);
+    let config: SharedConfig = std::sync::Arc::new(tokio::sync::RwLock::new(config));
+    let temp = tempfile::tempdir().unwrap();
+    let env = crate::posting::PostingEnv::new(
+        temp.path().join("intermediate"),
+        temp.path().join("data"),
+        std::sync::Arc::new(|| None),
+    );
+    let posting = crate::posting::PostingService::start(db.clone(), env, false).await;
+    let rules = rules_over(&db, &config);
+    let times = || -> Vec<i64> {
+        store
+            .actions_page(ActionFilter::All, None, 200)
+            .unwrap()
+            .iter()
+            .map(|action| action.at_ms)
+            .collect()
+    };
+
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
+    assert_eq!(times().len(), 200);
+
+    config.write().await.history_retention_days = Some(1);
+    run_history_retention(&db, &config, &posting, rules.rules()).await;
+    assert_eq!(times(), [now_ms]);
 }

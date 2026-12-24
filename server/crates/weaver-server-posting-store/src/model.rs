@@ -214,6 +214,30 @@ impl UploadJobRow {
     }
 }
 
+// What a rule reads of an upload job: its row without what only the job's
+// own page shows, with what its torrent row adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadOutline {
+    pub id: u64,
+    pub kind: UploadKind,
+    pub name: String,
+    pub status: UploadStatus,
+    // Milliseconds since the Unix epoch.
+    pub created_at: i64,
+    pub settled_at: Option<i64>,
+    pub profile_name: Option<String>,
+    pub base_dir: String,
+    pub total_bytes: u64,
+    pub total_articles: u64,
+    pub counters: UploadCounters,
+    pub error_code: Option<String>,
+    pub has_password: bool,
+    // The private option of the .torrent it makes; false for a post.
+    pub private: bool,
+    // How many pieces its .torrent has; none for a post.
+    pub total_pieces: Option<u64>,
+}
+
 // What a job's runs have done, as last saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UploadCounters {

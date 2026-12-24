@@ -1,0 +1,12 @@
+# What enabling a rule would act on: the jobs it matches now. Show it first.
+# private and shortOfGoal are how many of those are private torrents and
+# short of their seeding goal. Scope: ADMIN.
+# Variables: {"id": 1}
+query RuleEnableCounts($id: Int!) {
+  ruleEnableCounts(id: $id) {
+    revision
+    matches
+    private
+    shortOfGoal
+  }
+}

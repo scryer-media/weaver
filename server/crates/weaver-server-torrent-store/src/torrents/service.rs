@@ -68,11 +68,43 @@ pub(crate) fn finish_dir(dir: &Path, job_id: JobId) {
     }
 }
 
+/// Whose folder a torrent's files are in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesFolder {
+    /// The torrent's own, to go once empty.
+    Own,
+    /// One it shares, which stays however empty.
+    Shared {
+        /// The folder claimed for the torrent beside it, if one was.
+        claimed: Option<PathBuf>,
+    },
+}
+
+impl FilesFolder {
+    /// By the folders the torrent's row names.
+    pub fn of(storage_dir: Option<&str>, files_dir: Option<&str>) -> Self {
+        match files_dir {
+            None => Self::Own,
+            Some(_) => Self::Shared {
+                claimed: storage_dir.map(PathBuf::from),
+            },
+        }
+    }
+
+    // Whether it is the torrent's own, and the folder claimed beside it.
+    fn parts(self) -> (bool, Option<PathBuf>) {
+        match self {
+            Self::Own => (true, None),
+            Self::Shared { claimed } => (false, claimed),
+        }
+    }
+}
+
 // What a deletion of the files takes: each listed file, whoever made it, by
 // the name it has now, and each of `outputs`, in the directory the files are
-// in. With a folder `claimed` beside it, that directory is a shared one, and
-// stays.
-pub fn deletion(files: &Files, outputs: &[String], claimed: Option<PathBuf>) -> Deletion {
+// in, which is `folder`.
+pub fn deletion(files: &Files, outputs: &[String], folder: FilesFolder) -> Deletion {
+    let (own, claimed) = folder.parts();
     let dir = files.dir();
     let names = files.names();
     let paths = names.iter().flatten().map(|name| dir.join(name)).collect();
@@ -81,7 +113,7 @@ pub fn deletion(files: &Files, outputs: &[String], claimed: Option<PathBuf>) -> 
         owner: None,
         paths,
         made,
-        own: claimed.is_none(),
+        own,
         dir,
         claimed,
         work: None,
@@ -193,11 +225,7 @@ fn retiring_deletion(
     work: &Path,
 ) -> Deletion {
     let job_id = row.job_id;
-    let claimed = row
-        .files_dir
-        .as_ref()
-        .and(row.storage_dir.as_deref())
-        .map(PathBuf::from);
+    let folder = FilesFolder::of(row.storage_dir.as_deref(), row.files_dir.as_deref());
     let base = row.files_dir.as_deref().or(row.storage_dir.as_deref());
     let files = match (row.metainfo.as_deref(), base) {
         (Some(bytes), Some(base)) => match metainfo::parse(bytes) {
@@ -212,10 +240,10 @@ fn retiring_deletion(
         _ => None,
     };
     let mut deletion = match files {
-        Some(files) => deletion(&files, &row.outputs, claimed),
+        Some(files) => deletion(&files, &row.outputs, folder),
         None => Deletion {
             dir: base.map(PathBuf::from).unwrap_or_default(),
-            claimed,
+            claimed: folder.parts().1,
             ..Deletion::default()
         },
     };
@@ -480,7 +508,8 @@ fn is_plain(path: &Path) -> bool {
 // lists were left out before (`shared::remove_unshared`). The folders the
 // removals empty go, deepest first, never `base`'s own parents nor one of
 // `protected`. `base` and `dir` go only as the job's folders, once its marker
-// is all they hold: a save folder, which no marker says is the job's, stays.
+// is all they hold: a folder no marker says is the job's stays, as `dir` may
+// be one the torrent shared.
 // A folder listed to go whole goes only under `dir`; one under
 // `intermediate`, its unpacking folder, goes by its marker as an NZB job's
 // working folder does.
@@ -594,10 +623,7 @@ pub fn remove_history_files(
     for folder in own.into_iter().rev() {
         let is_link =
             std::fs::symlink_metadata(folder).is_ok_and(|found| found.file_type().is_symlink());
-        // Its own folder without its marker, one that was there before it,
-        // goes only when this emptied it.
-        let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id))
-            || (folder == dir && base == dir && removal.removed > 0);
+        let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id));
         if is_link || !its {
             // One another job marked is that one's, with what is still in it.
             if folder == dir

@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx};
+use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_under};
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
+use super::service::resolved;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -349,6 +350,7 @@ fn retiring_row(
         .into(),
     };
     let storage_dir = row.opt_text("storage_dir")?;
+    let files_dir = row.opt_text("files_dir")?;
     let history = JobHistoryRow {
         job_id: job_id.0,
         job_hash: hash,
@@ -374,7 +376,8 @@ fn retiring_row(
         failed_bytes: 0,
         health: 1000,
         category: row.opt_text("had_category")?,
-        output_dir: storage_dir.clone(),
+        // Its own folder, or where its files are when it has none.
+        output_dir: storage_dir.clone().or_else(|| files_dir.clone()),
         nzb_path: None,
         created_at: added / 1000,
         completed_at: completed.unwrap_or(added) / 1000,
@@ -397,7 +400,7 @@ fn retiring_row(
                 }
             }),
         storage_dir,
-        files_dir: row.opt_text("files_dir")?,
+        files_dir,
         download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
@@ -609,6 +612,15 @@ pub struct HistoryList {
     pub root: Option<PathBuf>,
 }
 
+// The folder a finished torrent's files are in.
+const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root \
+      FROM job_history WHERE job_id = {}";
+
+// Whether a finished torrent's list has a file at one of a path's
+// spellings. What it lists whole is a folder of its own, no file of it.
+pub const HISTORY_FILE_AT_SQL: &str = "SELECT path FROM job_history_files \
+      WHERE job_id = {} AND path IN ({}, {}, {}, {}) AND whole = {} LIMIT 1";
+
 pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn torrent_history_lists(
         &self,
@@ -619,6 +631,11 @@ pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
         &self,
         dirs: &[(JobId, PathBuf)],
     ) -> Result<std::collections::HashSet<PathBuf>, StateError>;
+    fn history_file_named(
+        &self,
+        job_id: JobId,
+        requested: &str,
+    ) -> Result<Option<(PathBuf, String)>, StateError>;
 }
 
 impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
@@ -698,6 +715,50 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
             .await?;
             Ok(row.is_some())
         })
+    }
+
+    // The folder a finished torrent's files are in, and the name there of
+    // the one `requested` names, when its history row lists it. One read of
+    // the row and one of its list, each by its key.
+    fn history_file_named(
+        &self,
+        job_id: JobId,
+        requested: &str,
+    ) -> Result<Option<(PathBuf, String)>, StateError> {
+        let id = stored(job_id.0)?;
+        let datastore = self.datastore();
+        let root = self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                HISTORY_FILES_ROOT,
+                &[SqlArg::I64(id)],
+            )
+            .await?
+            .map(|row| row.opt_text("root"))
+            .transpose()
+            .map(Option::flatten)
+        })?;
+        let Some(root) = root.map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let Some(name) = name_under(&root, requested) else {
+            return Ok(None);
+        };
+        // The list has each path as the torrent held it: under the folder as
+        // given or as the filesystem spells it, its parts joined either way.
+        let parts: PathBuf = name.split('/').collect();
+        let mut args = vec![SqlArg::I64(id)];
+        for dir in [root.clone(), resolved(&root)] {
+            for path in [dir.join(&parts), dir.join(Path::new(&name))] {
+                args.push(SqlArg::Text(path.to_string_lossy().into_owned()));
+            }
+        }
+        args.push(SqlArg::Bool(false));
+        let datastore = self.datastore();
+        let listed = self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(datastore.read_exec(), HISTORY_FILE_AT_SQL, &args).await
+        })?;
+        Ok(listed.map(|_| (root, name)))
     }
 
     // Which of `dirs`, each with the job whose marker it carries, that job's

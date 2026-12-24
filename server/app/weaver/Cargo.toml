@@ -33,6 +33,9 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 weaver-server-api = { path = "../../crates/weaver-server-api", default-features = false }
+weaver-server-import-torrents = { path = "../../crates/weaver-server-import-torrents" }
+weaver-server-rules-jobs = { path = "../../crates/weaver-server-rules-jobs" }
+weaver-server-rules-store = { path = "../../crates/weaver-server-rules-store" }
 # The tray resolves the running `.app` bundle with the shared classifier, and
 # the Windows upgrade helper runs from a copy of this binary. Pinned to the same
 # signed tag the server core uses, so one version lands in the lock file.

@@ -283,7 +283,11 @@ const state = {
     goInterpreter: null as string | null,
     unacceptableExtensions: ["exe", "scr"],
     strictSecurityRefusesExecution: false,
+    confineScripts: true,
+    requireConfinement: false,
+    confinementPaths: ["/srv/library"],
   },
+  scriptRuntimes: [scriptRuntime("PYTHON"), scriptRuntime("GO")],
   scripts: {
     scripts: empty ? [] : scripts,
     problems: empty
@@ -729,6 +733,7 @@ const run = (
   background: false,
   instanceId: null as string | null,
   instanceName: null as string | null,
+  unconfinedCause: null as string | null,
   ...extra,
 });
 const results = empty
@@ -737,6 +742,7 @@ const results = empty
       run("notify.py", "queue:NZB_ADDED", "SUCCEEDED", "queued fixture job", {
         instanceId: "4",
         instanceName: "Announce",
+        unconfinedCause: "TURNED_OFF",
       }),
       run(
         "notify.py",
@@ -748,6 +754,7 @@ const results = empty
           outputRetained: true,
           instanceId: "1",
           instanceName: "Notify",
+          unconfinedCause: "KERNEL_TOO_OLD",
         },
       ),
       run("cleanup.sh", "post_processing", "WARNING", "removed 2 samples", {
@@ -788,6 +795,7 @@ const recorded = (
   finishedAtEpochMs: 1767225600000 + id * 60000,
   instanceId: null as string | null,
   instanceName: null as string | null,
+  unconfinedCause: null as string | null,
   ...extra,
 });
 const runs = empty
@@ -797,12 +805,14 @@ const runs = empty
         durationMs: 95000,
         instanceId: "6",
         instanceName: "Nightly report",
+        unconfinedCause: "NOT_LINUX",
       }),
       // An instance named after its file reads as the file alone.
       recorded(59, "intake.py", "scan", "SCAN", {
         durationMs: 1500,
         outputRetained: false,
         instanceId: "9",
+        unconfinedCause: "REFUSED",
         instanceName: "intake.py",
       }),
       recorded(58, "notify.py", "post_processing", "POST_PROCESSING", {
@@ -890,6 +900,72 @@ function scriptRunPage(variables: Record<string, any>) {
   };
 }
 
+/** A toolchain the daemon could install; `?runtimes` has it installed, with updates. */
+function scriptRuntime(runtime: "PYTHON" | "GO") {
+  const held = has("runtimes");
+  const python = runtime === "PYTHON";
+  return {
+    __typename: "ScriptRuntime",
+    runtime,
+    state: held ? "INSTALLED" : "NOT_INSTALLED",
+    version: held ? (python ? "3.13.17+20261201" : "1.26.10") : null,
+    lineState: held ? "LISTED" : null,
+    received: null as number | null,
+    total: null as number | null,
+    error: null,
+    autoUpdate: false,
+    availableSafe: held ? (python ? "3.13.18+20261215" : "1.26.12") : null,
+    availableUnsafe: held ? (python ? "3.15.3+20261215" : "1.27.5") : null,
+    offered: [] as { line: object; version: string }[],
+    checking: false,
+    checkError: null,
+  };
+}
+/** Answers a toolchain mutation, and keeps what it was sent. */
+function changeScriptRuntime(name: string, variables: Record<string, any>) {
+  requests.push({ name, variables });
+  const entry = state.scriptRuntimes.find(
+    ({ runtime }) => runtime === variables.runtime,
+  )!;
+  switch (name) {
+    case "CheckScriptRuntimes":
+      entry.offered = (
+        entry.runtime === "PYTHON"
+          ? [
+              [3, 15, "3+20261215"],
+              [3, 14, "11+20261215"],
+              [3, 13, "18+20261215"],
+            ]
+          : [
+              [1, 27, "5"],
+              [1, 26, "12"],
+            ]
+      ).map(([major, minor, patch]) => ({
+        line: { major, minor },
+        version: `${major}.${minor}.${patch}`,
+      }));
+      break;
+    case "InstallScriptRuntime":
+      Object.assign(entry, { state: "INSTALLING", received: 25, total: 100 });
+      break;
+    case "UpgradeScriptRuntime":
+      Object.assign(entry, {
+        version: variables.version,
+        availableSafe: null,
+        availableUnsafe: null,
+      });
+      break;
+    case "SetScriptRuntimeAutoUpdate":
+      entry.autoUpdate = variables.enabled;
+      break;
+    case "RemoveScriptRuntime":
+      Object.assign(entry, { state: "NOT_INSTALLED", version: null });
+      break;
+  }
+  const field = name.charAt(0).toLowerCase() + name.slice(1);
+  return { [field]: state.scriptRuntimes };
+}
+
 /* ---------------------------------------------------------------- graphql */
 
 function graphql(name: string, variables: Record<string, any>) {
@@ -897,6 +973,11 @@ function graphql(name: string, variables: Record<string, any>) {
   if (name === "SetPostProcessingSettings") {
     Object.assign(state.settings, variables.input);
     mutation = { setPostProcessingSettings: state.settings };
+  } else if (
+    /ScriptRuntime(s|AutoUpdate)?$/.test(name) &&
+    name !== "ScriptRuntimes"
+  ) {
+    mutation = changeScriptRuntime(name, variables);
   } else if (name === "SetPostProcessingScriptDirectory") {
     // A name in another directory need not be the script that was wired up, so every instance is turned off.
     state.settings.scriptDirectory = variables.directory;
@@ -1017,6 +1098,8 @@ function graphql(name: string, variables: Record<string, any>) {
   return {
     data: structuredClone({
       postProcessingSettings: state.settings,
+      platformNetworking: { platform: has("linux") ? "linux" : "macos" },
+      scriptRuntimes: state.scriptRuntimes,
       categories: state.categories,
       scriptInstances: state.instances.map(view),
       discoveredScripts: state.scripts,

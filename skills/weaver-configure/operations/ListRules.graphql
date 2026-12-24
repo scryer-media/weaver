@@ -1,0 +1,36 @@
+# Every rule in the order they are heard: mode, matches, last action, health.
+# Scope: ADMIN.
+# Variables: none.
+query ListRules {
+  rules {
+    id
+    name
+    mode
+    dryRunReason
+    revision
+    position
+    maxActionsPerRun
+    graceSeconds
+    matches
+    lastActionAt
+    health {
+      state
+      failures
+      failure {
+        kind
+        output
+        outputProblem
+      }
+      diagnostics {
+        code
+        line
+        column
+        text
+      }
+    }
+    held {
+      reason
+      count
+    }
+  }
+}

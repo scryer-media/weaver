@@ -1,0 +1,923 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import type { FailedRequest } from "../../lib/refusal.ts";
+import type {
+  BuilderModel,
+  BuilderProblemCode,
+  BuilderSchema,
+  Comparison,
+  HeadKind,
+  OperandKind,
+  RowProblem,
+  RuleJoin,
+  RuleSection,
+  ScalarKind,
+  ScriptJob,
+} from "../features/rules/builder-model.ts";
+import type {
+  ActionKind,
+  ActionResult,
+  CandidateState,
+  DiagnosticCode,
+  DryRunReason,
+  EnableCounts,
+  FailureKind,
+  FormMissing,
+  HealthState,
+  JudgeFailure,
+  OutputProblem,
+  RegoDiagnostic,
+  RuleAction,
+  RuleCandidate,
+  RuleMode,
+  RuleStanding,
+  RuleSummary,
+  TryOutcome,
+  UnknownReason,
+} from "../features/rules/rules-model.ts";
+
+/** What the rules API answers, read into what the screens show. */
+
+/* -------------------------------------------------------------------- enums */
+
+/** The API gave a value this page does not know: the server is newer than it. */
+export class UnknownRuleValue extends Error {
+  readonly enumName: string;
+  readonly value: string;
+  constructor(enumName: string, value: string) {
+    super(`${enumName} has no ${value}`);
+    this.enumName = enumName;
+    this.value = value;
+  }
+}
+
+/**
+ * Reads one of an enum's values. The table of them must have every member of
+ * the type it stands for, or it does not compile.
+ */
+function reader<T extends string>(
+  enumName: string,
+  members: Readonly<Record<T, true>>,
+) {
+  const known = (value: string): value is T => Object.hasOwn(members, value);
+  return (value: string): T => {
+    if (!known(value)) {
+      throw new UnknownRuleValue(enumName, value);
+    }
+    return value;
+  };
+}
+
+export const readMode = reader<RuleMode>("RuleMode", {
+  DISABLED: true,
+  DRY_RUN: true,
+  ENABLED: true,
+});
+export const readDryRunReason = reader<DryRunReason>("RuleDryRunReason", {
+  EDITED: true,
+  MASS_MATCH: true,
+  RESTORED: true,
+});
+export const readHealthState = reader<HealthState>("RuleHealthState", {
+  HEALTHY: true,
+  REFUSED: true,
+  FAILING: true,
+});
+export const readFailureKind = reader<FailureKind>("RuleFailureKind", {
+  TIME_LIMIT: true,
+  RUNTIME: true,
+  OUTPUT: true,
+  INPUT_TOO_LARGE: true,
+});
+export const readOutputProblem = reader<OutputProblem>("RuleOutputProblem", {
+  WRONG_KIND: true,
+  NEGATIVE: true,
+  NOT_WHOLE: true,
+  TOO_LARGE: true,
+  TOO_LONG: true,
+  TOO_MANY: true,
+  REFUSED: true,
+});
+export const readUnknownReason = reader<UnknownReason>("RuleUnknownReason", {
+  NO_TRACKER_ANSWER: true,
+  NOT_READ: true,
+});
+export const readFormMissing = reader<FormMissing>("RuleFormMissing", {
+  WRITTEN_AS_TEXT: true,
+  UNKNOWN_VERSION: true,
+  TRUNCATED: true,
+  TOO_LARGE: true,
+  UNKNOWN_CODE: true,
+  NOT_TEXT: true,
+  TRAILING: true,
+});
+export const readFormProblem = reader<BuilderProblemCode>("RuleFormProblem", {
+  UNFINISHED: true,
+  NOT_A_NUMBER: true,
+  NOT_WHOLE: true,
+  NEGATIVE: true,
+  TOO_LARGE: true,
+  TOO_LONG: true,
+  TOO_MANY: true,
+  EMPTY: true,
+  NOT_A_CHOICE: true,
+  UNREPRESENTABLE: true,
+  DUPLICATE: true,
+});
+export const readDiagnosticCode = reader<DiagnosticCode>("RuleDiagnosticCode", {
+  SYNTAX: true,
+  TOO_LARGE: true,
+  INPUT_IMPORT: true,
+  WHOLE_INPUT: true,
+  WHOLE_SUBJECT: true,
+  WHOLE_FACTS: true,
+  DYNAMIC_FIELD: true,
+  DYNAMIC_FACT: true,
+  UNKNOWN_SECTION: true,
+  UNKNOWN_FIELD: true,
+  UNKNOWN_FACT: true,
+  OUTSIDE_DATA: true,
+  TOO_DEEP: true,
+  DYNAMIC_PATTERN: true,
+  UNSUPPORTED_BUILTIN: true,
+  DUPLICATE_RULE: true,
+});
+export const readCandidateState = reader<CandidateState>("RuleCandidateState", {
+  MATCHED: true,
+  WAITING: true,
+  ACTED: true,
+});
+export const readActionKind = reader<ActionKind>("RuleActionKind", {
+  ADD_TAG: true,
+  REMOVE_TAG: true,
+  SET_UPLOAD_LIMIT: true,
+  SET_DOWNLOAD_LIMIT: true,
+  PAUSE: true,
+  RESUME: true,
+  STOP_SEEDING: true,
+  RUN_SCRIPT: true,
+});
+export const readActionOutcome = reader<ActionResult>("RuleActionOutcome", {
+  APPLIED: true,
+  NO_MATCH_AT_EXECUTION: true,
+  UNKNOWN_AT_EXECUTION: true,
+  NOT_APPLICABLE: true,
+  JOB_GONE: true,
+  FAILED: true,
+});
+export const readTryOutcome = reader<TryOutcome["kind"]>("RuleTryOutcome", {
+  NO_MATCH: true,
+  DECIDED: true,
+  HELD: true,
+  FAILED: true,
+  NO_SUCH_JOB: true,
+  REFUSED: true,
+});
+export const readJoin = reader<RuleJoin>("RuleJoin", { ALL: true, ANY: true });
+export const readSection = reader<RuleSection>("RuleSection", {
+  SUBJECT: true,
+  FACTS: true,
+});
+export const readComparison = reader<Comparison>("RuleComparison", {
+  IS_TRUE: true,
+  IS_FALSE: true,
+  EQUALS: true,
+  NOT_EQUALS: true,
+  GREATER_THAN: true,
+  GREATER_OR_EQUAL: true,
+  LESS_THAN: true,
+  LESS_OR_EQUAL: true,
+  IS_ONE_OF: true,
+  IS_NOT_ONE_OF: true,
+  CONTAINS: true,
+  NOT_CONTAINS: true,
+  CONTAINS_ANY: true,
+  CONTAINS_NONE: true,
+  IS_EMPTY: true,
+  IS_NOT_EMPTY: true,
+  HAS_VALUE: true,
+  HAS_NO_VALUE: true,
+});
+export const readOperandKind = reader<OperandKind>("RuleOperandKind", {
+  NONE: true,
+  NUMBER: true,
+  TEXT: true,
+  TEXT_SET: true,
+});
+export const readValueKind = reader<ScalarKind>("RuleValueKind", {
+  BOOL: true,
+  INT: true,
+  UINT: true,
+  FLOAT: true,
+  TEXT: true,
+  TEXT_LIST: true,
+});
+export const readOutputKind = reader<HeadKind>("RuleOutputKind", {
+  FLAG: true,
+  UINT: true,
+  TEXT: true,
+  TEXT_LIST: true,
+});
+
+/* ------------------------------------------------------------------ answers */
+
+export type ApiRuleRow = {
+  id: number;
+  name: string;
+  mode: string;
+  dryRunReason: string | null;
+  matches: number;
+  lastActionAt: string | null;
+  health: { state: string; failures: number };
+  held: { count: number }[];
+};
+export type ApiDiagnostic = {
+  code: string;
+  line: number | null;
+  column: number | null;
+  text: string;
+};
+export type ApiFailure = {
+  kind: string;
+  output: string | null;
+  outputProblem: string | null;
+  sizeBytes: number | null;
+  limitBytes: number | null;
+};
+export type ApiRuleStanding = Omit<ApiRuleRow, "health" | "held"> & {
+  revision: number;
+  maxActionsPerRun: number;
+  graceSeconds: number;
+  health: {
+    state: string;
+    failures: number;
+    diagnostics: ApiDiagnostic[];
+    failure: ApiFailure | null;
+  };
+  held: { reason: string; count: number }[];
+};
+export type ApiModel = {
+  join: string;
+  conditions: {
+    section: string;
+    name: string;
+    comparison: string;
+    value: string;
+    values: string[];
+  }[];
+  outputs: { name: string; value: string; values: string[] }[];
+};
+export type ApiForm = { model: ApiModel | null; missing: string | null };
+export type ApiRuleDetail = {
+  rule: ApiRuleStanding;
+  rego: string;
+  form: ApiForm;
+};
+export type ApiRevision = {
+  revision: number;
+  rego: string;
+  createdAt: string | null;
+  form: ApiForm;
+};
+export type ApiRowProblem = { row: number; problem: string };
+export type ApiRefusal = {
+  diagnostics: ApiDiagnostic[];
+  form: {
+    conditions: ApiRowProblem[];
+    outputs: ApiRowProblem[];
+    whole: string | null;
+  } | null;
+};
+export type ApiCheck = {
+  passed: boolean;
+  rego: string | null;
+  refusal: ApiRefusal | null;
+};
+export type ApiSaveResult = {
+  rule: ApiRuleStanding | null;
+  refusal: ApiRefusal | null;
+};
+export type ApiSchema = {
+  fields: {
+    section: string;
+    name: string;
+    kind: string;
+    choices: string[];
+    comparisons: { comparison: string; operand: string }[];
+  }[];
+  outputs: {
+    name: string;
+    kind: string;
+    destructive: boolean;
+    max: number | null;
+    maxItems: number | null;
+    maxBytes: number | null;
+  }[];
+  maxConditions: number;
+  maxSetItems: number;
+  maxOperandBytes: number;
+  keptRevisions: number;
+};
+export type ApiRuleForm = {
+  ruleSchema: ApiSchema;
+  ruleTemplates: { id: string; model: ApiModel }[];
+  scriptInstances: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    trigger: string;
+  }[];
+};
+export type ApiCandidate = {
+  jobId: number;
+  state: string;
+  firstMatchAt: string | null;
+  dueAt: string | null;
+};
+export type ApiAction = {
+  id: number;
+  ruleId: number;
+  jobId: number;
+  kind: string;
+  text: string | null;
+  bytesPerSecond: number | null;
+  result: string;
+  at: string | null;
+};
+export type ApiDecidedAction = Pick<
+  ApiAction,
+  "kind" | "text" | "bytesPerSecond"
+>;
+export type ApiTryResult = {
+  outcome: string;
+  actions: ApiDecidedAction[];
+  unknownFacts: { name: string; reason: string }[];
+  failure: ApiFailure | null;
+  refusal: ApiRefusal | null;
+};
+export type ApiEnableCounts = {
+  revision: number;
+  matches: number;
+  private: number;
+  shortOfGoal: number;
+};
+
+/* -------------------------------------------------------------- conversions */
+
+function time(value: string | null): number | null {
+  const at = value === null ? NaN : Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+function sum(counts: readonly { count: number }[]): number {
+  return counts.reduce((total, { count }) => total + count, 0);
+}
+
+export function toSummary(rule: ApiRuleRow): RuleSummary {
+  return {
+    id: rule.id,
+    name: rule.name,
+    mode: readMode(rule.mode),
+    dryRunReason:
+      rule.dryRunReason === null ? null : readDryRunReason(rule.dryRunReason),
+    matchCount: rule.matches,
+    lastActionAt: time(rule.lastActionAt),
+    health: readHealthState(rule.health.state),
+    heldCount: sum(rule.held),
+    failingCount: rule.health.failures,
+  };
+}
+
+function toDiagnostics(diagnostics: readonly ApiDiagnostic[]) {
+  return diagnostics.map(({ code, line, column, text }): RegoDiagnostic => ({
+    code: readDiagnosticCode(code),
+    line,
+    column,
+    text,
+  }));
+}
+
+export function toFailure(failure: ApiFailure): JudgeFailure {
+  return {
+    kind: readFailureKind(failure.kind),
+    output: failure.output,
+    outputProblem:
+      failure.outputProblem === null
+        ? null
+        : readOutputProblem(failure.outputProblem),
+    sizeBytes: failure.sizeBytes,
+    limitBytes: failure.limitBytes,
+  };
+}
+
+export function toStanding(rule: ApiRuleStanding): RuleStanding {
+  return {
+    ...toSummary(rule),
+    revision: rule.revision,
+    maxActionsPerRun: rule.maxActionsPerRun,
+    graceSeconds: rule.graceSeconds,
+    diagnostics: toDiagnostics(rule.health.diagnostics),
+    failure:
+      rule.health.failure === null ? null : toFailure(rule.health.failure),
+    held: rule.held.map(({ reason, count }) => ({
+      reason: readUnknownReason(reason),
+      count,
+    })),
+  };
+}
+
+export function toModel(model: ApiModel): BuilderModel {
+  return {
+    join: readJoin(model.join),
+    conditions: model.conditions.map((condition) => ({
+      section: readSection(condition.section),
+      name: condition.name,
+      comparison: readComparison(condition.comparison),
+      value: condition.value,
+      values: condition.values,
+    })),
+    outputs: model.outputs.map(({ name, value, values }) => ({
+      head: name,
+      value,
+      values,
+    })),
+  };
+}
+
+/** A rule's form, or why it has none. */
+export type RuleForm = { model: BuilderModel } | { missing: FormMissing };
+
+export function toForm(form: ApiForm): RuleForm {
+  return form.model === null
+    ? { missing: readFormMissing(form.missing ?? "") }
+    : { model: toModel(form.model) };
+}
+
+/** A rule's text, and the form it was written with. */
+export type RuleText = { rego: string; form: RuleForm };
+
+export type RuleDetail = RuleText & { rule: RuleStanding };
+
+export function toDetail(detail: ApiRuleDetail): RuleDetail {
+  return {
+    rule: toStanding(detail.rule),
+    rego: detail.rego,
+    form: toForm(detail.form),
+  };
+}
+
+export type RuleRevision = RuleText & {
+  revision: number;
+  createdAt: number | null;
+};
+
+export function toRevision(revision: ApiRevision): RuleRevision {
+  return {
+    revision: revision.revision,
+    rego: revision.rego,
+    createdAt: time(revision.createdAt),
+    form: toForm(revision.form),
+  };
+}
+
+/** What the server found wrong with a rule it did not take. */
+export type RuleRefusal = {
+  diagnostics: RegoDiagnostic[];
+  conditions: RowProblem[];
+  outputs: RowProblem[];
+  /** Wrong with the form as a whole. */
+  whole: BuilderProblemCode | null;
+};
+
+export const NOTHING_REFUSED: RuleRefusal = {
+  diagnostics: [],
+  conditions: [],
+  outputs: [],
+  whole: null,
+};
+
+function toRows(problems: readonly ApiRowProblem[]): RowProblem[] {
+  return problems.map(({ row, problem }) => ({
+    row,
+    code: readFormProblem(problem),
+  }));
+}
+
+export function toRefusal({ diagnostics, form }: ApiRefusal): RuleRefusal {
+  return {
+    diagnostics: toDiagnostics(diagnostics),
+    conditions: toRows(form?.conditions ?? []),
+    outputs: toRows(form?.outputs ?? []),
+    whole: form === null || !form.whole ? null : readFormProblem(form.whole),
+  };
+}
+
+export type RuleCheck = {
+  /** The text the rule stands for; null when the form could not be written. */
+  rego: string | null;
+  refusal: RuleRefusal | null;
+};
+
+export function toCheck({ rego, refusal }: ApiCheck): RuleCheck {
+  return { rego, refusal: refusal === null ? null : toRefusal(refusal) };
+}
+
+export type RuleSaved = { rule: RuleStanding } | { refusal: RuleRefusal };
+
+export function toSaved({ rule, refusal }: ApiSaveResult): RuleSaved {
+  return rule === null
+    ? { refusal: refusal === null ? NOTHING_REFUSED : toRefusal(refusal) }
+    : { rule: toStanding(rule) };
+}
+
+export function toSchema(schema: ApiSchema): BuilderSchema {
+  return {
+    fields: schema.fields.map((field) => ({
+      section: readSection(field.section),
+      name: field.name,
+      kind: readValueKind(field.kind),
+      choices: field.choices,
+      comparisons: field.comparisons.map(({ comparison, operand }) => ({
+        comparison: readComparison(comparison),
+        operand: readOperandKind(operand),
+      })),
+    })),
+    heads: schema.outputs.map((output) => ({
+      name: output.name,
+      kind: readOutputKind(output.kind),
+      // A large number written out in full, without an exponent.
+      max: output.max === null ? null : BigInt(output.max).toString(),
+      maxLength: output.maxBytes,
+      maxItems: output.maxItems,
+      destructive: output.destructive,
+    })),
+    maxConditions: schema.maxConditions,
+    maxSetItems: schema.maxSetItems,
+    maxOperandLength: schema.maxOperandBytes,
+  };
+}
+
+/** What a rule's form is made from. */
+export type RuleFormParts = {
+  schema: BuilderSchema;
+  templates: readonly { id: string; model: BuilderModel }[];
+  scriptJobs: readonly ScriptJob[];
+  /** How many of a rule's texts are kept, the one in force with them. */
+  keptRevisions: number;
+};
+
+/** The trigger of a script job that rules run. */
+const RULE_TRIGGER = "RULE";
+
+export function toFormParts(form: ApiRuleForm): RuleFormParts {
+  return {
+    schema: toSchema(form.ruleSchema),
+    templates: form.ruleTemplates.map(({ id, model }) => ({
+      id,
+      model: toModel(model),
+    })),
+    scriptJobs: form.scriptInstances
+      .filter(({ trigger }) => trigger === RULE_TRIGGER)
+      .map(({ id, name, enabled }) => ({ id, name, enabled })),
+    keptRevisions: form.ruleSchema.keptRevisions,
+  };
+}
+
+/** A candidate before its job is known by name. */
+export type CandidateRow = Omit<RuleCandidate, "jobName">;
+
+export function toCandidate(candidate: ApiCandidate): CandidateRow {
+  return {
+    jobId: String(candidate.jobId),
+    state: readCandidateState(candidate.state),
+    firstMatchAt: time(candidate.firstMatchAt),
+    dueAt: time(candidate.dueAt),
+  };
+}
+
+function actionValue(action: ApiDecidedAction): string | null {
+  return action.bytesPerSecond === null
+    ? action.text
+    : String(action.bytesPerSecond);
+}
+
+/** An action before its rule and its job are known by name. */
+export type ActionRow = Omit<RuleAction, "ruleName" | "jobName">;
+
+export function toAction(action: ApiAction): ActionRow {
+  return {
+    id: String(action.id),
+    at: time(action.at),
+    ruleId: action.ruleId,
+    jobId: String(action.jobId),
+    kind: readActionKind(action.kind),
+    value: actionValue(action),
+    result: readActionOutcome(action.result),
+  };
+}
+
+export type RuleTried = { outcome: TryOutcome; refusal: RuleRefusal | null };
+
+function outcomeOf(result: ApiTryResult): TryOutcome {
+  const kind = readTryOutcome(result.outcome);
+  switch (kind) {
+    case "NO_MATCH":
+    case "NO_SUCH_JOB":
+    case "REFUSED":
+      return { kind };
+    case "DECIDED":
+      return {
+        kind,
+        actions: result.actions.map((action) => ({
+          kind: readActionKind(action.kind),
+          value: actionValue(action),
+        })),
+      };
+    case "HELD":
+      return {
+        kind,
+        facts: result.unknownFacts.map(({ name, reason }) => ({
+          name,
+          reason: readUnknownReason(reason),
+        })),
+      };
+    case "FAILED":
+      if (result.failure === null) {
+        throw new UnknownRuleValue("RuleFailureKind", "");
+      }
+      return { kind, failure: toFailure(result.failure) };
+    default: {
+      const unhandled: never = kind;
+      return unhandled;
+    }
+  }
+}
+
+export function toTried(result: ApiTryResult): RuleTried {
+  return {
+    outcome: outcomeOf(result),
+    refusal: result.refusal === null ? null : toRefusal(result.refusal),
+  };
+}
+
+/** What a rule matches now, and the text it was counted for. */
+export type CountedMatches = EnableCounts & { revision: number };
+
+export function toEnableCounts(counts: ApiEnableCounts): CountedMatches {
+  return {
+    revision: counts.revision,
+    matches: counts.matches,
+    privateTorrents: counts.private,
+    shortOfGoal: counts.shortOfGoal,
+  };
+}
+
+/* ------------------------------------------------------------------- inputs */
+
+export type RuleSourceInput =
+  | { rego: string }
+  | {
+      model: {
+        join: RuleJoin;
+        conditions: {
+          section: RuleSection;
+          name: string;
+          comparison: Comparison;
+          value: string;
+          values: string[];
+        }[];
+        outputs: { name: string; value: string; values: string[] }[];
+      };
+    };
+
+/** The form as the API takes it; null while a condition is unfinished. */
+export function modelSource(model: BuilderModel): RuleSourceInput | null {
+  const conditions = model.conditions.flatMap(
+    ({ section, name, comparison, value, values }) =>
+      section === "" || comparison === ""
+        ? []
+        : [{ section, name, comparison, value, values }],
+  );
+  return conditions.length === model.conditions.length
+    ? {
+        model: {
+          join: model.join,
+          conditions,
+          outputs: model.outputs.map(({ head, value, values }) => ({
+            name: head,
+            value,
+            values,
+          })),
+        },
+      }
+    : null;
+}
+
+/* ----------------------------------------------------------------- failures */
+
+export type RuleErrorCode =
+  | "RULE_REVISION_MOVED"
+  | "RULE_MATCHES_MOVED"
+  | "RULE_REFUSED"
+  | "RULE_FORM_REFUSED"
+  | "RULE_FORM_TOO_LARGE"
+  | "RULE_TEXT_TOO_LARGE"
+  | "RULE_FIELD_UNKNOWN"
+  | "RULE_OUTPUT_UNKNOWN"
+  | "RULE_NAME_TAKEN"
+  | "RULE_NAME_INVALID"
+  | "RULE_LIMIT_REACHED"
+  | "RULE_REVISIONS_EXHAUSTED"
+  | "RULE_POSITION_INVALID"
+  | "RULES_UNAVAILABLE"
+  | "NOT_FOUND"
+  | "INVALID_INPUT"
+  | "INTERNAL";
+
+const readErrorCode = reader<RuleErrorCode>("error code", {
+  RULE_REVISION_MOVED: true,
+  RULE_MATCHES_MOVED: true,
+  RULE_REFUSED: true,
+  RULE_FORM_REFUSED: true,
+  RULE_FORM_TOO_LARGE: true,
+  RULE_TEXT_TOO_LARGE: true,
+  RULE_FIELD_UNKNOWN: true,
+  RULE_OUTPUT_UNKNOWN: true,
+  RULE_NAME_TAKEN: true,
+  RULE_NAME_INVALID: true,
+  RULE_LIMIT_REACHED: true,
+  RULE_REVISIONS_EXHAUSTED: true,
+  RULE_POSITION_INVALID: true,
+  RULES_UNAVAILABLE: true,
+  NOT_FOUND: true,
+  INVALID_INPUT: true,
+  INTERNAL: true,
+});
+
+/** Why a request came to nothing. */
+export type RequestFailure =
+  /** The server refused it, or it did not reach the server: then no code. */
+  | { kind: "ERROR"; code: RuleErrorCode | null; error: FailedRequest }
+  | { kind: "GONE" }
+  /** The answer has a value this page does not know. */
+  | { kind: "UNREADABLE" };
+
+export type Answer<T> =
+  { ok: true; value: T } | { ok: false; failure: RequestFailure };
+
+export function errorFailure(error: FailedRequest): RequestFailure {
+  const code = error.graphQLErrors[0]?.extensions?.code;
+  if (typeof code !== "string") {
+    return { kind: "ERROR", code: null, error };
+  }
+  try {
+    const known = readErrorCode(code);
+    return known === "NOT_FOUND"
+      ? { kind: "GONE" }
+      : { kind: "ERROR", code: known, error };
+  } catch (unknown) {
+    if (unknown instanceof UnknownRuleValue) {
+      return { kind: "ERROR", code: null, error };
+    }
+    throw unknown;
+  }
+}
+
+/** Reads an answer; one with a value this page does not know is unreadable. */
+export function readAnswer<T>(read: () => T): Answer<T> {
+  try {
+    return { ok: true, value: read() };
+  } catch (error) {
+    if (error instanceof UnknownRuleValue) {
+      return { ok: false, failure: { kind: "UNREADABLE" } };
+    }
+    throw error;
+  }
+}
+
+/** Whether what the operator confirmed is no longer how the rule stands. */
+export function countsMoved(failure: RequestFailure): boolean {
+  return (
+    failure.kind === "ERROR" &&
+    (failure.code === "RULE_MATCHES_MOVED" ||
+      failure.code === "RULE_REVISION_MOVED")
+  );
+}
+
+/* -------------------------------------------------------------------- pages */
+
+export type Page<Row, Cursor> = { rows: Row[]; next: Cursor | null };
+
+/** Rows a list asks for at a time. */
+export const PAGE_ROWS = 50;
+
+/** The next page under the rows held; one without rows ends the list. */
+export function withNextPage<Row, Cursor>(
+  held: Page<Row, Cursor>,
+  page: Page<Row, Cursor>,
+): Page<Row, Cursor> {
+  return {
+    rows: [...held.rows, ...page.rows],
+    next: page.rows.length === 0 ? null : page.next,
+  };
+}
+
+/**
+ * The first page read again over the rows held of a list that only grows at
+ * its top. What is held stays, with the way to the rows under it, when the
+ * page reaches it; otherwise the page takes its place.
+ */
+export function withNewest<Row extends { id: string }, Cursor>(
+  held: Page<Row, Cursor>,
+  page: Page<Row, Cursor>,
+): Page<Row, Cursor> {
+  const known = new Set(held.rows.map((row) => row.id));
+  const added = page.rows.filter((row) => !known.has(row.id));
+  if (added.length === page.rows.length) {
+    return page;
+  }
+  return added.length === 0
+    ? held
+    : { rows: [...added, ...held.rows], next: held.next };
+}
+
+/** Reads pages from the start until there are as many rows as were held. */
+export async function readAgain<Row, Cursor>(
+  wanted: number,
+  read: (after: Cursor | null) => Promise<Answer<Page<Row, Cursor>>>,
+): Promise<Answer<Page<Row, Cursor>>> {
+  let held: Page<Row, Cursor> = { rows: [], next: null };
+  do {
+    const answer = await read(held.next);
+    if (!answer.ok) {
+      return answer;
+    }
+    held = withNextPage(held, answer.value);
+  } while (held.next !== null && held.rows.length < wanted);
+  return { ok: true, value: held };
+}
+
+/* ------------------------------------------------------------------ address */
+
+export type RuleTab = "rule" | "matches" | "actions" | "revisions";
+
+/** What /settings/rules shows, as its query says. */
+export type RulesPlace =
+  | { kind: "list" }
+  | { kind: "actions" }
+  | { kind: "start" }
+  /** Null for a rule that starts from nothing. */
+  | { kind: "new"; template: string | null }
+  | { kind: "rule"; id: number; tab: RuleTab };
+
+const TABS: Readonly<Record<RuleTab, true>> = {
+  rule: true,
+  matches: true,
+  actions: true,
+  revisions: true,
+};
+
+function isTab(value: string | null): value is RuleTab {
+  return value !== null && Object.hasOwn(TABS, value);
+}
+
+export function rulesPlace(query: URLSearchParams): RulesPlace {
+  const rule = query.get("rule");
+  const view = query.get("view");
+  if (rule === null) {
+    return view === "actions" ? { kind: "actions" } : { kind: "list" };
+  }
+  if (rule === "new") {
+    const template = query.get("template");
+    return template === null
+      ? { kind: "start" }
+      : { kind: "new", template: template === "" ? null : template };
+  }
+  const id = Number(rule);
+  return Number.isSafeInteger(id) && id > 0
+    ? { kind: "rule", id, tab: isTab(view) ? view : "rule" }
+    : { kind: "list" };
+}
+
+export function rulesQuery(place: RulesPlace): Record<string, string> {
+  switch (place.kind) {
+    case "list":
+      return {};
+    case "actions":
+      return { view: "actions" };
+    case "start":
+      return { rule: "new" };
+    case "new":
+      return { rule: "new", template: place.template ?? "" };
+    case "rule":
+      return {
+        rule: String(place.id),
+        ...(place.tab === "rule" ? {} : { view: place.tab }),
+      };
+    default: {
+      const unhandled: never = place;
+      return unhandled;
+    }
+  }
+}

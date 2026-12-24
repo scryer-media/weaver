@@ -14,6 +14,7 @@ test("a trigger reads in words, whatever it was for", () => {
   assert.equal(triggerLabel(t, "scan"), "Scan");
   assert.equal(triggerLabel(t, "feed:12"), "Feed");
   assert.equal(triggerLabel(t, "scheduler:4"), "Schedule");
+  assert.equal(triggerLabel(t, "rule"), "Rule");
 });
 
 test("a queue trigger keeps the event that fired it", () => {

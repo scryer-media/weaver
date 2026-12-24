@@ -29,13 +29,13 @@ use weaver_server_torrent_store::torrents::files::Files;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::intake::{AddError, AddRequest, AddSource, Begins, Parsed, parse_off};
+use super::intake::{AddError, AddRequest, AddSource, AddedIn, Begins, Origin, Parsed, parse_off};
 use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::trackers::Merged;
 use super::views::TorrentView;
-use super::{ActionError, TorrentService, TorrentSettings, give_back};
+use super::{ActionError, TorrentService};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::class::{CrossSeedAsker, CrossSeedWait};
@@ -982,7 +982,7 @@ impl TorrentService {
                     self.duplicate(parsed.hashes).await?;
                 }
                 Err(refusal) if refusal.is_no_link() && proven.start == CrossSeedStart::Seeds => {
-                    let torrent = self.add_in_place(&settings, &adding).await?;
+                    let torrent = self.add_in_place(&adding).await?;
                     return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
                 }
                 Err(refusal) => return Err(proven.not_placed(refusal)),
@@ -1096,7 +1096,8 @@ impl TorrentService {
             proven,
             ..
         } = *adding;
-        self.begin_added(torrent, parsed, &[], &[]).await;
+        self.begin_added(torrent, parsed, &[], &[], Origin::Added)
+            .await;
         tracing::info!(
             job_id = job_id.0,
             source = proven.source.0,
@@ -1117,20 +1118,10 @@ impl TorrentService {
     // The cross-seed added over its source's own files, with nothing placed:
     // each of its files is the source's, under the name that has. Its folder
     // is the source's; where the source's files sit in a folder others share,
-    // its files are there and its job has a folder of its own, as any torrent
-    // added there has. Nothing of one refused is left.
-    async fn add_in_place(
-        &self,
-        settings: &TorrentSettings,
-        adding: &Adding<'_>,
-    ) -> Result<Live, CrossSeedRefusal> {
-        let Adding {
-            job_id,
-            parsed,
-            proven,
-            category,
-            ..
-        } = *adding;
+    // its files are there and it has no folder of its own, as any torrent
+    // added there. Nothing of one refused is left.
+    async fn add_in_place(&self, adding: &Adding<'_>) -> Result<Live, CrossSeedRefusal> {
+        let Adding { parsed, proven, .. } = *adding;
         let (layout, files) = (Arc::clone(&parsed.layout), Arc::clone(&proven.files));
         let (pairs, missing) = (
             proven.pairing.pairs().to_vec(),
@@ -1153,25 +1144,12 @@ impl TorrentService {
             }
         };
         let dir = there.dir.to_string_lossy().into_owned();
-        let own = if shared {
-            match self
-                .claim_dir(settings, category, &parsed.manifest, job_id)
-                .await
-            {
-                Ok(own) => Some(own),
-                Err(error) => {
-                    tracing::warn!(job_id = job_id.0, %error, "a cross-seed has no folder for its job");
-                    return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Folder));
-                }
-            }
-        } else {
-            None
+        let mut record = self.cross_seed_record(adding, LinkKind::InPlace);
+        let folder = match shared {
+            true => AddedIn::Shared(dir),
+            false => AddedIn::Own(dir),
         };
-        let record = TorrentRecord {
-            files_dir: own.is_some().then(|| dir.clone()),
-            storage_dir: Some(own.clone().unwrap_or(dir)),
-            ..self.cross_seed_record(adding, LinkKind::InPlace)
-        };
+        folder.put_on(&mut record);
         let held = held_at(&record, held_tops(there.names.iter().map(String::as_str))).await;
         let inserted = {
             // No move, rename or removal of the source begins before the row
@@ -1190,18 +1168,8 @@ impl TorrentService {
         };
         match inserted {
             Some(Ok(torrent)) => Ok(torrent),
-            Some(Err(why)) => {
-                if let Some(own) = &own {
-                    give_back(own, job_id).await;
-                }
-                Err(self.not_inserted(why).await.into())
-            }
-            None => {
-                if let Some(own) = &own {
-                    give_back(own, job_id).await;
-                }
-                Err(changing())
-            }
+            Some(Err(why)) => Err(self.not_inserted(why).await.into()),
+            None => Err(changing()),
         }
     }
 

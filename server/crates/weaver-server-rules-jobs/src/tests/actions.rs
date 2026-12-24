@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
+
+use weaver_rules::job::RateLimit;
+use weaver_server_composition::{Database, StateError};
+use weaver_server_jobs::jobs::error::{FilesUnsettled, SchedulerError};
+use weaver_server_jobs::jobs::{JobId, assembly::AssemblyError};
+use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
+use weaver_server_posting::PostingError;
+use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
+use weaver_server_rules::{Action, JobActions, Planned};
+use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_settings::tags::TagsQueries;
+use weaver_server_torrent_create::TorrentCreateError;
+use weaver_server_torrents::torrents::TorrentState;
+use weaver_server_torrents::torrents::rename::{RenameCode, RenameRefusal};
+use weaver_server_torrents::torrents::service::{ActionError, TorrentService};
+
+use super::{Rig, known_to_tags, queue_of, rig, uploads};
+use crate::actions::{of_action, of_creation, of_posting, of_scheduler, of_state};
+use crate::{Actions, RuleScripts, rule_id};
+
+// The job a script was run for, the rule that asked, and which script.
+type Ran = (u64, RuleId, Arc<str>);
+
+const RULE: RuleId = RuleId(9);
+
+// Notes what it is asked to run.
+#[derive(Default, Clone)]
+struct Notes(Arc<Mutex<Vec<Ran>>>);
+
+impl RuleScripts for Notes {
+    async fn run(&self, job: RuleJobId, rule: RuleId, instance_id: Arc<str>) -> ActionResult {
+        self.0.lock().unwrap().push((job.0, rule, instance_id));
+        ActionResult::Applied
+    }
+}
+
+fn scheduler(state: &SharedPipelineState) -> SchedulerHandle {
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    SchedulerHandle::new(events, state.clone())
+}
+
+const JOB: u64 = 900_001;
+const NOBODY: u64 = 900_009;
+
+struct Whole {
+    rig: Rig,
+    state: SharedPipelineState,
+    torrent: JobId,
+    notes: Notes,
+    actions: Actions<Notes>,
+}
+
+// A queue with one job of its own and one torrent, each under its own
+// service, the torrents seated as the queue's.
+async fn whole() -> Whole {
+    let rig = rig().await;
+    let state = queue_of([JOB]);
+    known_to_tags(&rig.db, JOB);
+    let handle = scheduler(&state);
+    rig.torrents.publish_to(handle.clone());
+    let torrent = rig.add("a torrent").await;
+    rig.torrents.publish().await;
+    let notes = Notes::default();
+    let actions = Actions::new(
+        handle,
+        Some(rig.torrents.clone()),
+        None,
+        rig.db.clone(),
+        notes.clone(),
+    );
+    Whole {
+        rig,
+        state,
+        torrent,
+        notes,
+        actions,
+    }
+}
+
+fn plan(job: u64, action: Action) -> Planned {
+    Planned {
+        rule: RULE,
+        job: RuleJobId(job),
+        action,
+    }
+}
+
+fn rate(bytes: u64) -> RateLimit {
+    RateLimit::BytesPerSecond(NonZeroU64::new(bytes).unwrap())
+}
+
+use ActionResult::{Applied, Failed, JobGone, NotApplicable};
+
+fn limits(torrents: &TorrentService, id: JobId) -> (Option<u64>, Option<u64>) {
+    let row = torrents.snapshot().row(id).unwrap();
+    (row.view.upload_limit, row.view.download_limit)
+}
+
+#[tokio::test]
+async fn each_action_is_answered_in_the_order_given() {
+    let whole = whole().await;
+    let torrent = whole.torrent.0;
+    let results = whole
+        .actions
+        .apply(vec![
+            plan(torrent, Action::RunScript("notify".into())),
+            plan(NOBODY, Action::AddTag("seen".into())),
+            plan(JOB, Action::SetUploadLimit(rate(5))),
+            plan(torrent, Action::SetUploadLimit(rate(5))),
+            plan(JOB, Action::AddTag("seen".into())),
+            plan(NOBODY, Action::SetDownloadLimit(rate(6))),
+            plan(torrent, Action::AddTag("seen".into())),
+            plan(torrent, Action::SetDownloadLimit(rate(6))),
+            plan(JOB, Action::StopSeeding),
+            plan(NOBODY, Action::StopSeeding),
+            // Still downloading.
+            plan(torrent, Action::StopSeeding),
+            plan(JOB, Action::SetDownloadLimit(RateLimit::None)),
+            // Not a tag, as it holds a comma.
+            plan(JOB, Action::AddTag("a,b".into())),
+        ])
+        .await;
+    assert_eq!(
+        results,
+        [
+            Applied,
+            JobGone,
+            NotApplicable,
+            Applied,
+            Applied,
+            JobGone,
+            Applied,
+            Applied,
+            NotApplicable,
+            JobGone,
+            NotApplicable,
+            NotApplicable,
+            NotApplicable,
+        ]
+    );
+    let torrents = &whole.rig.torrents;
+    assert_eq!(limits(torrents, whole.torrent), (Some(5), Some(6)));
+    let tags = whole.rig.db.tag_snapshot().unwrap();
+    assert_eq!(tags.of(whole.torrent), ["seen"]);
+    assert_eq!(tags.of(JobId(JOB)), ["seen"]);
+    let ran = whole.notes.0.lock().unwrap().clone();
+    assert_eq!(ran, [(torrent, RULE, Arc::from("notify"))]);
+
+    // No limit is a limit taken off.
+    let lifted = plan(torrent, Action::SetUploadLimit(RateLimit::None));
+    assert_eq!(whole.actions.apply(vec![lifted]).await, [Applied]);
+    assert_eq!(limits(torrents, whole.torrent), (None, Some(6)));
+}
+
+#[tokio::test]
+async fn a_pause_and_a_resume_reach_both_kinds_of_job() {
+    let whole = whole().await;
+    let paused = |whole: &Whole| {
+        let own = whole
+            .state
+            .read_queue(|queue| queue.row(JobId(JOB)).unwrap().intents.paused);
+        let row = whole.rig.torrents.snapshot().row(whole.torrent).unwrap();
+        (own, row.view.state == TorrentState::Paused)
+    };
+    for (action, stops) in [(Action::Pause, true), (Action::Resume, false)] {
+        let results = whole
+            .actions
+            .apply(vec![
+                plan(NOBODY, action.clone()),
+                plan(whole.torrent.0, action.clone()),
+                plan(JOB, action),
+            ])
+            .await;
+        assert_eq!(results, [JobGone, Applied, Applied]);
+        assert_eq!(paused(&whole), (Some(stops), stops));
+    }
+}
+
+#[tokio::test]
+async fn taking_a_tag_off_leaves_the_others() {
+    let whole = whole().await;
+    let jobs = [whole.torrent, JobId(JOB)];
+    whole.rig.db.add_job_tags(&jobs, ["kept", "old"]).unwrap();
+    let results = whole
+        .actions
+        .apply(vec![
+            plan(JOB, Action::RemoveTag("old".into())),
+            // Nothing is left of these once they are cleaned.
+            plan(JOB, Action::RemoveTag(" ".into())),
+            plan(JOB, Action::RemoveTag("a,b".into())),
+            plan(whole.torrent.0, Action::RemoveTag("old".into())),
+        ])
+        .await;
+    assert_eq!(results, [Applied, NotApplicable, NotApplicable, Applied]);
+    let tags = whole.rig.db.tag_snapshot().unwrap();
+    for job in jobs {
+        assert_eq!(tags.of(job), ["kept"]);
+    }
+}
+
+// A change refused ends the torrents' batch; the ones after it are still made.
+#[tokio::test]
+async fn a_limit_refused_keeps_no_other_from_being_set() {
+    let whole = whole().await;
+    let second = whole.rig.add("another torrent").await;
+    let limit = |id, bytes| plan(id, Action::SetDownloadLimit(rate(bytes)));
+    let results = whole
+        .actions
+        .apply(vec![
+            limit(1, 1),
+            limit(whole.torrent.0, 2),
+            limit(NOBODY, 3),
+            limit(second.0, 4),
+        ])
+        .await;
+    assert_eq!(results, [JobGone, Applied, JobGone, Applied]);
+    let torrents = &whole.rig.torrents;
+    assert_eq!(limits(torrents, whole.torrent).1, Some(2));
+    assert_eq!(limits(torrents, second).1, Some(4));
+}
+
+#[tokio::test]
+async fn with_torrents_off_a_torrents_action_finds_no_job() {
+    let db = Database::open_in_memory().unwrap();
+    let state = queue_of([JOB]);
+    let actions = Actions::new(scheduler(&state), None, None, db, Notes::default());
+    let results = actions
+        .apply(vec![
+            plan(NOBODY, Action::StopSeeding),
+            plan(NOBODY, Action::SetUploadLimit(RateLimit::None)),
+            plan(JOB, Action::StopSeeding),
+            plan(NOBODY, Action::Pause),
+            plan(JOB, Action::Pause),
+        ])
+        .await;
+    assert_eq!(results, [JobGone, JobGone, NotApplicable, JobGone, Applied]);
+    assert!(actions.apply(Vec::new()).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_takes_what_an_upload_can() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let (post, make) = (uploads.post("a post"), uploads.make("a torrent"));
+    let store = uploads.posting.store().clone();
+    let status = |id: JobId| store.job(id.0).unwrap().unwrap().status;
+    let state = queue_of([JOB]);
+    known_to_tags(&db, JOB);
+    let notes = Notes::default();
+    let actions = Actions::new(
+        scheduler(&state),
+        None,
+        Some(uploads.clone()),
+        db.clone(),
+        notes.clone(),
+    );
+
+    let results = actions
+        .apply(vec![
+            plan(post.0, Action::AddTag("seen".into())),
+            plan(make.0, Action::AddTag("seen".into())),
+            plan(JOB, Action::AddTag("seen".into())),
+            plan(NOBODY, Action::AddTag("seen".into())),
+            plan(post.0, Action::SetUploadLimit(rate(5))),
+            plan(make.0, Action::SetDownloadLimit(rate(5))),
+            plan(post.0, Action::StopSeeding),
+            plan(make.0, Action::StopSeeding),
+            plan(post.0, Action::Pause),
+            plan(make.0, Action::Pause),
+            plan(JOB, Action::Pause),
+            plan(NOBODY, Action::Pause),
+            plan(make.0, Action::RunScript("notify".into())),
+        ])
+        .await;
+    assert_eq!(
+        results,
+        [
+            Applied,
+            Applied,
+            Applied,
+            JobGone,
+            NotApplicable,
+            NotApplicable,
+            NotApplicable,
+            NotApplicable,
+            Applied,
+            Applied,
+            Applied,
+            JobGone,
+            Applied,
+        ]
+    );
+    let tags = db.tag_snapshot().unwrap();
+    for job in [post, make, JobId(JOB)] {
+        assert_eq!(tags.of(job), ["seen"]);
+    }
+    assert_eq!(status(post), UploadStatus::Paused);
+    assert_eq!(status(make), UploadStatus::Paused);
+    let ran = notes.0.lock().unwrap().clone();
+    assert_eq!(ran, [(make.0, RULE, Arc::from("notify"))]);
+
+    // Paused twice is refused by its status; with no torrent client nothing
+    // is made, so a torrent job is not resumed.
+    let results = actions
+        .apply(vec![
+            plan(post.0, Action::Pause),
+            plan(make.0, Action::Pause),
+        ])
+        .await;
+    assert_eq!(results, [NotApplicable, NotApplicable]);
+    let results = actions
+        .apply(vec![
+            plan(post.0, Action::Resume),
+            plan(make.0, Action::Resume),
+            plan(post.0, Action::RemoveTag("seen".into())),
+        ])
+        .await;
+    assert_eq!(results, [Applied, NotApplicable, Applied]);
+    assert_ne!(status(post), UploadStatus::Paused);
+    assert_eq!(status(make), UploadStatus::Paused);
+    let tags = db.tag_snapshot().unwrap();
+    assert!(tags.of(post).is_empty());
+    assert_eq!(tags.of(make), ["seen"]);
+
+    // One removed is gone for every action.
+    uploads
+        .posting
+        .store()
+        .set_status(
+            make.0,
+            &[UploadStatus::Paused],
+            UploadStatus::Cancelled,
+            None,
+        )
+        .unwrap();
+    assert!(store.remove(make.0).unwrap().is_some());
+    let results = actions
+        .apply(vec![
+            plan(make.0, Action::AddTag("seen".into())),
+            plan(make.0, Action::Resume),
+            plan(make.0, Action::StopSeeding),
+        ])
+        .await;
+    assert_eq!(results, [JobGone, JobGone, JobGone]);
+}
+
+#[tokio::test]
+async fn an_upload_takes_no_more_tags_than_it_may_carry() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let post = uploads.post("a post");
+    let carried: Vec<String> = (1..MAX_JOB_TAGS).map(|n| format!("tag {n}")).collect();
+    let named = carried.iter().map(String::as_str);
+    db.add_job_tags(&[post], named).unwrap();
+    let actions = Actions::new(
+        scheduler(&queue_of([])),
+        None,
+        Some(uploads),
+        db.clone(),
+        Notes::default(),
+    );
+    let tag = |tag: &str| plan(post.0, Action::AddTag(tag.into()));
+    // Room for one, whichever is written first; one it has takes none.
+    let results = actions.apply(vec![tag("a"), tag("b"), tag("tag 1")]).await;
+    assert_eq!(results, [Applied, NotApplicable, Applied]);
+    assert_eq!(db.tag_snapshot().unwrap().of(post).len(), MAX_JOB_TAGS);
+}
+
+#[tokio::test]
+async fn with_posting_off_a_post_is_paused_and_not_resumed() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), false).await;
+    let post = uploads.post("a post");
+    let actions = Actions::new(
+        scheduler(&queue_of([])),
+        None,
+        Some(uploads),
+        db,
+        Notes::default(),
+    );
+    for (action, result) in [(Action::Pause, Applied), (Action::Resume, NotApplicable)] {
+        assert_eq!(actions.apply(vec![plan(post.0, action)]).await, [result]);
+    }
+}
+
+#[test]
+fn every_refusal_has_a_result() {
+    let id = JobId(1);
+    assert_eq!(rule_id(id), RuleJobId(1));
+    let said = || "said".to_owned();
+    let io = || std::io::Error::other("said");
+    for (error, result) in [
+        (SchedulerError::JobNotFound(id), JobGone),
+        (SchedulerError::Conflict(said()), NotApplicable),
+        (SchedulerError::InvalidInput(said()), NotApplicable),
+        (SchedulerError::JobExists(id), Failed),
+        (SchedulerError::SemanticSuperseded, Failed),
+        (
+            SchedulerError::FilesUnsettled(FilesUnsettled::Unread),
+            Failed,
+        ),
+        (
+            SchedulerError::Assembly(AssemblyError::SegmentOutOfRange {
+                segment_number: 2,
+                total_segments: 1,
+            }),
+            Failed,
+        ),
+        (SchedulerError::State(StateError::Io(io())), Failed),
+        (SchedulerError::Io(io()), Failed),
+        (SchedulerError::ChannelClosed, Failed),
+        (SchedulerError::Internal(said()), Failed),
+        (SchedulerError::Other(said()), Failed),
+    ] {
+        assert_eq!(of_scheduler(&error), result, "{error:?}");
+    }
+    for (error, result) in [
+        (ActionError::NotFound(id), JobGone),
+        (ActionError::UnmetGoal(said()), NotApplicable),
+        (ActionError::Invalid(said()), NotApplicable),
+        (ActionError::Conflict(said()), NotApplicable),
+        (ActionError::Moving, NotApplicable),
+        (ActionError::State(said()), Failed),
+        (ActionError::Forbidden(said()), Failed),
+        (ActionError::Stopping, Failed),
+        (
+            ActionError::Rename(RenameRefusal::new(RenameCode::NameTaken, "said")),
+            Failed,
+        ),
+    ] {
+        assert_eq!(of_action(&error), result, "{error:?}");
+    }
+    let store = || StoreError::Tags(said());
+    let state = || StateError::Io(io());
+    for (error, result) in [
+        (PostingError::JobNotFound(1), JobGone),
+        (
+            PostingError::JobState {
+                id: 1,
+                status: "posted",
+                action: "paused",
+            },
+            NotApplicable,
+        ),
+        (PostingError::Disabled, NotApplicable),
+        (PostingError::Unavailable, NotApplicable),
+        (PostingError::SettingsInvalid(said()), Failed),
+        (PostingError::PlanInvalid(said()), Failed),
+        (PostingError::ProfileNotFound(said()), Failed),
+        (PostingError::Store(store()), Failed),
+        (PostingError::State(state()), Failed),
+        (PostingError::Task(said()), Failed),
+        (PostingError::Seed(said()), Failed),
+        (PostingError::PasswordRandomness(said()), Failed),
+    ] {
+        assert_eq!(of_posting(&error), result, "{error:?}");
+    }
+    for (error, result) in [
+        (TorrentCreateError::JobNotFound(1), JobGone),
+        (TorrentCreateError::NotTorrent(1), NotApplicable),
+        (
+            TorrentCreateError::JobState {
+                id: 1,
+                status: "created",
+                action: "paused",
+            },
+            NotApplicable,
+        ),
+        (TorrentCreateError::Disabled, NotApplicable),
+        (TorrentCreateError::Unavailable, NotApplicable),
+        (TorrentCreateError::Invalid(said()), Failed),
+        (TorrentCreateError::CopyInvalid(said()), Failed),
+        (TorrentCreateError::CopyNotAdded(said()), Failed),
+        (TorrentCreateError::CopyDifferent(1), Failed),
+        (TorrentCreateError::Store(store()), Failed),
+        (TorrentCreateError::State(state()), Failed),
+        (TorrentCreateError::Task(said()), Failed),
+    ] {
+        assert_eq!(of_creation(&error), result, "{error:?}");
+    }
+    assert_eq!(of_state(&state()), Failed);
+    for error in [
+        StateError::Database(said()),
+        StateError::OutOfSpace(said()),
+        StateError::Conflict(said()),
+    ] {
+        assert_eq!(of_state(&error), Failed);
+    }
+}

@@ -53,6 +53,7 @@ mod checkpoints;
 mod completion;
 mod cross_seed;
 mod disk_room;
+mod import;
 mod intake;
 mod kept_folders;
 mod landing;
@@ -259,6 +260,17 @@ async fn reopen(service: &TorrentService) {
 
 fn set_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::at_unix_ms(EPOCH_MS))
+}
+
+// The names straight in `dir`, a folder's marker among them.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 // `finish_retiring` of a daemon that works in `work`, with its complete folder
