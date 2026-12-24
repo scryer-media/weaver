@@ -4843,6 +4843,7 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "The server refused the sign-in",
   "next.shares.outcome.SESSION_REFUSED": "The server refused the session",
   "next.shares.outcome.ACCESS_DENIED": "The account may not use the share",
+  "next.shares.outcome.WRITE_REFUSED": "The account may not write to the share",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "The server does not offer encryption",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

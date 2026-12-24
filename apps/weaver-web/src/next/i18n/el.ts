@@ -5074,6 +5074,8 @@ export const nextEl: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Ο διακομιστής απέρριψε τη συνεδρία",
   "next.shares.outcome.ACCESS_DENIED":
     "Ο λογαριασμός δεν επιτρέπεται να χρησιμοποιήσει τον κοινόχρηστο φάκελο",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Ο λογαριασμός δεν επιτρέπεται να γράψει στον κοινόχρηστο φάκελο",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Ο διακομιστής δεν προσφέρει κρυπτογράφηση",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

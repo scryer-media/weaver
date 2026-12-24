@@ -5038,6 +5038,8 @@ export const nextFr: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Le serveur a refusé la session",
   "next.shares.outcome.ACCESS_DENIED":
     "Le compte ne peut pas utiliser le partage",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Le compte ne peut pas écrire sur le partage",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Le serveur ne propose pas de chiffrement",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

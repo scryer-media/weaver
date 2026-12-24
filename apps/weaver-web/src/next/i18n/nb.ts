@@ -4892,6 +4892,8 @@ export const nextNb: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Serveren avviste økten",
   "next.shares.outcome.ACCESS_DENIED":
     "Kontoen har ikke lov til å bruke delingen",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Kontoen har ikke lov til å skrive til delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyr ikke kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

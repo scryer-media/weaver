@@ -5089,6 +5089,7 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serwer odrzucił logowanie",
   "next.shares.outcome.SESSION_REFUSED": "Serwer odrzucił sesję",
   "next.shares.outcome.ACCESS_DENIED": "Konto nie może korzystać z udziału",
+  "next.shares.outcome.WRITE_REFUSED": "Konto nie może zapisywać w udziale",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serwer nie oferuje szyfrowania",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

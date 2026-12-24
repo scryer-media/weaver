@@ -5014,6 +5014,8 @@ export const nextRu: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Сервер отклонил сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Учётной записи нельзя использовать этот ресурс",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Учётной записи нельзя записывать на этот ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Сервер не предлагает шифрование",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

@@ -4970,6 +4970,7 @@ export const nextHu: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED":
     "A szerver elutasította a munkamenetet",
   "next.shares.outcome.ACCESS_DENIED": "A fiók nem használhatja a megosztást",
+  "next.shares.outcome.WRITE_REFUSED": "A fiók nem írhat a megosztásra",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "A szerver nem kínál titkosítást",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

@@ -4878,6 +4878,7 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serveren afviste login",
   "next.shares.outcome.SESSION_REFUSED": "Serveren afviste sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontoen må ikke bruge delingen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontoen må ikke skrive til delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyder ikke kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

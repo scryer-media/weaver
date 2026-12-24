@@ -4995,6 +4995,8 @@ export const nextPt: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "O servidor recusou a sessão",
   "next.shares.outcome.ACCESS_DENIED":
     "A conta não pode usar o compartilhamento",
+  "next.shares.outcome.WRITE_REFUSED":
+    "A conta não pode gravar no compartilhamento",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "O servidor não oferece criptografia",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

@@ -5053,6 +5053,8 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Сервер відхилив сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Обліковому запису не можна використовувати цей ресурс",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Обліковому запису не можна записувати на цей ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не пропонує шифрування",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Сервер вимагає шифрування, а для нього потрібен обліковий запис",

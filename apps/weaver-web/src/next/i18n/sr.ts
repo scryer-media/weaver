@@ -4949,6 +4949,7 @@ export const nextSr: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Сервер је одбио пријаву",
   "next.shares.outcome.SESSION_REFUSED": "Сервер је одбио сесију",
   "next.shares.outcome.ACCESS_DENIED": "Налог не сме да користи дељени ресурс",
+  "next.shares.outcome.WRITE_REFUSED": "Налог не сме да пише у дељени ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не нуди шифровање",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Сервер захтева шифровање, а за то је потребан налог",

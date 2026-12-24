@@ -4945,6 +4945,7 @@ export const nextCs: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Server odmítl přihlášení",
   "next.shares.outcome.SESSION_REFUSED": "Server odmítl relaci",
   "next.shares.outcome.ACCESS_DENIED": "Účet nesmí sdílenou složku používat",
+  "next.shares.outcome.WRITE_REFUSED": "Účet nesmí do sdílené složky zapisovat",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Server nenabízí šifrování",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Server vyžaduje šifrování, k němuž je potřeba účet",

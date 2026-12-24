@@ -4493,6 +4493,7 @@ export const nextZh: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "服务器拒绝登录",
   "next.shares.outcome.SESSION_REFUSED": "服务器拒绝了会话",
   "next.shares.outcome.ACCESS_DENIED": "该账户无权使用此共享",
+  "next.shares.outcome.WRITE_REFUSED": "该账户无权写入此共享",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "服务器不提供加密",
   "next.shares.outcome.ENCRYPTION_REQUIRED": "服务器要求加密，而加密需要账户",
   "next.shares.outcome.SHARE_NOT_FOUND": "服务器上没有此共享",

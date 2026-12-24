@@ -4219,8 +4219,9 @@ type MutationRoot {
 	"""
 	deleteSmbShare(id: Int!): Boolean!
 	"""
-	Sign in to a saved SMB share over its route and ask how much room it
-	has.
+	Sign in to a saved SMB share over its route, ask how much room it has,
+	and write and remove a small file in each folder a category sends its
+	jobs to, or in its root when none does.
 	"""
 	testSmbShare(id: Int!): SmbShareTestResult!
 	"""
@@ -9433,7 +9434,7 @@ What a test of an SMB share came to.
 """
 enum SmbShareTestOutcome {
 	"""
-	Signed in, and the share answered how much room it has.
+	Signed in, the share answered how much room it has, and it took a file.
 	"""
 	OK
 	"""
@@ -9462,6 +9463,11 @@ enum SmbShareTestOutcome {
 	"""
 	SESSION_REFUSED
 	ACCESS_DENIED
+	"""
+	The account may use the share and not write in a folder a category sends
+	its jobs to.
+	"""
+	WRITE_REFUSED
 	"""
 	Encryption is required and the server does not offer it.
 	"""

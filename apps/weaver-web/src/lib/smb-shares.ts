@@ -78,6 +78,7 @@ export type SmbShareOutcome =
   | "SIGN_IN_REFUSED"
   | "SESSION_REFUSED"
   | "ACCESS_DENIED"
+  | "WRITE_REFUSED"
   | "ENCRYPTION_UNAVAILABLE"
   | "ENCRYPTION_REQUIRED"
   | "SHARE_NOT_FOUND"
@@ -99,6 +100,7 @@ const OUTCOME_KEYS: Record<SmbShareOutcome | SmbSearchOutcome, string> = {
   SIGN_IN_REFUSED: "next.shares.outcome.SIGN_IN_REFUSED",
   SESSION_REFUSED: "next.shares.outcome.SESSION_REFUSED",
   ACCESS_DENIED: "next.shares.outcome.ACCESS_DENIED",
+  WRITE_REFUSED: "next.shares.outcome.WRITE_REFUSED",
   ENCRYPTION_UNAVAILABLE: "next.shares.outcome.ENCRYPTION_UNAVAILABLE",
   ENCRYPTION_REQUIRED: "next.shares.outcome.ENCRYPTION_REQUIRED",
   SHARE_NOT_FOUND: "next.shares.outcome.SHARE_NOT_FOUND",

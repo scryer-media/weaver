@@ -4962,6 +4962,7 @@ export const nextFi: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Palvelin hylkäsi kirjautumisen",
   "next.shares.outcome.SESSION_REFUSED": "Palvelin hylkäsi istunnon",
   "next.shares.outcome.ACCESS_DENIED": "Tili ei saa käyttää jakoa",
+  "next.shares.outcome.WRITE_REFUSED": "Tili ei saa kirjoittaa jakoon",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Palvelin ei tarjoa salausta",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Palvelin vaatii salauksen, ja siihen tarvitaan tili",

@@ -5051,6 +5051,8 @@ export const nextDe: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Der Server hat die Sitzung abgelehnt",
   "next.shares.outcome.ACCESS_DENIED":
     "Das Konto darf die Freigabe nicht nutzen",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Das Konto darf nicht in die Freigabe schreiben",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Der Server bietet keine Verschlüsselung an",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

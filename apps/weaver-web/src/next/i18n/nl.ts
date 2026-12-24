@@ -4988,6 +4988,8 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "De server weigerde de sessie",
   "next.shares.outcome.ACCESS_DENIED":
     "Het account mag de share niet gebruiken",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Het account mag niet naar de share schrijven",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "De server biedt geen versleuteling",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

@@ -4520,6 +4520,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "伺服器拒絕登入",
   "next.shares.outcome.SESSION_REFUSED": "伺服器拒絕了工作階段",
   "next.shares.outcome.ACCESS_DENIED": "此帳戶不可使用此共用",
+  "next.shares.outcome.WRITE_REFUSED": "此帳戶不可寫入此共用",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "伺服器不提供加密",
   "next.shares.outcome.ENCRYPTION_REQUIRED": "伺服器要求加密，而加密需要帳戶",
   "next.shares.outcome.SHARE_NOT_FOUND": "伺服器上沒有此共用",

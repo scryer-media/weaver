@@ -4892,6 +4892,7 @@ export const nextSv: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Servern nekade inloggningen",
   "next.shares.outcome.SESSION_REFUSED": "Servern nekade sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontot får inte använda resursen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontot får inte skriva till resursen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Servern erbjuder ingen kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":

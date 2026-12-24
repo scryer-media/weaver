@@ -4949,6 +4949,7 @@ export const nextJa: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "サーバーがサインインを拒否しました",
   "next.shares.outcome.SESSION_REFUSED": "サーバーがセッションを拒否しました",
   "next.shares.outcome.ACCESS_DENIED": "このアカウントは共有を使用できません",
+  "next.shares.outcome.WRITE_REFUSED": "このアカウントは共有に書き込めません",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "サーバーが暗号化に対応していません",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
