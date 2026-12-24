@@ -637,6 +637,23 @@ html[data-weaver-android="tv"] :focus-visible {
   outline-offset: -3px !important;
 }
 
+/* What is no bigger than the ring has it around it: inside, it hides a
+ * switch's state and a link's letters. A whole row that is a switch has room. */
+html[data-weaver-android="tv"]
+  :is(
+    [role="switch"]:not(.wv-ring-inside),
+    [role="checkbox"],
+    [type="checkbox"],
+    .wv-tap
+  ):focus-visible {
+  outline-offset: 3px !important;
+}
+
+/* A drawing that draws its own ring in the colours it stands on. */
+html[data-weaver-android="tv"] .wv-own-ring:focus-visible {
+  outline: none !important;
+}
+
 /*
  * The TV's safe area, 2.5% at each edge. Text, icons and controls keep inside
  * it. Grounds, rules and lists run on to the edge of the screen, so what
@@ -647,14 +664,10 @@ html[data-weaver-android="tv"] {
   --wv-safe-y: 2.5vh;
 }
 
-/* A page the TV app shows as any browser does ends where the TV's own do. */
-html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6 {
-  padding-right: var(--wv-safe-x);
-}
-
-/* With no rail beside it, a page starts at the screen's edge too. */
-html[data-weaver-android="tv"] .wv-tv-whole .sm\:px-6 {
-  padding-left: var(--wv-safe-x);
+/* A page the TV app shows as any browser does keeps to the lines the TV's own do. */
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6,
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-\[22px\] {
+  padding-inline: var(--wv-safe-x);
 }
 
 html[data-weaver-android="tv"] .wv-safe-overlay {
@@ -663,6 +676,13 @@ html[data-weaver-android="tv"] .wv-safe-overlay {
 
 html[data-weaver-android="tv"] .wv-safe-screen {
   padding: var(--wv-safe-y) var(--wv-safe-x);
+}
+
+/* On a filled ground the ring keeps a line of the fill around it, or it reads
+ * as the page behind and the control as smaller. */
+html[data-weaver-android="tv"]
+  :is(.bg-wv-accent, .bg-wv-ok, .bg-wv-warn, .bg-wv-error):focus-visible {
+  outline-offset: -6px !important;
 }
 
 html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {
@@ -848,6 +868,15 @@ html ::-webkit-scrollbar-thumb:hover {
 
 html ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* A remote drags nothing, and a bar would take its width from the page. */
+html[data-weaver-android="tv"] * {
+  scrollbar-width: none;
+}
+
+html[data-weaver-android="tv"] ::-webkit-scrollbar {
+  display: none;
 }
 
 /*

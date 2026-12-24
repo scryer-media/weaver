@@ -41,6 +41,7 @@ import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.HiddenRelease
+import media.scryer.weaver.core.KeyboardInset
 import media.scryer.weaver.core.Origins
 import media.scryer.weaver.core.Palette
 import media.scryer.weaver.core.SaveProgress
@@ -91,6 +92,9 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
 
     /** The page that was shown when the web view was released, to come back to. */
     private var releasedUrl: String? = null
+
+    /** The pages before it, and it, as the web view had them. */
+    private var releasedHistory: Bundle? = null
     private val webRelease = HiddenRelease(
         delayMs = WEB_RELEASE_DELAY_MS,
         scheduler = { delayMs, task ->
@@ -143,7 +147,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         root.addView(nativeHost, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
         applyInsets()
-        web = WebScreen(this, webHost, app.isTv, this)
+        web = WebScreen(this, webHost, app.isTv, app.settings, this)
         onBackPressedDispatcher.addCallback(this, back)
         for (night in listOf(false, true)) {
             if (model.palette(night) == null) app.settings.palette(night)?.let { model.setPalette(night, it) }
@@ -214,13 +218,11 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private fun applyInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            val ime = WindowInsetsCompat.Type.ime()
+            val keyboard = KeyboardInset.bottom(app.isTv, insets.isVisible(ime), insets.getInsets(ime).bottom, view.height)
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard))
             WindowInsetsCompat.CONSUMED
         }
-        // A TV may crop its edges: the native screens stay inside the 5% safe
-        // area. The page runs to the edges and keeps to the safe area itself.
-        if (app.isTv) nativeHost.setPadding(dp(48), dp(27), dp(48), dp(27))
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
@@ -231,7 +233,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private val palette: Palette
         get() = model.palette(systemNight) ?: Palette.default(systemNight)
 
-    private fun kit(): Kit = Kit(this, palette, wide = resources.configuration.screenWidthDp >= 640)
+    private fun kit(): Kit = Kit(this, palette, wide = resources.configuration.screenWidthDp >= 640, tv = app.isTv)
 
     // ---------------------------------------------------------------- render
 
@@ -261,12 +263,14 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             loadedOrigin = null
             loadedCode = null
             releasedUrl = null
+            releasedHistory = null
         }
     }
 
     /** Lets the page and its renderer go while nobody sees them. The server is not touched. */
     private fun releaseWeb() {
         if (web.webView == null) return
+        releasedHistory = web.history()
         releasedUrl = web.release()
         loadedOrigin = null
     }
@@ -285,11 +289,13 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             loadedCode = code
             val restore = releasedUrl?.takeIf { Origins.isSameOrigin(it, origin) }
             releasedUrl = null
+            val history = releasedHistory?.takeIf { restore != null && code == null }
+            releasedHistory = null
             val path = when {
                 code != null -> "/#setup-code=" + Uri.encode(code)
                 else -> restore?.removePrefix(origin)?.ifEmpty { null } ?: "/"
             }
-            web.load(origin, path)
+            web.load(origin, path, history)
         }
     }
 
@@ -327,7 +333,12 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         nativeHost.removeAllViews()
         nativeHost.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         view.findViewWithTag<ScrollView>("scroll")?.let { s -> s.post { s.scrollTo(0, scroll) } }
-        if (!restoreFocus(view, focus) && force) defaultFocus(view)
+        when {
+            restoreFocus(view, focus) -> Unit
+            force -> defaultFocus(view)
+            // The button that was pressed went with the state it changed: a remote goes to the one in its place.
+            app.isTv -> restoreFocus(view, "focus:open") || restoreFocus(view, "focus:start")
+        }
     }
 
     private fun defaultFocus(view: View) {
@@ -352,7 +363,8 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             wifiOnly = app.settings.wifiOnly,
             startOnBoot = app.settings.startOnBoot,
             batteryUnrestricted = power.isIgnoringBatteryOptimizations(packageName),
-            canChangeBattery = batteryIntent.resolveActivity(packageManager) != null,
+            // A TV answers for the battery screen with one that closes at once.
+            canChangeBattery = !app.isTv && batteryIntent.resolveActivity(packageManager) != null,
             notificationsBlocked = notificationsBlocked,
             webViewVersion = webViewVersion,
             webViewMissing = webMissing || WebViewCompat.getCurrentWebViewPackage(this) == null,

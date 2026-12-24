@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { remoteColumn, remoteRegion } from "@/lib/android-focus";
+import { remoteColumn, remoteRegion, remoteTabs } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { PAGE_SCALE, TV_SCALE, TvScroll } from "../../components/tv";
@@ -99,7 +99,7 @@ export function TvSettings({
           <div
             data-tv-settings-bar=""
             style={PAGE_SCALE}
-            className="flex flex-none flex-wrap items-center justify-end gap-2.5 border-b border-wv-line-strong bg-wv-chrome py-2.5 pr-[var(--wv-safe-x)] pl-6"
+            className="flex flex-none flex-wrap items-center justify-end gap-2.5 border-b border-wv-line-strong bg-wv-chrome px-[var(--wv-safe-x)] py-2.5"
           >
             <PanelBarControls {...bar} />
           </div>
@@ -133,6 +133,19 @@ function PanelColumn({
   const slug = place.kind === "panel" ? place.entry?.slug : undefined;
   const openAt = slug === undefined ? null : `/settings/${slug}`;
   const list = useRef<HTMLElement>(null);
+  // A panel that covered the list puts the remote back on its row.
+  const covering =
+    place.kind === "panel" && place.entry?.tvWholeScreen === true
+      ? tvIds.settingsRow(place.entry.slug)
+      : null;
+  useLayoutEffect(() => {
+    if (covering === null) return;
+    const column = list.current;
+    return () =>
+      column
+        ?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(covering)}"]`)
+        ?.focus();
+  }, [covering]);
   useLayoutEffect(() => {
     if (leftGroup === null) return;
     const row = list.current?.querySelector<HTMLElement>(
@@ -148,11 +161,8 @@ function PanelColumn({
       data-remote-scroll=""
       {...remoteColumn}
       aria-label={t("nav.settings")}
-      className="flex w-70.5 flex-none flex-col gap-1 overflow-y-auto border-r border-wv-line-strong bg-wv-chrome pt-3 pr-3 pb-[var(--wv-safe-y)] pl-8"
-      style={{
-        scrollbarWidth: "none",
-        scrollPaddingBlock: "var(--wv-safe-y)",
-      }}
+      className="flex w-70.5 flex-none flex-col gap-1 overflow-y-auto border-r border-wv-line-strong bg-wv-chrome pt-3 pr-3 pb-[var(--wv-safe-y)] pl-[var(--wv-safe-x)]"
+      style={{ scrollPaddingBlock: "var(--wv-safe-y)" }}
     >
       <PanelRow
         to="/settings"
@@ -169,6 +179,15 @@ function PanelColumn({
             to={row.to}
             testId={tvIds.settingsRow(row.to.slice("/settings/".length))}
             group={group}
+            wholeScreen={
+              group === undefined
+                ? panels.some(
+                    (entry) =>
+                      entry.tvWholeScreen === true &&
+                      row.to === `/settings/${entry.slug}`,
+                  )
+                : PANEL_GROUPS[group].tvWholeScreen === true
+            }
             current={
               row.to === openAt ||
               row.children?.some((child) => child.to === openAt) === true
@@ -186,17 +205,17 @@ function PanelRow({
   to,
   testId,
   group,
+  wholeScreen = false,
   current,
   children,
 }: {
   to: string;
   testId: string;
   group?: PanelGroup;
+  wholeScreen?: boolean;
   current: boolean;
   children: ReactNode;
 }) {
-  const wholeScreen =
-    group !== undefined && PANEL_GROUPS[group].tvWholeScreen === true;
   return (
     <Link
       to={to}
@@ -328,12 +347,12 @@ function WholeScreen({
       {...remoteRegion("page")}
       data-testid={tvIds.wholeScreen}
       style={TV_SCALE}
-      className="wv-tv-page wv-tv-whole flex h-dvh flex-col overflow-hidden bg-wv-app font-wv-ui text-wv-fg"
+      className="wv-tv-page flex h-dvh flex-col overflow-hidden bg-wv-app font-wv-ui text-wv-fg"
     >
       <header
         data-tv-header=""
         className={cn(
-          "flex flex-none items-center gap-6 bg-wv-chrome pt-4.5",
+          "flex flex-none items-center gap-6 bg-wv-chrome pt-[var(--wv-safe-y)]",
           STRIP,
         )}
       >
@@ -349,12 +368,13 @@ function WholeScreen({
       </header>
       <div
         ref={tabs}
+        {...remoteTabs}
         className="flex flex-none items-center border-b border-wv-line-strong bg-wv-chrome"
       >
         <GroupTabs group={group} panels={panels} open={open} />
         <TvAction
           testId={tvIds.back}
-          className="mr-8 ml-auto h-11"
+          className="mr-[var(--wv-safe-x)] ml-auto h-11"
           onClick={() =>
             fromList
               ? void navigate(-1)
@@ -373,7 +393,7 @@ function WholeScreen({
 function BrowserSetup() {
   const pairing = useLinkPairing(true);
   return (
-    <TvScroll className="min-w-0 bg-wv-list py-4.5 pr-8 pl-7">
+    <TvScroll className={cn("min-w-0 bg-wv-list py-[var(--wv-safe-y)]", STRIP)}>
       <LinkPairing pairing={pairing} arrangement="stacked" />
     </TvScroll>
   );

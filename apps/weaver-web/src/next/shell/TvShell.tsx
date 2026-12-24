@@ -68,7 +68,7 @@ export function TvShell({
       <aside
         ref={rail}
         {...remoteRegion("rail")}
-        className="flex min-h-0 w-75 flex-none flex-col border-r border-wv-line-strong bg-wv-rail py-4.5"
+        className="flex min-h-0 w-75 flex-none flex-col border-r border-wv-line-strong bg-wv-rail py-[var(--wv-safe-y)]"
       >
         <Rail place={tvPlace ?? placeOf(pathname)} />
       </aside>
@@ -80,7 +80,7 @@ export function TvShell({
           <header
             data-tv-header=""
             className={cn(
-              "flex flex-none items-center gap-3.5 border-b border-wv-line-strong bg-wv-chrome pt-4.5 pb-3",
+              "flex flex-none items-center gap-3.5 border-b border-wv-line-strong bg-wv-chrome pt-[var(--wv-safe-y)] pb-3",
               STRIP,
             )}
           >
@@ -102,7 +102,7 @@ export function TvShell({
           <Snackbar
             note={statusNote}
             noteId={statusNoteId}
-            className="inset-x-8 bottom-24"
+            className="inset-x-[var(--wv-safe-x)] bottom-24"
           />
         )}
       </div>
@@ -143,7 +143,7 @@ const Rail = memo(function Rail({ place }: { place: TvPlace | null }) {
   ];
   return (
     <>
-      <div className="flex h-13 flex-none items-center gap-3 pr-4 pl-12">
+      <div className="flex h-13 flex-none items-center gap-3 pr-4 pl-[calc(var(--wv-safe-x)+var(--spacing)*4)]">
         <BrandLockup className="h-5.5 w-auto flex-none" />
         <span className="font-wv-mono text-[length:calc(var(--spacing)*3.75)] text-wv-muted">
           {version || "—"}
@@ -151,7 +151,7 @@ const Rail = memo(function Rail({ place }: { place: TvPlace | null }) {
       </div>
       <nav
         data-testid={testIds.shellNav}
-        className="mt-2 flex min-h-0 flex-1 flex-col gap-1 pr-4 pl-8"
+        className="mt-2 flex min-h-0 flex-1 flex-col gap-1 overflow-hidden pr-4 pl-[var(--wv-safe-x)]"
       >
         {screens.map((screen) => {
           const isActive = screen.to === place;
@@ -235,7 +235,7 @@ function RailSpeed() {
     (isPaused ? 0 : speed) + (torrents ? torrentDownSpeed : 0),
   );
   return (
-    <div className="mt-3 flex-none border-t border-wv-line-strong pt-3.5 pr-4 pl-12">
+    <div className="mt-3 flex-none border-t border-wv-line-strong pt-3.5 pr-4 pl-[calc(var(--wv-safe-x)+var(--spacing)*4)]">
       {connection.isDisconnected ? (
         <div
           data-testid={testIds.shellConnection}

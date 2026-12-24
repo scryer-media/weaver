@@ -130,7 +130,6 @@ export function TvJobFrame({
       {/* Its own stop for the remote while it scrolls, as it may hold no control. */}
       <div
         data-testid={tvIds.page}
-        style={{ scrollbarWidth: "none" }}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list"
       >
         {children}
@@ -170,10 +169,10 @@ export function TvJobDetail({
   dialogs: ReactNode;
 }) {
   const t = useTranslate();
-  const [swarm, setSwarm] = useState(false);
-  const closeSwarm = () => setSwarm(false);
-  useBackDismiss(swarm, closeSwarm);
-  if (swarm && torrent !== null) {
+  const [swarm, setSwarm] = useState<"unseen" | "open" | "left">("unseen");
+  const closeSwarm = () => setSwarm("left");
+  useBackDismiss(swarm === "open", closeSwarm);
+  if (swarm === "open" && torrent !== null) {
     return (
       <TvSwarm
         torrent={torrent}
@@ -205,7 +204,8 @@ export function TvJobDetail({
         <TvFooter>
           <Actions
             actions={leading}
-            swarm={torrent === null ? null : () => setSwarm(true)}
+            swarm={torrent === null ? null : () => setSwarm("open")}
+            fromSwarm={swarm === "left"}
             onBack={finished ? onBack : null}
           />
           <span className="flex-1" />
@@ -311,14 +311,19 @@ function ActionButton({
   );
 }
 
-/** The actions at the start of the foot; the page opens on the first. */
+/**
+ * The actions at the start of the foot; the page opens on the first, or on the
+ * way to the swarm when it was just left.
+ */
 function Actions({
   actions,
   swarm,
+  fromSwarm,
   onBack,
 }: {
   actions: readonly TvJobAction[];
   swarm: (() => void) | null;
+  fromSwarm: boolean;
   onBack: (() => void) | null;
 }) {
   const t = useTranslate();
@@ -329,13 +334,13 @@ function Actions({
       {actions.map((action, index) => (
         <ActionButton
           key={action.id}
-          ref={index === 0 ? first : undefined}
+          ref={index === 0 && !fromSwarm ? first : undefined}
           action={action}
         />
       ))}
       {swarm === null ? null : (
         <TvAction
-          ref={actions.length === 0 ? first : undefined}
+          ref={actions.length === 0 || fromSwarm ? first : undefined}
           testId={tvIds.swarm}
           onClick={swarm}
         >

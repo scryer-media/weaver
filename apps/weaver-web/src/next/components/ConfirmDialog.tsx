@@ -57,9 +57,18 @@ export function ConfirmDialog({
       testId={testId}
       footer={
         <>
-          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
-            {dismissLabel ?? t("action.cancel")}
-          </SecondaryButton>
+          {/* A remote's first OK lands on the way out, whatever the body holds. */}
+          <span
+            className="contents"
+            data-remote-first={destructive ? "" : undefined}
+          >
+            <SecondaryButton
+              onClick={onDismiss}
+              testId={testIds.confirmDismiss}
+            >
+              {dismissLabel ?? t("action.cancel")}
+            </SecondaryButton>
+          </span>
           {alternative === undefined ? null : alternative.plain ? (
             <SecondaryButton
               onClick={alternative.onConfirm}

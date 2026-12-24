@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { Dialog } from "./Dialog";
@@ -328,6 +328,10 @@ export function RecordCard({
   const opensIt = opens && !model.fixed;
   const stop = (event: { stopPropagation: () => void }) =>
     event.stopPropagation();
+  // Only the keys that press the row: a remote's arrows go on from its controls.
+  const stopPress = (event: KeyboardEvent) => {
+    if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+  };
   return (
     <div
       {...rowProps}
@@ -364,13 +368,13 @@ export function RecordCard({
         <span
           className="flex flex-none items-center pr-2"
           onClick={stop}
-          onKeyDown={stop}
+          onKeyDown={stopPress}
         >
           {model.end}
         </span>
       )}
       {model.actions === undefined ? null : (
-        <span className="flex-none" onClick={stop} onKeyDown={stop}>
+        <span className="flex-none" onClick={stop} onKeyDown={stopPress}>
           <button
             type="button"
             aria-label={t("next.common.moreActions")}

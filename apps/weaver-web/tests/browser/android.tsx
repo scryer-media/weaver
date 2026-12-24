@@ -13,6 +13,7 @@ import { androidApp, startAndroidBridge } from "@/lib/android-bridge";
 import {
   holdKeyboardUntilEnter,
   keepFocusOnRemoval,
+  returnToKeptFocus,
   steerRemoteArrows,
 } from "@/lib/android-focus";
 import { applyAppearance, readEntryAppearance } from "@/lib/appearance";
@@ -35,6 +36,7 @@ import { DownloadsPage } from "@/next/pages/DownloadsPage";
 import { HistoryPage } from "@/next/pages/HistoryPage";
 import { JobDetailPage } from "@/next/pages/JobDetailPage";
 import { LogsPage } from "@/next/pages/LogsPage";
+import { OauthConsentPage } from "@/next/pages/OauthConsentPage";
 import { MorePage } from "@/next/pages/MorePage";
 import PairPage from "@/next/pages/PairPage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
@@ -63,8 +65,9 @@ import "@/next/theme.css";
  * data: every screen under one browser router, the bridge started as the app
  * starts it, and a daemon that answers each read with an empty or small
  * result. `?tv-jobs` gives it one job of every kind, in the queue and in
- * history, torrents included; `?tv-settings` a network and RSS feeds. Nothing
- * leaves the page.
+ * history, torrents included; `?tv-settings` a network and RSS feeds;
+ * `?no-history` leaves history empty, and `?just-ended` calls a finished job
+ * a queue item still, as the server may. Nothing leaves the page.
  */
 
 const query = new URLSearchParams(location.search);
@@ -92,6 +95,7 @@ if (androidApp() === "tv") {
   keepFocusOnRemoval();
   steerRemoteArrows();
   holdKeyboardUntilEnter();
+  returnToKeptFocus();
 }
 fixture.form = androidApp();
 
@@ -251,6 +255,13 @@ const hardwareOption = (profile: string, threads: number) => ({
   maxConcurrentDownloads: null,
 });
 
+const NO_HISTORY = {
+  items: [],
+  totalCount: 0,
+  counts: { all: 0, success: 0, failure: 0 },
+  categoryCounts: [],
+  protocolCounts: [],
+};
 const historyItem = (id: number, name: string, state: string) => ({
   id,
   name,
@@ -337,6 +348,7 @@ const answers: Record<string, unknown> = {
   get SmbShareNames() {
     return { smbShares: smbShares.map(({ id, name }) => ({ id, name })) };
   },
+  OauthClient: { oauthClient: { name: "Another app" } },
   AddSmbShare: { addSmbShare: { id: 9 } },
   UpdateSmbShare: { updateSmbShare: { id: 4 } },
   DeleteSmbShare: { deleteSmbShare: true },
@@ -358,18 +370,20 @@ const answers: Record<string, unknown> = {
     },
   },
   NextHistoryPage: {
-    historyPage: {
-      items: TV_JOBS
-        ? tvHistory
-        : [
-            historyItem(901, "Finished.Release.2026", "COMPLETE"),
-            historyItem(902, "Broken.Release.2026", "FAILED"),
-          ],
-      totalCount: 2,
-      counts: { all: 2, success: 1, failure: 1 },
-      categoryCounts: [],
-      protocolCounts: [{ protocol: "USENET", count: 2 }],
-    },
+    historyPage: query.has("no-history")
+      ? NO_HISTORY
+      : {
+          items: TV_JOBS
+            ? tvHistory
+            : [
+                historyItem(901, "Finished.Release.2026", "COMPLETE"),
+                historyItem(902, "Broken.Release.2026", "FAILED"),
+              ],
+          totalCount: 2,
+          counts: { all: 2, success: 1, failure: 1 },
+          categoryCounts: [],
+          protocolCounts: [{ protocol: "USENET", count: 2 }],
+        },
   },
   NextHistorySample: { historyPage: { items: [] } },
   get QueuePage() {
@@ -404,7 +418,25 @@ const answers: Record<string, unknown> = {
   get OauthConnectedApps() {
     return { oauthConnectedApps: devices.apps };
   },
-  Servers: { servers: [] },
+  Servers: {
+    servers: query.has("tv-settings")
+      ? [
+          {
+            id: 1,
+            host: "news.example.com",
+            port: 563,
+            tls: true,
+            connections: 20,
+            active: true,
+            supportsPipelining: true,
+            priority: 0,
+            backfill: false,
+            retentionDays: 0,
+            maxDownloadSpeed: 0,
+          },
+        ]
+      : [],
+  },
   UnacceptableExtensions: {
     postProcessingSettings: {
       unacceptableExtensions: ["exe"],
@@ -430,6 +462,17 @@ Object.assign(fixture, {
 if (TV_SETTINGS) {
   answers.Networking = tvNetworking;
   answers.NetworkFlow = { networkFlow: tvNetworkFlow };
+  answers.SpeedTest = {
+    bandwidthProviders: [
+      {
+        id: "speed",
+        name: "Speed",
+        host: "speed.example.com",
+        needsServer: false,
+      },
+    ],
+    speedTestRuns: [],
+  };
   Object.defineProperty(answers, "RssSettings", {
     get: tvRss,
     configurable: true,
@@ -439,8 +482,18 @@ if (TV_SETTINGS) {
 function jobAnswer(name: string, { id, jobId }: Record<string, unknown>) {
   if (!TV_JOBS) return undefined;
   const job = Number(id ?? jobId);
-  if (name === "TvJob" || name === "JobDetail")
-    return { jobDetailSnapshot: tvSnapshot(queuePage.items, job) };
+  if (name === "TvJob" || name === "JobDetail") {
+    const snapshot = tvSnapshot(queuePage.items, job);
+    return {
+      jobDetailSnapshot: query.has("just-ended")
+        ? {
+            ...snapshot,
+            queueItem: snapshot.queueItem ?? snapshot.historyItem,
+            historyItem: null,
+          }
+        : snapshot,
+    };
+  }
   if (name === "JobOutputFiles") return { jobOutputFiles: tvOutputFiles(job) };
   if (name === "TorrentPeers")
     return { torrent: { id: job, peerConnections: tvPeers } };
@@ -606,7 +659,9 @@ const nextData: NextData = {
     error: null,
     refresh: () => {},
   },
-  categories: [],
+  categories: query.has("categories")
+    ? [{ ...smbCategories[0], name: "linux" }]
+    : [],
   refreshCategories: () => {},
   historyCount: 0,
   refreshHistoryCount: () => {},
@@ -622,6 +677,7 @@ const router = createBrowserRouter(
   [
     { index: true, element: <DownloadsPage /> },
     { path: "link", element: <LinkPage /> },
+    { path: "oauth/authorize", element: <OauthConsentPage /> },
     { path: "history", element: <HistoryPage /> },
     { path: "jobs/:id", element: <JobDetailPage /> },
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },

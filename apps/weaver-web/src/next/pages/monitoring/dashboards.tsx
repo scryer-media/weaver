@@ -14,6 +14,8 @@ import { Navigate, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
 import { PhoneChips } from "../../components/phone-chips";
+import { onTv } from "../../components/tv";
+import { TvTabs } from "../../components/tv-page";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
 import { TorrentsOnly, useTorrentsShown } from "../../data/use-torrents-shown";
@@ -92,6 +94,11 @@ export function DashboardNav({ active }: { active: string }) {
   }));
   const open = (id: string) =>
     navigate(id === DASHBOARDS[0]!.id ? "/monitoring" : `/monitoring/${id}`);
+  if (onTv()) {
+    return (
+      <TvTabs tabs={tabs} active={active} testId="monitoring" onSelect={open} />
+    );
+  }
   return touch ? (
     <PhoneChips
       name="monitoring"

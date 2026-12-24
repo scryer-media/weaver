@@ -91,12 +91,14 @@ import {
 import { statusColor, WV } from "../data/palette";
 import { onTv } from "../components/tv";
 import {
+  isPageIndex,
   leaveFromRow,
   TvEmpty,
   TvLine,
   TvList,
   TvPager,
   TvTabs,
+  useKeptState,
   useReturnToRow,
 } from "../components/tv-page";
 import { countLabel } from "../i18n/labels";
@@ -173,7 +175,10 @@ const SEARCH_SETTLE_MS = 300;
 const NO_COUNTS = { all: 0, success: 0, failure: 0 };
 const NO_VOLUMES: StorageVolume[] = [];
 
-type TabId = "all" | "success" | "failure";
+const TAB_IDS = ["all", "success", "failure"] as const;
+type TabId = (typeof TAB_IDS)[number];
+const isTabId = (kept: unknown): kept is TabId =>
+  TAB_IDS.some((id) => id === kept);
 type SortId = "newest" | "largest" | "integrity";
 
 const SORT_OPTIONS: {
@@ -322,11 +327,11 @@ export function HistoryPage() {
     "refreshHistoryCount",
   );
 
-  const [tab, setTab] = useState<TabId>("all");
+  const [tab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   const [sort, setSort] = useState<SortId>("newest");
   const [sortOpen, setSortOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set());
   const [facets, setFacets] = useState<ReadonlySet<string>>(NO_FACETS);
@@ -373,7 +378,7 @@ export function HistoryPage() {
       next.delete("since");
       return next;
     });
-  }, [setSearchParams]);
+  }, [setPageIndex, setSearchParams]);
   const search = useDebouncedValue(query.trim(), SEARCH_SETTLE_MS);
   // A new search starts from its first page, once it is the search in force.
   const [searchedFor, setSearchedFor] = useState(search);
@@ -455,7 +460,8 @@ export function HistoryPage() {
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
 
   // A filter that shrinks the set can leave the page index past the end.
-  const clampedPage = Math.min(pageIndex, pageCount - 1);
+  const clampedPage =
+    page === undefined ? pageIndex : Math.min(pageIndex, pageCount - 1);
   if (clampedPage !== pageIndex) {
     setPageIndex(clampedPage);
   }
@@ -935,8 +941,17 @@ export function HistoryPage() {
         statusNoteId={reportId}
       >
         <TvList>
-          {rows.length === 0 && (fetching || pageError) ? (
-            <TvEmpty>{pageError?.message ?? t("next.common.loading")}</TvEmpty>
+          {rows.length === 0 ? (
+            <TvEmpty>
+              {pageError?.message ??
+                t(
+                  fetching
+                    ? "next.common.loading"
+                    : counts.all === 0
+                      ? "next.completed.nothingFinished"
+                      : "next.downloads.noMatchTitle",
+                )}
+            </TvEmpty>
           ) : (
             rows.map((row) => (
               <TvHistoryLine key={row.id} row={row} onSelect={openLine} />

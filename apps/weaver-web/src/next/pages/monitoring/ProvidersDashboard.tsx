@@ -124,7 +124,7 @@ export function ProvidersDashboard() {
         <section className="flex flex-none flex-col">
           <SectionHeader label={t("next.rail.providers")} sticky={false} />
           <div className="overflow-x-auto">
-            <div className="lg:min-w-[1040px]">
+            <div className="lg:min-w-[1182px]">
               <div
                 className={`${COLS_CLASS} hidden items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6 lg:grid`}
                 style={TRACKS}

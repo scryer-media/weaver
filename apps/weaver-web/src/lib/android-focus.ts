@@ -13,7 +13,7 @@ import { androidApp } from "./android-bridge.ts";
  */
 
 const FOCUSABLE =
-  'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled), a[href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 
 /** What can take focus: a control of the page, or a box of a drawn diagram. */
 type Control = HTMLElement | SVGElement;
@@ -43,6 +43,11 @@ const COLUMN = "data-remote-column";
  * from outside; left from the page comes to its entry for what is open.
  */
 export const remoteColumn = { [COLUMN]: "" };
+
+const TABS = "data-remote-tabs";
+
+/** Marks a strip of tabs: up and down come into it at the tab that is open. */
+export const remoteTabs = { [TABS]: "" };
 
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
@@ -117,6 +122,15 @@ function clippedAway(element: Control, from: Control, box: DOMRect) {
   return false;
 }
 
+/** Whether an area shows a control to go to, and so is no stop of its own from outside it. */
+function showsControl(area: Control): boolean {
+  const seen = area.getBoundingClientRect();
+  return [...area.querySelectorAll<Control>(FOCUSABLE)].some(
+    (element) =>
+      shown(element) && within(seen, element.getBoundingClientRect()),
+  );
+}
+
 /** The control to go to from `from` among those in `scope`, or null. */
 function nextIn(
   scope: ParentNode,
@@ -129,6 +143,7 @@ function nextIn(
   const found: Candidate[] = [];
   for (const element of scope.querySelectorAll<Control>(FOCUSABLE)) {
     if (element === from || element.contains(from) || !shown(element)) continue;
+    if (element.hasAttribute(SCROLL_MARK) && showsControl(element)) continue;
     if (
       direction !== "right" &&
       element.closest(`[${COLUMN}]`) !== column &&
@@ -143,6 +158,14 @@ function nextIn(
       (from instanceof SVGElement && within(origin, box));
     // Left leads out of a row or an area, not to the far end inside it.
     if (inside && direction === "left") continue;
+    // A row's own controls are to its right; up and down go from row to row.
+    if (
+      inside &&
+      vertical &&
+      from instanceof HTMLElement &&
+      !from.hasAttribute(SCROLL_MARK)
+    )
+      continue;
     const gap =
       direction === "down"
         ? box.top - (inside ? origin.top : origin.bottom)
@@ -255,6 +278,17 @@ function acrossRegions(
   return null;
 }
 
+/** The open tab of the strip `control` is in when `from` is outside that strip, else `control`. */
+function openTab(control: Control, from: Control): Control {
+  const strip = control.closest(`[${TABS}]`);
+  if (strip === null || strip.contains(from)) return control;
+  return (
+    strip.querySelector<HTMLElement>(
+      'button[aria-pressed="true"]:not(:disabled)',
+    ) ?? control
+  );
+}
+
 function goTo(control: Control) {
   // Held before it has focus, so that no keyboard starts to open.
   const field = typedField(control);
@@ -282,7 +316,9 @@ function moveFocus(from: Control, direction: Direction): boolean {
       scope = limit;
     const next = nextIn(scope ?? region ?? document, from, direction);
     if (next !== null) {
-      goTo(next);
+      goTo(
+        direction === "up" || direction === "down" ? openTab(next, from) : next,
+      );
       return true;
     }
     // Text after the last control of an area is read before leaving it.
@@ -292,7 +328,7 @@ function moveFocus(from: Control, direction: Direction): boolean {
     }
     if (scope === null && region !== null) {
       const beyond = acrossRegions(region, from, direction);
-      if (beyond !== null) goTo(beyond);
+      if (beyond !== null) goTo(openTab(beyond, from));
       // At an edge the WebView would go across by itself, so the arrow is kept.
       return true;
     }
@@ -301,18 +337,27 @@ function moveFocus(from: Control, direction: Direction): boolean {
   }
 }
 
-/** Whether an area has more to show up or down. */
+/** Whether an area has more to show that way. */
 function readsOn(area: HTMLElement, direction: Direction): boolean {
   if (!area.hasAttribute(SCROLL_MARK)) return false;
-  return direction === "up"
-    ? area.scrollTop > 0
-    : direction === "down" &&
-        area.scrollTop + area.clientHeight < area.scrollHeight - 1;
+  switch (direction) {
+    case "up":
+      return area.scrollTop > 0;
+    case "down":
+      return area.scrollTop + area.clientHeight < area.scrollHeight - 1;
+    case "left":
+      return area.scrollLeft > 0;
+    case "right":
+      return area.scrollLeft + area.clientWidth < area.scrollWidth - 1;
+  }
 }
 
 function scrollStep(area: HTMLElement, direction: Direction) {
-  const step = Math.max(40, area.clientHeight * 0.6);
-  return { top: direction === "up" ? -step : step };
+  const back = direction === "up" || direction === "left";
+  const across = direction === "left" || direction === "right";
+  const seen = across ? area.clientWidth : area.clientHeight;
+  const step = Math.max(40, seen * 0.6) * (back ? -1 : 1);
+  return across ? { left: step } : { top: step };
 }
 
 const DIRECTIONS: Record<string, Direction> = {
@@ -349,9 +394,9 @@ function keepsArrow(control: Control, direction: Direction): boolean {
  * between devices and stops at a control that is scrolled out of sight, so it
  * is left only the page itself.
  *
- * A scrolling area is one stop of its own, so that text in it can be read.
- * Before each arrow is acted on, every area that scrolls just then can take
- * focus; the next arrow goes on to the controls inside it. An area that has
+ * A scrolling area that shows no control is one stop of its own, so that text
+ * in it can be read. Before each arrow is acted on, every area that scrolls
+ * just then can take focus; the next arrow goes on to the controls inside it. An area that has
  * stopped scrolling gives the stop up again.
  *
  * A slider keeps left and right, as does a text field being typed in, and a
@@ -394,8 +439,9 @@ export function steerRemoteArrows(target: Document = document) {
   });
 }
 
+/** What the on-screen keyboard fills in. A time or a date has Android's own picker, which OK opens. */
 const TYPED =
-  'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"])';
+  'textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]):not([type="time"]):not([type="date"])';
 const HELD = "data-remote-keyboard";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
@@ -492,17 +538,22 @@ function rowId(element: Control): string | null {
  *   it while it ran;
  * - to the same place in the same row, when the row was drawn anew elsewhere,
  *   so that the next press never acts on another row;
+ * - to where a dialog was opened from, when it closes and its opener is gone;
+ * - to the rail's entry for the page that is open, when it is another page;
  * - otherwise to the nearest control in what is left of its surroundings (a
  *   list refreshed, a row scrolled out of a virtual list), instead of the top
  *   of the page.
  */
 export function keepFocusOnRemoval(target: Document = document) {
-  let last: {
+  interface Place {
     element: Control;
     row: string | null;
     ancestors: Element[];
     near: { x: number; y: number };
-  } | null = null;
+  }
+  let last: Place | null = null;
+  // Where focus was when the dialog or menu holding it now was opened.
+  let beneath: Place | null = null;
   const note = (element: Control) => {
     const box = element.getBoundingClientRect();
     const ancestors: Element[] = [];
@@ -512,6 +563,9 @@ export function keepFocusOnRemoval(target: Document = document) {
       parent = parent.parentElement
     )
       ancestors.push(parent);
+    if (element.closest(OVERLAY) === null) beneath = null;
+    else if (last !== null && last.element.closest(OVERLAY) === null)
+      beneath = last;
     last = {
       element,
       row: rowId(element),
@@ -527,6 +581,14 @@ export function keepFocusOnRemoval(target: Document = document) {
   /** Puts dropped focus back. `wait` leaves a control that is only busy. */
   const recover = (wait: boolean) => {
     if (last === null || !dropped()) return;
+    // A dialog that is gone hands focus back to the page it was opened from.
+    if (beneath !== null && !last.element.isConnected) {
+      const inside = last.ancestors.find((parent) => parent.matches(OVERLAY));
+      if (inside?.isConnected !== true) {
+        last = beneath;
+        beneath = null;
+      }
+    }
     const { element, row, ancestors, near } = last;
     if (usable(element)) {
       element.focus({ preventScroll: true });
@@ -555,7 +617,12 @@ export function keepFocusOnRemoval(target: Document = document) {
     }
     for (const ancestor of [...ancestors, overlay, target.body]) {
       if (ancestor === undefined || !ancestor.isConnected) continue;
-      const next = nearestFocusable(ancestor, near);
+      const rail =
+        overlay === undefined && ancestor.closest(`[${REGION}]`) === null
+          ? target.querySelector<HTMLElement>(`[${REGION}="rail"]`)
+          : null;
+      const next =
+        (rail && listEntry(rail)) ?? nearestFocusable(ancestor, near);
       if (next) {
         next.focus({ preventScroll: true });
         return;
@@ -582,13 +649,16 @@ export function keepFocusOnRemoval(target: Document = document) {
     },
     true,
   );
-  // A control disabled while it had focus loses it without a word, so its
-  // later removal is only seen here.
+  // A control disabled while it had focus, alone or with the group it is in,
+  // loses it without a word, so its later removal is only seen here.
   new MutationObserver((changes) => {
     if (last === null || !dropped()) return;
     if (
       !last.element.isConnected ||
-      changes.some((change) => change.target === last?.element)
+      changes.some(
+        ({ type, target }) =>
+          type === "attributes" && target.contains(last?.element ?? null),
+      )
     )
       recover(true);
   }).observe(target, {
@@ -615,6 +685,88 @@ export function keepFocusOnRemoval(target: Document = document) {
     },
     true,
   );
+}
+
+const KEPT = "weaverFocus";
+
+/** Where a control is: the nearest test id around it, and which control in there it is. */
+interface KeptPlace {
+  id: string;
+  at: number;
+}
+
+function keptPlace(state: unknown): KeptPlace | null {
+  const kept: unknown =
+    typeof state === "object" && state !== null
+      ? (state as Record<string, unknown>)[KEPT]
+      : undefined;
+  if (typeof kept !== "object" || kept === null) return null;
+  const { id, at } = kept as Record<string, unknown>;
+  return typeof id === "string" && typeof at === "number" ? { id, at } : null;
+}
+
+const controlsOf = (holder: Element): Control[] => [
+  ...(isControl(holder) && holder.matches(FOCUSABLE) ? [holder] : []),
+  ...holder.querySelectorAll<Control>(FOCUSABLE),
+];
+
+/**
+ * Started once inside the TV app. The app lets a page go that has been out of
+ * sight for a while and loads it again when the person is back. The page notes
+ * in its place in the history what has focus as it goes out of sight, and
+ * gives it focus again once it is drawn. A key pressed first is a choice of
+ * the person's own, and the note is dropped.
+ */
+export function returnToKeptFocus(target: Document = document) {
+  const { history } = window;
+  const drop = () => {
+    const { [KEPT]: _, ...rest } = history.state as Record<string, unknown>;
+    history.replaceState(rest, "");
+  };
+  target.addEventListener("visibilitychange", () => {
+    if (target.visibilityState !== "hidden") {
+      if (keptPlace(history.state) !== null) drop();
+      return;
+    }
+    const focused = target.activeElement;
+    const holder = focused?.closest("[data-testid]");
+    const id = holder?.getAttribute("data-testid");
+    if (!isControl(focused) || !holder || !id) return;
+    // A dialog is not open on a page that is loaded again.
+    if (focused.closest(OVERLAY) !== null) return;
+    const at = controlsOf(holder).indexOf(focused);
+    if (at >= 0)
+      history.replaceState(
+        {
+          ...history.state,
+          [KEPT]: { id, at } satisfies KeptPlace,
+        },
+        "",
+      );
+  });
+
+  const kept = keptPlace(history.state);
+  if (kept === null) return;
+  drop();
+  const find = () => {
+    const holder = target.querySelector(
+      `[data-testid="${CSS.escape(kept.id)}"]`,
+    );
+    const control = holder === null ? undefined : controlsOf(holder)[kept.at];
+    if (control === undefined || !shown(control)) return;
+    stop();
+    goTo(control);
+    control.scrollIntoView({ block: "nearest" });
+  };
+  const drawn = new MutationObserver(find);
+  const stop = () => {
+    drawn.disconnect();
+    target.removeEventListener("keydown", stop, true);
+    window.removeEventListener("popstate", stop);
+  };
+  target.addEventListener("keydown", stop, true);
+  window.addEventListener("popstate", stop);
+  drawn.observe(target, { subtree: true, childList: true });
 }
 
 /** Whether the shell has been up since the app loaded the page. */
@@ -652,19 +804,25 @@ export function useRemoteFocusScope(
     const node = container.current;
     if (node && !node.contains(document.activeElement)) {
       // A menu starts on its current choice, a list of screens on the current
-      // one, anything else on its first control.
+      // one, a destructive question on its way out, anything else on its first
+      // control.
       const candidates = Array.from(
         node.querySelectorAll<Control>(FOCUSABLE),
       ).filter(
         (element) => shown(element) && !element.hasAttribute(SCROLL_MARK),
       );
+      const current = candidates.find((element) =>
+        element.matches(
+          '[role^="menuitem"][aria-checked="true"], [aria-current="page"]',
+        ),
+      );
       const first =
-        candidates.find((element) =>
-          element.matches(
-            '[role^="menuitem"][aria-checked="true"], [aria-current="page"]',
-          ),
-        ) ?? candidates[0];
+        current ??
+        candidates.find((element) => element.closest("[data-remote-first]")) ??
+        candidates[0];
       first?.focus({ preventScroll: true });
+      // The current choice of a long list can be below what the list shows.
+      current?.scrollIntoView({ block: "nearest" });
     }
     // The arrows stay inside while it is open: focus that reaches the page
     // behind goes back to where it was. Another dialog or menu opened from

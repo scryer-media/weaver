@@ -32,7 +32,7 @@ import media.scryer.weaver.core.Palette
  * square marks and meters, no shadows, Sora for titles and Fira Code for
  * everything else. Every size here is the web's pixel value in dp.
  */
-class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
+class Kit(val context: Context, val palette: Palette, val wide: Boolean, val tv: Boolean) {
     private val density = context.resources.displayMetrics.density
 
     val sora: Typeface = fonts(context).first
@@ -42,7 +42,13 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
     fun dp(value: Int): Int = dp(value.toFloat())
 
     /** From a card's edge to the screen's: 12 on a phone, 24 from the web's `sm` width. */
-    val margin: Int get() = dp(if (wide) 24 else 12)
+    val margin: Int get() = if (tv) safe(context.resources.displayMetrics.widthPixels) else dp(if (wide) 24 else 12)
+
+    /** From a TV's upper and lower edges to what is read; grounds run on to them. */
+    val tvMarginY: Int get() = safe(context.resources.displayMetrics.heightPixels)
+
+    /** The part of an edge a TV may crop, as the web's `--wv-safe-x` and `--wv-safe-y`. */
+    private fun safe(length: Int): Int = (length * 0.025f + 0.5f).toInt()
 
     /** From a card's edge to what is in it. */
     val inset: Int get() = dp(16)
@@ -77,8 +83,8 @@ class Kit(val context: Context, val palette: Palette, val wide: Boolean) {
         layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { gravity = Gravity.CENTER_VERTICAL }
     }
 
-    /** The screen's title, on the page's ground. */
-    fun title(value: CharSequence): TextView = text(value, 24f, palette.fg, weight = 600, title = true, tracking = -0.01f).apply {
+    /** The screen's title, on the page's ground: on a TV as large as the page's own. */
+    fun title(value: CharSequence): TextView = text(value, if (tv) 27f else 24f, palette.fg, weight = 600, title = true, tracking = -0.01f).apply {
         isAccessibilityHeading = true
     }
 

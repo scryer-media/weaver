@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Eyebrow, EmptyState, SectionHeader } from "@/next/components/chrome";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
@@ -852,11 +853,21 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
  * with a single column at the base width, the labels hide from 640px, and a
  * cell's span applies only from 640px, so it cannot open implicit columns in
  * the stack.
+ *
+ * The TV app's panel is as narrow, beside its list, so a row that says how the
+ * touch layout draws it is drawn that way there, without column headers.
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
   const touch = useTouchLayout();
+  const tv = androidApp() === "tv";
+  const cards = touch || tv;
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
+  const headed =
+    !tv ||
+    [block, ...groups].some(({ rows }) =>
+      rows.some((entry) => entry.touch === undefined),
+    );
   const tracks = columnStyle({
     base: "minmax(0, 1fr)",
     sm: block.columnsSm ?? block.columns,
@@ -895,16 +906,18 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
         : {}),
     };
     const line =
-      touch && entry.touch !== undefined ? (
+      cards && entry.touch !== undefined ? (
         <RecordCard
           key={disclosure ? undefined : entry.id}
           model={entry.touch}
           opens={interactive && !disclosure}
           rowProps={rowProps}
           className={
-            block.touchCards
+            touch && block.touchCards
               ? "mx-3 mb-2 rounded-wv-card border border-wv-card-edge bg-wv-card"
-              : undefined
+              : tv
+                ? "sm:px-6"
+                : undefined
           }
         />
       ) : (
@@ -980,21 +993,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
   return (
     <>
       <div className="min-w-0 overflow-x-auto">
-        <div className="sm:min-w-[640px]">
-          <div
-            className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
-            style={tracks}
-          >
-            {block.headers.map((header, index) => (
-              <Eyebrow
-                key={index}
-                tone="rail"
-                className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
-              >
-                {header}
-              </Eyebrow>
-            ))}
-          </div>
+        <div className={headed ? "sm:min-w-[640px]" : undefined}>
+          {headed ? (
+            <div
+              className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
+              style={tracks}
+            >
+              {block.headers.map((header, index) => (
+                <Eyebrow
+                  key={index}
+                  tone="rail"
+                  className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
+                >
+                  {header}
+                </Eyebrow>
+              ))}
+            </div>
+          ) : null}
           {block.rows.length === 0 &&
           groups.length === 0 &&
           block.failure !== undefined ? (

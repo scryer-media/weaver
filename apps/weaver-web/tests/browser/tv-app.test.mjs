@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { insetFaults } from "./tv-inset.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -252,6 +253,20 @@ test("rules and grounds run to the screen's edges, and only text and controls ke
   await close();
 });
 
+test("every page's ground reaches the edges, and its content starts 2.5% inside them", async () => {
+  const { page, close } = await open();
+  for (const [path, ready] of SCREENS) {
+    await page.evaluate((path) => window.androidFixture.navigate(path), path);
+    await ready(page).waitFor();
+    assert.deepEqual(
+      await insetFaults(page, { short: path === "/link" }),
+      [],
+      path,
+    );
+  }
+  await close();
+});
+
 test("the queue's lines tell each download's kind, size, speed and state", async () => {
   const { page, close } = await open();
   await page.waitForFunction(() =>
@@ -366,6 +381,19 @@ test("a job's page shows its concurrent work side by side, and repair only while
   await close();
 });
 
+test("a long status takes the room of the figure beside it before it is cut", async () => {
+  const { page, close } = await open();
+  await row(page, 4).waitFor();
+  const cut = await page
+    .locator('[data-testid="queue-row-4"] [data-testid^="queue-entry-status-"]')
+    .evaluate((status) => {
+      status.textContent = "Fetching metadata";
+      return status.scrollWidth - status.clientWidth;
+    });
+  assert.ok(cut <= 0, `${cut} px cut`);
+  await close();
+});
+
 test("a job's page reads only what the TV shows", async () => {
   const { page, close } = await open({ path: "/jobs/2" });
   await page.getByTestId("tv-lead").waitFor();
@@ -403,6 +431,7 @@ test("a seeding torrent leads with its ratio, and its trackers show no passkey",
   // Back goes up to the torrent, not out to the list.
   await page.goBack();
   await page.getByTestId("tv-lead").waitFor();
+  await focusOn(page, "tv-swarm");
   await page.goBack();
   await row(page, 4).waitFor();
   await close();
@@ -504,6 +533,268 @@ test("Link a device shows the code, asks for a new one, and leads to the devices
   await page.getByTestId("tv-linked-devices").focus();
   await page.keyboard.press("Enter");
   await page.getByText("Android phone").waitFor();
+  await close();
+});
+
+test("a finished job is History's, and opens on Back, while the server still calls it queued", async () => {
+  const { page, close } = await open({
+    query: "tv-jobs&just-ended&device&allowed&lan=192.0.2.9",
+    path: "/history",
+  });
+  await page.getByTestId("history-row-901").getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "tv-back");
+  assert.equal(
+    await page.getByTestId("nav-history").getAttribute("aria-current"),
+    "page",
+  );
+  await close();
+});
+
+test("a page let go while it was out of sight takes up its focus again", async () => {
+  const { page, close } = await open({ path: "/history" });
+  await page.getByTestId("history-row-901").getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "tv-back");
+  await page.getByTestId("tv-file-0").getByRole("button").focus();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  // Loaded again where it is, as the app does, with the history it had.
+  const html = `${baseUrl}/tests/browser/android.html`;
+  await page.route(`${html}/**`, async (route) =>
+    route.fulfill({ response: await route.fetch({ url: html }) }),
+  );
+  // The page behind it is not kept either: it is loaded as Back reaches it.
+  await page.addInitScript(() => {
+    history.replaceState(history.state, "", "?tv-jobs");
+    const load = (event) => {
+      event.stopImmediatePropagation();
+      location.reload();
+    };
+    addEventListener("popstate", load, { capture: true });
+  });
+  await page.reload();
+  await focusOn(page, "tv-file-0");
+  await page.goBack();
+  await focusOn(page, "history-row-901");
+  await close();
+});
+
+test("a list opens again on the tab it was left on", async () => {
+  const { page, close } = await open({ path: "/history" });
+  const tabOpen = (testId) =>
+    page.locator(`[data-testid="${testId}"][aria-pressed="true"]`);
+  await page.getByTestId("history-tab-failure").click();
+  await tabOpen("history-tab-failure").waitFor();
+  await page.locator('[data-testid^="history-row-"] button').first().focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "tv-back");
+  await page.keyboard.press("Enter");
+  await tabOpen("history-tab-failure").waitFor();
+  await page.evaluate(() => window.androidFixture.navigate("/"));
+  await page.getByTestId("queue-tab-paused").click();
+  await tabOpen("queue-tab-paused").waitFor();
+  await page.evaluate(() => window.androidFixture.navigate("/monitoring"));
+  await page.getByTestId("monitoring-tab-providers").waitFor();
+  await page.goBack();
+  await tabOpen("queue-tab-paused").waitFor();
+  await close();
+});
+
+test("a row's panel shows its category whole", async () => {
+  const { page, close } = await open({
+    query: "tv-jobs&device&allowed&lan=192.0.2.9&categories",
+  });
+  await row(page, 1).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  const value = page
+    .getByTestId("context-menu-item-category")
+    .locator("span:nth-of-type(2)");
+  const cut = await value.evaluate((element) => {
+    element.textContent = "Audiobooks, long";
+    return element.scrollWidth - element.clientWidth;
+  });
+  assert.equal(cut, 0, `${cut}px of the category are cut`);
+  await close();
+});
+
+test("a dialog that takes its opener with it leaves focus where it was opened", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const host = document.createElement("main");
+    host.style.cssText =
+      "position:fixed;inset:0;z-index:99;background:#000;display:flex";
+    host.innerHTML = `
+      <nav><button data-testid="beside" style="margin:300px 0 0 300px">x</button></nav>
+      <section data-remote-region="page" style="margin-left:500px">
+        <button data-testid="kept">x</button>
+        <button data-testid="opener" style="margin-top:300px">x</button>
+      </section>
+      <div role="dialog" style="position:fixed;left:400px;top:300px">
+        <button data-testid="accept">x</button>
+      </div>`;
+    document.body.append(host);
+  });
+  await page.getByTestId("opener").focus();
+  await page.getByTestId("accept").focus();
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="opener"]').remove();
+    document.querySelector('[data-testid="accept"]').parentElement.remove();
+  });
+  await focusOn(page, "kept");
+  await close();
+});
+
+test("removing a torrent is asked with Cancel in hand, and its menu's labels line up", async () => {
+  const { page, close } = await open();
+  await row(page, 4).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  const starts = await page
+    .locator('[data-testid^="context-menu-item-"]')
+    .evaluateAll((items) =>
+      items.map((item) => {
+        const label = [...item.children].find((part) => part.textContent);
+        return Math.round(label.getBoundingClientRect().left);
+      }),
+    );
+  assert.equal(new Set(starts).size, 1, `labels start at ${starts}`);
+  await page.getByTestId("context-menu-item-cancel").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "confirm-dismiss");
+  await page.keyboard.press("ArrowUp");
+  await focusOn(page, "torrent-remove-delete-files");
+  await close();
+});
+
+test("the ring on a filled button is drawn inside its fill", async () => {
+  const { page, close } = await open();
+  const fill = await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.className = "bg-wv-accent";
+    document.body.append(button);
+    button.focus({ focusVisible: true });
+    const { outlineWidth, outlineOffset } = getComputedStyle(button);
+    return -parseFloat(outlineOffset) - parseFloat(outlineWidth);
+  });
+  assert.ok(fill >= 3, `${fill}px of the fill is left around the ring`);
+  await close();
+});
+
+test("the ring on a switch and on a link in a line is drawn around it", async () => {
+  const { page, close } = await open();
+  const offsets = await page.evaluate(() => {
+    const control = document.createElement("button");
+    document.body.append(control);
+    control.focus({ focusVisible: true });
+    const offset = () => parseFloat(getComputedStyle(control).outlineOffset);
+    control.setAttribute("role", "switch");
+    const onSwitch = offset();
+    control.removeAttribute("role");
+    control.className = "wv-tap";
+    return [onSwitch, offset()];
+  });
+  assert.ok(
+    offsets.every((offset) => offset > 0),
+    `the rings are at ${offsets}px`,
+  );
+  await close();
+});
+
+test("Link a device starts on the way to let other devices in while they are off", async () => {
+  const { page, close } = await open({ query: "tv-jobs&device&lan=192.0.2.9" });
+  await page.getByTestId("nav-linkDevice").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "tv-allow-devices");
+  await close();
+});
+
+test("an app asking to be linked is met on Deny", async () => {
+  const { page, close } = await open();
+  // It is the first page the app opens, with nothing before it to come from.
+  const html = `${baseUrl}/tests/browser/android.html`;
+  await page.route(`${html}/oauth/**`, async (route) =>
+    route.fulfill({ response: await route.fetch({ url: html }) }),
+  );
+  await page.goto(
+    `${html}/oauth/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb`,
+  );
+  await focusOn(page, "oauth-consent-deny");
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "oauth-consent-allow");
+  await close();
+});
+
+test("Monitoring's tabs are the ones of the other pages", async () => {
+  const { page, close } = await open({ path: "/monitoring" });
+  const tab = page.getByTestId("monitoring-tab-providers");
+  await tab.waitFor();
+  assert.deepEqual(
+    await tab.evaluate((button) => [
+      button.parentElement.hasAttribute("data-tv-strip"),
+      button.getBoundingClientRect().height,
+    ]),
+    [true, 44],
+  );
+  await close();
+});
+
+test("the rail leads to the tab that is open", async () => {
+  const { page, close } = await open({ path: "/monitoring" });
+  await page.getByTestId("monitoring-tab-torrents").click();
+  await page
+    .locator('[data-testid="monitoring-tab-torrents"][aria-pressed="true"]')
+    .waitFor();
+  await page.locator('aside [aria-current="page"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await page.locator('[data-testid="monitoring-tab-torrents"]:focus').waitFor();
+  await close();
+});
+
+test("a table wider than the page is read across with the arrows", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const area = document.createElement("div");
+    area.id = "wide";
+    area.dataset.remoteScroll = "";
+    area.tabIndex = 0;
+    area.style.cssText = "overflow-x:auto;width:400px;height:60px";
+    area.innerHTML = '<div style="width:600px">wide</div>';
+    document.querySelector('[data-remote-region="page"]').append(area);
+    area.focus();
+  });
+  const left = () => page.evaluate(() => document.activeElement.scrollLeft);
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await left(), 200);
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await left(), 0);
+  await close();
+});
+
+test("the providers' columns are all inside their row, however far it is read", async () => {
+  const { page, close } = await open({ path: "/monitoring/providers" });
+  const columns = page
+    .locator('[data-remote-region="page"] div.wv-cols')
+    .first();
+  await columns.waitFor();
+  const past = await columns.evaluate(
+    (row) => row.scrollWidth - row.clientWidth,
+  );
+  assert.equal(past, 0, `the columns run ${past}px past their row`);
+  await close();
+});
+
+test("an empty History says so", async () => {
+  const { page, close } = await open({
+    query: "jobs=0&no-history&device&allowed&lan=192.0.2.9",
+    path: "/history",
+  });
+  await page.getByText("nothing finished yet").waitFor();
   await close();
 });
 

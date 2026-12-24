@@ -50,6 +50,8 @@ export interface PanelEntry {
   torrentOnly?: true;
   /** A screen of the TV app, which no other browser has. */
   tvOnly?: true;
+  /** The TV app opens the panel over the whole screen. */
+  tvWholeScreen?: true;
 }
 
 export const PANEL_ENTRIES = [
@@ -69,6 +71,7 @@ export const PANEL_ENTRIES = [
     slug: "shares",
     label: "next.settings.panel.shares",
     icon: "shares",
+    tvWholeScreen: true,
   },
   {
     slug: "security",
@@ -184,6 +187,7 @@ export const PANEL_ENTRIES = [
     label: "next.settings.panel.devices",
     icon: "devices",
     tvOnly: true,
+    tvWholeScreen: true,
   },
 ] as const satisfies readonly PanelEntry[];
 

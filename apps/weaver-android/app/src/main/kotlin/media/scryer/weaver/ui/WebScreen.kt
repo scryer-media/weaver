@@ -7,6 +7,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -32,6 +33,7 @@ import media.scryer.weaver.core.LinkTarget
 import media.scryer.weaver.core.OpenItem
 import media.scryer.weaver.core.Origins
 import media.scryer.weaver.core.WebMessage
+import media.scryer.weaver.server.AppSettings
 
 /**
  * The in-app web screen: one WebView showing the local server, the bridge to
@@ -41,6 +43,7 @@ class WebScreen(
     private val context: Context,
     private val host: FrameLayout,
     private val isTv: Boolean,
+    private val settings: AppSettings,
     private val events: Events,
     /** Sees every main-frame navigation first; true keeps it from loading. */
     private val takeNavigation: (String) -> Boolean = { false },
@@ -78,10 +81,22 @@ class WebScreen(
             return false
         }
         configure(view)
+        dropPagesOfEarlierInstall(view)
         host.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         webView = view
         listenerOrigin = null
         return true
+    }
+
+    /**
+     * Going back shows the page the WebView kept without asking the server for
+     * it, and what it kept outlives an update of the app.
+     */
+    private fun dropPagesOfEarlierInstall(view: WebView) {
+        val install = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        if (settings.pagesOfInstall == install) return
+        view.clearCache(true)
+        settings.pagesOfInstall = install
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -102,6 +117,8 @@ class WebScreen(
                 // tag, and is drawn at the scale that fits it to the screen.
                 useWideViewPort = true
                 loadWithOverviewMode = true
+                // Focus stays on what the page gave it to as this view takes it back.
+                setNeedInitialFocus(false)
             }
             userAgentString = userAgentString + " WeaverAndroid/1 (" + (if (isTv) "tv" else "phone") + ")"
         }
@@ -119,8 +136,11 @@ class WebScreen(
         }
     }
 
-    /** Shows the server at `origin`, at `path` (which may carry a fragment). */
-    fun load(origin: String, path: String = "/") {
+    /**
+     * Shows the server at `origin`, at `path` (which may carry a fragment). With `history`, the
+     * pages before it are there to go back to as well.
+     */
+    fun load(origin: String, path: String = "/", history: Bundle? = null) {
         val view = webView ?: return
         if (this.origin != origin) {
             this.origin = origin
@@ -130,7 +150,8 @@ class WebScreen(
         DeviceCookie.prepare {
             LocalOnly.apply(context) {
                 // A later load, or the end of this WebView, may have come first.
-                if (webView === view) lastUrl?.let(view::loadUrl)
+                if (webView !== view) return@apply
+                if (history == null || view.restoreState(history) == null) lastUrl?.let(view::loadUrl)
             }
         }
     }
@@ -197,6 +218,9 @@ class WebScreen(
         lastUrl = null
         listenerOrigin = null
     }
+
+    /** The page that is shown and the ones before it, to load it with after a [release]. */
+    fun history(): Bundle? = Bundle().takeIf { webView?.saveState(it) != null }
 
     /** Ends the WebView and its renderer to give their memory back. Answers the page to restore. */
     fun release(): String? {

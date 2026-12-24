@@ -19,6 +19,7 @@ import {
   serverPostingQueries,
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { intoView } from "@/lib/into-view";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
   routeInput,
@@ -1075,7 +1076,10 @@ export function ProvidersPanel() {
           </div>
         ) : null}
         {testResult ? (
-          <div className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4">
+          <div
+            ref={intoView}
+            className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4"
+          >
             <div
               role="status"
               className={`flex items-center gap-3 px-[12px] py-[11px] ${

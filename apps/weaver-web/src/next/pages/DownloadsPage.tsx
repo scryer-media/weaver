@@ -202,17 +202,28 @@ import {
 import { tvRowEntries, tvRowNote } from "./downloads/tv-row";
 import { onTv } from "../components/tv";
 import {
+  isPageIndex,
   leaveFromRow,
   TvEmpty,
   TvList,
   TvPager,
   TvPanel,
   TvTabs,
+  useKeptState,
   useReturnToRow,
 } from "../components/tv-page";
 
 /** All, then the state tabs; All is no state filter. */
 type TabId = "all" | QueueTab;
+const TAB_IDS: Record<TabId, true> = {
+  all: true,
+  downloading: true,
+  seeding: true,
+  queued: true,
+  paused: true,
+};
+const isTabId = (kept: unknown): kept is TabId =>
+  typeof kept === "string" && Object.hasOwn(TAB_IDS, kept);
 type SortId = QueueSort;
 
 /** Each sort and the key of its label. */
@@ -462,12 +473,12 @@ export function DownloadsPage() {
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
   const [tag, setTag] = useState<string | null>(null);
-  const [pickedTab, setTab] = useState<TabId>("all");
+  const [pickedTab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   // The Seeding tab is torrent-only: while it is hidden the list falls back to All.
   const tab: TabId = !torrentsOn && pickedTab === "seeding" ? "all" : pickedTab;
   const [sort, setSort] = useState<SortId>("priority");
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [sortOpen, setSortOpen] = useState(false);
@@ -573,7 +584,7 @@ export function DownloadsPage() {
   const clampedPage = settled ? Math.min(pageIndex, pageCount - 1) : pageIndex;
   useEffect(() => {
     if (clampedPage !== pageIndex) setPageIndex(clampedPage);
-  }, [clampedPage, pageIndex]);
+  }, [clampedPage, pageIndex, setPageIndex]);
   const showingStale = page.stale || clampedPage !== pageIndex;
 
   /** A new filter, sort or page size starts again at the first page, with nothing ticked. */

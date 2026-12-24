@@ -80,7 +80,7 @@ export function TvScreen({
       onKeyDownCapture={onKeyDown}
       style={TV_SCALE}
       className={cn(
-        "fixed inset-0 z-40 flex flex-col gap-6 bg-wv-app px-18 pt-10 pb-11 font-wv-ui leading-[1.3] text-wv-fg",
+        "fixed inset-0 z-40 flex flex-col gap-6 bg-wv-app px-[var(--wv-safe-x)] py-[var(--wv-safe-y)] font-wv-ui leading-[1.3] text-wv-fg",
         TEXT,
       )}
     >
@@ -117,7 +117,7 @@ export function TvScroll({
   return (
     <div
       data-remote-scroll=""
-      style={{ overflowY: "auto", scrollbarWidth: "none" }}
+      style={{ overflowY: "auto" }}
       className={cn("flex min-h-0 flex-1 flex-col gap-6", className)}
     >
       {children}
@@ -231,7 +231,7 @@ export function TvRow({
       onFocus={onFocus}
       className={cn(
         "flex h-17 flex-none cursor-pointer items-center gap-6 border-b border-wv-card-line px-7 text-left last:border-b-0",
-        "focus-visible:rounded-[calc(var(--spacing)*4.5)]",
+        "wv-ring-inside focus-visible:rounded-[calc(var(--spacing)*4.5)]",
         chosen && cn("bg-wv-ok-bg", ROUND_CARD),
       )}
     >

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { insetFaults } from "./tv-inset.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -187,6 +188,36 @@ test("the list holds every panel and group, and keeps the row with focus in view
   }
 });
 
+test("every panel's ground reaches the edges, and its content starts 2.5% inside them", async () => {
+  const { page, close } = await open();
+  // Each with a control of its own, there once the panel is drawn.
+  for (const [slug, own] of [
+    ["", "tv-new-code"],
+    ["/general", "field-normalizedName"],
+    ["/servers", "add-servers"],
+    ["/shares", "share-server-1"],
+    ["/rss", "add-rules"],
+    ["/categories", "add-categories"],
+    ["/torrents/i2p", "action-i2p-refresh"],
+    ["/networking/overview", "section-flow"],
+    ["/networking/egress", "add-egress"],
+    ["/networking/proxies", "add-proxies"],
+    ["/networking/routes", "row-routes-server:8"],
+    ["/networking/speed", "speed-run"],
+    ["/schedules", "add-schedules"],
+    ["/scripts/runs", "tv-settings-pages-tab-scripts/runs"],
+    ["/watch-folder", "field-path-browse"],
+    ["/backup", "field-autoTime"],
+    ["/devices", "devices-app-3"],
+  ]) {
+    const path = `/settings${slug}`;
+    await page.evaluate((path) => window.androidFixture.navigate(path), path);
+    await page.getByTestId(own).first().waitFor();
+    assert.deepEqual(await insetFaults(page, { short: slug === "" }), [], path);
+  }
+  await close();
+});
+
 test("Settings opens on the way in from a browser, and one Back leaves it", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -270,6 +301,17 @@ test("Networking takes the whole screen, its diagram's boxes open their editors,
       ),
     "inside the edges",
   );
+  const span = await diagram
+    .locator("a")
+    .evaluateAll((all) => [
+      Math.round(
+        Math.min(...all.map((one) => one.getBoundingClientRect().left)),
+      ),
+      Math.round(
+        Math.max(...all.map((one) => one.getBoundingClientRect().right)),
+      ),
+    ]);
+  assert.deepEqual(span, [32, 1280 - 32], "from one inset to the other");
   assert.equal(
     await page.evaluate(() =>
       [...document.querySelectorAll('[data-testid="tv-whole-screen"] *')].some(
@@ -300,6 +342,243 @@ test("Networking takes the whole screen, its diagram's boxes open their editors,
   await focusOn(page, "tv-settings-networking/overview");
   await close();
 });
+
+test("up from a page comes to the tab that is open, not the one nearest above", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/proxies").focus();
+  await page.keyboard.press("Enter");
+  const add = page.getByTestId("add-pools");
+  await add.waitFor();
+  await add.focus();
+  await press(page, "ArrowUp", "tv-settings-pages-tab-networking/proxies");
+  await close();
+});
+
+test("up and down go from row to row, and right to a row's own controls", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  const line = page.getByTestId("row-servers-1");
+  await line.waitFor();
+  await line.focus();
+  const more = line.getByRole("button", { name: "More actions" });
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "provider-enabled");
+  await page.keyboard.press("ArrowRight");
+  assert.ok(await more.evaluate((button) => button === document.activeElement));
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "add-servers");
+  await page.keyboard.press("ArrowUp");
+  assert.ok(
+    await line.evaluate((line) => line.contains(document.activeElement)),
+  );
+  await line.focus();
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "add-servers");
+  await close();
+});
+
+test("Back out of a panel comes to the rail's entry for the page it leads to", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  await page.getByTestId("add-servers").waitFor();
+  await page.getByTestId("add-servers").focus();
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await focusOn(page, "nav-downloads");
+  await close();
+});
+
+test("focus comes back to a choice whose whole group was disabled while it was saved", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "general");
+  await page.getByTestId("appearance-mode-DARK").focus();
+  await page.evaluate(async () => {
+    const choice = document.activeElement;
+    const group = choice.closest("fieldset");
+    group.disabled = true;
+    while (document.activeElement === choice)
+      await new Promise((frame) => requestAnimationFrame(frame));
+    group.disabled = false;
+  });
+  await focusOn(page, "appearance-mode-DARK");
+  await close();
+});
+
+test("a time is set with the arrows and OK alone", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "schedules");
+  await page.getByTestId("add-schedules").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-time");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-time-option-08");
+  const hidden = await page
+    .getByTestId("field-time-option-08")
+    .evaluate((option) => {
+      const list = option.closest('[role="menu"]').getBoundingClientRect();
+      const box = option.getBoundingClientRect();
+      return Math.max(list.top - box.top, box.bottom - list.bottom);
+    });
+  assert.ok(hidden <= 0, `the hour in force is ${hidden}px out of its list`);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-time-selected-09").waitFor();
+  await focusOn(page, "field-time");
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "field-time-minute");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-time-minute-option-00");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-time-minute-selected-01").waitFor();
+  await page.getByTestId("field-time-selected-09").waitFor();
+  await close();
+});
+
+test("OK on a time is left to the picker, where a typed field takes it for its keyboard", async () => {
+  const { page, close } = await open();
+  const taken = await page.evaluate(() => {
+    const press = (type) => {
+      const field = document.body.appendChild(document.createElement("input"));
+      field.type = type;
+      field.focus();
+      const locked = field.readOnly;
+      const enter = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      });
+      field.dispatchEvent(enter);
+      field.remove();
+      return { locked, taken: enter.defaultPrevented };
+    };
+    return { time: press("time"), text: press("text") };
+  });
+  assert.deepEqual(taken, {
+    time: { locked: false, taken: false },
+    text: { locked: true, taken: true },
+  });
+  await close();
+});
+
+test("the keyboard is asked to leave what is typed in a provider's form as it is", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  await page.getByTestId("add-servers").click();
+  const host = page.getByTestId("field-host");
+  await host.waitFor();
+  assert.equal(await host.getAttribute("autocapitalize"), "none");
+  assert.equal(await host.getAttribute("autocorrect"), "off");
+  await close();
+});
+
+test("an arrow passes over a speed test's Up and Down switch, and OK turns it", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/speed").focus();
+  await page.keyboard.press("Enter");
+  const side = (down) =>
+    page.locator(
+      `[data-testid^="flow-switch-egress-"][data-testid$="-${down ? "down" : "up"}"]`,
+    );
+  await side(false).first().waitFor();
+  await side(false).first().focus();
+  const checked = (down) => side(down).first().getAttribute("aria-checked");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await checked(false), "true", "an arrow leaves it as it is");
+  assert.equal(
+    await side(false)
+      .first()
+      .evaluate((up) => up.contains(document.activeElement)),
+    false,
+    "and goes on",
+  );
+  await side(false).first().focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await checked(true), "true", "OK turns it down");
+  await page.keyboard.press("Enter");
+  assert.equal(await checked(false), "true", "and up again");
+  await close();
+});
+
+test("a provider's line shows its host whole, in line with the heading above it", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  const line = page.getByTestId("row-servers-1");
+  await line.waitFor();
+  const cut = await line.evaluate((line) =>
+    [...line.querySelectorAll("*")]
+      .filter((part) => part.scrollWidth > part.clientWidth + 1)
+      .filter((part) => part.clientWidth > 0)
+      .map((part) => part.textContent),
+  );
+  assert.deepEqual(cut, []);
+  const left = (locator) =>
+    locator.evaluate((element) => {
+      const words = document.createRange();
+      words.selectNodeContents(element);
+      return Math.round(words.getBoundingClientRect().left);
+    });
+  assert.equal(
+    await left(line.getByText("news.example.com")),
+    await left(
+      page.getByTestId("section-servers").getByText("Servers").first(),
+    ),
+  );
+  await close();
+});
+
+test("a form shows what stopped it, and up from its buttons goes to its last control", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  await page.getByTestId("add-servers").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("editor-save").focus();
+  await page.keyboard.press("Enter");
+  const problem = await page.getByTestId("editor-error").boundingBox();
+  const footer = await page.getByTestId("editor-save").boundingBox();
+  assert.ok(problem.y + problem.height <= footer.y, "above the buttons");
+  await press(page, "ArrowUp", "field-killSwitch");
+  await close();
+});
+
+test("the ring on a row that is a switch is drawn inside the row", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await page.getByTestId("tv-settings-devices").focus();
+  await page.keyboard.press("Enter");
+  const allow = page.locator('[data-testid="devices-allow"]:focus');
+  await allow.waitFor();
+  const offset = await allow.evaluate((row) =>
+    parseFloat(getComputedStyle(row).outlineOffset),
+  );
+  assert.ok(offset < 0, `the ring is ${offset}px outside`);
+  await close();
+});
+
+for (const slug of ["shares", "devices"])
+  test(`one Back from ${slug} returns to its row in the list`, async () => {
+    const { page, close } = await open();
+    await settings(page);
+    await page.getByTestId(`tv-settings-${slug}`).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Back", exact: true }).waitFor();
+    await page.goBack();
+    await page.getByTestId("tv-browser-setup").waitFor();
+    await focusOn(page, `tv-settings-${slug}`);
+    assert.equal(await path(page), "/settings");
+    await close();
+  });
 
 test("an RSS feed and a rule are added, edited, polled and removed with the remote", async () => {
   const { page, close } = await open();

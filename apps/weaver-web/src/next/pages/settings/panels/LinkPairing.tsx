@@ -35,12 +35,13 @@ const ARRANGED: Record<
 export function LinkPairing({
   pairing: { view, access, allow, renew },
   arrangement,
-  renewRef,
+  firstRef,
   children,
 }: {
   pairing: ReturnType<typeof useLinkPairing>;
   arrangement: LinkArrangement;
-  renewRef?: Ref<HTMLButtonElement>;
+  /** On the button that comes first: New code, or the way to turn codes on. */
+  firstRef?: Ref<HTMLButtonElement>;
   /** The buttons after New code. */
   children?: ReactNode;
 }) {
@@ -57,10 +58,14 @@ export function LinkPairing({
       </div>
       <div className={cn("flex min-w-0 flex-col items-start", facts)}>
         {view === null ? null : <LinkFacts view={view} />}
-        <AllowOtherDevices access={access} allow={allow} />
+        <AllowOtherDevices
+          ref={view === null ? firstRef : undefined}
+          access={access}
+          allow={allow}
+        />
         <div className="flex gap-3.5 empty:hidden">
           {view === null ? null : (
-            <TvAction ref={renewRef} testId={tvIds.newCode} onClick={renew}>
+            <TvAction ref={firstRef} testId={tvIds.newCode} onClick={renew}>
               {t("next.devices.renew")}
             </TvAction>
           )}

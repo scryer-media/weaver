@@ -198,33 +198,36 @@ export const TvDownloadLine = memo(function TvDownloadLine({
       >
         {formatSize(job.totalBytes)}
       </span>
-      <span
-        className={cn(
-          "w-34 flex-none truncate text-right whitespace-nowrap text-wv-muted tabular-nums",
-          TEXT_SMALL,
-        )}
-      >
-        {hold !== null ? (
-          <span style={{ color: WV.warn }}>{hold}</span>
-        ) : seeding !== null ? (
-          <span data-testid={torrentIds.queueRowSeeding}>
-            {`${seeding.ratio.toFixed(2)} · ${formatRate(seeding.uploadBps)}`}
-          </span>
-        ) : rate > 0 ? (
-          formatRate(rate)
-        ) : statusToken(job.status) === "paused" ? null : later !==
-          undefined ? (
-          `${Math.floor(later.progressPercent)}%`
-        ) : (
-          <Wait id={job.id} held={held} />
-        )}
-      </span>
-      <span
-        data-testid={torrentIds.queueRowStatus(progress.status)}
-        className="w-32 flex-none truncate text-right font-semibold"
-        style={{ color }}
-      >
-        {statusLabel(progress.status)}
+      {/* A long status takes the room of the figure beside it. */}
+      <span className="flex w-70.5 flex-none items-center gap-4.5">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-right whitespace-nowrap text-wv-muted tabular-nums",
+            TEXT_SMALL,
+          )}
+        >
+          {hold !== null ? (
+            <span style={{ color: WV.warn }}>{hold}</span>
+          ) : seeding !== null ? (
+            <span data-testid={torrentIds.queueRowSeeding}>
+              {`${seeding.ratio.toFixed(2)} · ${formatRate(seeding.uploadBps)}`}
+            </span>
+          ) : rate > 0 ? (
+            formatRate(rate)
+          ) : statusToken(job.status) === "paused" ? null : later !==
+            undefined ? (
+            `${Math.floor(later.progressPercent)}%`
+          ) : (
+            <Wait id={job.id} held={held} />
+          )}
+        </span>
+        <span
+          data-testid={torrentIds.queueRowStatus(progress.status)}
+          className="max-w-full min-w-32 flex-none truncate text-right font-semibold"
+          style={{ color }}
+        >
+          {statusLabel(progress.status)}
+        </span>
       </span>
     </TvLine>
   );

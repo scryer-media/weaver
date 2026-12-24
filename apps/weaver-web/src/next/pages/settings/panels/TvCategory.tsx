@@ -5,6 +5,7 @@ import { useRef } from "react";
 import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { sharePlace, type SmbShare } from "@/lib/smb-shares";
+import { cn } from "@/lib/utils";
 import {
   EditorSections,
   type EditorSection,
@@ -20,6 +21,7 @@ import {
   TvScroll,
   TvSection,
 } from "../../../components/tv";
+import { STRIP } from "../../../components/tv-page";
 import { testIds } from "../../../testids";
 
 /** What the screen itself edits of a category. */
@@ -92,54 +94,57 @@ export function TvCategoryScreen({
         </>
       }
     >
-      <TvScroll>
-        <TvField
-          testId={testIds.field("name")}
-          label={t("next.categories.name")}
-          value={name}
-          onChange={(next) => onChange({ name: next })}
-        />
-        <TvSection label={t("next.shares.sendTo")}>
-          <TvCard role="radiogroup" label={t("next.shares.sendTo")}>
-            <TvRow
-              ref={startsHere("")}
-              testId={testIds.row("shareDest", "device")}
-              chosen={shareId === ""}
-              cells={[
-                [t("next.nav.thisDevice"), 3],
-                ["", 2],
-              ]}
-              onClick={() => onChange({ shareId: "" })}
-            />
-            {shares.map((share) => (
-              <TvRow
-                key={share.id}
-                ref={startsHere(String(share.id))}
-                testId={testIds.row("shareDest", String(share.id))}
-                chosen={shareId === String(share.id)}
-                cells={[
-                  [share.name, 3],
-                  [
-                    share.host === undefined || share.share === undefined
-                      ? ""
-                      : sharePlace({ host: share.host, share: share.share }),
-                    2,
-                  ],
-                ]}
-                onClick={() => onChange({ shareId: String(share.id) })}
-              />
-            ))}
-          </TvCard>
-        </TvSection>
-        {shareId === "" ? null : (
+      {/* Its sections run to the edge of the screen; its fields keep the inset. */}
+      <TvScroll className="-mx-[var(--wv-safe-x)]">
+        <div className={cn("flex flex-none flex-col gap-6", STRIP)}>
           <TvField
-            testId={testIds.field("shareFolder")}
-            label={t("next.folders.folder")}
-            value={folder}
-            onChange={(shareFolder) => onChange({ shareFolder })}
+            testId={testIds.field("name")}
+            label={t("next.categories.name")}
+            value={name}
+            onChange={(next) => onChange({ name: next })}
           />
-        )}
-        <div style={PAGE_SCALE} className="flex flex-none flex-col">
+          <TvSection label={t("next.shares.sendTo")}>
+            <TvCard role="radiogroup" label={t("next.shares.sendTo")}>
+              <TvRow
+                ref={startsHere("")}
+                testId={testIds.row("shareDest", "device")}
+                chosen={shareId === ""}
+                cells={[
+                  [t("next.nav.thisDevice"), 3],
+                  ["", 2],
+                ]}
+                onClick={() => onChange({ shareId: "" })}
+              />
+              {shares.map((share) => (
+                <TvRow
+                  key={share.id}
+                  ref={startsHere(String(share.id))}
+                  testId={testIds.row("shareDest", String(share.id))}
+                  chosen={shareId === String(share.id)}
+                  cells={[
+                    [share.name, 3],
+                    [
+                      share.host === undefined || share.share === undefined
+                        ? ""
+                        : sharePlace({ host: share.host, share: share.share }),
+                      2,
+                    ],
+                  ]}
+                  onClick={() => onChange({ shareId: String(share.id) })}
+                />
+              ))}
+            </TvCard>
+          </TvSection>
+          {shareId === "" ? null : (
+            <TvField
+              testId={testIds.field("shareFolder")}
+              label={t("next.folders.folder")}
+              value={folder}
+              onChange={(shareFolder) => onChange({ shareFolder })}
+            />
+          )}
+        </div>
+        <div style={PAGE_SCALE} className="wv-tv-page flex flex-none flex-col">
           <EditorSections
             sections={sections.map((section) => ({
               ...section,

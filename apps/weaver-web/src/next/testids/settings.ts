@@ -51,6 +51,8 @@ export const testIds = {
   optionNote: (ownerId: string, value: string) => `${ownerId}-option-${value}-note`,
   /** A Select's trigger showing `value` as the current choice. */
   selected: (ownerId: string, value: string) => `${ownerId}-selected-${value}`,
+  /** The minutes of a time on the TV, beside its hours. */
+  minute: (ownerId: string) => `${ownerId}-minute`,
   browse: (ownerId: string) => `${ownerId}-browse`,
 
   // Dialogs and their footers.

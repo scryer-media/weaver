@@ -2118,7 +2118,8 @@ export function JobDetail({
       t,
       job,
       torrent,
-      inQueue,
+      // The server may still call a job that has just ended a queue item.
+      inQueue: running,
       finished: !running,
       state: {
         label: stateKey

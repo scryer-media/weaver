@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { insetFaults } from "./tv-inset.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -423,7 +424,8 @@ test("a category is sent to this device or to one share, chosen with the arrows"
   await page.keyboard.press("Enter");
   await page.getByTestId("field-shareFolder").waitFor({ state: "detached" });
   await focusOn(page, "row-shareDest-device");
-  // The category's other settings follow on the same screen.
+  // The category's other settings follow on the same screen, edge to edge.
+  assert.deepEqual(await insetFaults(page), []);
   await walk(page, [
     ["ArrowDown", "row-shareDest-4"],
     ["ArrowDown", "field-destDir"],
