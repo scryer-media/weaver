@@ -38,6 +38,7 @@ import {
   TextField,
 } from "../../components/controls";
 import { EM_DASH, splitBytes, splitSpeed } from "../../data/format";
+import { knownLabel } from "../../i18n/labels";
 import { useNextDataSelector } from "../../data/next-data";
 import type { Consumer } from "./data";
 import { LiveChart, type RatePoint } from "./LiveChart";
@@ -713,15 +714,14 @@ const phaseKey = (phase: string | null) =>
   phase?.trim().split(/\s+/)[0]?.toLowerCase() || "running";
 
 /** What a running test reports doing, in the order it does it. */
-const PHASES = [
-  "preparing",
-  "pausing",
-  "draining",
-  "leasing",
-  "measuring",
-  "uploading",
-  "releasing",
-];
+const PHASE_LABELS = {
+  preparing: "next.networking.speed.phase.preparing",
+  pausing: "next.networking.speed.phase.pausing",
+  leasing: "next.networking.speed.phase.leasing",
+  measuring: "next.networking.speed.phase.measuring",
+  uploading: "next.networking.speed.phase.uploading",
+  releasing: "next.networking.speed.phase.releasing",
+};
 
 /** What the gate is doing, in words: pausing downloads, waiting for what is in flight, or measuring. */
 export function phaseLabel(t: Translate, phase: string | null): string {
@@ -734,11 +734,7 @@ export function phaseLabel(t: Translate, phase: string | null): string {
       count: Number(draining[1]),
     });
   }
-  const word = phase.trim().toLowerCase();
-  if (PHASES.includes(word)) {
-    return t(`next.networking.speed.phase.${word}`, { count: 0 });
-  }
-  return phase;
+  return knownLabel(t, PHASE_LABELS, phase.trim().toLowerCase());
 }
 
 /** One rate a running test follows: the figure now, large, over a chart chasing it. */

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { Translate } from "@/lib/context/translate-context";
+import { knownLabel } from "../i18n/labels.ts";
+
 /**
  * How a finished job's download went, as the job page shows it: the archives
  * as a nested list, and where an archive's password came from.
@@ -18,12 +21,12 @@ export type ArchivePasswordOrigin =
 export interface DownloadNodeData {
   id: number;
   parentId: number | null;
-  kind: string;
+  kind: DownloadKind;
   name: string | null;
   volumes: number;
   extracted: boolean;
   givenUp: boolean;
-  reason: string | null;
+  reason: GiveUpReason | null;
   encrypted: boolean;
   encryptedHeaders: boolean;
   passwordNeeded: boolean;
@@ -34,13 +37,13 @@ export interface DownloadNodeData {
 export interface DownloadRecoverySetData {
   blocksReachable: number;
   damagedSlices: number;
-  outcome: string | null;
+  outcome: DownloadOutcome | null;
   slicesRepaired: number;
 }
 
 export interface DownloadRecoveryData {
-  kind: string;
-  outcome: string | null;
+  kind: DownloadKind;
+  outcome: DownloadOutcome | null;
   sets: DownloadRecoverySetData[];
   setCount: number;
 }
@@ -158,20 +161,104 @@ export function downloadTree(
   return roots;
 }
 
-/**
- * A server word as the page names it: a node or recovery kind, a recovery
- * outcome, or why a node gave up. The word itself when a newer server sends
- * one this page does not know.
- */
-export function serverWord(
-  t: (key: string) => string,
-  group: "kind" | "outcome" | "reason",
-  word: string,
-): string {
-  const key = `next.download.${group}.${word}`;
-  const label = t(key);
-  return label === key ? word : label;
-}
+/** What a node of the tree is, or what a recovery was made from. */
+export type DownloadKind =
+  | "rar_store"
+  | "sevenz_store"
+  | "zip"
+  | "tar"
+  | "stream_xz"
+  | "stream_gz"
+  | "stream_bzip2"
+  | "stream_zstd"
+  | "stream_brotli"
+  | "stream_deflate"
+  | "split"
+  | "rar_engine"
+  | "sevenz_engine"
+  | "zip_engine"
+  | "par2"
+  | "par3"
+  | "sfv"
+  | "rar_recovery"
+  | "rar_record";
+
+/** What came of a recovery. */
+export type DownloadOutcome =
+  "clean" | "repaired" | "impossible" | "waiting" | "unread";
+
+/** Why a node gave up. */
+export type GiveUpReason =
+  | "compressed"
+  | "tail_unreachable"
+  | "encrypted_header"
+  | "encrypted"
+  | "unbounded_entry"
+  | "not_a_file"
+  | "unrepairable"
+  | "first_bytes_lost"
+  | "holds_breached"
+  | "unsupported"
+  | "unmapped"
+  | "too_deep"
+  | "invalid_archive"
+  | "too_large"
+  | "over_machine";
+
+const KIND_LABELS: Record<DownloadKind, string> = {
+  rar_store: "next.download.kind.rar_store",
+  sevenz_store: "next.download.kind.sevenz_store",
+  zip: "next.download.kind.zip",
+  tar: "next.download.kind.tar",
+  stream_xz: "next.download.kind.stream_xz",
+  stream_gz: "next.download.kind.stream_gz",
+  stream_bzip2: "next.download.kind.stream_bzip2",
+  stream_zstd: "next.download.kind.stream_zstd",
+  stream_brotli: "next.download.kind.stream_brotli",
+  stream_deflate: "next.download.kind.stream_deflate",
+  split: "next.download.kind.split",
+  rar_engine: "next.download.kind.rar_engine",
+  sevenz_engine: "next.download.kind.sevenz_engine",
+  zip_engine: "next.download.kind.zip_engine",
+  par2: "next.download.kind.par2",
+  par3: "next.download.kind.par3",
+  sfv: "next.download.kind.sfv",
+  rar_recovery: "next.download.kind.rar_recovery",
+  rar_record: "next.download.kind.rar_record",
+};
+
+const OUTCOME_LABELS: Record<DownloadOutcome, string> = {
+  clean: "next.download.outcome.clean",
+  repaired: "next.download.outcome.repaired",
+  impossible: "next.download.outcome.impossible",
+  waiting: "next.download.outcome.waiting",
+  unread: "next.download.outcome.unread",
+};
+
+const REASON_LABELS: Record<GiveUpReason, string> = {
+  compressed: "next.download.reason.compressed",
+  tail_unreachable: "next.download.reason.tail_unreachable",
+  encrypted_header: "next.download.reason.encrypted_header",
+  encrypted: "next.download.reason.encrypted",
+  unbounded_entry: "next.download.reason.unbounded_entry",
+  not_a_file: "next.download.reason.not_a_file",
+  unrepairable: "next.download.reason.unrepairable",
+  first_bytes_lost: "next.download.reason.first_bytes_lost",
+  holds_breached: "next.download.reason.holds_breached",
+  unsupported: "next.download.reason.unsupported",
+  unmapped: "next.download.reason.unmapped",
+  too_deep: "next.download.reason.too_deep",
+  invalid_archive: "next.download.reason.invalid_archive",
+  too_large: "next.download.reason.too_large",
+  over_machine: "next.download.reason.over_machine",
+};
+
+export const downloadKindLabel = (t: Translate, kind: DownloadKind) =>
+  knownLabel(t, KIND_LABELS, kind);
+export const downloadOutcomeLabel = (t: Translate, outcome: DownloadOutcome) =>
+  knownLabel(t, OUTCOME_LABELS, outcome);
+export const giveUpReasonLabel = (t: Translate, reason: GiveUpReason) =>
+  knownLabel(t, REASON_LABELS, reason);
 
 /** A flat download is one with no archive in it: it shows no tree. */
 export function showsTree(summary: DownloadSummaryData): boolean {
