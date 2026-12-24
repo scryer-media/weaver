@@ -16,9 +16,9 @@
 //! No error holds or shows any of the text it came from.
 //!
 //! Memory: a read holds its result and one scratch buffer no longer than
-//! the longest escaped string; a write grows with its output, with room for
-//! a few hundred bytes more at most. Nothing is kept between calls or per
-//! thread.
+//! the longest escaped string; a write starts with one KiB and grows with its
+//! output, with room for two KiB more at most. Nothing is kept between calls
+//! or per thread.
 
 mod backend;
 mod depth;

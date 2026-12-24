@@ -49,8 +49,9 @@ pub(crate) trait Backend {
     ) -> Result<(), JsonError>;
 }
 
-// What a write starts with. It grows as the text does.
-const FIRST_BUFFER: usize = 256;
+// What a write into memory starts with, enough for most small documents and
+// the spare room `Vector` asks for. It grows as the text does.
+const FIRST_BUFFER: usize = 1024;
 
 // Keeps the writer's own error, which the serializer would hand back as text.
 struct Kept<W> {

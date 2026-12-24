@@ -639,11 +639,11 @@ fn json_in_place_is_what_it_reads_as<B: Backend>() {
     assert!(built["absent"]["deeper"][0].is_null());
 }
 
-// An escape at every place in a block, a word and what is left of them.
+// An escape at every place in short text, in a block and around a piece.
 fn every_character_is_escaped_as_before<B: Backend>() {
     let all: String = (0..0x300).filter_map(char::from_u32).collect();
     writes_alike::<B, _>(&all);
-    for length in 0..70 {
+    for length in (0..70).chain(250..260) {
         for at in 0..=length {
             for special in [
                 "\"",
