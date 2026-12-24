@@ -93,7 +93,10 @@ export function DashboardNav({ active }: { active: string }) {
     label: t(dashboard.label),
   }));
   const open = (id: string) =>
-    navigate(id === DASHBOARDS[0]!.id ? "/monitoring" : `/monitoring/${id}`);
+    navigate(id === DASHBOARDS[0]!.id ? "/monitoring" : `/monitoring/${id}`, {
+      // BACK on the remote leaves the page, not the tab.
+      replace: onTv(),
+    });
   if (onTv()) {
     return (
       <TvTabs tabs={tabs} active={active} testId="monitoring" onSelect={open} />

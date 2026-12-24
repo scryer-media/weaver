@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useContext, type ReactNode } from "react";
+import { memo, useContext } from "react";
 import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
@@ -11,11 +11,13 @@ import type { TorrentSummaryData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { useJobProgress } from "@/next/components/PhaseBars";
 import {
-  storageMounts,
-  type StorageMount,
-  type StorageVolume,
-} from "@/next/components/storage";
-import { STRIP, TvAction, TvBar, TvLine } from "@/next/components/tv-page";
+  leaveFromRow,
+  STRIP,
+  TvAction,
+  TvBar,
+  TvLine,
+  useReturnToRow,
+} from "@/next/components/tv-page";
 import { formatRate, formatSize } from "@/next/data/format";
 import { statusColor, WV } from "@/next/data/palette";
 import { useDownloadRate } from "@/next/data/use-download-rate";
@@ -34,9 +36,6 @@ import { QueueEtaContext } from "./queue-eta";
 /** The TV app's Downloads: the queue as lines a remote goes down. */
 
 const TEXT_SMALL = "text-[length:calc(var(--spacing)*3.75)]";
-
-/** With no more downloads than this, the page has room for its figures over the list. */
-export const FIGURES_WITH_AT_MOST = 4;
 
 /** Pause and the speed limit, in the title bar. */
 export function TvQueueControls({
@@ -69,62 +68,6 @@ export function TvQueueControls({
       </TvAction>
       {dialog}
     </>
-  );
-}
-
-/** When the queue is done, while there is an estimate, and what each disk has free. */
-export function TvFigures({
-  completeIn,
-  volumes,
-}: {
-  completeIn: string | null;
-  volumes: readonly StorageVolume[];
-}) {
-  const t = useTranslate();
-  const mounts = storageMounts(volumes)
-    .filter(
-      (
-        mount,
-      ): mount is StorageMount & {
-        capacity: NonNullable<StorageMount["capacity"]>;
-      } => mount.capacity !== null,
-    )
-    .slice(0, 3);
-  if (completeIn === null && mounts.length === 0) return null;
-  return (
-    <div
-      data-testid={tvIds.figures}
-      className={cn(
-        // A path that takes two lines leaves the figures on one line.
-        "flex flex-none items-end gap-6 border-b border-wv-card-line bg-wv-card py-3.5",
-        STRIP,
-      )}
-    >
-      {completeIn === null ? null : (
-        <Figure label={t("next.downloads.completeIn")}>{completeIn}</Figure>
-      )}
-      {mounts.map((mount) => (
-        <Figure key={mount.key} label={mount.label}>
-          {formatSize(mount.capacity.freeBytes)}
-          <span className="ml-3.5 text-[length:calc(var(--spacing)*4)] font-normal text-wv-muted">
-            {t("next.vpn.flagFree")}
-          </span>
-        </Figure>
-      ))}
-    </div>
-  );
-}
-
-function Figure({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0 flex-1">
-      <div className={cn("[overflow-wrap:anywhere] text-wv-muted", TEXT_SMALL)}>
-        {label}
-      </div>
-      <div className="truncate text-[length:calc(var(--spacing)*6)] leading-[1.4] font-semibold">
-        {children}
-      </div>
-    </div>
   );
 }
 
@@ -204,7 +147,7 @@ export const TvDownloadLine = memo(function TvDownloadLine({
         {formatSize(job.totalBytes)}
       </span>
       {/* A long status takes the room of the figure beside it. */}
-      <span className="flex w-70.5 flex-none items-center gap-4.5">
+      <span className="flex w-79 flex-none items-center gap-4.5">
         <span
           className={cn(
             "min-w-0 flex-1 truncate text-right whitespace-nowrap text-wv-muted tabular-nums",
@@ -249,6 +192,8 @@ export function TvNoDownloads() {
   const t = useTranslate();
   const navigate = useNavigate();
   const { view, access, allow } = useLinkPairing(true);
+  // Weaver restarts and the page with it; what was pressed is then this button.
+  useReturnToRow(access === "on");
   const open = view?.kind === "open" ? view : null;
   return (
     <div
@@ -271,7 +216,13 @@ export function TvNoDownloads() {
           {t("next.downloads.emptyTitle")}
         </h2>
         {view === null ? null : <LinkFacts view={view} />}
-        <AllowOtherDevices access={access} allow={allow} />
+        <AllowOtherDevices
+          access={access}
+          allow={() => {
+            leaveFromRow(tvIds.emptyLink);
+            allow();
+          }}
+        />
         {access === "on" || access === "unknown" ? (
           <TvAction
             icon="linkDevice"

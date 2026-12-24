@@ -917,6 +917,62 @@ test("the I2P router's settings, with a Save of their own, are not left edited w
   await close();
 });
 
+test("the focused control shows whole, down and up a long page", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  await page.getByTestId("appearance-palette-WEAVER").focus();
+  // Fields of several lines among the others, which a focus scrolls to only as
+  // far as their caret.
+  await page.evaluate(() => {
+    const rows = new Set(
+      [...document.querySelectorAll('[data-testid^="field-"]')].map((field) =>
+        field.closest(".border-b"),
+      ),
+    );
+    [...rows].forEach((row, index) => {
+      const field = document.createElement("textarea");
+      field.setAttribute("data-testid", `lines-${index}`);
+      field.style.cssText = `flex:none;width:200px;height:90px;margin:${7 * (index % 9)}px 0`;
+      row?.after(field);
+    });
+  });
+  // The control in focus, unless the last arrow left it where it was, and
+  // whether the edge of the safe area or a heading held above covers any of it.
+  const focused = () =>
+    page.evaluate(() => {
+      const control = document.activeElement;
+      if (window.lastFocused === control) return null;
+      window.lastFocused = control;
+      const box = control.getBoundingClientRect();
+      const over = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + 1,
+      );
+      return {
+        control: control.outerHTML.slice(0, 120),
+        covered: !control.contains(over),
+        below: box.bottom > innerHeight * 0.975,
+      };
+    });
+  const seen = [];
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    await page.evaluate(() => (window.lastFocused = null));
+    for (let at = await focused(); at !== null; at = await focused()) {
+      seen.push(at);
+      await page.keyboard.press(key);
+    }
+  }
+  assert.ok(seen.length > 20);
+  assert.deepEqual(
+    seen.filter((at) => at.covered || at.below),
+    [],
+  );
+  await close();
+});
+
 test("a backup folder typed and not saved is not left without a question", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -1104,14 +1160,8 @@ test("a rule as it was offered is left without a question, and an edited one ask
   await enter("settings-save");
   await page.getByTestId("rule-tab-revisions").waitFor();
   assert.equal(await question(page).count(), 0);
-  // The page is drawn anew, and focus is in it, not in the list beside it.
-  await page.waitForFunction(() => {
-    const focused = document.activeElement;
-    return (
-      focused?.matches("button, input") === true &&
-      focused.closest("[data-remote-column], aside") === null
-    );
-  });
+  // The page is drawn anew, and focus is where Save was: Check took its place.
+  await focusOn(page, "field-rule-check");
   // Its other tabs keep an edit.
   await page.getByTestId("field-rule-name").focus();
   await type(page, " again");
@@ -1130,11 +1180,13 @@ test("a rule as it was offered is left without a question, and an edited one ask
       (testId) => document.activeElement?.dataset.testid === testId,
       testId,
     );
-  await on("add-rules");
-  await page.locator("[data-testid^='row-rules-']").first().focus();
+  await page.waitForFunction(() =>
+    document.activeElement?.dataset.testid?.startsWith("row-rules-"),
+  );
   const row = await page.evaluate(() => document.activeElement.dataset.testid);
   await page.keyboard.press("Enter");
   await page.getByTestId("rule-tab-revisions").waitFor();
+  await on("field-rule-name");
   await page.goBack();
   await on(row);
   await enter("rules-tab-actions");

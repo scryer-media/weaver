@@ -3,6 +3,7 @@
 
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -81,17 +82,23 @@ function leftRow(): string | null {
 
 /**
  * Puts the remote back on the line its list was left by, once the list has
- * rows, and only while no key was pressed since.
+ * rows, and only while no key was pressed since. `instead` is a line to
+ * return to in its place, when the list has it.
  */
-export function useReturnToRow(ready: boolean) {
+export function useReturnToRow(ready: boolean, instead: string | null = null) {
+  const lineOf = useEffectEvent((row: string) => {
+    const find = (testId: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="${CSS.escape(testId)}"]`,
+      );
+    return (instead === null ? null : find(instead)) ?? find(row);
+  });
   useLayoutEffect(() => {
     const row = leftRow();
     if (row === null) return;
     if (ready) {
       leaveFromRow(null);
-      const line = document.querySelector<HTMLElement>(
-        `[data-testid="${CSS.escape(row)}"]`,
-      );
+      const line = lineOf(row);
       // The line is a control itself, or holds the one that opens it.
       (line?.matches("button, [tabindex='0']")
         ? line

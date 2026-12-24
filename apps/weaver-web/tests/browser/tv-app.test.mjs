@@ -772,6 +772,24 @@ test("Monitoring's tabs are the ones of the other pages", async () => {
   await close();
 });
 
+test("BACK leaves Monitoring from whichever tab is open", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => window.androidFixture.navigate("/monitoring"));
+  for (const id of ["providers", "integrity"]) {
+    await page.getByTestId(`monitoring-tab-${id}`).focus();
+    await page.keyboard.press("Enter");
+    await page
+      .locator(`[data-testid="monitoring-tab-${id}"][aria-pressed="true"]`)
+      .waitFor();
+  }
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(
+    () => !location.pathname.endsWith("/monitoring/integrity"),
+  );
+  assert.doesNotMatch(new URL(page.url()).pathname, /monitoring/);
+  await close();
+});
+
 /** What within `testId` is cut off instead of shown whole. */
 const cut = (page, testId) =>
   page.getByTestId(testId).evaluate((area) =>
@@ -781,36 +799,91 @@ const cut = (page, testId) =>
       .map((part) => part.textContent),
   );
 
-test("the pipeline's figures and the storage paths show whole", async () => {
+/** What each line of a text on the page reads, in the page's own scope. */
+const LINES = `window.wrapped = (element) => {
+  const lines = [];
+  const words = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let top = null;
+  while (words.nextNode()) {
+    const node = words.currentNode;
+    for (let at = 0; at < node.length; at += 1) {
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      const box = range.getBoundingClientRect();
+      if (top === null || box.top > top + 2) lines.push("");
+      top = box.top;
+      lines[lines.length - 1] += node.data[at];
+    }
+  }
+  return lines;
+}`;
+
+test("the pipeline's figures show whole", async () => {
   const { page, close } = await open({ path: "/monitoring/engine" });
   const pipeline = page.getByTestId("monitoring-pipeline");
   await pipeline.getByText(/downloads, \d+ repairs$/).waitFor();
   assert.deepEqual(await cut(page, "monitoring-pipeline"), []);
+  await close();
+});
 
-  const free = (path, gigabytes) => ({
-    labels: [path],
-    path,
-    error: null,
-    drive: null,
-    capacityCaveat: null,
-    capacity: {
-      totalBytes: gigabytes * 4 * 1024 ** 3,
-      usedBytes: gigabytes * 3 * 1024 ** 3,
-      freeBytes: gigabytes * 1024 ** 3,
+test("Downloads has its tabs straight under the header, and neither shows nor asks for storage", async () => {
+  const { page, close } = await open();
+  const tabs = page.getByTestId("queue-tab-all");
+  await row(page, 1).waitFor();
+  const gap = await tabs.evaluate((tab) => {
+    const header = document.querySelector("header");
+    const strip = tab.closest("[data-tv-strip]");
+    return (
+      strip.getBoundingClientRect().top - header.getBoundingClientRect().bottom
+    );
+  });
+  assert.equal(gap, 0);
+  const asked = await page.evaluate(() => window.androidFixture.asked);
+  assert.ok(!asked.includes("StorageVolumes"), asked.join(", "));
+
+  // From the rail to the tabs, up to the header's buttons, and down to the rows.
+  await page.getByTestId("nav-downloads").focus();
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "queue-tab-all");
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(
+    () => document.activeElement?.closest("header") != null,
+  );
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "queue-tab-all");
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() =>
+    document.activeElement
+      ?.closest("[data-testid]")
+      ?.getAttribute("data-testid")
+      .startsWith("queue-row-"),
+  );
+  await close();
+});
+
+test("the backup folder under its field wraps between its names", async () => {
+  const { page, close } = await open();
+  const folder =
+    "/storage/emulated/0/Android/data/media.example.weaver/files/weaver/backups";
+  await answer(page, "BackupLibrary", {
+    backups: [],
+    backupSettings: { customBackupPath: null, backupPath: folder },
+    autoBackupSettings: {
+      enabled: false,
+      dailyTimeLocal: "03:00",
+      autoBackupKeyPresent: false,
+      nextRunAt: null,
     },
   });
-  await answer(page, "StorageVolumes", {
-    systemInfo: {
-      configuredStorage: [
-        free("/data/user/0/media.example.weaver/files/weaver/intermediate", 7),
-        free("/storage/emulated/0/Android/data/media.example.weaver/files", 9),
-      ],
-    },
-  });
-  await page.evaluate(() => window.androidFixture.navigate("/"));
-  const figures = page.getByTestId("tv-figures");
-  await figures.getByText(/^\/storage\/emulated/).waitFor();
-  assert.deepEqual(await cut(page, "tv-figures"), []);
+  await page.evaluate(() => window.androidFixture.navigate("/settings/backup"));
+  const help = page.getByTestId("help-backupPath");
+  await help.filter({ hasText: folder }).waitFor();
+  await page.evaluate(LINES);
+  const lines = await help.evaluate((element) => wrapped(element));
+  assert.equal(lines.join(""), folder);
+  assert.ok(lines.length > 1);
+  for (const line of lines.slice(0, -1)) assert.match(line, /\/$/);
   await close();
 });
 
@@ -874,16 +947,72 @@ test("down stops at the end of a page whose last control is scrolled out of sigh
   await close();
 });
 
-test("the providers' columns are all inside their row, however far it is read", async () => {
-  const { page, close } = await open({ path: "/monitoring/providers" });
-  const columns = page
-    .locator('[data-remote-region="page"] div.wv-cols')
-    .first();
-  await columns.waitFor();
-  const past = await columns.evaluate(
-    (row) => row.scrollWidth - row.clientWidth,
+/** Today, yesterday and 40 days ago, as the daemon names a day. */
+const days = (page) =>
+  page.evaluate(() =>
+    [0, 1, 40].map((back) => {
+      const date = new Date();
+      date.setDate(date.getDate() - back);
+      const two = (part) => String(part).padStart(2, "0");
+      return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+    }),
   );
-  assert.equal(past, 0, `the columns run ${past}px past their row`);
+
+test("a provider's figures are all on the screen, with nothing to read across to", async () => {
+  const { page, close } = await open();
+  const totals = {
+    bytes: 1024,
+    articlesTried: 1,
+    articlesSucceeded: 1,
+    downSeconds: 60,
+    bytesUploaded: 0,
+    events: 0,
+    durationMs: 0,
+  };
+  const [today] = await days(page);
+  await answer(page, "ProvidersUsage", {
+    usageHistory: {
+      today,
+      rangeStart: today,
+      rangeEnd: today,
+      consumers: [
+        {
+          kind: "server",
+          id: "1",
+          removedHost: "news.fixture.invalid",
+          today: totals,
+          week: totals,
+          month: totals,
+          allTime: totals,
+          range: totals,
+          days: [{ day: today, bytes: 1024 }],
+        },
+      ],
+    },
+  });
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/monitoring/providers"),
+  );
+  await page.getByText("news.fixture.invalid").first().waitFor();
+  const area = page.locator('[data-remote-region="page"]');
+  for (const label of ["State", "Down"]) {
+    const word = area.getByText(label, { exact: true }).locator("visible=true");
+    assert.equal(await word.count(), 1, label);
+    const box = await word.boundingBox();
+    assert.ok(
+      box.x + box.width <= 1248,
+      `${label} ends at ${box.x + box.width}`,
+    );
+  }
+  assert.deepEqual(
+    await area.evaluate((page) =>
+      [...page.querySelectorAll("*")]
+        .filter((part) => part.scrollWidth > part.clientWidth + 1)
+        .filter((part) => /auto|scroll/.test(getComputedStyle(part).overflowX))
+        .map((part) => part.className),
+    ),
+    [],
+  );
   await close();
 });
 
@@ -929,10 +1058,24 @@ test("an empty queue offers to link a device", async () => {
   await close();
 });
 
-test("an empty queue offers to let other devices in while they are off", async () => {
+test("an empty queue lets other devices in, and is not left while Weaver restarts", async () => {
   const { page, close } = await open({
     query: "jobs=0&device&lan=192.0.2.9",
   });
+  await page.route("**/api/system/restart", (route) =>
+    route.fulfill({ status: 202, json: {} }),
+  );
+  const looking = Promise.withResolvers();
+  const restarted = Promise.withResolvers();
+  await page.route("**/api/auth/status", async (route) => {
+    looking.resolve();
+    await restarted.promise;
+    await route.fulfill({ json: { enabled: false, authenticated: true } });
+  });
+  // A page to go back to, as the app would be left.
+  await page.evaluate(() => window.androidFixture.navigate("/history"));
+  await page.waitForFunction(() => location.pathname.endsWith("/history"));
+  await page.evaluate(() => window.androidFixture.navigate("/"));
   const allow = page.getByTestId("tv-allow-devices");
   await allow.waitFor();
   assert.equal(await page.getByTestId("tv-empty-link").count(), 0);
@@ -943,6 +1086,40 @@ test("an empty queue offers to let other devices in while they are off", async (
       ({ name, variables }) =>
         name === "SetOtherDevices" && variables.enabled === true,
     ),
+  );
+  // The page looks for Weaver, which is not back yet: Back does nothing.
+  await looking.promise;
+  for (const press of ["first", "second"])
+    assert.doesNotMatch(
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            addEventListener("popstate", () => resolve(location.pathname), {
+              once: true,
+            });
+            history.back();
+          }),
+      ),
+      /history$/,
+      `${press} Back`,
+    );
+  assert.equal(await allow.count(), 0);
+  // The app that answers again lets other devices in.
+  await page.addInitScript(() =>
+    history.replaceState(
+      history.state,
+      "",
+      "?jobs=0&device&allowed&lan=192.0.2.9",
+    ),
+  );
+  restarted.resolve();
+  await page.getByTestId("tv-empty-link").waitFor();
+  await focusOn(page, "tv-empty-link");
+  assert.equal(await page.getByTestId("tv-allow-devices").count(), 0);
+  // Nothing of the restart is left on the way back.
+  assert.equal(
+    await page.evaluate(() => history.state?.weaverLayer),
+    undefined,
   );
   await close();
 });
@@ -972,6 +1149,46 @@ test("Settings lists its panels beside the one that is open", async () => {
   );
   await page.goBack();
   await row(page, 1).waitFor();
+  await close();
+});
+
+test("the list of settings shows whole entries, however far down it is", async () => {
+  const { page, close } = await open();
+  await page.getByTestId("nav-settings").focus();
+  await page.keyboard.press("Enter");
+  const list = page.getByTestId("settings-nav");
+  await list.waitFor();
+  await page.keyboard.press("ArrowRight");
+  await focusOn(page, "tv-browser-setup");
+  const entries = await list
+    .locator("a")
+    .evaluateAll((all) => all.map((one) => one.dataset.testid));
+  const partly = () =>
+    list.evaluate((list) => {
+      let area = list;
+      while (!/auto|scroll/.test(getComputedStyle(area).overflowY))
+        area = area.firstElementChild;
+      const view = area.getBoundingClientRect();
+      const bottom = Math.min(view.bottom, innerHeight);
+      return [...list.querySelectorAll("a")]
+        .filter((entry) => {
+          const box = entry.getBoundingClientRect();
+          return [view.top, bottom].some(
+            (edge) => box.top < edge - 0.5 && box.bottom > edge + 0.5,
+          );
+        })
+        .map((entry) => entry.textContent);
+    });
+  assert.deepEqual(await partly(), [], "at the start");
+  for (const way of ["ArrowDown", "ArrowUp"]) {
+    const next =
+      way === "ArrowDown" ? entries.slice(1) : entries.toReversed().slice(1);
+    for (const entry of next) {
+      await page.keyboard.press(way);
+      await focusOn(page, entry);
+      assert.deepEqual(await partly(), [], `${way} to ${entry}`);
+    }
+  }
   await close();
 });
 
@@ -1084,6 +1301,91 @@ test("a torrent says why it is held, on its row's panel and its page, and each t
   await other.close();
 });
 
+test("a torrent stopped before it is whole reads what it holds, not 100% and a ratio", async () => {
+  const { page, close } = await open();
+  await row(page, 3).waitFor();
+  const before = await row(page, 3).textContent();
+  await page.evaluate(() => {
+    window.androidFixture.editTorrent(3, { state: "STOPPED" });
+    window.androidFixture.navigate("/history");
+  });
+  await row(page, 3).waitFor({ state: "detached" });
+  await page.evaluate(() => window.androidFixture.navigate("/"));
+  // The torrents' own figures are in once the one that seeds shows its ratio.
+  await row(page, 4).getByText("1.40").waitFor();
+  assert.equal(await row(page, 3).textContent(), before);
+  await close();
+});
+
+test("a seeding torrent's ratio and rate show whole in the queue", async () => {
+  const { page, close } = await open();
+  await row(page, 4).getByText("1.40").waitFor();
+  await page.evaluate(() => {
+    window.androidFixture.editTorrent(4, {
+      ratio: 12.34,
+      uploadBps: 101069,
+    });
+    window.androidFixture.navigate("/history");
+  });
+  await row(page, 4).waitFor({ state: "detached" });
+  await page.evaluate(() => window.androidFixture.navigate("/"));
+  const figures = row(page, 4).getByText("12.34 · 98.7 KB/s");
+  await figures.waitFor();
+  assert.ok(
+    await figures.evaluate((element) => {
+      const room = element.closest(".truncate");
+      return room.scrollWidth <= room.clientWidth;
+    }),
+  );
+  await close();
+});
+
+test("a finished job its share has no room for says so in its row, panel and page", async () => {
+  const { page, close } = await open();
+  await row(page, 2).waitFor();
+  await page.evaluate(() =>
+    window.androidFixture.editJob(2, {
+      status: "FINALIZING",
+      waitReason: "SHARE_FULL",
+    }),
+  );
+  await row(page, 2).getByText("Share is full").waitFor();
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  await page.getByRole("dialog").getByText("Share is full").waitFor();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("tv-lead").waitFor();
+  assert.equal(
+    (await page.getByTestId("tv-reason").textContent()).trim(),
+    "Share is full",
+  );
+  await close();
+});
+
+test("a failed job with no damaged block does not colour that figure", async () => {
+  const { page, close } = await open();
+  const damaged = async (job) => {
+    await page.evaluate(
+      (job) => window.androidFixture.navigate(`/jobs/${job}`),
+      job,
+    );
+    const figure = page.locator('[data-tv-fact="damaged-blocks"]');
+    await figure.waitFor();
+    return figure
+      .getByText(/^\d+$/)
+      .evaluate((value) => getComputedStyle(value).color);
+  };
+  const red = await damaged(902);
+  await page.evaluate(() => {
+    window.androidFixture.navigate("/history");
+    window.androidFixture.noDamage();
+  });
+  await page.getByTestId("history-row-902").waitFor();
+  assert.notEqual(await damaged(902), red);
+  await close();
+});
+
 test("a file of a download still under way is not offered to other apps", async () => {
   const { page, close } = await open();
   await answer(page, "JobOutputFiles", {
@@ -1120,26 +1422,7 @@ test("a file of a download still under way is not offered to other apps", async 
   await close();
 });
 
-test("the queue says when it is done only while there is an estimate", async () => {
-  const { page, close } = await open();
-  const label = page.getByText("Complete in", { exact: true });
-  // Nothing comes in at first, so nothing says how long is left.
-  await row(page, 1).waitFor();
-  assert.equal(await label.count(), 0);
-  assert.equal(await page.getByTestId("tv-figures").count(), 0);
-  await close();
-});
-
 test("a day reads the same in Monitoring as in the TV's other lists", async () => {
-  const days = (page) =>
-    page.evaluate(() =>
-      [0, 1, 40].map((back) => {
-        const date = new Date();
-        date.setDate(date.getDate() - back);
-        const two = (part) => String(part).padStart(2, "0");
-        return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
-      }),
-    );
   for (const form of ["tv", null]) {
     const { page, close } = await open({ form });
     const [today, yesterday, before] = await days(page);

@@ -89,6 +89,7 @@ import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
 import { useScriptsOffered } from "../data/use-scripts-offered";
+import { shareWait } from "../data/wait-reason";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
 import {
   sameElements,
@@ -196,9 +197,7 @@ import { DownloadRow } from "./downloads/DownloadRow";
 import { QueueEtaContext } from "./downloads/queue-eta";
 import { queueRowMenu, queueSelectionMenu } from "./downloads/queue-menu";
 import {
-  FIGURES_WITH_AT_MOST,
   TvDownloadLine,
-  TvFigures,
   TvNoDownloads,
   TvQueueControls,
 } from "./downloads/TvDownloads";
@@ -559,9 +558,11 @@ export function DownloadsPage() {
   const [, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
+  const tv = onTv();
+  // The TV shows no disk's room here.
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
-  }>({ query: STORAGE_VOLUMES_QUERY });
+  }>({ query: STORAGE_VOLUMES_QUERY, pause: tv });
 
   const selection = useMemo(
     () =>
@@ -612,7 +613,7 @@ export function DownloadsPage() {
   const torrents = useTorrentSummaries(torrentIds);
   const seedingColumn =
     torrentsOn &&
-    [...torrents.values()].some((torrent) => showsSeeding(torrent.state));
+    [...torrents.values()].some((torrent) => showsSeeding(torrent));
   // The row handlers read a job's protocol by id, so they keep their identity while the rows move.
   const jobsRef = useRef(jobs);
   const torrentsRef = useRef(torrents);
@@ -1108,7 +1109,6 @@ export function DownloadsPage() {
 
   const contextMenu = useContextMenu();
   // The TV app's panel of one row's actions, and its question before a recheck.
-  const tv = onTv();
   const [panelId, setPanelId] = useState<number | null>(null);
   const closePanel = useCallback(() => setPanelId(null), []);
   const [recheckId, setRecheckId] = useState<number | null>(null);
@@ -1482,25 +1482,12 @@ export function DownloadsPage() {
           />
         }
         beforeContent={
-          <>
-            {!page.isLoading &&
-            queue.summary.totalItems <= FIGURES_WITH_AT_MOST ? (
-              <TvFigures
-                completeIn={
-                  remainingBytes > 0 && etaSpeed > 0
-                    ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
-                    : null
-                }
-                volumes={volumes}
-              />
-            ) : null}
-            <TvTabs
-              testId="queue"
-              tabs={queueTabs}
-              active={tab}
-              onSelect={(next) => reset(() => setTab(next))}
-            />
-          </>
+          <TvTabs
+            testId="queue"
+            tabs={queueTabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+          />
         }
         afterContent={
           empty ? undefined : (
@@ -1540,9 +1527,9 @@ export function DownloadsPage() {
                       job={job}
                       statusLabel={statusLabel}
                       held={heldValue(job)}
-                      hold={holdValue(job)}
+                      hold={shareWait(t, job) ?? holdValue(job)}
                       seeding={
-                        torrent !== undefined && showsSeeding(torrent.state)
+                        torrent !== undefined && showsSeeding(torrent)
                           ? torrent
                           : null
                       }
@@ -1561,7 +1548,7 @@ export function DownloadsPage() {
               : {
                   title: formatJobReleaseName(panelJob),
                   note: tvRowNote(t, panelJob, torrents.get(panelJob.id)),
-                  reason: panelReason,
+                  reason: panelReason ?? shareWait(t, panelJob) ?? undefined,
                   openLabel: t("next.job.details"),
                   onOpen: () => {
                     leaveFromRow(torrentTestIds.queueRow(panelJob.id));
@@ -2430,7 +2417,7 @@ const QueueGroup = memo(function QueueGroup({
 function seedingOf(
   torrent: TorrentSummaryData | undefined,
 ): TorrentSummaryData | null {
-  return torrent && showsSeeding(torrent.state) ? torrent : null;
+  return torrent && showsSeeding(torrent) ? torrent : null;
 }
 
 /** Whether a drag is carrying files from the desktop, not text or a link from the page. */

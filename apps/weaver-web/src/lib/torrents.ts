@@ -471,9 +471,17 @@ export function torrentStateLabelKey(
   }
 }
 
-/** A torrent seeding, or stopped by its goal, shows its ratio and upload in the queue. */
-export function showsSeeding(state: TorrentState): boolean {
-  return state === "SEEDING" || state === "STOPPED";
+/**
+ * A torrent seeding, or stopped once it was complete, shows its ratio and upload
+ * in the queue. One stopped before that, as when torrents are turned off, does not.
+ */
+export function showsSeeding(
+  torrent: Pick<TorrentSummaryData, "state" | "completedAt">,
+): boolean {
+  return (
+    torrent.state === "SEEDING" ||
+    (torrent.state === "STOPPED" && torrent.completedAt !== null)
+  );
 }
 
 /** As much of a failed GraphQL request as a torrent action reads. */

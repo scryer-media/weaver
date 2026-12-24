@@ -8,6 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { seedingGoalProgress, type TorrentData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "../components/icons";
+import { PathText } from "../components/PathText";
 import {
   STRIP,
   TvAction,
@@ -280,7 +281,7 @@ export function TvJobDetail({
             data-testid={tvIds.location}
             className="text-[length:calc(var(--spacing)*4.5)] [overflow-wrap:anywhere]"
           >
-            {view.location}
+            <PathText path={view.location} />
           </div>
         </div>
       )}

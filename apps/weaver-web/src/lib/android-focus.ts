@@ -332,6 +332,8 @@ function goTo(control: Control) {
   const field = typedField(control);
   if (field !== null) hold(field);
   control.focus();
+  // Focus alone scrolls to a field's caret, and may leave the field cut off.
+  control.scrollIntoView({ block: "nearest" });
 }
 
 /**

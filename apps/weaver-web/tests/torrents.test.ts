@@ -101,8 +101,9 @@ test("a remove either removed or failed with the daemon's words", () => {
 });
 
 test("the seeding column shows while a torrent seeds or has stopped", () => {
-  assert.equal(showsSeeding("SEEDING"), true);
-  assert.equal(showsSeeding("STOPPED"), true);
+  const at = "2026-12-24T00:00:00Z";
+  assert.equal(showsSeeding({ state: "SEEDING", completedAt: at }), true);
+  assert.equal(showsSeeding({ state: "STOPPED", completedAt: at }), true);
   for (const state of [
     "QUEUED",
     "FETCHING_METADATA",
@@ -111,8 +112,12 @@ test("the seeding column shows while a torrent seeds or has stopped", () => {
     "STALLED",
     "PAUSED",
   ] as const) {
-    assert.equal(showsSeeding(state), false);
+    assert.equal(showsSeeding({ state, completedAt: at }), false);
   }
+});
+
+test("a torrent stopped before it completed does not show as one that seeded", () => {
+  assert.equal(showsSeeding({ state: "STOPPED", completedAt: null }), false);
 });
 
 const torrent = (overrides: Partial<TorrentData> = {}): TorrentData => ({

@@ -184,3 +184,32 @@ test("with every job paused the overview says so, and not that nothing is left",
   assert.match(note, /Paused$/);
   await page.close();
 });
+
+test("on a TV a provider's figures stand in line, whatever the state says below it", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 720 },
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.0.0 Safari/537.36 WeaverAndroid/1 (tv)",
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(0);
+  await page.addInitScript(() => {
+    window.weaverAndroid = { postMessage() {}, addEventListener() {} };
+  });
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseUrl
+      ? route.continue()
+      : route.abort(),
+  );
+  await page.goto(
+    `${baseUrl}/tests/browser/monitoring.html?full&dashboard=providers`,
+  );
+  const top = async (label) => {
+    const word = page.getByText(label, { exact: true }).first();
+    await word.waitFor();
+    return (await word.boundingBox()).y;
+  };
+  // The page is still: every label is read from one drawing of it.
+  assert.equal(await top("State"), await top("In use"));
+  await context.close();
+});

@@ -21,6 +21,7 @@ import {
   formatWhen,
 } from "../data/format";
 import { statusColor, WV } from "../data/palette";
+import { shareWait } from "../data/wait-reason";
 import { transferNote } from "../features/torrents/general";
 import {
   seedingLead,
@@ -155,8 +156,11 @@ export function tvView({
             }
           : { value: `${Math.floor(percent)}%`, of: size, left },
     cause,
-    reason:
-      torrent === null || finished ? null : (transferNote(t, torrent) ?? null),
+    reason: finished
+      ? null
+      : torrent === null
+        ? shareWait(t, job)
+        : (transferNote(t, torrent) ?? null),
     bar:
       finished || !isTorrent
         ? null
@@ -241,6 +245,7 @@ export function tvView({
     const sets = summary?.recovery?.flatMap((entry) => entry.sets) ?? [];
     const sum = (of: (set: (typeof sets)[number]) => number) =>
       formatCount(sets.reduce((total, set) => total + of(set), 0));
+    const damaged = sets.reduce((total, set) => total + set.damagedSlices, 0);
     const missing = summary?.post?.missingArticles ?? null;
     return [
       {
@@ -295,8 +300,8 @@ export function tvView({
             {
               id: "damaged-blocks",
               label: t("next.job.damagedBlocks"),
-              value: sum((set) => set.damagedSlices),
-              color: WV.error,
+              value: formatCount(damaged),
+              color: damaged > 0 ? WV.error : undefined,
             },
             {
               id: "recovery-blocks",

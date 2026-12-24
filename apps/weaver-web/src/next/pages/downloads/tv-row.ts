@@ -52,7 +52,7 @@ export function tvRowNote(
   if (job.protocol !== "TORRENT")
     return `${t("next.protocol.nzbTag")} · ${size}`;
   const kind = `${t("next.protocol.torrent")} · ${size}`;
-  return torrent !== undefined && showsSeeding(torrent.state)
+  return torrent !== undefined && showsSeeding(torrent)
     ? `${kind} · ${t("next.torrentDash.ratio")} ${torrent.ratio.toFixed(2)}`
     : kind;
 }

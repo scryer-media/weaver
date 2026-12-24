@@ -11,7 +11,6 @@ export const tvIds = {
   allowDevices: "tv-allow-devices",
   newCode: "tv-new-code",
   linkedDevices: "tv-linked-devices",
-  figures: "tv-figures",
   back: "tv-back",
   swarm: "tv-swarm",
   /** One tracker of the open torrent, by its place in the list. */

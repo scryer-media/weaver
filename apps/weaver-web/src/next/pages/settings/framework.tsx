@@ -34,6 +34,7 @@ import {
   TextField,
   Toggle,
 } from "@/next/components/controls";
+import { TextWithPath } from "@/next/components/PathText";
 import { FormRow } from "@/next/components/rows";
 import {
   Card,
@@ -173,6 +174,8 @@ export interface FieldSpec {
   id: string;
   label: string;
   help?: string;
+  /** The path `help` names, which wraps between its names. */
+  helpPath?: string;
   /** Extra text the search box should match — a path, a host, a unit. */
   keywords?: string;
   control: FieldControl;
@@ -356,6 +359,14 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
   );
 }
 
+function helpOf({ help, helpPath }: FieldSpec): ReactNode {
+  return help === undefined || helpPath === undefined ? (
+    help
+  ) : (
+    <TextWithPath text={help} path={helpPath} />
+  );
+}
+
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   const phone = useTouchLayout();
@@ -368,7 +379,7 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   ) : (
     <FormRow
       label={field.label}
-      help={field.help}
+      help={helpOf(field)}
       helpTestId={testIds.fieldHelp(field.id)}
       stacked={field.stacked}
     >
@@ -447,7 +458,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
   const help =
     field.help === undefined ? null : (
       <div data-testid={testIds.fieldHelp(field.id)} className="sr-only">
-        {field.help}
+        {helpOf(field)}
       </div>
     );
   const under =
@@ -463,7 +474,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <SheetRow
           label={field.label}
           value={summary}
-          help={field.help}
+          help={helpOf(field)}
           below={field.under}
           testId={testIds.fieldRow(field.id)}
           className={PHONE_ROW_EDGE}

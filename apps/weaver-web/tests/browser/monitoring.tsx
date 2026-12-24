@@ -14,6 +14,7 @@ import {
   share,
   takeUntil,
 } from "wonka";
+import { startAndroidBridge } from "@/lib/android-bridge";
 import { TranslateContext } from "@/lib/context/translate-context";
 import en from "@/lib/i18n/locales/en";
 import {
@@ -29,6 +30,9 @@ import { nextEn } from "@/next/i18n/en";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import "@/next/fonts.css";
 import "@/next/theme.css";
+
+// As the app starts it: it does nothing where the page has no Android app.
+startAndroidBridge();
 
 // The dashboard Monitoring opens on.
 const start =
@@ -139,7 +143,7 @@ const provider = (
   consecutiveFailures: 0,
   prematureDeaths: 0,
   serverId: tier === "PRIMARY" ? 1 : 2,
-  stateSinceEpochMs: null,
+  stateSinceEpochMs: Date.UTC(2026, 0, 5, 12),
   pinnedAddress: null,
 });
 const providers = [

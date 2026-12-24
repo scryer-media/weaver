@@ -43,6 +43,7 @@ import {
 } from "../../../data/hardware-profiles";
 import { AppearancePicker } from "../../../components/AppearancePicker";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { PathText } from "../../../components/PathText";
 import {
   SecondaryButton,
   Select,
@@ -765,7 +766,10 @@ export function GeneralPanel() {
               label: t("next.settings.dataDirectory"),
               help: t("next.general.dataDirHelp"),
               keywords: dataDir,
-              control: { kind: "static", value: dataDir },
+              control: {
+                kind: "static",
+                value: <PathText path={dataDir} />,
+              },
             },
             {
               id: "intermediateDir",

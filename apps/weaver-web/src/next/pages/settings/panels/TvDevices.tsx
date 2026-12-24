@@ -11,6 +11,7 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { accessName } from "@/lib/oauth";
 import { PLATFORM_LABELS, type PairedDevicePlatform } from "@/lib/pairing";
+import { useBackDismiss } from "@/lib/android-back";
 import { useRestartAction } from "@/lib/setup-flow";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -71,6 +72,8 @@ export function TvDevicesScreen() {
   );
   const settled = restart.phase === "idle" && !switching;
   const pairing = usePairing(enabled && settled, reload);
+  // There is nothing to go back to until Weaver answers again.
+  useBackDismiss(switching || restart.phase === "restarting", () => "stays");
 
   const entries: Entry[] = [
     ...(data?.otherDevices.devices ?? []).map((device): Entry => ({

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { Eyebrow, Pie } from "./chrome";
+import { PathText } from "./PathText";
 import {
   mountUsedPercent,
   storageMounts,
@@ -74,7 +75,7 @@ export function StorageUsage({
           )}
           title={title}
         >
-          {label}
+          {wrap ? <PathText path={label} /> : label}
         </div>
         <div
           className="truncate text-[11px] text-wv-muted"

@@ -156,6 +156,7 @@ export function StoredBackups({
           id: "backupPath",
           label: t("next.backup.customPath"),
           help: data?.backupSettings.backupPath,
+          helpPath: data?.backupSettings.backupPath,
           control: {
             kind: "path",
             value: path ?? data?.backupSettings.customBackupPath ?? "",

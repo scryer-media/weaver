@@ -68,6 +68,8 @@ export type RuleEditingProps = {
   onRefresh: () => void;
   /** Reads the rule again and drops the edits. */
   onReload: () => void;
+  /** Whether the rule was saved for the first time just before this showed. */
+  justCreated?: boolean;
 };
 
 /** A line in the status bar. */
@@ -91,6 +93,7 @@ export function RuleEditing({
   shown,
   onRefresh,
   onReload,
+  justCreated = false,
 }: RuleEditingProps) {
   const t = useTranslate();
   const [base, setBase] = useState(stored?.base ?? null);
@@ -105,9 +108,12 @@ export function RuleEditing({
   const [outcome, setOutcome] = useState<TryOutcome | null>(null);
   // An answer is about the rule as it was sent, not as it was edited since.
   const edits = useRef(0);
-  // A new rule starts on its name; a stored one is come back to from its tabs.
+  // A rule starts on its name. One just created starts where Save was: its page
+  // took the place of the form, and Check is what there is to press there now.
   const nameField = useRef<HTMLInputElement>(null);
-  useTvPageFocus(nameField);
+  const checkButton = useRef<HTMLButtonElement>(null);
+  const [first] = useState(() => (justCreated ? checkButton : nameField));
+  useTvPageFocus(first);
 
   const failed = (failure: RequestFailure) =>
     setNote({ text: failureText(t, failure), failed: true });
@@ -358,7 +364,7 @@ export function RuleEditing({
             control: (
               <div className="flex min-w-0 flex-col gap-1">
                 <TextField
-                  ref={stored === null ? nameField : undefined}
+                  ref={nameField}
                   label={t("table.name")}
                   mono={false}
                   value={draft.name}
@@ -557,6 +563,7 @@ export function RuleEditing({
       {shown ? (
         <PanelControls>
           <SecondaryButton
+            ref={checkButton}
             icon="test"
             disabled={busy}
             onClick={() =>

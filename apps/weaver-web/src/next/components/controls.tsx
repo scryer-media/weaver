@@ -95,6 +95,7 @@ export function SecondaryButton({
   testId,
   menuOpen,
   expanded,
+  ref,
 }: {
   children: ReactNode;
   /** A leading icon, named by the action. */
@@ -110,10 +111,12 @@ export function SecondaryButton({
   menuOpen?: boolean;
   /** Set when the button slides a part of the page open: whether it is open. */
   expanded?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const triggersMenu = menuOpen !== undefined;
   return (
     <button
+      ref={ref}
       type="button"
       data-testid={testId}
       data-wv-menu-trigger={triggersMenu ? "" : undefined}

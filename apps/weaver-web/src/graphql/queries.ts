@@ -11,6 +11,7 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     progressPercent

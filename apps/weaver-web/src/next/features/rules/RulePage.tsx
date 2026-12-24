@@ -57,6 +57,7 @@ export function RulePage({
   tab,
   parts,
   names,
+  justCreated,
   onTab,
 }: {
   api: RulesClient;
@@ -64,6 +65,8 @@ export function RulePage({
   tab: RuleTab;
   parts: RuleFormParts;
   names: JobNames;
+  /** Whether the rule was saved for the first time just before. */
+  justCreated: boolean;
   onTab: (tab: RuleTab) => void;
 }) {
   const t = useTranslate();
@@ -194,6 +197,7 @@ export function RulePage({
           onCreated={stand}
           onRefresh={() => void refresh()}
           onReload={() => void load()}
+          justCreated={justCreated}
         />
       </div>
       {aside()}

@@ -48,6 +48,7 @@ import { LinkPage } from "@/next/pages/TvLinkPage";
 import { SystemInfoPage } from "@/next/pages/SystemInfoPage";
 import { applyTvViewport } from "@/next/shell/shell-layout";
 import {
+  failedJob,
   tvHistory,
   tvOutputFiles,
   tvPeers,
@@ -214,6 +215,9 @@ Object.assign(fixture, {
       ),
     );
     for (const follower of queueFollowers) follower(queuePage);
+  },
+  noDamage: () => {
+    failedJob.damaged = 0;
   },
   // The queue with nothing left to fetch, its jobs in these states.
   nothingLeft: (stateCounts: QueueStateCount[]) => {

@@ -915,17 +915,25 @@ test("the focus ring is heavier in the TV app than in a browser", async () => {
 
 test("a setup code in the address fills the form and leaves the address", async () => {
   const { page, context, errors } = await open({
+    form: "phone",
     query: "screen=setup",
     hash: "#setup-code=ABCD-2345",
   });
   const field = page.locator("#setup-code");
+  await page.getByRole("button", { name: "Finish setup" }).waitFor();
+  assert.equal(await page.evaluate(() => location.hash), "");
+  // The app handed it over, so it is not shown until the form is turned down.
+  assert.equal(await field.count(), 0);
+  await page.getByLabel("Username", { exact: true }).fill("operator");
+  await page.getByLabel("Password", { exact: true }).fill("test-only");
+  await page.getByLabel("Confirm password", { exact: true }).fill("test-only");
+  await page.getByRole("button", { name: "Finish setup" }).click();
   await field.waitFor();
   assert.equal(await field.inputValue(), "ABCD-2345");
-  assert.equal(await page.evaluate(() => location.hash), "");
   // The app pins the address itself; the page says nothing of how.
   assert.equal(await page.getByText("WEAVER_HTTP_BIND_ADDRESS").count(), 0);
   // The code is gone from history too: no entry was added that holds it.
-  const plain = await open({ query: "screen=setup" });
+  const plain = await open({ form: "phone", query: "screen=setup" });
   await plain.page.locator("#setup-code").waitFor();
   assert.equal(
     await page.evaluate(() => history.length),

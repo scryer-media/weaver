@@ -240,45 +240,49 @@ function PanelColumn({
     <nav
       ref={list}
       data-testid={settingsIds.nav}
-      data-remote-scroll=""
       {...remoteColumn}
       aria-label={t("nav.settings")}
-      className="flex w-70.5 flex-none flex-col gap-1 overflow-y-auto border-r border-wv-line-strong bg-wv-chrome pt-3 pr-3 pb-[var(--wv-safe-y)] pl-[var(--wv-safe-x)]"
-      style={{ scrollPaddingBlock: "var(--wv-safe-y)" }}
+      className="flex w-70.5 flex-none flex-col border-r border-wv-line-strong bg-wv-chrome pt-3 pr-3 pb-[var(--wv-safe-y)] pl-[var(--wv-safe-x)]"
     >
-      <PanelRow
-        to="/settings"
-        testId={tvIds.browserSetup}
-        current={place.kind === "browserSetup"}
+      {/* As high as eleven rows and what is between them: none is cut in two. */}
+      <div
+        data-remote-scroll=""
+        className="flex max-h-147.5 min-h-0 flex-col gap-1 overflow-y-auto"
       >
-        {t("next.settings.browserSetup")}
-      </PanelRow>
-      {rows.map((row) => {
-        const group = groupOf(row.to) ?? undefined;
-        return (
-          <PanelRow
-            key={row.to}
-            to={row.to}
-            testId={tvIds.settingsRow(row.to.slice("/settings/".length))}
-            group={group}
-            wholeScreen={
-              group === undefined
-                ? panels.some(
-                    (entry) =>
-                      entry.tvWholeScreen === true &&
-                      row.to === `/settings/${entry.slug}`,
-                  )
-                : PANEL_GROUPS[group].tvWholeScreen === true
-            }
-            current={
-              row.to === openAt ||
-              row.children?.some((child) => child.to === openAt) === true
-            }
-          >
-            {row.label}
-          </PanelRow>
-        );
-      })}
+        <PanelRow
+          to="/settings"
+          testId={tvIds.browserSetup}
+          current={place.kind === "browserSetup"}
+        >
+          {t("next.settings.browserSetup")}
+        </PanelRow>
+        {rows.map((row) => {
+          const group = groupOf(row.to) ?? undefined;
+          return (
+            <PanelRow
+              key={row.to}
+              to={row.to}
+              testId={tvIds.settingsRow(row.to.slice("/settings/".length))}
+              group={group}
+              wholeScreen={
+                group === undefined
+                  ? panels.some(
+                      (entry) =>
+                        entry.tvWholeScreen === true &&
+                        row.to === `/settings/${entry.slug}`,
+                    )
+                  : PANEL_GROUPS[group].tvWholeScreen === true
+              }
+              current={
+                row.to === openAt ||
+                row.children?.some((child) => child.to === openAt) === true
+              }
+            >
+              {row.label}
+            </PanelRow>
+          );
+        })}
+      </div>
     </nav>
   );
 }
