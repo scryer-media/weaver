@@ -3039,6 +3039,8 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Spør sporere, DHT og LSD etter likemenn",
   "next.torrents.stated.FETCH_WAITING": "Ingen likemenn fra sporerne",
+  "next.torrents.stated.COPY_FAILED":
+    "Stoppet: kunne ikke kopiere data fra en fil",
   "next.torrents.stated.LINKED_FILES":
     "Stoppet: deler filer med en annen torrent",
   "next.torrents.stated.LISTED_FILES":

@@ -2860,6 +2860,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "正在向 Tracker、DHT 與 LSD 取得下載者",
   "next.torrents.stated.FETCH_WAITING": "Tracker 未提供下載者",
+  "next.torrents.stated.COPY_FAILED": "已停止：無法複製檔案的資料",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
   "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
   "next.torrents.stated.LISTERS_UNKNOWN":

@@ -163,14 +163,22 @@ was over the memory profile's ceiling.
 | `FETCHING_METADATA` | A magnet still fetching its metadata |
 | `CHECKING_FILES` | Checking pieces on disk |
 | `DOWNLOADING`, `STALLED` | Fetching; stalled means no data arrives |
-| `SEEDING`, `STOPPED` | Seeding; stopped after its seeding goal |
+| `SEEDING` | Seeding |
+| `STOPPED` | Stopped: after its seeding goal (`GOAL_MET`), while torrents are turned off or wind down, for a fault (`stateReason` or `stateDetail` says which), or as the operator asked |
 | `PAUSED` | Held by the operator |
 | `MOVING` | Its folder is being moved |
 | `NEEDS_CERTIFICATE` | An SSL torrent with no certificate: connects to no peer, announces nowhere |
 | `FILES_MISSING` | None of its files were there at load (e.g. a drive not mounted). A start, recheck or move looks again |
 
+A stopped torrent's job `state`: `FAILED` for a fault, with its reason;
+`COMPLETED` once it had completed; `QUEUED` when unfinished while torrents are
+turned off or wind down (it goes on once they are on); `PAUSED` when unfinished
+with nothing wrong (it goes on once resumed).
+
 `stateReason` (`TorrentStateReason`): `DISK_SPACE`, `DISK_TOO_SMALL`,
 `DISK_FULL` (a write found no room; fetches nothing, keeps seeding),
+`COPY_FAILED` (a wanted file's bytes could not be copied to it, so it stopped;
+`stateDetail` says why; resume it once the cause is gone),
 `LINKED_FILES` (a cross-seed's files are no longer as they were linked;
 `stateDetail` says how), `LISTED_FILES` (another torrent has a file this one
 has to write, so it stopped and wrote nothing; `stateDetail` names the other),

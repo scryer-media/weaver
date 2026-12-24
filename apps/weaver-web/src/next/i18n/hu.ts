@@ -3081,6 +3081,8 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",
   "next.torrents.stated.FETCH_WAITING": "Nincs peer a trackerektől",
+  "next.torrents.stated.COPY_FAILED":
+    "Leállítva: egy fájl adatait nem sikerült átmásolni",
   "next.torrents.stated.LINKED_FILES": "Leállítva: más torrenttel közös fájlok",
   "next.torrents.stated.LISTED_FILES":
     "Leállítva: egy másik torrenté ugyanez a fájl",

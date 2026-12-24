@@ -11726,6 +11726,11 @@ enum TorrentStateReason {
 	"""
 	FETCH_WAITING
 	"""
+	Stopped, as the bytes of a file it wants could not be copied to that
+	file. `stateDetail` says why.
+	"""
+	COPY_FAILED
+	"""
 	Stopped, as its files are another torrent's too, which it never
 	writes: one no longer matches it, or a piece would have to be
 	written. `stateDetail` says which.
