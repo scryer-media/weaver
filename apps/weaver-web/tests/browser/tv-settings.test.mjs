@@ -1498,9 +1498,13 @@ test("a row's actions are a whole screen inside the inset, on the first of them"
   assert.deepEqual(
     await page.getByTestId("webhook-remove").evaluate((action) => {
       const { left, right } = action.getBoundingClientRect();
-      return [Math.round(left), Math.round(innerWidth - right)];
+      return {
+        ends: [Math.round(left), Math.round(innerWidth - right)],
+        edge: getComputedStyle(action).borderTopColor,
+      };
     }),
-    [32, 32],
+    // Removing is told by its color, with no box around it alone.
+    { ends: [32, 32], edge: "rgba(0, 0, 0, 0)" },
   );
   await close();
 });
