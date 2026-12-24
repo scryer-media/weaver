@@ -10,25 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 use thing::{
-    Decision, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, Thing, decided, engine,
-    judge, judge_all, judge_on, keep, source, thing as a_thing,
+    Decision, FAILS_UNDER_WITH, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, SHAPE,
+    Seen, Thing, ThingFact, ThingField, ThingHead, decided, engine, judge, judge_all, judge_on,
+    keep, mixed_rules, mixed_subjects, seen, sized, source, thing as a_thing,
 };
 use weaver_rules::{
     DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
     OutputProblemKind, RuleId, Scalar,
 };
-
-const SHAPE: &str = r#"package weaver.job.rule_7
-import rego.v1
-
-keep if {
-    input.facts.done
-    input.facts.free > 0
-    input.thing.name == "lamp"
-}
-
-labels := ["kept"] if keep
-"#;
 
 #[test]
 fn a_rule_that_matches_decides_and_one_that_does_not_is_no_match() {
@@ -40,7 +29,7 @@ fn a_rule_that_matches_decides_and_one_that_does_not_is_no_match() {
         }
     );
     let mut other = a_thing();
-    other.field("name", Scalar::Text("chair".into()));
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
     assert!(matches!(judge_on(SHAPE, &other), Outcome::NoMatch));
 }
 
@@ -66,22 +55,26 @@ fn every_output_reaches_the_family() {
 #[test]
 fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
     let mut input = a_thing();
-    input.fact("free", Observation::Unknown(Reason::NotYet));
-    input.fact("ratio", Observation::Unknown(Reason::Unsupported));
+    input.fact(ThingFact::Free, Observation::Unknown(Reason::NotYet));
+    input.fact(ThingFact::Ratio, Observation::Unknown(Reason::Unsupported));
     // Were it run, this would fail.
     let fails = "keep if { to := 1 / 0; to > input.facts.free }";
     assert!(matches!(judge(fails), Outcome::Failed(Failure::Runtime)));
     let Outcome::Held(facts) = judge_on(fails, &input) else {
         panic!("not held");
     };
-    assert_eq!(facts, [("free", Reason::NotYet)]);
+    assert_eq!(facts, [(ThingFact::Free, Reason::NotYet)]);
     let Outcome::Held(facts) = judge_on("keep if input.facts.free > input.facts.ratio", &input)
     else {
         panic!("not held");
     };
+    // In the order of the catalog.
     assert_eq!(
         facts,
-        [("free", Reason::NotYet), ("ratio", Reason::Unsupported)]
+        [
+            (ThingFact::Ratio, Reason::Unsupported),
+            (ThingFact::Free, Reason::NotYet)
+        ]
     );
     // One that reads neither runs.
     assert_eq!(
@@ -93,7 +86,7 @@ fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
 #[test]
 fn a_rule_runs_when_a_fact_it_reads_is_absent() {
     let mut input = a_thing();
-    input.fact("free", Observation::Absent);
+    input.fact(ThingFact::Free, Observation::Absent);
     assert_eq!(
         decided(&judge_on("keep if not input.facts.free", &input)),
         &keep()
@@ -139,7 +132,7 @@ fn a_second_rule_under_one_id_is_refused() {
     let codes: Vec<_> = refused[0]
         .diagnostics
         .iter()
-        .map(|found| found.code)
+        .map(|found| found.code())
         .collect();
     assert_eq!(codes, [DiagnosticCode::DuplicateRule]);
     assert_eq!(decided(&judge_all(&engine, &a_thing())[0].outcome), &keep());
@@ -154,7 +147,7 @@ fn a_rule_that_fails_on_one_subject_fails_only_there() {
     ]);
     let mut evaluator = engine.evaluator();
     let mut empty = a_thing();
-    empty.field("size", Scalar::Uint(0));
+    empty.field(ThingField::Size, Scalar::Uint(0));
     let mut out = Vec::new();
     evaluator.judge(&empty, |_| true, &mut out);
     evaluator.judge(&a_thing(), |_| true, &mut out);
@@ -197,38 +190,46 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
     use OutputProblemKind::*;
     let long = |length: usize| "é".repeat(length / 2);
     let cases = [
-        ("keep := 1".to_owned(), "keep", WrongKind),
-        ("keep := null".to_owned(), "keep", WrongKind),
-        ("limit := \"1\"".to_owned(), "limit", WrongKind),
-        ("note := 1".to_owned(), "note", WrongKind),
-        ("labels := \"a\"".to_owned(), "labels", WrongKind),
-        ("labels := [1]".to_owned(), "labels", WrongKind),
-        ("limit := -1".to_owned(), "limit", Negative),
-        ("limit := 0 - 0.5".to_owned(), "limit", Negative),
-        ("limit := 1.5".to_owned(), "limit", NotWhole),
-        (format!("limit := {}", MAX_LIMIT + 1), "limit", TooLarge),
+        ("keep := 1".to_owned(), ThingHead::Keep, WrongKind),
+        ("keep := null".to_owned(), ThingHead::Keep, WrongKind),
+        ("limit := \"1\"".to_owned(), ThingHead::Limit, WrongKind),
+        ("note := 1".to_owned(), ThingHead::Note, WrongKind),
+        ("labels := \"a\"".to_owned(), ThingHead::Labels, WrongKind),
+        ("labels := [1]".to_owned(), ThingHead::Labels, WrongKind),
+        ("limit := -1".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 0 - 0.5".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 1.5".to_owned(), ThingHead::Limit, NotWhole),
+        (
+            format!("limit := {}", MAX_LIMIT + 1),
+            ThingHead::Limit,
+            TooLarge,
+        ),
         (
             "limit := 18446744073709551616".to_owned(),
-            "limit",
+            ThingHead::Limit,
             TooLarge,
         ),
         (
             format!("note := \"{}\"", long(NOTE_LEN + 2)),
-            "note",
+            ThingHead::Note,
             TooLong,
         ),
         (
             format!("labels := [\"{}\"]", long(LABEL_LEN + 2)),
-            "labels",
+            ThingHead::Labels,
             TooLong,
         ),
         (
             format!("labels := [\"a\"{}]", ", \"a\"".repeat(LABELS)),
-            "labels",
+            ThingHead::Labels,
             TooMany,
         ),
-        ("note := \"refused\"".to_owned(), "note", Refused),
-        ("keep := true\nlimit := -1".to_owned(), "limit", Negative),
+        ("note := \"refused\"".to_owned(), ThingHead::Note, Refused),
+        (
+            "keep := true\nlimit := -1".to_owned(),
+            ThingHead::Limit,
+            Negative,
+        ),
     ];
     for (rego, head, kind) in cases {
         let Outcome::Failed(Failure::Output(problem)) = judge(&rego) else {
@@ -249,7 +250,7 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
 fn an_input_over_its_limit_is_not_evaluated() {
     let sized = |size: usize| {
         let mut input = Input::new();
-        input.field("name", Scalar::Text("x".repeat(size).into()));
+        input.field(ThingField::Name, Scalar::Text("x".repeat(size).into()));
         assert_eq!(input.size(), size);
         input
     };
@@ -302,4 +303,153 @@ fn a_clone_judges_the_same_on_another_thread() {
     let [one, other] = threads.map(|thread| thread.join().unwrap());
     assert_eq!(one, other);
     assert_eq!(one[1].limit, Some(40));
+}
+
+#[test]
+fn a_rule_that_fails_under_with_leaves_the_rules_after_it_alone() {
+    let after = "limit := count(input.thing.labels)\nnote := input.thing.name";
+    for fails in FAILS_UNDER_WITH {
+        let judged = seen(judge_all(&engine(&[fails, after]), &sized(0)));
+        assert_eq!(judged[0].1, Seen::Failed(Failure::Runtime), "{fails}");
+        let alone = Decision {
+            limit: Some(2),
+            note: Some("lamp".to_owned()),
+            ..Decision::default()
+        };
+        assert_eq!(judged[1].1, Seen::Decided(alone), "{fails}");
+    }
+}
+
+#[test]
+fn a_rule_that_fails_under_with_judges_the_next_subject_normally() {
+    for fails in FAILS_UNDER_WITH {
+        let engine = engine(&[fails]);
+        let mut evaluator = engine.evaluator();
+        let mut out = Vec::new();
+        evaluator.judge(&sized(0), |_| true, &mut out);
+        assert_eq!(
+            seen(std::mem::take(&mut out))[0].1,
+            Seen::Failed(Failure::Runtime),
+            "{fails}"
+        );
+        evaluator.judge(&sized(40), |_| true, &mut out);
+        assert_eq!(seen(out), seen(judge_all(&engine, &sized(40))), "{fails}");
+    }
+}
+
+#[test]
+fn rules_together_come_to_what_each_comes_to_alone() {
+    let (rules, subjects) = (mixed_rules(), mixed_subjects());
+    let sources: Vec<_> = (1..)
+        .zip(&rules)
+        .map(|(id, rego)| source(id, rego))
+        .collect();
+    let (together, refused) = Engine::<Thing>::build(&sources);
+    assert_eq!(refused, []);
+    let mut evaluator = together.evaluator();
+    let mut kinds = [false; 4];
+    for subject in &subjects {
+        let mut judged = Vec::new();
+        evaluator.judge(subject, |_| true, &mut judged);
+        let judged = seen(judged);
+        let alone: Vec<_> = sources
+            .iter()
+            .flat_map(|rule| {
+                let (engine, refused) = Engine::<Thing>::build(&[*rule]);
+                assert_eq!(refused, []);
+                seen(judge_all(&engine, subject))
+            })
+            .collect();
+        assert_eq!(judged, alone);
+        for (_, outcome) in judged {
+            kinds[match outcome {
+                Seen::NoMatch => 0,
+                Seen::Decided(_) => 1,
+                Seen::Held(_) => 2,
+                Seen::Failed(_) => 3,
+            }] = true;
+        }
+    }
+    assert_eq!(kinds, [true; 4]);
+}
+
+#[test]
+fn a_rule_out_of_time_takes_none_from_the_others() {
+    // No time at all, but nobody looks at the clock until a rule has done
+    // more work than any of the small ones does, though not more than all.
+    let limits = Limits {
+        eval_time: Duration::from_nanos(1),
+        timer_check_interval: 400.try_into().unwrap(),
+        ..Thing::limits()
+    };
+    let long = "xs := [1, 2, 3, 4, 5, 6, 7, 8, 9]\n\
+                keep if {\n  input.thing.size == 40\n  \
+                count([1 | some a in xs; some b in xs; some c in xs; a + b + c == 99]) == 0\n}";
+    let small = "limit := input.thing.size + count([1 | some l in input.thing.labels; l != \"\"])";
+    let rules: Vec<_> = (1..=60)
+        .map(|id| source(id, if id == 3 { long } else { small }))
+        .collect();
+    let (engine, refused) = Engine::<Thing>::build_with_limits(&rules, limits);
+    assert_eq!(refused, []);
+    let mut evaluator = engine.evaluator();
+    for (size, of_long) in [
+        (40, Seen::Failed(Failure::TimeLimit)),
+        (41, Seen::NoMatch),
+        (40, Seen::Failed(Failure::TimeLimit)),
+    ] {
+        let mut out = Vec::new();
+        evaluator.judge(&sized(size), |_| true, &mut out);
+        let judged = seen(out);
+        assert_eq!(judged.len(), rules.len());
+        for (rule, outcome) in judged {
+            if rule == RuleId(3) {
+                assert_eq!(outcome, of_long);
+            } else {
+                let limit = Decision {
+                    limit: Some(size + 2),
+                    ..Decision::default()
+                };
+                assert_eq!(outcome, Seen::Decided(limit), "{rule:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_evaluator_answers_for_the_subject_it_is_given() {
+    let engine = engine(&[
+        "limit := input.thing.size",
+        "big if input.thing.size > 50\nkeep if big",
+        "note := input.thing.name",
+    ]);
+    let mut other = sized(60);
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
+    let mut evaluator = engine.evaluator();
+    let mut out = Vec::new();
+    evaluator.judge(&a_thing(), |_| true, &mut out);
+    evaluator.judge(&other, |_| true, &mut out);
+    let limit = |limit| {
+        Seen::Decided(Decision {
+            limit: Some(limit),
+            ..Decision::default()
+        })
+    };
+    let note = |note: &str| {
+        Seen::Decided(Decision {
+            note: Some(note.to_owned()),
+            ..Decision::default()
+        })
+    };
+    let outcomes: Vec<_> = seen(out).into_iter().map(|(_, outcome)| outcome).collect();
+    assert_eq!(
+        outcomes,
+        [
+            limit(40),
+            Seen::NoMatch,
+            note("lamp"),
+            limit(60),
+            Seen::Decided(keep()),
+            note("chair"),
+        ]
+    );
 }

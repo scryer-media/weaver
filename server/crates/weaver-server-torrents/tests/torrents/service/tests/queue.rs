@@ -261,6 +261,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,
@@ -1091,9 +1092,10 @@ async fn a_removal_whose_mark_is_refused_keeps_its_slot() {
         one.turns(&[a, b]).await,
         [(false, Some(1)), (true, Some(2))]
     );
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = service.remove(a, false).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.expect_err("the removal fails");
     service.settle().await;
     assert_eq!(
@@ -1107,9 +1109,10 @@ async fn a_removal_whose_mark_is_refused_keeps_its_slot() {
 async fn a_seed_whose_removals_mark_is_refused_still_announces() {
     let mut seeded = seeded().await;
     let service = seeded.rig.service.clone();
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = service.remove(seeded.job_id, false).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.expect_err("the removal fails");
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
     seeded.reannounced().await;

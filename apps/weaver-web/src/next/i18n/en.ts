@@ -799,6 +799,8 @@ export const nextEn: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Searching every settings panel.",
   "next.settings.revert": "Revert",
+  "next.settings.discard": "Discard",
+  "next.settings.keepEditing": "Keep editing",
   "next.settings.saveChanges": "Save changes",
   "next.settings.saved": "Saved",
   "next.settings.saveFailed": "Could not save these settings.",
@@ -1082,7 +1084,7 @@ export const nextEn: LocaleDictionary = {
     "Wait this long after a file stops changing before reading it, so a half-written NZB is never queued.",
   "next.watchFolder.categoryFromSubfolder": "Category from subfolder",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "A file in `watch/tv` is queued under the `tv` category.",
+    "A file in watch/tv is queued under the tv category.",
   "next.watchFolder.pauseScanning": "Pause scanning",
   "next.watchFolder.lastScan": "Last scan",
   "next.watchFolder.lastScanNote": "{{queued}} queued of {{found}} found",
@@ -1122,7 +1124,7 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "A pasted `Endpoint = host:port` line works here too.",
+    "A pasted Endpoint = host:port line works here too.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Enabled",
@@ -1892,7 +1894,7 @@ export const nextEn: LocaleDictionary = {
     "No feeds. Add one to have weaver watch an indexer's search.",
   "next.rss.addFeed": "Add feed",
   "next.rss.poll": "Poll",
-  "next.rss.rules": "Rules",
+  "next.rss.rules": "Feed rules",
   "next.rss.rulesNote": "applied in order, first match wins",
   "next.rss.feed": "Feed",
   "next.rss.action": "Action",
@@ -3001,6 +3003,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Asking trackers, DHT and LSD for peers",
   "next.torrents.stated.FETCH_WAITING": "No peers from trackers",
+  "next.torrents.stated.COPY_FAILED": "Stopped: could not copy a file's data",
   "next.torrents.stated.LINKED_FILES":
     "Stopped: files shared with another torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -3383,7 +3386,9 @@ export const nextEn: LocaleDictionary = {
   "next.networking.pools.title": "Proxy pools",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pools",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnel across all egress paths, and it reserves {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnels across all egress paths, and each reserves {{budget}} MiB.",
   "next.networking.pools.name": "Name",
   "next.networking.pools.type": "Proxy type",
@@ -4257,6 +4262,37 @@ export const nextEn: LocaleDictionary = {
   "next.rules.comparison.IS_NOT_EMPTY": "is not empty",
   "next.rules.comparison.HAS_VALUE": "has a value",
   "next.rules.comparison.HAS_NO_VALUE": "has no value",
+  "next.rules.field.age": "Age",
+  "next.rules.field.runUploaded": "Uploaded this run",
+  "next.rules.field.runDownloaded": "Downloaded this run",
+  "next.rules.field.have": "Data held",
+  "next.rules.field.wanted": "Size of wanted files",
+  "next.rules.field.remaining": "Remaining",
+  "next.rules.field.peersSeeding": "Connected seeds",
+  "next.rules.field.peersLeeching": "Connected leeches",
+  "next.rules.field.swarmSeeds": "Swarm seeds",
+  "next.rules.field.swarmLeechers": "Swarm leeches",
+  "next.rules.field.active": "Active time",
+  "next.rules.field.seedingRun": "Seeding time without a break",
+  "next.rules.field.idle": "Idle time",
+  "next.rules.field.completedFor": "Time since completed",
+  "next.rules.field.lastSeenComplete": "Time since last seen complete",
+  "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.infohash": "Info hash",
+  "next.rules.field.originalName": "Original name",
+  "next.rules.field.trackerHosts": "Tracker hosts",
+  "next.rules.field.trackerStatus": "Tracker status",
+  "next.rules.field.queuePosition": "Queue position",
+  "next.rules.field.pausedBy": "Paused by",
+  "next.rules.field.diskFree": "Free space",
+  "next.rules.field.completedFiles": "Completed files",
+  "next.rules.field.recoveryLeft": "Recovery files left",
+  "next.rules.field.hasPassword": "Has a password",
+  "next.rules.field.acceptedArticles": "Accepted articles",
+  "next.rules.field.errorCode": "Error code",
+  "next.rules.choice.kind.usenet_upload": "Usenet upload",
+  "next.rules.choice.kind.torrent_upload": "Torrent upload",
+  "next.rules.choice.paused_by.wifi": "Wi-Fi",
   "next.rules.choice.state.queued": "Queued",
   "next.rules.choice.state.checking": "Checking",
   "next.rules.choice.state.fetching_metadata": "Fetching metadata",
@@ -4392,8 +4428,6 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "The rule text is too large.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "The rule reads a field this server does not have.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "The rule sets an action this server does not have.",
   "next.refusal.RULE_NAME_TAKEN": "Another rule has this name.",
   "next.refusal.RULE_NAME_INVALID": "The name cannot be used.",
   "next.refusal.RULE_LIMIT_REACHED": "No more rules can be added.",
@@ -4410,6 +4444,28 @@ export const nextEn: LocaleDictionary = {
   "next.webhooks.removeConfirm": "Remove {{name}}?",
   "next.webhooks.empty": "No webhooks.",
   "next.webhooks.events": "Events",
+  "next.webhooks.eventName.JOB_ADDED": "Download added",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "All files downloaded",
+  "next.webhooks.eventName.JOB_FINISHED": "Download finished",
+  "next.webhooks.eventName.JOB_DELETED": "Download removed",
+  "next.webhooks.eventName.URL_COMPLETED": "Link handled",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "File downloaded",
+  "next.webhooks.eventName.NZB_ADDED": "NZB added",
+  "next.webhooks.eventName.NZB_NAMED": "NZB named",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB downloaded",
+  "next.webhooks.eventName.NZB_MARKED": "NZB marked",
+  "next.webhooks.eventName.NZB_DELETED": "NZB removed",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent added",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent downloaded",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent marked",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent removed",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Seeding finished",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Seeding stopped",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Quota: normal speed",
+  "next.webhooks.eventName.QUOTA_TRICKLE": "Quota: reduced speed",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Quota: stopped",
+  "next.webhooks.eventName.ROUTE_UP": "Route up",
+  "next.webhooks.eventName.ROUTE_DOWN": "Route down",
   "next.webhooks.eventGroup.jobs": "Jobs",
   "next.webhooks.eventGroup.usenet": "Usenet",
   "next.webhooks.eventGroup.torrents": "Torrents",
@@ -4785,11 +4841,75 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "The account's quota is full",
   "next.shares.outcome.SHARE_BUSY": "The share is busy",
   "next.shares.outcome.SIGN_IN_REFUSED": "The server refused the sign-in",
+  "next.shares.outcome.SESSION_REFUSED": "The server refused the session",
   "next.shares.outcome.ACCESS_DENIED": "The account may not use the share",
+  "next.shares.outcome.WRITE_REFUSED": "The account may not write to the share",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "The server does not offer encryption",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "The server requires encryption, which needs an account",
   "next.shares.outcome.SHARE_NOT_FOUND": "The server has no such share",
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
   "next.shares.outcome.PROTOCOL_ERROR": "The server broke the SMB protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "The server refused access to {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "The category no longer sends to this share",
+  "next.shares.failure.NAME_INVALID": "The share cannot hold the name",
+  "next.shares.failure.VERIFY_FAILED":
+    "The file on the share differs from the job's",
+  "next.shares.failure.LOCAL_READ":
+    "A file could not be read on Weaver's machine",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "The server gave an unexpected answer",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "A file or folder is missing on the share",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Another file on the share has the name",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "A file on the share is where a folder goes",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "A folder on the share is where a file goes",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "A folder on the share is not empty",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "The server does not support hard links",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "The server does not support copying files",
+  "next.shares.failure.DIFFERENT_SHARE": "The paths are on different volumes",
+  "next.shares.failure.TOO_LARGE": "The file is too large for the server",
+  "next.shares.failure.RESUME_REFUSED": "The upload cannot be resumed",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "The upload's saved position cannot be read",
+  "next.shares.failure.IS_A_LINK": "A link on the share is where a file goes",
+  "next.shares.failure.SHORT_WRITE": "The server wrote less than it was sent",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "The server does not support flushing files",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "The share does not support sparse files",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "The server does not support reserving space",
+  "next.refusal.NAME_TAKEN": "The name is already taken.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Enter a name.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Enter a server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Enter the server as a name or an address alone.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "The port must be between 1 and 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Enter a share.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "The share's name cannot have a slash.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Enter a username.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "The share no longer exists.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "The category {{category}} sends its jobs to this share.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "The password could not be saved.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "The saved password could not be read.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "The folder on the share is not valid.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Choose a saved share or a server, not both.",
 };

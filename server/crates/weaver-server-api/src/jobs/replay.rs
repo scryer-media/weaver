@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, broadcast};
 
 use crate::jobs::types::{
-    PersistedQueueEvent, QueueDownloadState, QueueEvent, QueueEventKind, QueueItem, QueueItemState,
-    QueuePhase, QueuePostState, QueueWaitReason, encode_event_cursor, global_queue_state,
-    queue_event_from_record, queue_item_from_job,
+    AttentionCode, PersistedQueueEvent, QueueDeliveryStage, QueueDownloadState, QueueEvent,
+    QueueEventKind, QueueItem, QueueItemState, QueuePhase, QueuePostState, QueueWaitReason,
+    encode_event_cursor, global_queue_state, queue_event_from_record, queue_item_from_job,
 };
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::events::model::PipelineEvent;
@@ -29,11 +29,12 @@ type DetailSignature = (
     QueueItemState,
     QueueDownloadState,
     QueuePostState,
+    Option<QueueDeliveryStage>,
     Option<QueueWaitReason>,
     Option<String>,
     Option<i64>,
 );
-type AttentionSignature = Option<(String, String)>;
+type AttentionSignature = Option<(AttentionCode, String)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProgressSignature {
     overall_bucket: u8,
@@ -362,6 +363,7 @@ async fn queue_event_records_from_pipeline_event(
                 PipelineEvent::JobCompleted { .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Completed;
+                    previous_item.delivery_stage = None;
                     previous_item.wait_reason = None;
                     previous_item.attention = None;
                     queue_events.push(PersistedQueueEvent {
@@ -378,6 +380,7 @@ async fn queue_event_records_from_pipeline_event(
                 PipelineEvent::JobFailed { error, .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Failed;
+                    previous_item.delivery_stage = None;
                     previous_item.error = Some(error.clone());
                     queue_events.push(PersistedQueueEvent {
                         occurred_at_ms,
@@ -543,6 +546,7 @@ fn queue_event_detail_signature(item: &QueueItem) -> DetailSignature {
         item.state,
         item.download_state,
         item.post_state,
+        item.delivery_stage,
         item.wait_reason,
         item.download_wait_reason.clone(),
         item.download_retry_at_epoch_ms.map(|at| at as i64),
@@ -552,7 +556,7 @@ fn queue_event_detail_signature(item: &QueueItem) -> DetailSignature {
 fn queue_event_attention_signature(item: &QueueItem) -> AttentionSignature {
     item.attention
         .as_ref()
-        .map(|value| (value.code.clone(), value.message.clone()))
+        .map(|value| (value.code, value.message.clone()))
 }
 
 fn queue_event_progress_signature(item: &QueueItem) -> ProgressSignature {
@@ -622,6 +626,7 @@ mod tests {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: JobId(PURGED_JOB_ID),
             job_hash: None,
@@ -643,6 +648,8 @@ mod tests {
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 1,

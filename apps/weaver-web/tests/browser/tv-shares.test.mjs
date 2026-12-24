@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { insetFaults } from "./tv-inset.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -329,7 +330,103 @@ test("an address is typed on the same screen, which takes its name from it", asy
     "nas.lan",
   );
   await back(page);
+  await focusOn(page, "confirm-dismiss");
+  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await page.keyboard.press("Enter");
   await focusOn(page, "Enter address");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a typed address takes a port, and one that is no address is refused before anything is asked", async () => {
+  const { page, context, errors } = await openShares();
+  await page.getByRole("button", { name: "Enter address" }).focus();
+  await page.keyboard.press("Enter");
+  await type(page, "field-shareHost", "192.0.2.50:0");
+  await walk(page, [["ArrowDown", "field-shareUsername"]]);
+  await type(page, "field-shareUsername", "media");
+  await walk(page, [["ArrowDown", "field-sharePassword"]]);
+  await type(page, "field-sharePassword", "typed");
+  await walk(page, [["ArrowDown", "Sign in"]]);
+  await page.keyboard.press("Enter");
+  // It says what is wrong and goes to the field it is wrong in.
+  await focusOn(page, "field-shareHost");
+  const alert = page.getByRole("alert");
+  assert.equal(await alert.innerText(), "A port is 1 to 65535.");
+  assert.equal(
+    await page.getByTestId("field-shareHost").getAttribute("aria-invalid"),
+    "true",
+  );
+  assert.deepEqual(await sent(page, "SmbHostShares"), []);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => !document.activeElement.readOnly);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("1445");
+  await alert.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Sign in" }).focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "share-listed-media");
+  const [asked] = await sent(page, "SmbHostShares");
+  assert.equal(asked.input.host, "192.0.2.50");
+  assert.equal(asked.input.port, 1445);
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shares-9");
+  const [added] = await sent(page, "AddSmbShare");
+  assert.equal(added.input.host, "192.0.2.50");
+  assert.equal(added.input.port, 1445);
+  // The list says the port, since it is not the usual one.
+  assert.equal(
+    await page.getByTestId("row-shares-9").innerText(),
+    "192.0.2.50:1445 media\n192.0.2.50:1445 · media",
+  );
+  // The saved share's address opens as it was typed.
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-shareHost");
+  assert.equal(
+    await page.getByTestId("field-shareHost").inputValue(),
+    "192.0.2.50:1445",
+  );
+  assert.equal(await page.getByTestId("field-sharePort").count(), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a server found on another port is listed and opened with it", async () => {
+  const { page, context, errors } = await open();
+  const search = {
+    state: "DONE",
+    outcome: "OK",
+    dropped: 0,
+    servers: [
+      {
+        id: 1,
+        addresses: ["2001:db8::4"],
+        port: 1445,
+        name: "NAS",
+        workgroup: null,
+        domain: null,
+        via: ["MDNS"],
+      },
+    ],
+  };
+  await answer(page, "FindSmbServers", { findSmbServers: search });
+  await go(page, "/settings/shares");
+  await focusOn(page, "share-server-1");
+  assert.equal(
+    await page.getByTestId("share-server-1").innerText(),
+    "NAS\n[2001:db8::4]:1445",
+  );
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-shareUsername");
+  assert.equal(
+    await page.getByTestId("field-shareHost").inputValue(),
+    "[2001:db8::4]:1445",
+  );
+  assert.equal(
+    await page.getByTestId("dialog-share").getAttribute("aria-label"),
+    "NAS",
+  );
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -342,7 +439,6 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
   await walk(page, [
     ["ArrowRight", "field-shareName"],
     ["ArrowDown", "field-shareShare"],
-    ["ArrowRight", "field-sharePort"],
     ["ArrowDown", "field-shareRequireEncryption"],
     ["ArrowDown", "field-shareVerifyUploads"],
     ["ArrowDown", "Back"],
@@ -402,6 +498,16 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
   await context.close();
 });
 
+test("a share added on another device is listed while the page is open", async () => {
+  const { page, context, errors } = await openShares();
+  await page.getByTestId("row-shares-4").waitFor();
+  await page.evaluate(() => window.androidFixture.shareAdded("Attic media"));
+  await page.getByTestId("row-shares-12").waitFor();
+  await focusOn(page, "share-server-1");
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a category is sent to this device or to one share, chosen with the arrows", async () => {
   const { page, context, errors } = await open();
   await page.evaluate(() => window.androidFixture.setTorrents("on"));
@@ -423,7 +529,8 @@ test("a category is sent to this device or to one share, chosen with the arrows"
   await page.keyboard.press("Enter");
   await page.getByTestId("field-shareFolder").waitFor({ state: "detached" });
   await focusOn(page, "row-shareDest-device");
-  // The category's other settings follow on the same screen.
+  // The category's other settings follow on the same screen, edge to edge.
+  assert.deepEqual(await insetFaults(page), []);
   await walk(page, [
     ["ArrowDown", "row-shareDest-4"],
     ["ArrowDown", "field-destDir"],
@@ -491,10 +598,19 @@ test("any other browser keeps the table, its editor and its pickers", async () =
     await page.getByTestId("field-shareShare").inputValue(),
     "public",
   );
+  // One field takes the address with its port, and says when it is none.
+  assert.equal(await page.getByTestId("field-sharePort").count(), 0);
+  await page.getByTestId("field-shareHost").fill("nas lan:1445");
+  await page.getByTestId("editor-save").click();
+  await editor.getByText("Enter a valid host and port.").waitFor();
+  assert.deepEqual(await sent(page, "UpdateSmbShare"), []);
+  await page.getByTestId("field-shareHost").fill("nas.lan:1445");
   await page.getByTestId("editor-save").click();
   await editor.waitFor({ state: "detached" });
   const [change] = await sent(page, "UpdateSmbShare");
   assert.equal(change.input.share, "public");
+  assert.equal(change.input.host, "nas.lan");
+  assert.equal(change.input.port, 1445);
   await go(page, "/settings/categories");
   await page.getByTestId("row-categories-7").click();
   await page.getByTestId("dialog-category").waitFor();
@@ -503,6 +619,39 @@ test("any other browser keeps the table, its editor and its pickers", async () =
     await page.getByRole("radiogroup", { name: "Send to" }).count(),
     0,
   );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a full-screen form that was edited is left only after it is asked about", async () => {
+  const { page, context, errors } = await open();
+  await go(page, "/settings/categories");
+  await page.getByTestId("row-categories-7").waitFor();
+  await page.getByTestId("row-categories-7").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-4");
+  const form = page.getByTestId("dialog-category");
+  await walk(page, [["ArrowUp", "row-shareDest-device"]]);
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-shareFolder").waitFor({ state: "detached" });
+  // The remote's Back and the screen's own are the same way out.
+  await back(page);
+  await focusOn(page, "confirm-dismiss");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-device");
+  await form.getByRole("button", { name: "Back", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "confirm-dismiss");
+  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await page.keyboard.press("Enter");
+  await form.waitFor({ state: "detached" });
+  assert.deepEqual(await sent(page, "UpdateCategory"), []);
+  // As it was, one press leaves it.
+  await focusOn(page, "row-categories-7");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-4");
+  await back(page);
+  await form.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   await context.close();
 });

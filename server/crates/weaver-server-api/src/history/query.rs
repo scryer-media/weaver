@@ -197,11 +197,7 @@ impl HistoryQuery {
         let handle = ctx.data::<SchedulerHandle>()?.clone();
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
 
-        let live_job = match handle.get_job(JobId(job_id)) {
-            Ok(info) => Some(info),
-            Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-            Err(e) => return Err(crate::observability::scheduler_error(e)),
-        };
+        let live_job = crate::jobs::paging::read_row(handle.state(), JobId(job_id));
         let live_only = live_job.is_some();
 
         let (events, history) = spawn_blocking_with(
@@ -420,11 +416,9 @@ async fn load_job_detail_snapshot_with(
     + 'static,
 ) -> Result<JobDetailSnapshot> {
     let snapshot_started = Instant::now();
-    let live_job = match handle.get_job(JobId(job_id)) {
-        Ok(info) => Some(info),
-        Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-        Err(error) => return Err(crate::observability::scheduler_error(error)),
-    };
+    // Live as `queueItem` has it: the queue holds a row for it. A finished job
+    // is history's, also while the queue still remembers it.
+    let live_job = crate::jobs::paging::read_row(handle.state(), JobId(job_id));
     let live_only = live_job.is_some();
 
     let (events, history, delete_states) = spawn_blocking_with(
@@ -1324,6 +1318,7 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: row.output_share.clone(),
+        failure: row.failure.clone(),
         job_id: JobId(row.job_id),
         protocol: row.protocol,
         job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -1348,6 +1343,8 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: row.failed_bytes,
         health: row.health,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -1384,6 +1381,7 @@ mod tests {
     fn history_row(job_id: u64, status: &str, completed_at: i64) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,

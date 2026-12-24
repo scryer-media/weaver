@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use core::marker::PhantomData;
+
 use regorus::Value;
 
-use crate::family::{Family, Head, HeadKind};
+use crate::family::{Family, HeadKind, Name};
 
 /// 2^64, the first whole number a `u64` cannot hold.
 const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
 
 /// The outputs of one rule on one subject, held to the family's catalog.
-pub struct Heads<'a> {
-    catalog: &'static [Head],
+pub struct Heads<'a, F> {
     decision: &'a Value,
+    family: PhantomData<fn() -> F>,
 }
 
 /// An output the family cannot use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("output `{head}` {kind}")]
-pub struct OutputProblem {
-    pub head: &'static str,
+#[error("output `{}` {kind}", .head.name())]
+pub struct OutputProblem<H: Name> {
+    pub head: H,
     pub kind: OutputProblemKind,
 }
 
@@ -42,16 +44,16 @@ pub enum OutputProblemKind {
     Refused,
 }
 
-impl<'a> Heads<'a> {
-    pub(crate) fn new<F: Family>(decision: &'a Value) -> Self {
+impl<'a, F: Family> Heads<'a, F> {
+    pub(crate) fn new(decision: &'a Value) -> Self {
         Self {
-            catalog: F::HEADS,
             decision,
+            family: PhantomData,
         }
     }
 
     /// Whether the rule set the flag.
-    pub fn flag(&self, head: &'static str) -> Result<bool, OutputProblem> {
+    pub fn flag(&self, head: F::Head) -> Result<bool, OutputProblem<F::Head>> {
         match (self.listed(head), self.value(head)) {
             (Some(HeadKind::Flag), value) => read_flag(value),
             _ => Err(self.not_listed(head)),
@@ -60,7 +62,7 @@ impl<'a> Heads<'a> {
     }
 
     /// The whole number the rule set.
-    pub fn uint(&self, head: &'static str) -> Result<Option<u64>, OutputProblem> {
+    pub fn uint(&self, head: F::Head) -> Result<Option<u64>, OutputProblem<F::Head>> {
         match (self.listed(head), self.value(head)) {
             (Some(HeadKind::Uint { max }), value) => read_uint(value, max),
             _ => Err(self.not_listed(head)),
@@ -69,7 +71,7 @@ impl<'a> Heads<'a> {
     }
 
     /// The text the rule set.
-    pub fn text(&self, head: &'static str) -> Result<Option<&str>, OutputProblem> {
+    pub fn text(&self, head: F::Head) -> Result<Option<&str>, OutputProblem<F::Head>> {
         match (self.listed(head), self.value(head)) {
             (Some(HeadKind::Text { max_len }), value) => read_text(value, max_len),
             _ => Err(self.not_listed(head)),
@@ -79,7 +81,7 @@ impl<'a> Heads<'a> {
 
     /// The texts the rule set. An array keeps its order; a set comes out
     /// sorted.
-    pub fn text_list(&self, head: &'static str) -> Result<Vec<&str>, OutputProblem> {
+    pub fn text_list(&self, head: F::Head) -> Result<Vec<&str>, OutputProblem<F::Head>> {
         match (self.listed(head), self.value(head)) {
             (Some(HeadKind::TextList { max_items, max_len }), value) => {
                 read_text_list(value, max_items, max_len)
@@ -89,9 +91,13 @@ impl<'a> Heads<'a> {
         .map_err(|kind| OutputProblem { head, kind })
     }
 
-    /// Whether the rule left this head at its default.
-    pub(crate) fn at_default(&self, head: &Head) -> bool {
-        match (head.kind, self.value(head.name)) {
+    /// Whether the rule left this head at its default. The rule cannot set one
+    /// the catalog does not have.
+    pub(crate) fn at_default(&self, head: F::Head) -> bool {
+        let Some(kind) = self.listed(head) else {
+            return true;
+        };
+        match (kind, self.value(head)) {
             (_, Value::Undefined)
             | (HeadKind::Flag, Value::Bool(false))
             | (HeadKind::Uint { .. } | HeadKind::Text { .. }, Value::Null) => true,
@@ -109,34 +115,39 @@ impl<'a> Heads<'a> {
 
     /// Checks a head against the catalog, so an output that breaks it is
     /// refused even when the family never reads it.
-    pub(crate) fn check(&self, head: &Head) -> Result<(), OutputProblem> {
-        match head.kind {
-            HeadKind::Flag => self.flag(head.name).map(drop),
-            HeadKind::Uint { .. } => self.uint(head.name).map(drop),
-            HeadKind::Text { .. } => self.text(head.name).map(drop),
-            HeadKind::TextList { .. } => self.text_list(head.name).map(drop),
+    pub(crate) fn check(&self, head: F::Head) -> Result<(), OutputProblem<F::Head>> {
+        match self.listed(head) {
+            Some(HeadKind::Flag) => self.flag(head).map(drop),
+            Some(HeadKind::Uint { .. }) => self.uint(head).map(drop),
+            Some(HeadKind::Text { .. }) => self.text(head).map(drop),
+            Some(HeadKind::TextList { .. }) => self.text_list(head).map(drop),
+            None => Err(OutputProblem {
+                head,
+                kind: self.not_listed(head),
+            }),
         }
     }
 
-    fn listed(&self, name: &str) -> Option<HeadKind> {
-        self.catalog
+    fn listed(&self, head: F::Head) -> Option<HeadKind> {
+        F::HEADS
             .iter()
-            .find(|head| head.name == name)
-            .map(|head| head.kind)
+            .find(|spec| spec.head == head)
+            .map(|spec| spec.kind)
     }
 
     /// Asking for a head the catalog does not have in that kind is a
     /// programmer error.
-    fn not_listed(&self, head: &str) -> OutputProblemKind {
-        debug_assert!(false, "{head} is not a head of that kind");
+    fn not_listed(&self, head: F::Head) -> OutputProblemKind {
+        debug_assert!(false, "{head:?} is not a head of that kind");
         OutputProblemKind::WrongKind
     }
 
-    fn value(&self, name: &str) -> &'a Value {
+    fn value(&self, head: F::Head) -> &'a Value {
         const UNDEFINED: &Value = &Value::Undefined;
         let Value::Object(heads) = self.decision else {
             return UNDEFINED;
         };
+        let name = head.name();
         heads
             .iter()
             .find(|(key, _)| matches!(key, Value::String(key) if key.as_ref() == name))

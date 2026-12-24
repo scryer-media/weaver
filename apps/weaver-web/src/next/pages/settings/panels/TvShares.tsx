@@ -2,16 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useLayoutEffect, useRef, type Ref } from "react";
-import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   NEW_SMB_SHARE,
-  foundHost,
+  foundAddress,
   outcomeKey,
   pickedShare,
   serverName,
   sharePlace,
   signInNeeds,
+  testResultText,
   type SmbServerFound,
   type SmbShare,
   type SmbShareForm,
@@ -23,7 +23,6 @@ import {
   TvCard,
   TvField,
   TvNote,
-  TvNumberField,
   TvRow,
   TvScreen,
   TvScroll,
@@ -133,8 +132,8 @@ export function TvSharesScreen({
                   key={server.id}
                   testId={settingsIds.shareServer(server.id)}
                   cells={[
-                    [server.name ?? foundHost(server), 2],
-                    [server.name === null ? "" : foundHost(server), 2.4],
+                    [server.name ?? foundAddress(server), 2],
+                    [server.name === null ? "" : foundAddress(server), 2.4],
                     ["", 1.2],
                   ]}
                   onClick={() => onOpenServer(server)}
@@ -210,19 +209,18 @@ export function TvServerScreen({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  useBackDismiss(true, onClose);
   const editor = useShareEditor({
     saved: null,
     start: server
-      ? { ...NEW_SMB_SHARE, host: foundHost(server), port: server.port }
+      ? { ...NEW_SMB_SHARE, address: foundAddress(server) }
       : NEW_SMB_SHARE,
     onSaved,
   });
   const { form, listing: account } = editor;
   const { answer, failure, listing, list, clear } = useHostShares();
-  const name = serverName(form.host, server);
+  const name = serverName(form.address, server);
 
-  const host = useRef<HTMLInputElement>(null);
+  const address = useRef<HTMLInputElement>(null);
   const username = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const card = useRef<HTMLDivElement>(null);
@@ -237,8 +235,8 @@ export function TvServerScreen({
   const signIn = () => {
     if (listing) return;
     const missing = signInNeeds(form);
-    if (missing !== null || account === null) {
-      ({ host, username, password })[missing ?? "host"].current?.focus();
+    if (missing !== null || editor.readAddress() === null || !account) {
+      ({ address, username, password })[missing ?? "address"].current?.focus();
       return;
     }
     void list(account);
@@ -257,17 +255,19 @@ export function TvServerScreen({
       title={name || t("next.shares.enterAddress")}
       crumb={useSharesCrumb()}
       testId={testIds.dialog("share")}
-      initialFocus={server ? username : host}
+      initialFocus={server ? username : address}
       onBack={onClose}
+      form
     >
       <div className="flex min-h-0 flex-1 gap-14">
         <TvScroll>
           <TvField
-            ref={host}
+            ref={address}
             testId={testIds.field("shareHost")}
             label={t("next.providers.host")}
-            value={form.host}
-            onChange={(next) => patch({ host: next })}
+            value={form.address}
+            invalid={editor.addressProblem !== null}
+            onChange={(next) => patch({ address: next })}
           />
           <AccountFields form={form} patch={patch} usernameRef={username} />
           <TvField
@@ -283,6 +283,10 @@ export function TvServerScreen({
           </TvButton>
         </TvScroll>
         <TvScroll>
+          {/* A refused address, before there are any shares to tell it above. */}
+          {editor.error !== null && answer === null ? (
+            <TvAlert>{editor.error}</TvAlert>
+          ) : null}
           {listing || failure !== null || answer !== null ? (
             <TvSection
               label={t("next.shares.shares")}
@@ -295,7 +299,9 @@ export function TvServerScreen({
               }
             >
               {failure === null ? null : <TvAlert>{failure}</TvAlert>}
-              {editor.error === null ? null : <TvAlert>{editor.error}</TvAlert>}
+              {editor.error === null || answer === null ? null : (
+                <TvAlert>{editor.error}</TvAlert>
+              )}
               {answer === null ? null : answer.outcome === "SIGN_IN_REFUSED" ? (
                 <TvAlert>{t("next.shares.signInRefused")}</TvAlert>
               ) : answer.outcome !== "OK" ? (
@@ -340,7 +346,6 @@ export function TvShareScreen({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  useBackDismiss(true, onClose);
   const editor = useShareEditor({
     saved: share,
     onSaved: onChanged,
@@ -355,6 +360,7 @@ export function TvShareScreen({
         crumb={useSharesCrumb()}
         testId={testIds.dialog("share")}
         onBack={onClose}
+        form
         bar={
           <>
             <TvButton
@@ -389,8 +395,9 @@ export function TvShareScreen({
             <TvField
               testId={testIds.field("shareHost")}
               label={t("next.providers.host")}
-              value={form.host}
-              onChange={(host) => patch({ host })}
+              value={form.address}
+              invalid={editor.addressProblem !== null}
+              onChange={(address) => patch({ address })}
             />
             <AccountFields form={form} patch={patch} />
             <TvField
@@ -410,24 +417,12 @@ export function TvShareScreen({
               value={form.name}
               onChange={(name) => patch({ name })}
             />
-            <div className="flex flex-none gap-4">
-              <TvField
-                className="flex-[58_1_0]"
-                testId={testIds.field("shareShare")}
-                label={t("next.shares.share")}
-                value={form.share}
-                onChange={(next) => patch({ share: next })}
-              />
-              <TvNumberField
-                className="flex-[42_1_0]"
-                testId={testIds.field("sharePort")}
-                label={t("next.providers.port")}
-                value={form.port}
-                min={1}
-                max={65535}
-                onChange={(port) => patch({ port })}
-              />
-            </div>
+            <TvField
+              testId={testIds.field("shareShare")}
+              label={t("next.shares.share")}
+              value={form.share}
+              onChange={(next) => patch({ share: next })}
+            />
             <TvCard>
               <TvRow
                 testId={testIds.field("shareRequireEncryption")}
@@ -458,14 +453,14 @@ export function TvShareScreen({
                     outcome={result.outcome}
                   >
                     {result.freeBytes === null || result.totalBytes === null
-                      ? t(outcomeKey(result.outcome))
+                      ? testResultText(t, result)
                       : t("next.shares.room", {
                           free: formatSize(result.freeBytes),
                           total: formatSize(result.totalBytes),
                         })}
                   </TvNote>
                 ) : (
-                  <TvAlert>{t(outcomeKey(result.outcome))}</TvAlert>
+                  <TvAlert>{testResultText(t, result)}</TvAlert>
                 )}
               </div>
             )}

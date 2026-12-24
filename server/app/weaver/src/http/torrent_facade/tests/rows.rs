@@ -952,7 +952,7 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(POLLER),
         id: 1_186,
-        scope: "admin".to_owned(),
+        scope: CallerScope::Admin,
     });
     let get = |path: String| {
         let rig = &rig;

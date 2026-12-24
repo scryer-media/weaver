@@ -608,7 +608,8 @@ One page of the files a finished job delivered whole.
 """
 type CompletedFilesPage {
 	"""
-	The job's output folder.
+	The job's output folder; for a job sent to an SMB share, its folder
+	there.
 	"""
 	outputDir: String!
 	"""
@@ -2523,6 +2524,12 @@ type HistoryItem {
 	on this machine.
 	"""
 	outputShare: OutputShare
+	"""
+	Why the job's files could not be sent to its SMB share. Null for a job
+	that failed for anything else, and for one that failed before this was
+	kept.
+	"""
+	failure: ShareSendFailure
 	createdAt: DateTime!
 	completedAt: DateTime!
 	attention: QueueAttention
@@ -3298,6 +3305,9 @@ type JobOutputFile {
 One page of a job's output files, and the totals of all of them.
 """
 type JobOutputResult {
+	"""
+	The job's folder; for a job sent to an SMB share, its folder there.
+	"""
 	outputDir: String!
 	"""
 	The bytes of every file, not only of this page.
@@ -3312,6 +3322,11 @@ type JobOutputResult {
 	files.
 	"""
 	archived: Boolean!
+	"""
+	True when the files are the ones the job sent to an SMB share; an
+	archive leaves them there.
+	"""
+	onShare: Boolean!
 	"""
 	The `after` that asks for the next page; null on the last page.
 	"""
@@ -4213,8 +4228,9 @@ type MutationRoot {
 	"""
 	deleteSmbShare(id: Int!): Boolean!
 	"""
-	Sign in to a saved SMB share over its route and ask how much room it
-	has.
+	Sign in to a saved SMB share over its route, ask how much room it has,
+	and write and remove a small file in each folder a category sends its
+	jobs to, or in its root when none does.
 	"""
 	testSmbShare(id: Int!): SmbShareTestResult!
 	"""
@@ -4726,8 +4742,8 @@ type MutationRoot {
 	"""
 	setTorrentRateLimits(id: Int!, uploadBps: Int, downloadBps: Int): Torrent!
 	"""
-	Add `urls` as one tier after the torrent's last; the ones it lists
-	already are left out.
+	Add `urls` as one tier after the torrent's last. One it lists already
+	stays where it is and counts as yours, so it may be at any address.
 	"""
 	addTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -4739,9 +4755,10 @@ type MutationRoot {
 	"""
 	removeTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
-	Add `urls` to the torrent's web seeds; the ones it lists already are
-	left out. Each is percent-decoded and must parse with an http,
-	https or ftp scheme, else nothing is added (INVALID_INPUT).
+	Add `urls` to the torrent's web seeds. One it lists already stays
+	where it is and counts as yours, so it may be at any address. Each is
+	percent-decoded and must parse with an http, https or ftp scheme,
+	else nothing is added (INVALID_INPUT).
 	"""
 	addTorrentWebSeeds(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -5289,6 +5306,10 @@ type OutputShare {
 	The job's folder on the share, "/"-separated.
 	"""
 	path: String!
+	"""
+	The server's port. Null for a job that was sent before Weaver kept it.
+	"""
+	port: Int
 }
 
 type P2pRung {
@@ -6501,7 +6522,9 @@ type QueryRoot {
 	duplicateSnapshot(id: Int!): DuplicateIdentitySnapshotInfo
 	"""
 	List one page of the files in a job's output directory, in file name
-	order, with the totals of all of them. Once the entry was archived,
+	order, with the totals of all of them. A job sent to an SMB share
+	lists what it put there, in path order, and `outputDir` is its folder
+	on the share, as `//host/share/path`. Once the entry was archived,
 	the list is the record kept of its files and `archived` is true.
 	"""
 	jobOutputFiles(		jobId: Int!,
@@ -6522,11 +6545,13 @@ type QueryRoot {
 	torrent lists, from its own file list, the files it wanted and has
 	whole and what its unpacking placed beside them, under the folder its
 	files are in, in the order the torrent lists them; its cursor is a
-	place in that list. Null while the job has not finished or is not
-	known, for a partial job whose history does not record which files
-	it left not whole, and for a torrent whose history does not record
-	its files. Once the entry was archived, or its folder is gone, the
-	page is empty.
+	place in that list. A job sent to an SMB share lists what it put
+	there, under its folder on the share, by the rules for its outcome.
+	Null while the job has not finished or is not known, for a partial
+	job whose history does not record which files it left not whole, and
+	for a torrent whose history does not record its files. Once the entry
+	was archived, or its folder on this machine is gone, the page is
+	empty.
 	"""
 	completedFiles(		jobId: Int!,
 		"""
@@ -6910,8 +6935,12 @@ type QueryRoot {
 }
 
 type QueueAttention {
-	code: String!
 	message: String!
+	"""
+	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+	"""
+	lostBytes: Int
+	code: String!
 }
 
 """
@@ -6970,6 +6999,20 @@ type QueueCommandResult {
 	message: String
 	item: QueueItem
 	globalState: GlobalQueueState
+}
+
+"""
+Which part of its delivery a finished job is in.
+"""
+enum QueueDeliveryStage {
+	"""
+	Its files are moved to the complete folder.
+	"""
+	MOVING
+	"""
+	Its files are sent to an SMB share, or wait for the share.
+	"""
+	SENDING
 }
 
 """
@@ -7061,6 +7104,12 @@ type QueueItem {
 	outcome: JobOutcome
 	downloadState: QueueDownloadState!
 	postState: QueuePostState!
+	"""
+	Whether a `FINALIZING` job is moved to the complete folder or sent to
+	an SMB share, `SENDING` too while the share keeps it waiting
+	(`waitReason`); null in every other state.
+	"""
+	deliveryStage: QueueDeliveryStage
 	waitReason: QueueWaitReason
 	downloadWaitReason: String
 	downloadRetryAtEpochMs: Float
@@ -7120,6 +7169,11 @@ type QueueItem {
 	send has made its folder there.
 	"""
 	outputShare: OutputShare
+	"""
+	Why the job's files could not be sent to its SMB share; null while
+	they have not failed to be.
+	"""
+	failure: ShareSendFailure
 	createdAt: DateTime!
 	attention: QueueAttention
 	"""
@@ -9105,6 +9159,139 @@ input ShareDestinationInput {
 }
 
 """
+Why a job's send to its SMB share failed.
+"""
+type ShareSendFailure {
+	code: ShareSendFailureCode!
+	"""
+	The file or folder it was about; null for a cause that is about none.
+	Relative to the share for an answer of the server's, and to the job's
+	folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
+	"""
+	file: String
+}
+
+"""
+Why a job's files could not be sent to its SMB share.
+"""
+enum ShareSendFailureCode {
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	"""
+	The server accepted the account, or does not say, and refused the session.
+	"""
+	SESSION_REFUSED
+	ACCESS_DENIED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	The share was deleted, or the job's category no longer names it.
+	"""
+	SHARE_GONE
+	"""
+	The share cannot hold the name.
+	"""
+	NAME_INVALID
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The file on the share differs from the job's.
+	"""
+	VERIFY_FAILED
+	"""
+	A file of the job could not be read on this machine.
+	"""
+	LOCAL_READ
+	"""
+	The server answered with a status that has no meaning here.
+	"""
+	UNEXPECTED_STATUS
+	"""
+	The server sent a reply that cannot be read.
+	"""
+	MALFORMED_REPLY
+	"""
+	A folder or file is missing on the share.
+	"""
+	MISSING_ON_SHARE
+	"""
+	Another file on the share has the name.
+	"""
+	ALREADY_EXISTS
+	"""
+	A file on the share is where a folder goes.
+	"""
+	NOT_A_DIRECTORY
+	"""
+	A folder on the share is where a file goes.
+	"""
+	IS_A_DIRECTORY
+	"""
+	A folder on the share is not empty.
+	"""
+	DIRECTORY_NOT_EMPTY
+	"""
+	The server does not support hard links.
+	"""
+	LINKS_UNSUPPORTED
+	"""
+	The server does not support copying on the server.
+	"""
+	COPY_UNSUPPORTED
+	"""
+	The two paths are on different volumes.
+	"""
+	DIFFERENT_SHARE
+	"""
+	The file is over the size the server takes.
+	"""
+	TOO_LARGE
+	"""
+	The upload cannot be resumed.
+	"""
+	RESUME_REFUSED
+	"""
+	The saved checkpoint cannot be read.
+	"""
+	CHECKPOINT_UNREADABLE
+	"""
+	A link on the share is where a file goes.
+	"""
+	IS_A_LINK
+	"""
+	The server wrote less than it was sent.
+	"""
+	SHORT_WRITE
+	"""
+	The server does not support flushing a file.
+	"""
+	FLUSH_UNSUPPORTED
+	"""
+	The share does not support sparse files.
+	"""
+	SPARSE_UNSUPPORTED
+	"""
+	The server does not support reserving room for a file.
+	"""
+	RESERVE_UNSUPPORTED
+}
+
+"""
 The server to list the shares of: a saved share's, with the account saved
 for it, or one that is not saved, with the account given.
 """
@@ -9285,7 +9472,7 @@ What a test of an SMB share came to.
 """
 enum SmbShareTestOutcome {
 	"""
-	Signed in, and the share answered how much room it has.
+	Signed in, the share answered how much room it has, and it took a file.
 	"""
 	OK
 	"""
@@ -9309,11 +9496,25 @@ enum SmbShareTestOutcome {
 	The user name or password was refused, or none is saved.
 	"""
 	SIGN_IN_REFUSED
+	"""
+	The server refused the session: it accepted the account, or does not say.
+	"""
+	SESSION_REFUSED
 	ACCESS_DENIED
+	"""
+	The account may use the share and not write in a folder a category sends
+	its jobs to.
+	"""
+	WRITE_REFUSED
 	"""
 	Encryption is required and the server does not offer it.
 	"""
 	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
 	"""
 	The server has no share of that name.
 	"""
@@ -9338,6 +9539,12 @@ type SmbShareTestResult {
 	The size of the share; null unless the outcome is OK.
 	"""
 	totalBytes: Int
+	"""
+	The folder the account may not write in, one of those the categories
+	send to, relative to the share and `/`-separated, and empty for the
+	share's root; null unless the outcome is WRITE_REFUSED.
+	"""
+	folder: String
 }
 
 type SpeedTestFailure {
@@ -11716,6 +11923,11 @@ enum TorrentStateReason {
 	Fetching its metadata, with no peers named that may serve it.
 	"""
 	FETCH_WAITING
+	"""
+	Stopped, as the bytes of a file it wants could not be copied to that
+	file. `stateDetail` says why.
+	"""
+	COPY_FAILED
 	"""
 	Stopped, as its files are another torrent's too, which it never
 	writes: one no longer matches it, or a piece would have to be

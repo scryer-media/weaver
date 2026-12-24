@@ -377,6 +377,20 @@ async fn heard_past(heard: &mut watch::Receiver<Vec<String>>, count: usize) -> S
 }
 
 // What `request` says of `name`; none when it does not.
+// What the announce `request` tells its tracker.
+fn event(request: &str) -> Told {
+    Told::of(said(request, "event"))
+}
+
+// The same of each announce heard, in order.
+fn events(heard: &watch::Receiver<Vec<String>>) -> Vec<Told> {
+    heard
+        .borrow()
+        .iter()
+        .map(|request| event(request))
+        .collect()
+}
+
 fn said<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     let query = request.split(' ').nth(1)?.split_once('?')?.1;
     query
@@ -433,10 +447,10 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
 
     tracked(service, added.job_id, &url).await;
     let started = heard_past(&mut heard, 0).await;
-    let counters = ["event", "uploaded", "downloaded", "left"];
+    let counters = ["uploaded", "downloaded", "left"];
     assert_eq!(
-        counters.map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0"), Some("0")],
+        (event(&started), counters.map(|name| said(&started, name))),
+        (Told::Started, [Some("0"); 3]),
         "{started}"
     );
     for name in ["peer_id", "key", "info_hash"] {
@@ -447,20 +461,18 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
     service.reannounce(added.job_id).await.unwrap();
     let next = heard_past(&mut heard, 1).await;
     assert_eq!(
-        counters.map(|name| said(&next, name).filter(|said| !said.is_empty())),
-        [None, Some("0"), Some("0"), Some("0")],
+        (event(&next), counters.map(|name| said(&next, name))),
+        (Told::Regular, [Some("0"); 3]),
         "{next}"
     );
     announces_answered(service, added.job_id).await;
     announces_answered(service, held.source).await;
     // Its stop is the last its tracker hears.
     service.stop().await;
-    let events: Vec<_> = heard
-        .borrow()
-        .iter()
-        .map(|request| said(request, "event").unwrap_or_default().to_owned())
-        .collect();
-    assert_eq!(events, ["started", "", "stopped"]);
+    assert_eq!(
+        events(&heard),
+        [Told::Started, Told::Regular, Told::Stopped]
+    );
     held.assert_held_whole();
 }
 

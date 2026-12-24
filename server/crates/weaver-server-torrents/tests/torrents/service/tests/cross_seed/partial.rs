@@ -109,15 +109,7 @@ async fn peer_with(
     (session, addr)
 }
 
-fn events(heard: &watch::Receiver<Vec<String>>) -> Vec<String> {
-    let heard = heard.borrow();
-    let events = heard.iter().map(|request| said(request, "event"));
-    events
-        .map(|event| event.unwrap_or_default().to_owned())
-        .collect()
-}
-
-const COUNTERS: [&str; 4] = ["event", "uploaded", "downloaded", "left"];
+const COUNTERS: [&str; 3] = ["uploaded", "downloaded", "left"];
 
 // Little enough is left, so it starts once it is checked: it fetches the
 // file it lacks from the peer its own tracker names, tells that tracker what
@@ -148,8 +140,8 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
 
     let started = heard_past(&mut heard, 0).await;
     assert_eq!(
-        COUNTERS.map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0"), Some("2000")],
+        (event(&started), COUNTERS.map(|name| said(&started, name))),
+        (Told::Started, [Some("0"), Some("0"), Some("2000")]),
         "{started}"
     );
     // Its state and what it has are read one after the other, so it can show
@@ -163,12 +155,12 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
         .wait_for(|requests| {
             requests
                 .iter()
-                .any(|request| said(request, "event") == Some("completed"))
+                .any(|request| event(request) == Told::Completed)
         })
         .await
         .unwrap()
         .iter()
-        .find(|request| said(request, "event") == Some("completed"))
+        .find(|request| event(request) == Told::Completed)
         .unwrap()
         .clone();
     assert_eq!(
@@ -188,11 +180,13 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
     assert_eq!(held.stamps(), before);
     let ran = events(&heard);
     assert_eq!(
-        ran.iter().filter(|event| *event == "completed").count(),
+        ran.iter()
+            .filter(|event| **event == Told::Completed)
+            .count(),
         1,
         "{ran:?}"
     );
-    assert_eq!(ran.last().map(String::as_str), Some("stopped"), "{ran:?}");
+    assert_eq!(ran.last(), Some(&Told::Stopped), "{ran:?}");
 
     let past = heard.borrow().len();
     let rig = &held.rig;
@@ -201,13 +195,16 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
     let started = heard_past(&mut heard, past).await;
     // The peer may ask for a piece before the tracker is.
     assert_eq!(
-        ["event", "downloaded", "left"].map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0")],
+        (
+            event(&started),
+            ["downloaded", "left"].map(|name| said(&started, name))
+        ),
+        (Told::Started, [Some("0"); 2]),
         "{started}"
     );
     announces_answered(&again, job_id).await;
     again.stop().await;
-    assert!(!events(&heard)[past..].contains(&"completed".to_owned()));
+    assert!(!events(&heard)[past..].contains(&Told::Completed));
 }
 
 // More is left than one fetches unasked: checked, it waits, with nothing
@@ -241,8 +238,8 @@ async fn a_partial_cross_seed_that_lacks_too_much_waits_to_be_started() {
     service.resume(job_id).await.unwrap();
     let started = heard_past(&mut heard, 0).await;
     assert_eq!(
-        COUNTERS.map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0"), Some("2000")],
+        (event(&started), COUNTERS.map(|name| said(&started, name))),
+        (Told::Started, [Some("0"), Some("0"), Some("2000")]),
         "{started}"
     );
     // Its state and what it has are read one after the other, so it can show

@@ -1695,14 +1695,15 @@ impl From<Vec<Box<[u8]>>> for DecodedChunk {
 //
 // A segment reaches exactly one of these, exactly once, and the job's
 // `failed_bytes` is the sum of the *declared* sizes of the segments that hold
-// one. Delivery is the fourth terminal state and is recorded where it already
-// was — the assembly bitmap — so a delivered segment never appears here at
-// all.
+// one that was asked for. Delivery is the fourth terminal state and is
+// recorded where it already was — the assembly bitmap — so a delivered
+// segment never appears here at all.
 //
-// The distinction between the variants is diagnostic; every one of them
-// contributes the same declared bytes. What matters is that there is one
-// place a segment can acquire a state and no place at all where bytes are
-// added without one.
+// `Abandoned` alone adds nothing to `failed_bytes`: the feed stopped asking,
+// and nothing says the article is gone, so the post's ledger keeps its bytes
+// apart. Every other variant contributes its declared bytes. What matters is
+// that there is one place a segment can acquire a state and no place at all
+// where bytes are added without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentTerminalState {
     // Every configured server refused the article.

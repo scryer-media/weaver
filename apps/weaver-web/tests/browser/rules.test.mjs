@@ -76,7 +76,7 @@ test("a rule made from a template is saved in dry run, tried, and enabled once i
     assert.equal(created.maxActionsPerRun, 50);
     assert.equal(created.graceSeconds, 0);
     assert.deepEqual(created.source.model.outputs, [
-      { name: "add_tags", value: "", values: ["private"] },
+      { name: "ADD_TAGS", value: "", values: ["private"] },
     ]);
     assert.equal(
       await mode(page, "Dry run").getAttribute("aria-checked"),
@@ -85,7 +85,10 @@ test("a rule made from a template is saved in dry run, tried, and enabled once i
 
     await page.getByRole("textbox", { name: "Download ID" }).fill("1");
     await action(page, "Try").click();
-    await page.getByText("Add tag", { exact: true }).waitFor();
+    await page
+      .getByTestId("row-rule-try-ADD_TAG-private")
+      .getByText("Add tag", { exact: true })
+      .waitFor();
     await page.getByRole("textbox", { name: "Download ID" }).fill("9");
     await action(page, "Try").click();
     await page.getByText("No such download", { exact: true }).waitFor();
@@ -117,7 +120,10 @@ test("a rule made from a template is saved in dry run, tried, and enabled once i
     );
 
     await action(page, "Rules").click();
-    await page.getByText("Private", { exact: true }).waitFor();
+    await page
+      .getByTestId("row-rules-3")
+      .getByText("Private", { exact: true })
+      .waitFor();
     assert.equal(await address(page), "/settings/rules");
   } finally {
     await page.close();

@@ -3,7 +3,7 @@
 
 import { useTranslate } from "@/lib/context/translate-context";
 import { SecondaryButton } from "@/next/components/controls";
-import { Tabs } from "@/next/components/Tabs";
+import { PanelTabs } from "@/next/components/panel-tabs";
 import { testIds } from "@/next/testids";
 import type { BuilderModel, BuilderSchema, ScriptJob } from "./builder-model";
 import { LazyRegoEditor } from "./LazyRegoEditor";
@@ -58,7 +58,7 @@ export function RuleEditor({
 
   return (
     <div className="flex min-w-0 flex-col">
-      <Tabs
+      <PanelTabs
         tabs={[
           {
             id: "BUILDER",

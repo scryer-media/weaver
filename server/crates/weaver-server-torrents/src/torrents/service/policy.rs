@@ -178,7 +178,8 @@ impl Policy for Goals {
     fn decide(&self, torrent: &Live, cx: &Context<'_>, out: &mut Vec<Intent>) {
         // A seed whose goal is met in this pass ends by its goal, wind-down
         // or not.
-        let met = (torrent.seeding() && torrent.resumed())
+        let met = torrent
+            .resumed()
             .then(|| goal_met(cx.settings, cx.rules, torrent, cx.now))
             .flatten();
         // Winding down to the downloads alone, a torrent done downloading,
@@ -208,14 +209,15 @@ impl Policy for Goals {
 }
 
 // The seeding terms of a torrent whose seeding goal is met, `None` while one
-// is left or for a forced torrent, which seeds past its goal.
+// is left, for a torrent short of the files it wants, which has nothing to
+// seed to a goal, or for a forced one, which seeds past its goal.
 pub(super) fn goal_met(
     settings: &TorrentSettings,
     rules: &super::live::Rules,
     torrent: &Live,
     now: i64,
 ) -> Option<Seeding> {
-    if torrent.record.forced {
+    if torrent.record.forced || !torrent.seeding() {
         return None;
     }
     let policy = settings.policy(&torrent.record, torrent.rule(rules));
@@ -1152,7 +1154,7 @@ impl TorrentService {
             }
             self.queue_taken(&mut live, &mut gathered);
             if let Err(error) = self.write_stops(&mut gathered).await {
-                outcome = failed(outcome, &stopped, &error);
+                outcome = failed(outcome, &stopped, error);
             }
         }
         self.land(gathered).await;

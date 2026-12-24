@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { useQuery } from "urql";
 import { authHeaders } from "@/graphql/client";
 import { OAUTH_CLIENT_QUERY } from "@/graphql/queries";
+import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
@@ -72,6 +73,9 @@ export function OauthConsentPage() {
           ? oauthProblemText(t, error.graphQLErrors[0]?.extensions?.code)
           : refusal;
   const name = incomplete || error ? undefined : data?.oauthClient.name;
+  // A remote starts on the first of the two answers, the one that gives nothing.
+  const answers = useRef<HTMLDivElement>(null);
+  useRemoteFocusScope(name !== undefined, answers);
 
   return (
     <div
@@ -114,7 +118,7 @@ export function OauthConsentPage() {
               </div>
             )}
             {name === undefined ? null : (
-              <div className="flex gap-3">
+              <div ref={answers} className="flex gap-3">
                 <SecondaryButton
                   onClick={() => void passwordCheck.run(() => answer(false))}
                   disabled={busy}

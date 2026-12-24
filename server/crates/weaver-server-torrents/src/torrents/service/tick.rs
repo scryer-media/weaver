@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::checkpoints::LaneSave;
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
 use super::live::Live;
 use super::restore::Attached;
-use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
+use super::{
+    ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
+    state_error,
+};
 use crate::jobs::JobId;
 use crate::proxies::{ResolvedBy, TorrentScope};
 use crate::settings::SeedingPolicy;
@@ -17,7 +21,7 @@ use crate::torrents::sessions::{
 };
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::store::TorrentStore;
-use crate::torrents::{FilePriority, UnpackEnd};
+use crate::torrents::{FilePriority, KeptIntent, UnpackEnd};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
@@ -343,7 +347,7 @@ impl TorrentService {
             if let Some(fault) = self.inner.signal.take_refused(job_id) {
                 self.inner.signal.forget_writes(job_id);
                 // Its history entry keeps the words.
-                self.fail(job_id, fault.to_string()).await;
+                self.fail(job_id, FailCause::Write(fault)).await;
                 continue;
             }
             if self.inner.signal.take_landed(job_id) {
@@ -385,7 +389,7 @@ impl TorrentService {
                 // A checkpoint the tee let go for it ends, on the torrent's
                 // lane, before this: its failure goes with it.
                 drop(
-                    self.queue_save(job_id, "torrent_checkpoint_let_go", move |db| {
+                    self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
                         db.forget_checkpoint_failure(job_id);
                         Ok(())
                     }),
@@ -1134,7 +1138,7 @@ impl TorrentService {
             {
                 self.give_back_place(place);
             }
-            return Err(ActionError::State(error.to_string()));
+            return Err(ActionError::State(StateFault::Relevel(error.into())));
         }
         self.take_levels(torrent, held, reopened, self.inner.clock.unix_ms());
         Ok(None)
@@ -1287,7 +1291,9 @@ impl TorrentService {
                         // The levels were stored before the copy; those
                         // memory still holds are stored back.
                         self.store_back(torrent, reopened.is_some()).await;
-                        landing = self.stop_torrent(torrent, now).await;
+                        landing = self
+                            .stop_torrent(torrent, KeptIntent::CopyFailed, now)
+                            .await;
                         torrent.copy_error = Some(Arc::new(error));
                     }
                 }

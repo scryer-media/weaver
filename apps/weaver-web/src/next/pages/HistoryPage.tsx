@@ -26,6 +26,7 @@ import {
 } from "@/lib/job-types";
 import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
+import { jobFailureText, type ShareSendFailure } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
 import { statusToken } from "@/lib/status-tokens";
 import {
@@ -91,12 +92,14 @@ import {
 import { statusColor, WV } from "../data/palette";
 import { onTv } from "../components/tv";
 import {
+  isPageIndex,
   leaveFromRow,
   TvEmpty,
   TvLine,
   TvList,
   TvPager,
   TvTabs,
+  useKeptState,
   useReturnToRow,
 } from "../components/tv-page";
 import { countLabel } from "../i18n/labels";
@@ -174,7 +177,10 @@ const SEARCH_SETTLE_MS = 300;
 const NO_COUNTS = { all: 0, success: 0, failure: 0 };
 const NO_VOLUMES: StorageVolume[] = [];
 
-type TabId = "all" | "success" | "failure";
+const TAB_IDS = ["all", "success", "failure"] as const;
+type TabId = (typeof TAB_IDS)[number];
+const isTabId = (kept: unknown): kept is TabId =>
+  TAB_IDS.some((id) => id === kept);
 type SortId = "newest" | "largest" | "integrity";
 
 const SORT_OPTIONS: {
@@ -218,6 +224,7 @@ interface HistoryRow {
   originalTitle: string;
   status: string;
   error: string | null;
+  failure: ShareSendFailure | null;
   totalBytes: number;
   downloadedBytes: number;
   health: number;
@@ -323,11 +330,11 @@ export function HistoryPage() {
     "refreshHistoryCount",
   );
 
-  const [tab, setTab] = useState<TabId>("all");
+  const [tab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   const [sort, setSort] = useState<SortId>("newest");
   const [sortOpen, setSortOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [picked, setPicked] = useState<ReadonlySet<number>>(() => new Set());
   const [facets, setFacets] = useState<ReadonlySet<string>>(NO_FACETS);
@@ -375,7 +382,7 @@ export function HistoryPage() {
       next.delete("since");
       return next;
     });
-  }, [setSearchParams]);
+  }, [setPageIndex, setSearchParams]);
   const search = useDebouncedValue(query.trim(), SEARCH_SETTLE_MS);
   // A new search starts from its first page, once it is the search in force.
   const [searchedFor, setSearchedFor] = useState(search);
@@ -457,7 +464,8 @@ export function HistoryPage() {
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
 
   // A filter that shrinks the set can leave the page index past the end.
-  const clampedPage = Math.min(pageIndex, pageCount - 1);
+  const clampedPage =
+    page === undefined ? pageIndex : Math.min(pageIndex, pageCount - 1);
   if (clampedPage !== pageIndex) {
     setPageIndex(clampedPage);
   }
@@ -940,8 +948,20 @@ export function HistoryPage() {
         statusNoteId={reportId}
       >
         <TvList>
-          {rows.length === 0 && (fetching || pageError) ? (
-            <TvEmpty>{pageError?.message ?? t("next.common.loading")}</TvEmpty>
+          {rows.length === 0 ? (
+            <TvEmpty>
+              {/* "nothing finished yet" is written to follow a figure. */}
+              <p className="first-letter:uppercase">
+                {pageError?.message ??
+                  t(
+                    fetching
+                      ? "next.common.loading"
+                      : counts.all === 0
+                        ? "next.completed.nothingFinished"
+                        : "next.downloads.noMatchTitle",
+                  )}
+              </p>
+            </TvEmpty>
           ) : (
             rows.map((row) => (
               <TvHistoryLine key={row.id} row={row} onSelect={openLine} />
@@ -1393,7 +1413,7 @@ export function HistoryPage() {
                       onMenu={(at) => openRowMenu(row.id, at)}
                       title={[
                         formatJobReleaseName(row),
-                        row.error,
+                        jobFailureText(t, row),
                         archiveFailed,
                       ]
                         .filter(Boolean)
@@ -1710,6 +1730,7 @@ const HistoryCard = memo(function HistoryCard({
     operation === "archiveFailed" && row.deleteOperation
       ? describeFailedArchive(t, row.deleteOperation)
       : null;
+  const failure = failed ? jobFailureText(t, row) : null;
   const elapsed = elapsedMs(row);
   return (
     <div
@@ -1778,9 +1799,9 @@ const HistoryCard = memo(function HistoryCard({
             {archiveFailed}
           </span>
         ) : null}
-        {failed && row.error ? (
+        {failure ? (
           <span className="line-clamp-2 text-[12.5px] leading-[18px] [overflow-wrap:anywhere] text-wv-error-text">
-            {row.error}
+            {failure}
           </span>
         ) : null}
       </div>

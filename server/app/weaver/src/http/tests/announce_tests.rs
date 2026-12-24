@@ -11,9 +11,7 @@ use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQ
 use weaver_server_core::torrents::service::{AddRequest, AddSource, Placement, TorrentService};
 use weaver_server_core::torrents::snatches::{CrossSeedSnatches, SnatchKey, SnatchState};
 
-use super::super::announce::{
-    ANNOUNCES_FULL, BadAnnounce, MAX_ANNOUNCE_BODY_BYTES, Said, announce_handler, parse,
-};
+use super::super::announce::{BadAnnounce, MAX_ANNOUNCE_BODY_BYTES, Said, announce_handler, parse};
 use super::torrent_graphql::{metainfo, started};
 use super::*;
 
@@ -96,12 +94,15 @@ impl Served {
 }
 
 fn app(db: &Database, queue: &TestQueue) -> Router {
-    let keys = api_key_cache(KEY, "control");
-    for (id, scope) in ["read", "admin"].into_iter().enumerate() {
+    let keys = api_key_cache(KEY, CallerScope::Control);
+    for (id, key, scope) in [
+        (0, "a-read-key", CallerScope::Read),
+        (1, "a-admin-key", CallerScope::Admin),
+    ] {
         keys.upsert(ApiKeyAuthRow {
-            key_hash: hash_api_key(&format!("a-{scope}-key")),
-            id: id as i64,
-            scope: scope.to_owned(),
+            key_hash: hash_api_key(key),
+            id,
+            scope,
         });
     }
     let rss = weaver_server_api::RssService::new(queue.handle.clone(), test_config(), db.clone());
@@ -269,7 +270,7 @@ async fn a_release_that_cannot_be_taken_now_is_refused_with_a_code() {
     };
     assert_eq!(
         (status, code(&body).as_str()),
-        (StatusCode::SERVICE_UNAVAILABLE, ANNOUNCES_FULL)
+        (StatusCode::SERVICE_UNAVAILABLE, "ANNOUNCES_FULL")
     );
     assert!(taken > 0);
     assert_eq!(served.state_of(&taken.to_string()), None);

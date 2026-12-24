@@ -19,7 +19,7 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{
-    ApiKeyCache, DevicePlatform, LoginAuthCache, PairedDeviceQueries, hash_api_key,
+    ApiKeyCache, CallerScope, DevicePlatform, LoginAuthCache, PairedDeviceQueries, hash_api_key,
 };
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
@@ -28,8 +28,9 @@ use super::catalog::{Catalog, SkillOperationFile};
 use super::server::{self, ResultCap};
 use super::{MCP_MAX_REQUEST_BODY_BYTES, McpState, mcp_handler};
 use crate::http::diagnostics::{DiagnosticsSources, MetricsRender};
-use crate::http::graphql::refusal;
+use crate::http::mcp::reason::ToolReason;
 use crate::http::{RequestAuthContext, SessionToken};
+use weaver_server_api::refusal_code::RefusalCode;
 
 const HOST: &str = "weaver.lan:9090";
 const READ_KEY: &str = "fixture-mcp-read-key";
@@ -98,9 +99,9 @@ fn bare_schema() -> weaver_server_api::WeaverSchema {
 fn db_with_keys() -> Database {
     let db = Database::open_in_memory().unwrap();
     for (name, key, scope) in [
-        ("fixture-mcp-read", READ_KEY, "read"),
-        ("fixture-mcp-control", CONTROL_KEY, "control"),
-        ("fixture-mcp-admin", ADMIN_KEY, "admin"),
+        ("fixture-mcp-read", READ_KEY, CallerScope::Read),
+        ("fixture-mcp-control", CONTROL_KEY, CallerScope::Control),
+        ("fixture-mcp-admin", ADMIN_KEY, CallerScope::Admin),
     ] {
         db.insert_api_key(name, &hash_api_key(key), scope).unwrap();
     }
@@ -164,7 +165,7 @@ async fn an_access_token_is_not_an_api_key() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], refusal::MCP_API_KEY_INVALID);
+    assert_eq!(body["code"], RefusalCode::McpApiKeyInvalid.as_str());
 }
 
 fn rpc_request(bearer: Option<&str>, origin: Option<&str>, body: Value) -> Request<Body> {
@@ -321,7 +322,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
 
@@ -335,7 +336,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
     assert_eq!(
         headers[header::WWW_AUTHENTICATE],
@@ -353,7 +354,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
 
     // A malformed header is an offered credential that is not accepted.
@@ -368,7 +369,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_INVALID,
+        RefusalCode::McpApiKeyInvalid.as_str(),
     );
 
     // A key is checked before the body is read.
@@ -419,7 +420,7 @@ async fn a_turned_off_endpoint_refuses_before_any_other_work() {
             &headers,
             &body,
             StatusCode::FORBIDDEN,
-            refusal::MCP_DISABLED,
+            RefusalCode::McpDisabled.as_str(),
         );
         assert!(headers.get(header::WWW_AUTHENTICATE).is_none());
         assert!(
@@ -445,7 +446,7 @@ async fn the_mcp_variable_overrides_the_stored_switch() {
         &headers,
         &body,
         StatusCode::FORBIDDEN,
-        refusal::MCP_DISABLED,
+        RefusalCode::McpDisabled.as_str(),
     );
 
     // A saved change reaches the running router: the switch is shared state.
@@ -455,7 +456,7 @@ async fn the_mcp_variable_overrides_the_stored_switch() {
     assert_eq!(status, StatusCode::OK);
     security.set_stored_mcp_enabled(false);
     let (status, _, body) = send(&router, rpc_request(Some(ADMIN_KEY), None, initialize())).await;
-    assert_eq!(body["code"], refusal::MCP_DISABLED, "{body}");
+    assert_eq!(body["code"], RefusalCode::McpDisabled.as_str(), "{body}");
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
@@ -497,7 +498,7 @@ async fn mcp_refuses_a_browser_session() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
 }
@@ -533,7 +534,7 @@ async fn mcp_refuses_the_android_apps_own_window() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
 }
 
@@ -562,7 +563,7 @@ async fn mcp_refuses_a_paired_device() {
         &headers,
         &body,
         StatusCode::UNAUTHORIZED,
-        refusal::MCP_API_KEY_REQUIRED,
+        RefusalCode::McpApiKeyRequired.as_str(),
     );
 }
 
@@ -616,7 +617,7 @@ async fn mcp_refuses_a_foreign_origin_and_serves_a_missing_or_same_origin() {
         &headers,
         &body,
         StatusCode::FORBIDDEN,
-        refusal::MCP_ORIGIN_NOT_ALLOWED,
+        RefusalCode::McpOriginNotAllowed.as_str(),
     );
 
     for origin in [None, Some(format!("http://{HOST}"))] {
@@ -640,7 +641,7 @@ async fn mcp_refuses_an_oversized_body_declared_or_streamed() {
         &headers,
         &body,
         StatusCode::PAYLOAD_TOO_LARGE,
-        refusal::MCP_REQUEST_TOO_LARGE,
+        RefusalCode::McpRequestTooLarge.as_str(),
     );
 
     let mut request = rpc_request(Some(ADMIN_KEY), None, json!({}));
@@ -654,7 +655,7 @@ async fn mcp_refuses_an_oversized_body_declared_or_streamed() {
         &headers,
         &body,
         StatusCode::PAYLOAD_TOO_LARGE,
-        refusal::MCP_REQUEST_TOO_LARGE,
+        RefusalCode::McpRequestTooLarge.as_str(),
     );
 
     // A body of exactly the cap is read: here it is padding around a valid
@@ -732,7 +733,10 @@ async fn mcp_serves_whoami_and_lists_every_tool_in_order() {
 async fn mcp_refuses_unknown_tools_and_bad_arguments_without_echoing_them() {
     let router = router();
     let body = call(&router, READ_KEY, "mcp-fixture-not-a-tool", json!({})).await;
-    assert_eq!(protocol_error_reason(&body), refusal::MCP_TOOL_UNKNOWN);
+    assert_eq!(
+        protocol_error_reason(&body),
+        ToolReason::ToolUnknown.as_str()
+    );
     assert!(
         !body.to_string().contains("mcp-fixture-not-a-tool"),
         "{body}"
@@ -768,7 +772,7 @@ async fn mcp_refuses_unknown_tools_and_bad_arguments_without_echoing_them() {
         let body = call(&router, READ_KEY, name, arguments.clone()).await;
         assert_eq!(
             protocol_error_reason(&body),
-            refusal::MCP_ARGUMENTS_INVALID,
+            ToolReason::ArgumentsInvalid.as_str(),
             "{name} {arguments}"
         );
         assert_eq!(
@@ -793,7 +797,7 @@ async fn mcp_refuses_unknown_tools_and_bad_arguments_without_echoing_them() {
     .await;
     let error = tool_error("list_operations", &body);
     assert_eq!(error["code"], "INVALID_INPUT", "{body}");
-    assert_eq!(error["reason"], refusal::MCP_SKILL_UNKNOWN, "{body}");
+    assert_eq!(error["reason"], ToolReason::SkillUnknown.as_str(), "{body}");
     assert_eq!(error["skills"], json!(["mcp-fixture-a", "mcp-fixture-b"]));
     assert!(!body.to_string().contains("mcp-fixture-no-skill"), "{body}");
 
@@ -806,12 +810,20 @@ async fn mcp_refuses_unknown_tools_and_bad_arguments_without_echoing_them() {
         )
         .await;
         let error = tool_error(name, &body);
-        assert_eq!(error["reason"], refusal::MCP_OPERATION_UNKNOWN, "{body}");
+        assert_eq!(
+            error["reason"],
+            ToolReason::OperationUnknown.as_str(),
+            "{body}"
+        );
         assert_eq!(error["skills"], json!(["mcp-fixture-a"]), "{body}");
 
         let body = call(&router, READ_KEY, name, json!({"name": "NotServed"})).await;
         let error = tool_error(name, &body);
-        assert_eq!(error["reason"], refusal::MCP_OPERATION_UNKNOWN, "{body}");
+        assert_eq!(
+            error["reason"],
+            ToolReason::OperationUnknown.as_str(),
+            "{body}"
+        );
         assert!(error.get("skills").is_none(), "{body}");
         assert!(!body.to_string().contains("NotServed"), "{body}");
     }
@@ -896,7 +908,11 @@ async fn a_name_that_differs_between_skills_needs_its_skill() {
     )
     .await;
     let error = tool_error("run_query", &body);
-    assert_eq!(error["reason"], refusal::MCP_OPERATION_AMBIGUOUS, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::OperationAmbiguous.as_str(),
+        "{body}"
+    );
     assert_eq!(error["skills"], json!(["mcp-fixture-a", "mcp-fixture-b"]));
 
     let body = call(
@@ -950,7 +966,7 @@ async fn run_query_maps_graphql_refusals_and_refuses_the_other_kind() {
         assert_eq!(error["code"], "INVALID_INPUT", "{body}");
         assert_eq!(
             error["reason"],
-            refusal::MCP_OPERATION_KIND_MISMATCH,
+            ToolReason::OperationKindMismatch.as_str(),
             "{body}"
         );
         assert_eq!(error["tool"], other, "{body}");
@@ -970,7 +986,11 @@ async fn a_result_past_the_cap_is_refused_with_its_sizes() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let error = tool_error("run_query", &body);
     assert_eq!(error["code"], "PAYLOAD_TOO_LARGE", "{body}");
-    assert_eq!(error["reason"], refusal::MCP_RESULT_TOO_LARGE, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::ResultTooLarge.as_str(),
+        "{body}"
+    );
     assert_eq!(error["max_bytes"], 8, "{body}");
     let expected = json!({"version": env!("CARGO_PKG_VERSION")})
         .to_string()
@@ -1006,30 +1026,46 @@ async fn a_lasting_mutation_runs_only_on_a_confirmed_second_call() {
     let error = tool_error("run_mutation", &body);
     assert_eq!(
         error["reason"],
-        refusal::MCP_CONFIRMATION_MISMATCH,
+        ToolReason::ConfirmationMismatch.as_str(),
         "{body}"
     );
     let body = call(&router, CONTROL_KEY, "run_mutation", with_token(&token, 7)).await;
     let error = tool_error("run_mutation", &body);
-    assert_eq!(error["reason"], refusal::MCP_CONFIRMATION_UNKNOWN, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::ConfirmationUnknown.as_str(),
+        "{body}"
+    );
 
     // Another key can neither use nor spend a token.
     let token = confirm_token(&call(&router, CONTROL_KEY, "run_mutation", arguments.clone()).await);
     let body = call(&router, ADMIN_KEY, "run_mutation", with_token(&token, 7)).await;
     let error = tool_error("run_mutation", &body);
-    assert_eq!(error["reason"], refusal::MCP_CONFIRMATION_UNKNOWN, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::ConfirmationUnknown.as_str(),
+        "{body}"
+    );
 
     // The confirmed call runs. The fixture schema has no scheduler, so the
     // run fails inside the resolver: proof it got past the guard.
     let body = call(&router, CONTROL_KEY, "run_mutation", with_token(&token, 7)).await;
     let error = tool_error("run_mutation", &body);
-    assert_eq!(error["code"], refusal::MCP_GRAPHQL_ERROR, "{body}");
+    assert_eq!(
+        error["code"],
+        RefusalCode::McpGraphqlError.as_str(),
+        "{body}"
+    );
     assert_eq!(error["path"], json!(["pauseJob"]), "{body}");
 
     // A token works once.
     let body = call(&router, CONTROL_KEY, "run_mutation", with_token(&token, 7)).await;
     let error = tool_error("run_mutation", &body);
-    assert_eq!(error["reason"], refusal::MCP_CONFIRMATION_UNKNOWN, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::ConfirmationUnknown.as_str(),
+        "{body}"
+    );
 
     // A confirmed call still meets the schema's guard.
     let token = confirm_token(&call(&router, READ_KEY, "run_mutation", arguments).await);
@@ -1061,7 +1097,7 @@ fn graphql_errors_become_tool_errors_built_from_extensions() {
                 "params": "{\"freeBytes\":7}",
                 "matched": 3
             },
-            {"code": refusal::MCP_GRAPHQL_ERROR, "message": "Unknown field \"nope\""}
+            {"code": RefusalCode::McpGraphqlError.as_str(), "message": "Unknown field \"nope\""}
         ]})
     );
 }
@@ -1087,7 +1123,7 @@ fn a_partial_graphql_result_keeps_its_data_and_error_paths() {
         content,
         json!({
             "errors": [{
-                "code": refusal::MCP_GRAPHQL_ERROR,
+                "code": RefusalCode::McpGraphqlError.as_str(),
                 "message": "fixture failure",
                 "path": ["jobs", 0]
             }],
@@ -1133,7 +1169,11 @@ async fn the_diagnostics_tools_refuse_a_key_below_admin() {
             let body = call(&router, key, tool, arguments).await;
             let error = tool_error(tool, &body);
             assert_eq!(error["code"], "FORBIDDEN", "{body}");
-            assert_eq!(error["reason"], refusal::MCP_ADMIN_REQUIRED, "{body}");
+            assert_eq!(
+                error["reason"],
+                ToolReason::AdminRequired.as_str(),
+                "{body}"
+            );
         }
     }
 }
@@ -1181,7 +1221,7 @@ async fn read_diagnostics_section_checks_its_arguments() {
         let body = call(&router, ADMIN_KEY, "read_diagnostics_section", arguments).await;
         assert_eq!(
             protocol_error_reason(&body),
-            refusal::MCP_ARGUMENTS_INVALID,
+            ToolReason::ArgumentsInvalid.as_str(),
             "{body}"
         );
         assert!(!body.to_string().contains("nzb_reports"), "{body}");
@@ -1317,7 +1357,11 @@ async fn search_service_logs_refuses_a_bad_pattern_as_a_tool_error() {
     .await;
     let error = tool_error("search_service_logs", &body);
     assert_eq!(error["code"], "BAD_USER_INPUT", "{body}");
-    assert_eq!(error["reason"], refusal::MCP_LOG_PATTERN_INVALID, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::LogPatternInvalid.as_str(),
+        "{body}"
+    );
     assert!(!body.to_string().contains("unclosed"), "{body}");
 
     let body = call(
@@ -1329,7 +1373,7 @@ async fn search_service_logs_refuses_a_bad_pattern_as_a_tool_error() {
     .await;
     assert_eq!(
         protocol_error_reason(&body),
-        refusal::MCP_ARGUMENTS_INVALID,
+        ToolReason::ArgumentsInvalid.as_str(),
         "{body}"
     );
 }
@@ -1350,6 +1394,10 @@ async fn a_service_log_page_past_the_cap_is_refused_with_its_sizes() {
     let (status, _, body) = send(&router, request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let error = tool_error("search_service_logs", &body);
-    assert_eq!(error["reason"], refusal::MCP_RESULT_TOO_LARGE, "{body}");
+    assert_eq!(
+        error["reason"],
+        ToolReason::ResultTooLarge.as_str(),
+        "{body}"
+    );
     assert_eq!(error["max_bytes"], 64, "{body}");
 }

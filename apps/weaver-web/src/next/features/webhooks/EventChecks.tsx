@@ -7,6 +7,7 @@ import { settingsIds } from "@/next/testids";
 import { CheckBox } from "../../components/controls";
 import { Eyebrow } from "../../components/chrome";
 import { groupedEvents, toggledEvents } from "./form";
+import { eventLabel } from "./words";
 import type { WebhookEvent, WebhookEventFacts } from "./types";
 
 /** The events a webhook is sent for: each of those offered with its box, under its heading. */
@@ -44,17 +45,19 @@ export function EventChecks({
             {events.map(({ event }) => (
               <label
                 key={event}
-                className="flex min-h-8 min-w-0 cursor-pointer break-inside-avoid items-center gap-[10px] font-wv-mono text-[12px] text-wv-secondary wv-touch:min-h-11 wv-touch:gap-3 wv-touch:text-[14px]"
+                className="flex min-h-8 min-w-0 cursor-pointer break-inside-avoid items-center gap-[10px] text-[12.5px] text-wv-secondary wv-touch:min-h-11 wv-touch:gap-3 wv-touch:text-[14px]"
               >
                 <CheckBox
                   checked={chosen.includes(event)}
-                  label={event}
+                  label={eventLabel(t, event)}
                   testId={settingsIds.webhookEvent(event)}
                   onChange={(on) =>
                     onChange(toggledEvents(chosen, event, on, offered))
                   }
                 />
-                <span className="min-w-0 truncate">{event}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {eventLabel(t, event)}
+                </span>
               </label>
             ))}
           </div>

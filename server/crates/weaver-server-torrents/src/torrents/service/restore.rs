@@ -3,15 +3,16 @@
 
 use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
 use super::file_work::Working;
-use super::intake::{Parsed, Resolving, parse};
+use super::intake::{AddError, Parsed, Resolving, parse};
 use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
-    Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
-    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
+    Asked, FailCause, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, StateFault,
+    TorrentService, certificate_of, fetch_levels, files_dir, files_dir_of, held_by, identity_of,
+    ignored_of, in_table_order, locked, placed, queued, ratelimits_of, ssl_identity, state_error,
+    tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -23,7 +24,6 @@ use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use tokio::sync::watch;
 
-use crate::LoadError;
 use crate::jobs::JobId;
 use crate::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 use crate::pipeline::graph::job::Storage;
@@ -44,10 +44,11 @@ use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
-use crate::torrents::tee::{Parts, Plan, Reading, Tee};
+use crate::torrents::tee::{Parts, Plan, Reading, Tee, Unrestored};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
 };
+use crate::{LoadError, StateError};
 use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
@@ -211,7 +212,7 @@ pub(super) struct Join {
 
 impl TorrentService {
     // Everything but the tick, every stored torrent read before it ends.
-    pub async fn open(&self) -> Result<(), String> {
+    pub async fn open(&self) -> Result<(), StateFault> {
         let through = self.begin().await?;
         self.load(through).await?;
         self.after_load().await;
@@ -222,7 +223,7 @@ impl TorrentService {
     // the jobs and the settings, the tracker rules, and the last job a
     // torrent row has, by the table's key, which is as far as the load
     // reads. From here the stored torrents are being read.
-    pub(super) async fn begin(&self) -> Result<Option<JobId>, String> {
+    pub(super) async fn begin(&self) -> Result<Option<JobId>, StateFault> {
         if let Some(task) = self.inner.env.hear_alone() {
             *locked(&self.inner.hearing) = Some(task);
         }
@@ -244,7 +245,7 @@ impl TorrentService {
 
     // The stored torrents read, with no task of a start begun.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn restore(&self) -> Result<(), String> {
+    pub async fn restore(&self) -> Result<(), StateFault> {
         self.load_rules().await?;
         let through = self
             .db(|db| db.last_torrent_job())
@@ -302,7 +303,7 @@ impl TorrentService {
         let policy: limits::PolicyRead = Arc::new(move || {
             db.post_processing_settings()
                 .map(Arc::new)
-                .map_err(state_error)
+                .map_err(|error| error.to_string())
         });
         let env = &self.inner.env;
         Storage {
@@ -376,7 +377,7 @@ impl TorrentService {
                 self.inner
                     .db
                     .torrent_pieces(job_id)
-                    .map_err(|error| hold(error.to_string()))
+                    .map_err(|error| hold(RestoreFault::Store(error)))
             },
             Ok,
         ) {
@@ -398,7 +399,7 @@ impl TorrentService {
                 .inner
                 .db
                 .torrent_file_stamps(job_id)
-                .map_err(|error| hold(error.to_string()))
+                .map_err(|error| hold(RestoreFault::Store(error)))
             {
                 Ok(stamps) => stamps,
                 Err(Ok(wait)) => return Err(Unmade::Waits(wait)),
@@ -412,7 +413,7 @@ impl TorrentService {
         };
         let writes = self.inner.env.disk.writes(job_id.0, &files);
         let files = Files::new(&layout, &renamed, files)
-            .map_err(|error| Unmade::Fails(error.to_string()))?;
+            .map_err(|error| Unmade::Fails(UnmadeFault::Files(error)))?;
         let mut notes = Vec::new();
         // Pieces too large for the resident budget are written block by
         // block and read back to the tee from disk: chosen here as the
@@ -450,14 +451,13 @@ impl TorrentService {
             Ok(store) => store,
             // Not known yet who else lists the files a copy out of the side
             // store goes to: the restore waits for that.
-            Err(error) if ListersUnknown::is_io(&error) => match hold(error.to_string()) {
+            Err(error) if ListersUnknown::is_io(&error) => match hold(RestoreFault::Listers(error))
+            {
                 Ok(wait) => return Err(Unmade::Waits(wait)),
-                Err(error) => return Err(Unmade::Fails(error)),
+                Err(error) => return Err(Unmade::Fails(UnmadeFault::Held(error))),
             },
             Err(error) => {
-                return Err(Unmade::Fails(format!(
-                    "could not open the torrent's side store: {error}"
-                )));
+                return Err(Unmade::Fails(UnmadeFault::SideStore(error)));
             }
         };
         store.set_stamps(stamps);
@@ -487,7 +487,7 @@ impl TorrentService {
             if let Some(error) = replayed.unread {
                 notes.push(Note::Dropped {
                     pieces: replayed.dropped,
-                    error: error.to_string(),
+                    error,
                 });
             }
             // A run that will not start is kept as the tee's refusal.
@@ -525,11 +525,11 @@ impl TorrentService {
         let work = self.unpacking_dir(job_id);
         let (rows, mut fresh) = match self.inner.db.load_graph_checkpoint(job_id) {
             Ok(rows) => (rows, None),
-            Err(LoadError::Read(error)) => match hold(error.to_string()) {
+            Err(LoadError::Read(error)) => match hold(RestoreFault::Store(error)) {
                 Ok(wait) => return Err(Unmade::Waits(wait)),
                 Err(error) => (None, Some(Note::Unread(error))),
             },
-            Err(error) => (None, Some(Note::Unread(error.to_string()))),
+            Err(LoadError::Rows(error)) => (None, Some(Note::Unread(RestoreFault::Rows(error)))),
         };
         let env = &self.inner.env;
         let parts = || Parts {
@@ -564,11 +564,13 @@ impl TorrentService {
                 // A rebuild that failed writing or stepping is held, as a
                 // usenet job's is: only a checkpoint this build cannot read
                 // starts fresh.
-                Err(error) if !error.not_this_builds() => match hold(error.to_string()) {
-                    Ok(wait) => return Err(Unmade::Waits(wait)),
-                    Err(error) => fresh = Some(Note::Unrestored(error)),
-                },
-                Err(error) => fresh = Some(Note::Unrestored(error.to_string())),
+                Err(error) if !error.not_this_builds() => {
+                    match hold(RestoreFault::Rebuild(error)) {
+                        Ok(wait) => return Err(Unmade::Waits(wait)),
+                        Err(error) => fresh = Some(Note::Unrestored(error)),
+                    }
+                }
+                Err(error) => fresh = Some(Note::Unrestored(RestoreFault::Rebuild(error))),
             }
         }
         let tee = Tee::fresh(parts(), storage());
@@ -717,7 +719,7 @@ impl TorrentService {
         torrent: &mut Live,
         parsed: &Parsed,
         left_out: &[usize],
-    ) -> Result<bool, String> {
+    ) -> Result<bool, GiveError> {
         let made = self
             .metainfo_made(
                 &torrent.record,
@@ -770,7 +772,7 @@ impl TorrentService {
             {
                 return MetainfoMade {
                     described: None,
-                    store: Err(state_error(error)),
+                    store: Err(GiveError::Levels(error)),
                 };
             }
         }
@@ -807,7 +809,11 @@ impl TorrentService {
 
     // The torrent of `give_metainfo` given what `metainfo_made` made of
     // it: true when its store holds every file it wants.
-    pub(super) fn give_made(&self, torrent: &mut Live, made: MetainfoMade) -> Result<bool, String> {
+    pub(super) fn give_made(
+        &self,
+        torrent: &mut Live,
+        made: MetainfoMade,
+    ) -> Result<bool, GiveError> {
         if let Some(described) = made.described {
             described.give(torrent);
         }
@@ -826,7 +832,7 @@ impl TorrentService {
         job_id: JobId,
         made: Making,
         levels: &[FilePriority],
-    ) -> Result<Option<(TorrentStore, bool, bool)>, String> {
+    ) -> Result<Option<(TorrentStore, bool, bool)>, GiveError> {
         // Off the runtime, as a restore makes it: it reads the database and
         // the files. One that panics fails the torrent.
         let making = {
@@ -835,21 +841,13 @@ impl TorrentService {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service.store::<!>(job_id, made, Err)
                 }))
-                .unwrap_or_else(|_| {
-                    Err(Unmade::Fails(
-                        "making the torrent's store panicked".to_string(),
-                    ))
-                })
+                .map_err(|_| GiveError::StorePanicked)
             })
         };
-        let (store, notes) =
-            making
-                .await
-                .map_err(|error| error.to_string())?
-                .map_err(|unmade| match unmade {
-                    Unmade::Fails(error) => error,
-                    Unmade::Waits(never) => never,
-                })?;
+        let (store, notes) = making.await??.map_err(|unmade| match unmade {
+            Unmade::Fails(error) => GiveError::Store(error),
+            Unmade::Waits(never) => never,
+        })?;
         for note in &notes {
             note.say(job_id);
         }
@@ -1098,7 +1096,7 @@ impl TorrentService {
                 let store = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service.store(job_id, made, Ok)
                 }))
-                .unwrap_or_else(|_| Err(Unmade::Fails("the restore panicked".to_string())));
+                .unwrap_or_else(|_| Err(Unmade::Fails(UnmadeFault::Panicked)));
                 (guard, store)
             })
         };
@@ -1134,8 +1132,8 @@ impl TorrentService {
                 }
                 return false;
             }
-            Err(Unmade::Fails(error)) => {
-                self.fail(job_id, error).await;
+            Err(Unmade::Fails(fault)) => {
+                self.fail(job_id, FailCause::Unmade(fault)).await;
                 return false;
             }
         };
@@ -1760,12 +1758,11 @@ impl TorrentService {
         let handle = match added.map(AddTorrentResponse::into_handle) {
             Ok(Some(handle)) => handle,
             Ok(None) => {
-                self.fail(job_id, "the session did not take the torrent".into())
-                    .await;
+                self.fail(job_id, FailCause::NotTaken).await;
                 return;
             }
             Err(error) => {
-                self.fail(job_id, format!("{error:#}")).await;
+                self.fail(job_id, FailCause::Session(error.into())).await;
                 return;
             }
         };
@@ -2269,7 +2266,7 @@ impl TorrentService {
     // once, when the last page is in. A page the database fails to give
     // leaves the load where it stands, with why: the torrents read so far
     // stay, and the tick reads that page again ([`Self::resume_load`]).
-    pub(super) async fn load(&self, through: Option<JobId>) -> Result<(), String> {
+    pub(super) async fn load(&self, through: Option<JobId>) -> Result<(), StateFault> {
         match self.load_pages(through).await {
             Ok(()) => {
                 self.end_load().await;
@@ -2279,7 +2276,10 @@ impl TorrentService {
                 // Said once for each reason, not once for each try.
                 let news = {
                     let mut marks = locked(&self.inner.load_marks);
-                    let news = marks.fault.as_deref() != Some(error.as_str());
+                    let news = marks
+                        .fault
+                        .as_ref()
+                        .is_none_or(|said| said.to_string() != error.to_string());
                     marks.fault = Some(error.clone());
                     news
                 };
@@ -2390,7 +2390,7 @@ impl TorrentService {
         self.place_last(added).await;
     }
 
-    async fn load_pages(&self, through: Option<JobId>) -> Result<(), String> {
+    async fn load_pages(&self, through: Option<JobId>) -> Result<(), StateFault> {
         let Some(through) = through else {
             return Ok(());
         };
@@ -2405,7 +2405,7 @@ impl TorrentService {
                     |left| left.checked_sub(1),
                 );
                 if fails == Ok(1) {
-                    return Err("a test failed the read of this page".into());
+                    return Err(StateFault::PageRefused);
                 }
             }
             let after = locked(&self.inner.load_marks).after;
@@ -2417,7 +2417,7 @@ impl TorrentService {
             let sized =
                 tokio::task::spawn_blocking(move || db.torrent_page_sizes(after, through, rows))
                     .await
-                    .map_err(|error| format!("the read of the stored torrents ended: {error}"))?
+                    .map_err(|error| StateFault::LoadEnded(error.into()))?
                     .map_err(state_error)?;
             let Some(&(last, _)) = sized.last() else {
                 return Ok(());
@@ -2515,7 +2515,7 @@ impl TorrentService {
     // torrent read by one asker however many ask. One another asker is
     // reading is waited for, that torrent's read alone, and read here only
     // if that read did not bring it.
-    async fn bring(&self, mut wanted: Vec<(JobId, u64)>) -> Result<(), String> {
+    async fn bring(&self, mut wanted: Vec<(JobId, u64)>) -> Result<(), StateFault> {
         loop {
             {
                 let live = self.inner.live.lock().await;
@@ -2580,7 +2580,7 @@ impl TorrentService {
     // the page when they fail. One torrent's part that does not read is
     // said, and that torrent goes on without it: its pieces and seed-mode
     // pieces are then read again, each by the one it is for.
-    pub async fn read_page(&self, jobs: Vec<JobId>) -> Result<Page, String> {
+    pub async fn read_page(&self, jobs: Vec<JobId>) -> Result<Page, StateFault> {
         let service = self.clone();
         tokio::task::spawn_blocking(move || {
             let rows = service
@@ -2606,7 +2606,7 @@ impl TorrentService {
             Ok(page)
         })
         .await
-        .map_err(|error| format!("the read of the stored torrents ended: {error}"))?
+        .map_err(|error| StateFault::LoadEnded(error.into()))?
     }
 
     // One stored torrent as it joins the live ones, and what follows.
@@ -2723,7 +2723,7 @@ impl TorrentService {
             }
             Some(Err(error)) => Read {
                 torrent,
-                then: Then::Fails(error.to_string()),
+                then: Then::Fails(error),
                 unheld: None,
                 unpack: None,
             },
@@ -2780,6 +2780,9 @@ impl TorrentService {
                 self.inner
                     .next_queue_position
                     .fetch_max(read.torrent.record.queue_position + 1, Ordering::Relaxed);
+                // Read under the live lock, which `run` takes once the
+                // sessions have turned: a torrent joins as they stand.
+                read.torrent.held = self.inner.sessions.off().map(Held::RouteDown);
                 self.inner.presence.send_if_modified(|presence| {
                     let was = *presence;
                     presence.note(&read.torrent);
@@ -2803,7 +2806,7 @@ impl TorrentService {
         for (job_id, then) in then {
             match then {
                 Then::Stands => {}
-                Then::Fails(error) => self.fail(job_id, error).await,
+                Then::Fails(error) => self.fail(job_id, FailCause::Refused(error)).await,
                 Then::Resolves => self.resolve(job_id).await,
             }
         }
@@ -3045,24 +3048,55 @@ fn adopt_placed(
 // and one whose checkpoint the database did not give waits to be tried
 // again.
 pub enum Unmade<W> {
-    Fails(String),
+    Fails(UnmadeFault),
     Waits(W),
+}
+
+// Why a torrent's store could not be made, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum UnmadeFault {
+    // Its files could not be laid out under its folder.
+    #[error("{0}")]
+    Files(std::io::Error),
+    // What a restore waits on, met by a torrent that has nothing to wait for.
+    #[error("{0}")]
+    Held(RestoreFault),
+    #[error("could not open the torrent's side store: {0}")]
+    SideStore(std::io::Error),
+    #[error("the restore panicked")]
+    Panicked,
+}
+
+// What a restore met short of its checkpoint, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreFault {
+    // The database did not give a read.
+    #[error("{0}")]
+    Store(StateError),
+    // The rows are not ones this build takes.
+    #[error("{0}")]
+    Rows(StateError),
+    // Who else lists its files is not known yet.
+    #[error("{0}")]
+    Listers(std::io::Error),
+    #[error("{0}")]
+    Rebuild(Unrestored),
 }
 
 // What a store makes of a database read that failed, or of a checkpoint
 // whose rebuild failed writing or stepping: a restore waits on it (`Ok`),
 // as a usenet job's restore is held; a torrent given its metainfo now has
 // nothing saved to wait for (`Err`, with `W` uninhabited), and goes on.
-type Hold<W> = fn(String) -> Result<W, String>;
+type Hold<W> = fn(RestoreFault) -> Result<W, RestoreFault>;
 
 // What a torrent's store made of what it found: why its tee starts fresh
 // though it had a checkpoint, and the pieces its files no longer gave.
 // Said where the restore is awaited, so the line goes where the caller's
 // lines go.
 pub enum Note {
-    Unread(String),
-    Unrestored(String),
-    Dropped { pieces: u32, error: String },
+    Unread(RestoreFault),
+    Unrestored(RestoreFault),
+    Dropped { pieces: u32, error: std::io::Error },
     Missing { pieces: u32 },
     Absent { pieces: u32 },
 }
@@ -3186,7 +3220,7 @@ struct Read {
 enum Then {
     Stands,
     // Its metainfo does not parse: it fails.
-    Fails(String),
+    Fails(AddError),
     // A magnet with no metainfo yet: it is fetched.
     Resolves,
 }
@@ -3260,5 +3294,21 @@ impl Described {
 // when it has no store to make.
 pub(super) struct MetainfoMade {
     described: Option<Described>,
-    store: Result<Option<(TorrentStore, bool, bool)>, String>,
+    store: Result<Option<(TorrentStore, bool, bool)>, GiveError>,
+}
+
+// Why a torrent could not be given its metainfo, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum GiveError {
+    // The levels of the files left out were not written.
+    #[error(transparent)]
+    Levels(StateError),
+    // The task that makes the store did not finish.
+    #[error(transparent)]
+    MakerStopped(#[from] tokio::task::JoinError),
+    #[error("making the torrent's store panicked")]
+    StorePanicked,
+    // The store could not be made.
+    #[error("{0}")]
+    Store(UnmadeFault),
 }

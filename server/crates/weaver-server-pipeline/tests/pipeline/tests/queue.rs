@@ -10,6 +10,7 @@ use weaver_server_composition::{JobStatus, SchedulerError};
 use weaver_server_disk::store::Location;
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+use weaver_server_pipeline::jobs::feed_verdict::FeedStop;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::pipeline::tests::{
     activate_job, retire_pipeline_database, sample_nzb_zstd, settle_failed_releases,
@@ -346,7 +347,15 @@ async fn redownload_clears_the_committed_feed_verdict(cancel: bool) {
     activate_job(&mut pipeline, id).await;
     flush_checkpoint(&mut pipeline, id);
     database(&pipeline).flush_write_queue().await.unwrap();
-    let verdict = save_feed_refusal(&mut pipeline, id, "fixture feed refusal".into(), 0);
+    let verdict = save_feed_refusal(
+        &mut pipeline,
+        id,
+        FeedStop::FirstArticles {
+            missing: 10,
+            total: 10,
+        },
+        0,
+    );
     assert_eq!(recorded_verdict(&pipeline, id), Some(verdict));
 
     if cancel {

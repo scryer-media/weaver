@@ -348,8 +348,19 @@ export function applyTorrentChanges<T extends { id: number }>(
   return next;
 }
 
+/** What the server says of why a torrent is in its state. */
+export interface TorrentReason {
+  /** Why it is in its state, when the server states the reason itself. */
+  stateReason: TorrentStatedReason | null;
+  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
+  stateDetail: string | null;
+  /** Why its route holds it, while its state comes from that hold. */
+  routeReason: TorrentRouteReason | null;
+}
+
 /** A torrent as its detail reads it. */
-export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
+export interface TorrentData
+  extends Omit<TorrentSummaryData, "superSeeding">, TorrentReason {
   /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
   /** The name its metainfo gives it. */
@@ -357,12 +368,6 @@ export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   /** Null when it has no v1 info hash. */
   infohashV1: string | null;
   infohashV2: string | null;
-  /** Why it is in its state, when the server states the reason itself. */
-  stateReason: TorrentStatedReason | null;
-  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
-  stateDetail: string | null;
-  /** Why its route holds it, while its state comes from that hold. */
-  routeReason: TorrentRouteReason | null;
   category: string | null;
   private: boolean;
   progress: number;
@@ -466,9 +471,17 @@ export function torrentStateLabelKey(
   }
 }
 
-/** A torrent seeding, or stopped by its goal, shows its ratio and upload in the queue. */
-export function showsSeeding(state: TorrentState): boolean {
-  return state === "SEEDING" || state === "STOPPED";
+/**
+ * A torrent seeding, or stopped once it was complete, shows its ratio and upload
+ * in the queue. One stopped before that, as when torrents are turned off, does not.
+ */
+export function showsSeeding(
+  torrent: Pick<TorrentSummaryData, "state" | "completedAt">,
+): boolean {
+  return (
+    torrent.state === "SEEDING" ||
+    (torrent.state === "STOPPED" && torrent.completedAt !== null)
+  );
 }
 
 /** As much of a failed GraphQL request as a torrent action reads. */
@@ -600,6 +613,7 @@ export const TORRENT_STATED_REASONS = [
   "FETCH_TRACKERS",
   "FETCH_DISCOVERY",
   "FETCH_WAITING",
+  "COPY_FAILED",
   "LINKED_FILES",
   "LISTED_FILES",
   "LISTERS_UNKNOWN",

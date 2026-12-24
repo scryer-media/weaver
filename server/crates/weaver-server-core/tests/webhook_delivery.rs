@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method as HttpMethod, StatusCode, Uri};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use weaver_server_core::StateError;
 use weaver_server_core::persistence::Database;
 use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -93,6 +93,7 @@ impl Request {
 #[derive(Default)]
 struct Receiver {
     got: Mutex<Vec<Request>>,
+    arrived: Notify,
     answers: Mutex<HashMap<String, VecDeque<StatusCode>>>,
 }
 
@@ -115,6 +116,19 @@ impl Receiver {
             .filter(|request| request.target.split('?').next() == Some(path))
             .cloned()
             .collect()
+    }
+
+    // Returns once `path` has been sent `count` requests.
+    async fn has_got(&self, path: &str, count: usize) {
+        loop {
+            let arrived = self.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.got(path).len() >= count {
+                return;
+            }
+            arrived.await;
+        }
     }
 }
 
@@ -162,6 +176,7 @@ impl Rig {
                         headers,
                         body: body.to_vec(),
                     });
+                    log.arrived.notify_waiters();
                     log.answers
                         .lock()
                         .unwrap()
@@ -561,14 +576,25 @@ async fn a_server_error_is_tried_again_and_a_refusal_is_not() {
 // holds up no other.
 #[tokio::test]
 async fn a_failing_webhook_keeps_its_order_and_delays_no_other() {
-    let rig = Rig::new().await;
+    let rig = Rig::with_gate(Some(Gate {
+        waiting: Semaphore::new(0),
+        go: Semaphore::new(0),
+    }))
+    .await;
     rig.receiver.answers("/bad", &[503; 5]);
     let both = [QueueEvent::RouteDown, QueueEvent::RouteUp];
     let bad = rig.service.add(rig.edit("/bad", &both)).unwrap();
     rig.service.add(rig.edit("/good", &both)).unwrap();
     rig.raise(QueueEvent::RouteDown);
     rig.raise(QueueEvent::RouteUp);
-    rig.drain().await;
+    // The bad one's second try is held until the good one has been sent both.
+    let draining = tokio::spawn(drain_queue(rig.db.clone()));
+    let gate = rig.clock.gate.as_ref().unwrap();
+    gate.waiting.acquire().await.unwrap().forget();
+    rig.receiver.has_got("/good", 2).await;
+    assert_eq!(rig.receiver.got("/bad").len(), 1);
+    gate.go.add_permits(bounds::RETRY_AFTER.len());
+    draining.await.unwrap().unwrap();
 
     let events = |requests: &[Request]| {
         requests

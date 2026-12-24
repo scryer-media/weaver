@@ -132,13 +132,13 @@ pub(crate) async fn run(
             )?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-                weaver_server_core::security::AUTHENTICATED_POLICY_REVISION,
+                weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
             )?;
         }
     } else {
         db.set_setting(
             weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-            "legacy-v1",
+            weaver_server_core::security::PolicyRevision::Legacy.as_str(),
         )?;
         security.mark_security_configured();
     }
@@ -379,7 +379,7 @@ pub(crate) async fn run(
     // Construction seeds the Queue globals. Replay must follow that seed so
     // accepted schedule intents cannot be overwritten by startup defaults.
     // Spawning installs the initial replay hold before the actor or intake starts.
-    let (schedule_task, schedules_replayed) =
+    let (mut schedule_task, schedules_replayed) =
         weaver_server_core::bandwidth::schedule::spawn_evaluator_with_services(
             handle.clone(),
             shared_schedules.clone(),
@@ -406,6 +406,11 @@ pub(crate) async fn run(
         Some(Arc::clone(&system_profile)),
     );
     let post_processing_executor = pipeline.post_processing_executor();
+    // The torrent client reads the rates it starts on once, here at the start,
+    // and moves bytes before the pipeline runs: the scheduled limit and split
+    // that apply now are in force by then. The rest of the first replay is
+    // waited for below, once the pipeline runs.
+    schedule_task.start_global_limits(&mut pipeline).await;
     // The torrent client starts with the server, on when the settings turn it
     // on, and runs on the pipeline's budget; one that cannot start leaves the
     // rest of the server running. A run without torrents builds no client:
@@ -1249,12 +1254,14 @@ fn prepare_credentialless_legacy_migration(
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
     use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
-    use weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION;
+    use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
         && matches!(
-            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?.as_deref(),
-            None | Some("legacy-v1")
+            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?
+                .as_deref()
+                .map(PolicyRevision::from_stored),
+            None | Some(Some(PolicyRevision::Legacy))
         )
         && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
         && db.get_auth_credentials()?.is_none()

@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The thread every rule is checked and judged on. A rule is held to a depth
-// this thread's stack is known to take. One request is one job at most, so a
-// check never waits for more than the job being judged.
+// this thread's stack is known to take. One request is one chunk of jobs at
+// most, so a check never waits for more than one chunk.
 
 use std::io;
 use std::sync::mpsc;
@@ -11,7 +11,7 @@ use std::thread;
 
 use tokio::sync::oneshot;
 use weaver_rules::builder::{self, EncodeError, Model, Problems};
-use weaver_rules::job::{Job, JobDecision, Unmeasured};
+use weaver_rules::job::{Job, JobDecision, JobFact, JobHead, Unmeasured};
 use weaver_rules::{
     Checked, Diagnostic, Engine, Evaluator, Failure, Input, Judged, Limits, MIN_STACK_BYTES,
     Outcome, Refused, Revision, RuleId, RuleSource, check,
@@ -23,7 +23,7 @@ use crate::ruleset::{engine_id, engine_revision};
 /// A rule as it is given to be kept or tried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewSource {
-    Model(Model),
+    Model(Model<Job>),
     Rego(String),
 }
 
@@ -33,10 +33,13 @@ pub enum TryOutcome {
     NoMatch,
     Decided(JobDecision),
     /// It reads these facts, which are unknown.
-    Held(Vec<(&'static str, Unmeasured)>),
-    Failed(Failure),
+    Held(Vec<(JobFact, Unmeasured)>),
+    Failed(Failure<JobHead>),
     NoSuchJob,
 }
+
+/// The most jobs one request judges.
+pub(crate) const JUDGE_CHUNK: usize = 16;
 
 // The two ids a rule is checked under before it has one.
 const NEW_RULE: RuleId = RuleId(0);
@@ -46,7 +49,7 @@ const NEW_RULE_AGAIN: RuleId = RuleId(u32::MAX);
 #[derive(Debug)]
 pub(crate) struct Prepared {
     pub(crate) rego: String,
-    pub(crate) checked: Checked,
+    pub(crate) checked: Checked<Job>,
     pub(crate) model: Option<Vec<u8>>,
 }
 
@@ -72,10 +75,10 @@ enum Request {
         engine: Engine<Job>,
         // Which set of rules `engine` is of.
         set: u64,
-        input: Input<Job>,
-        // Sorted.
-        wanted: Vec<RuleId>,
-        reply: oneshot::Sender<Vec<Judged<Job>>>,
+        // Each with the rules to judge it by, sorted.
+        jobs: Vec<(Input<Job>, Vec<RuleId>)>,
+        // What came of each job, in the same order.
+        reply: oneshot::Sender<Vec<Vec<Judged<Job>>>>,
     },
     Prepare {
         id: Option<RuleId>,
@@ -83,7 +86,7 @@ enum Request {
         reply: oneshot::Sender<Result<Prepared, Rejected>>,
     },
     Write {
-        model: Model,
+        model: Model<Job>,
         reply: oneshot::Sender<Result<String, Rejected>>,
     },
     Try {
@@ -127,20 +130,19 @@ impl Judge {
         self.ask(|reply| Request::Build { sources, reply }).await
     }
 
-    /// Judges one job by the rules in `wanted`, which is sorted.
+    /// Judges each job by the rules next to it, which are sorted, and answers
+    /// for each in the same order. The caller gives at most [`JUDGE_CHUNK`].
     pub(crate) async fn judge(
         &self,
         engine: &Engine<Job>,
         set: u64,
-        input: Input<Job>,
-        wanted: Vec<RuleId>,
-    ) -> Result<Vec<Judged<Job>>, JudgeStopped> {
+        jobs: Vec<(Input<Job>, Vec<RuleId>)>,
+    ) -> Result<Vec<Vec<Judged<Job>>>, JudgeStopped> {
         let engine = engine.clone();
         self.ask(|reply| Request::Judge {
             engine,
             set,
-            input,
-            wanted,
+            jobs,
             reply,
         })
         .await
@@ -158,7 +160,7 @@ impl Judge {
 
     pub(crate) async fn write(
         &self,
-        model: Model,
+        model: Model<Job>,
     ) -> Result<Result<String, Rejected>, JudgeStopped> {
         self.ask(|reply| Request::Write { model, reply }).await
     }
@@ -196,20 +198,25 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
             Request::Judge {
                 engine,
                 set,
-                input,
-                wanted,
+                jobs,
                 reply,
             } => {
                 let mut evaluator = match held.take() {
                     Some((of, evaluator)) if of == set => evaluator,
                     Some(_) | None => engine.evaluator(),
                 };
-                let mut judged = Vec::with_capacity(wanted.len());
-                evaluator.judge(
-                    &input,
-                    |rule| wanted.binary_search(&rule).is_ok(),
-                    &mut judged,
-                );
+                let judged = jobs
+                    .iter()
+                    .map(|(input, wanted)| {
+                        let mut judged = Vec::with_capacity(wanted.len());
+                        evaluator.judge(
+                            input,
+                            |rule| wanted.binary_search(&rule).is_ok(),
+                            &mut judged,
+                        );
+                        judged
+                    })
+                    .collect();
                 held = Some((set, evaluator));
                 let _ = reply.send(judged);
             }
@@ -231,7 +238,7 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
 }
 
 // A form as the text of a rule and as it is stored.
-fn write(id: RuleId, model: &Model) -> Result<(String, Vec<u8>), Rejected> {
+fn write(id: RuleId, model: &Model<Job>) -> Result<(String, Vec<u8>), Rejected> {
     let rego = builder::write::<Job>(id, model).map_err(Rejected::Form)?;
     let model = builder::encode(model).map_err(Rejected::FormTooLarge)?;
     Ok((rego, model))

@@ -419,7 +419,9 @@ impl From<&ShareError> for Cause {
             ShareError::AccessDenied
             | ShareError::ReadOnly
             | ShareError::SignInRefused
-            | ShareError::GuestRefused => Self::Permission,
+            | ShareError::GuestRefused
+            // An account to sign in with is what it lacks.
+            | ShareError::EncryptionRequired => Self::Permission,
             ShareError::LinksUnsupported
             | ShareError::CopyUnsupported
             | ShareError::FlushUnsupported
@@ -429,9 +431,9 @@ impl From<&ShareError> for Cause {
             // may lie anywhere.
             ShareError::IsALink => Self::Other(io::ErrorKind::InvalidInput),
             ShareError::DifferentShare => Self::CrossDevice,
-            ShareError::EncryptionUnavailable | ShareError::ShareNotFound => {
-                Self::Other(io::ErrorKind::ConnectionRefused)
-            }
+            ShareError::EncryptionUnavailable
+            | ShareError::SessionRefused
+            | ShareError::ShareNotFound => Self::Other(io::ErrorKind::ConnectionRefused),
             ShareError::NotADirectory => Self::Other(io::ErrorKind::NotADirectory),
             ShareError::IsADirectory => Self::Other(io::ErrorKind::IsADirectory),
             ShareError::DirectoryNotEmpty => Self::Other(io::ErrorKind::DirectoryNotEmpty),

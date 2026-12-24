@@ -37,7 +37,7 @@ async fn rig_creating() -> (Rig, TorrentCreateService, PathBuf) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     (rig, creator, complete)
 }

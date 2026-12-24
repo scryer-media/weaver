@@ -101,6 +101,8 @@ async function open(t, dns) {
       });
     if (operationName === "ProposedI2pList")
       return reply({ proposedI2pList: JSON.stringify(proposal) });
+    if (operationName === "I2pSignedList")
+      return reply({ i2pSignedList: null });
     const doc = JSON.parse(variables.json);
     const view = {
       version: doc.version,
@@ -132,10 +134,10 @@ async function open(t, dns) {
   const action = (name) => page.getByTestId(testIds.tableAction("i2p-" + name));
   const field = (name) => page.getByTestId(testIds.field("i2p-" + name));
   await page.getByTestId(testIds.tableEmpty("i2p-sources")).waitFor();
-  assert.deepEqual(
-    calls.map((c) => c.operationName),
-    ["I2pBootstrap"],
-  );
+  assert.deepEqual(calls.map((c) => c.operationName).sort(), [
+    "I2pBootstrap",
+    "I2pSignedList",
+  ]);
   await action("proposed-list").click();
   // The proposed list shows its one source.
   await page.getByTestId(testIds.row("i2p-proposal-sources", "1")).waitFor();

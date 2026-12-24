@@ -15,7 +15,7 @@ use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
 use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, HistoryStatus, KeptHistoryWord};
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
 
 fn build_integration_events_pg_sql(row_count: usize) -> String {
     let mut values = String::new();
@@ -157,10 +157,12 @@ const HISTORY_INSERT: &str = "INSERT INTO job_history
      failed_bytes, health, category, output_dir, nzb_path,
      created_at, completed_at, server_attribution, protocol,
      release_name, search_key, archived_at,
-     output_share_id, output_share_host, output_share_name, output_share_path)
+     output_share_id, output_share_host, output_share_port, output_share_name,
+     output_share_path,
+     failure_code, failure_file)
  VALUES ";
-const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
-const HISTORY_ARGS: usize = 25;
+const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
+const HISTORY_ARGS: usize = 28;
 const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     job_hash = excluded.job_hash,
     name = excluded.name,
@@ -189,8 +191,11 @@ const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     server_attribution = COALESCE(excluded.server_attribution, job_history.server_attribution),
     output_share_id = excluded.output_share_id,
     output_share_host = excluded.output_share_host,
+    output_share_port = excluded.output_share_port,
     output_share_name = excluded.output_share_name,
     output_share_path = excluded.output_share_path,
+    failure_code = excluded.failure_code,
+    failure_file = excluded.failure_file,
     protocol = excluded.protocol";
 
 // The job's history row, its attributes and its duplicate identity's move
@@ -219,7 +224,7 @@ pub async fn insert_copied_job_history_tx(
                 JobId(entry.job_id),
                 *status,
                 entry.error_message.as_deref(),
-                None,
+                entry.typed_terminal_cause(),
                 entry.health,
                 entry.failed_bytes,
                 entry.completed_at,
@@ -348,7 +353,7 @@ async fn insert_unique_job_histories_tx(
                     job_id: JobId(entry.job_id),
                     history_status: *history_status,
                     raw_error: entry.error_message.as_deref(),
-                    typed_terminal_cause: None,
+                    typed_terminal_cause: entry.typed_terminal_cause(),
                     health: entry.health,
                     failed_bytes: entry.failed_bytes,
                     now: entry.completed_at,
@@ -904,14 +909,24 @@ pub async fn replace_job_history_incomplete_files_tx(
     Ok(())
 }
 
-// The four columns a row's share location is stored in, in the order every
+// The five columns a row's share location is stored in, in the order every
 // write names them.
-pub fn output_share_args(share: Option<&OutputShare>) -> [SqlArg; 4] {
+pub fn output_share_args(share: Option<&OutputShare>) -> [SqlArg; 5] {
     [
         SqlArg::OptI64(share.map(|share| i64::from(share.share_id))),
         SqlArg::OptText(share.map(|share| share.host.clone())),
+        SqlArg::OptI64(share.and_then(|share| share.port).map(i64::from)),
         SqlArg::OptText(share.map(|share| share.share.clone())),
         SqlArg::OptText(share.map(|share| share.path.clone())),
+    ]
+}
+
+// The two columns a row's failed send is stored in, in the order every write
+// names them.
+pub fn failure_args(failure: Option<&ShareSendFailure>) -> [SqlArg; 2] {
+    [
+        SqlArg::OptText(failure.map(|failure| failure.code.as_str().to_string())),
+        SqlArg::OptText(failure.and_then(|failure| failure.file.clone())),
     ]
 }
 
@@ -942,5 +957,6 @@ fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
         SqlArg::OptI64(entry.archived_at),
     ];
     args.extend(output_share_args(entry.output_share.as_ref()));
+    args.extend(failure_args(entry.failure.as_ref()));
     args
 }

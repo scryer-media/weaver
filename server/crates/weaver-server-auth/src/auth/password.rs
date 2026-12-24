@@ -21,18 +21,27 @@ fn pinned_argon2() -> argon2::Argon2<'static> {
 // The fewest characters a login password may have.
 pub const MIN_PASSWORD_CHARS: usize = 8;
 
+// Why a password was not made into a stored hash.
+#[derive(Debug, thiserror::Error)]
+pub enum PasswordError {
+    #[error("password must be at least {MIN_PASSWORD_CHARS} characters")]
+    TooShort,
+    #[error("salt generation failed: {0}")]
+    Salt(getrandom::Error),
+    #[error("argon2 hash failed: {0}")]
+    Hash(argon2::password_hash::Error),
+}
+
 // Refuse a password too short to become the login password. The login rate
 // limiter slows guessing, but it cannot make a two-letter password safe.
-pub fn check_password_length(password: &str) -> Result<(), String> {
+pub fn check_password_length(password: &str) -> Result<(), PasswordError> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
-        return Err(format!(
-            "password must be at least {MIN_PASSWORD_CHARS} characters"
-        ));
+        return Err(PasswordError::TooShort);
     }
     Ok(())
 }
 
-pub fn hash_password(password: &str) -> Result<String, String> {
+pub fn hash_password(password: &str) -> Result<String, PasswordError> {
     use argon2::password_hash::PasswordHasher;
     // Salt bytes come straight from `getrandom` (already a direct dependency)
     // rather than `password_hash::rand_core::OsRng`: that re-export only
@@ -40,11 +49,11 @@ pub fn hash_password(password: &str) -> Result<String, String> {
     // `rand_core/getrandom`, which held for workspace builds but broke
     // standalone `-p weaver-server-core` builds after the 2026-08 dep bumps.
     let mut salt_bytes = [0u8; ARGON2_SALT_LEN];
-    getrandom::fill(&mut salt_bytes).map_err(|error| format!("salt generation failed: {error}"))?;
+    getrandom::fill(&mut salt_bytes).map_err(PasswordError::Salt)?;
     pinned_argon2()
         .hash_password_with_salt(password.as_bytes(), &salt_bytes)
         .map(|hash| hash.to_string())
-        .map_err(|error| format!("argon2 hash failed: {error}"))
+        .map_err(PasswordError::Hash)
 }
 
 fn is_argon2_hash(hash: &str) -> bool {

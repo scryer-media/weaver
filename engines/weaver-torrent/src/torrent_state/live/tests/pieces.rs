@@ -459,7 +459,7 @@ async fn the_end_of_a_run_waits_for_its_connections_to_count_the_block_they_were
     assert!(h.shared.ending_run.lock().is_none());
     let _paused = h.live.pause().unwrap();
     let ending = h.shared.ending_run.lock().clone().expect("the run's tasks");
-    ending.wait().await;
+    ending.tasks.wait().await;
     assert_eq!(h.shared.moved.lock().redundant_bytes, RECEIVED as u64);
     drop(theirs);
 }
@@ -509,7 +509,7 @@ async fn a_torrent_paused_mid_piece_announces_the_payload_it_received() {
 
     let _paused = h.live.pause().unwrap();
     let ending = h.shared.ending_run.lock().clone().expect("the run's tasks");
-    ending.wait().await;
+    ending.tasks.wait().await;
     let totals = *h.shared.moved.lock();
     assert_eq!(totals.downloaded_bytes, 0);
     assert_eq!(totals.fetched_bytes, 3 * u64::from(CHUNK_SIZE));

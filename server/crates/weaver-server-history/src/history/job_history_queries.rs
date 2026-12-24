@@ -11,14 +11,16 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::share_send::{
+    OutputShare, SentFile, ShareSendFailure, ShareSendFailureCode,
+};
 
-pub use super::queries::HistoryFileState;
+pub use super::queries::{HistoryFileState, SentFiles};
 use super::queries::{
     HistoryIdSplit, append_history_from_clause, append_history_pagination,
     append_history_row_filter_predicates, archived_history_files_sql, count_history_rows,
     count_history_rows_by_category, count_history_rows_by_protocol, history_list_order_sql,
-    split_history_ids,
+    sent_files_sql, split_history_ids,
 };
 
 pub use super::retention::HistoryInternalQueries;
@@ -30,7 +32,9 @@ const JOB_HISTORY_SELECT: &str =
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
-        output_share_id, output_share_host, output_share_name, output_share_path
+        output_share_id, output_share_host, output_share_port, output_share_name,
+        output_share_path,
+        failure_code, failure_file
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
@@ -39,7 +43,7 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
         h.archived_at, h.release_name, h.output_share_id, h.output_share_host,
-        h.output_share_name, h.output_share_path
+        h.output_share_port, h.output_share_name, h.output_share_path, h.failure_code, h.failure_file
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -54,6 +58,20 @@ pub const JOB_HISTORY_SELECTS: [&str; 2] = [JOB_HISTORY_SELECT, JOB_HISTORY_SELE
 pub struct HistoryCompletedFiles {
     pub root: String,
     pub files: Vec<(u64, String)>,
+}
+
+// A file a job put on its share, and its place in the job's list of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentFileAt {
+    pub at: u64,
+    pub file: SentFile,
+}
+
+// How many files a job put on its share, and their bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SentFileTotals {
+    pub count: u64,
+    pub bytes: u64,
 }
 
 pub trait HistoryQueries {
@@ -88,6 +106,14 @@ pub trait HistoryQueries {
         limit: usize,
     ) -> Result<Vec<(String, u64)>, StateError>;
     fn has_archived_history_file(&self, job_id: u64, ordinal: u64) -> Result<bool, StateError>;
+    fn list_sent_files(
+        &self,
+        job_id: u64,
+        which: SentFiles,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<SentFileAt>, StateError>;
+    fn sent_file_totals(&self, job_id: u64) -> Result<Option<SentFileTotals>, StateError>;
     fn incomplete_history_files_among(
         &self,
         job_id: u64,
@@ -256,7 +282,9 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                     datastore.read_exec(),
                     &format!(
                         "SELECT job_id, protocol, output_dir, archived_at,
-                                archived_file_count, archived_file_bytes
+                                archived_file_count, archived_file_bytes,
+                                output_share_id, output_share_host, output_share_port,
+                                output_share_name, output_share_path
                            FROM job_history
                           WHERE job_id IN ({placeholders})"
                     ),
@@ -276,6 +304,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                             archived_file_bytes: row
                                 .opt_i64("archived_file_bytes")?
                                 .map(|bytes| bytes.max(0) as u64),
+                            output_share: output_share_from_sql(&row)?,
                         },
                     );
                 }
@@ -320,6 +349,59 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             )
             .await?;
             Ok(row.is_some())
+        })
+    }
+
+    // One page of the files a job put on its share, from position `from` on,
+    // in path order. A range of the primary key.
+    fn list_sent_files(
+        &self,
+        job_id: u64,
+        which: SentFiles,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<SentFileAt>, StateError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let (sql, args) = sent_files_sql(job_id, which, from, limit);
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            rows.into_iter()
+                .map(|row| {
+                    Ok(SentFileAt {
+                        at: row.i64("ordinal")?.max(0) as u64,
+                        file: SentFile {
+                            rel_path: row.text("rel_path")?,
+                            size_bytes: row.i64("size_bytes")?.max(0) as u64,
+                        },
+                    })
+                })
+                .collect()
+        })
+    }
+
+    // The totals of the files a job put on its share; `None` when nothing is
+    // listed for it. A sum over the job's range of the primary key.
+    fn sent_file_totals(&self, job_id: u64) -> Result<Option<SentFileTotals>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let row = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT COUNT(*) AS files, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
+                   FROM job_sent_files WHERE job_id = {}",
+                &[SqlArg::I64(job_id as i64)],
+            )
+            .await?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let totals = SentFileTotals {
+                count: row.i64("files")?.max(0) as u64,
+                bytes: row.i64("bytes")?.max(0) as u64,
+            };
+            Ok((totals.count > 0).then_some(totals))
         })
     }
 
@@ -602,8 +684,10 @@ impl<D: HistoryDatabase> HistoryQueries for D {
         self.borrow().run_sql_blocking_read(async move {
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT status, output_dir, protocol, archived_at FROM job_history
-                  WHERE job_id = {}",
+                "SELECT status, output_dir, protocol, archived_at,
+                        output_share_id, output_share_host, output_share_port,
+                        output_share_name, output_share_path
+                   FROM job_history WHERE job_id = {}",
                 &[SqlArg::I64(job_id as i64)],
             )
             .await?;
@@ -613,6 +697,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                     output_dir: row.opt_text("output_dir")?,
                     protocol: history_protocol(&row.text("protocol")?)?,
                     archived_at: row.opt_i64("archived_at")?,
+                    output_share: output_share_from_sql(&row)?,
                 })
             })
             .transpose()
@@ -933,10 +1018,29 @@ pub fn job_history_row_from_sql(
         protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
         output_share: output_share_from_sql(&row)?,
+        failure: failure_from_sql(&row)?,
     })
 }
 
-// A row's share location: all four columns, or none.
+// Why a row's send to its share failed. A code this build does not know reads
+// as none, and the row then has its text alone.
+fn failure_from_sql(
+    row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+) -> Result<Option<ShareSendFailure>, StateError> {
+    let Some(code) = row
+        .opt_text("failure_code")?
+        .and_then(|code| ShareSendFailureCode::from_persisted(&code))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ShareSendFailure {
+        code,
+        file: row.opt_text("failure_file")?,
+    }))
+}
+
+// A row's share location: every column, or none. The port alone may be missing,
+// for a job sent before it was kept.
 fn output_share_from_sql(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
 ) -> Result<Option<OutputShare>, StateError> {
@@ -948,6 +1052,13 @@ fn output_share_from_sql(
             StateError::Database("history share id is outside the supported range".into())
         })?,
         host: row.text("output_share_host")?,
+        port: row
+            .opt_i64("output_share_port")?
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| {
+                StateError::Database("history share port is outside the supported range".into())
+            })?,
         share: row.text("output_share_name")?,
         path: row.text("output_share_path")?,
     }))

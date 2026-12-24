@@ -290,6 +290,7 @@ export function HostPicker({
     ]);
   };
 
+  const customRef = useRef<HTMLDivElement>(null);
   const addTyped = () => {
     const pattern = typedPattern(typed);
     if (pattern !== "") {
@@ -407,7 +408,7 @@ export function HostPicker({
             .map((pattern) => ({ value: pattern, label: pattern }))}
         />
       ) : source === "custom" ? (
-        <div className="flex min-w-0 items-center gap-2">
+        <div ref={customRef} className="flex min-w-0 items-center gap-2">
           <TextField
             value={typed}
             label={label}
@@ -422,7 +423,11 @@ export function HostPicker({
             className="min-w-0 flex-1"
           />
           <SecondaryButton
-            onClick={addTyped}
+            onClick={() => {
+              addTyped();
+              // The button has nothing more to add; the next host goes in the field.
+              if (onTv()) customRef.current?.querySelector("input")?.focus();
+            }}
             disabled={typedPattern(typed) === ""}
           >
             {t("next.torrents.trackerRuleHostAdd")}

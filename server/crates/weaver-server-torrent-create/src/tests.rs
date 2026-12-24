@@ -13,7 +13,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
-use weaver_server_posting::{UPLOADS_UNAVAILABLE, UploadActivity};
+use weaver_server_posting::UploadActivity;
 use weaver_server_posting_store::{
     NewUploadJob, TorrentOptions, TorrentTexts, UploadJobRow, UploadKind, UploadStatus,
 };
@@ -31,7 +31,7 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
 use super::service::*;
 use super::snapshot;
-use super::{TorrentCreateEnv, TorrentCreateService, codes, torrent_path};
+use super::{TorrentCode, TorrentCreateEnv, TorrentCreateService, torrent_path};
 
 struct Rig {
     db: Database,
@@ -453,7 +453,10 @@ async fn a_seeding_add_that_fails_leaves_the_job_created() {
     let second = rig.service.create(request(&source)).await.unwrap();
     let row = rig.settled(second.id).await;
     assert_eq!(row.status, UploadStatus::Created);
-    assert_eq!(row.error_code.as_deref(), Some(codes::TORRENT_SEED_FAILED));
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(TorrentCode::SeedFailed.as_str())
+    );
     let torrent = rig.service.store().torrent(second.id).unwrap().unwrap();
     assert!(torrent.made.is_some());
     assert_eq!(torrent.seed_job_id, None);
@@ -481,7 +484,7 @@ async fn a_preview_lays_out_pieces_and_a_bad_piece_size_is_refused() {
         })
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), Some("TORRENT_INVALID_PIECE_SIZE"));
+    assert_eq!(refused.code(), Some(TorrentCode::InvalidPieceSize));
 }
 
 // Torrents are on, and the server has no uploads: no torrent is made, and one
@@ -506,7 +509,7 @@ async fn a_server_without_uploads_makes_no_torrent() {
             .unwrap_err(),
     ];
     for refusal in refusals {
-        assert_eq!(refusal.code(), Some(UPLOADS_UNAVAILABLE));
+        assert_eq!(refusal.code(), Some(TorrentCode::UploadsUnavailable));
     }
     rig.service
         .looks()
@@ -523,7 +526,7 @@ async fn with_torrents_off_jobs_wait_and_are_refused_a_start() {
     let rig = rig(false).await;
     let source = rig.source("Off");
     let refused = rig.service.create(request(&source)).await.unwrap_err();
-    assert_eq!(refused.code(), Some(codes::TORRENTS_DISABLED));
+    assert_eq!(refused.code(), Some(TorrentCode::TorrentsDisabled));
 
     // A job a run was under way for, and a queued one, written as an
     // earlier run left them.
@@ -558,7 +561,7 @@ async fn with_torrents_off_jobs_wait_and_are_refused_a_start() {
     rig.service.pause(queued).await.unwrap();
     assert_eq!(rig.row(queued).status, UploadStatus::Paused);
     let refused = rig.service.resume(queued).await.unwrap_err();
-    assert_eq!(refused.code(), Some(codes::TORRENTS_DISABLED));
+    assert_eq!(refused.code(), Some(TorrentCode::TorrentsDisabled));
     rig.service.cancel(queued).await.unwrap();
     assert_eq!(rig.row(queued).status, UploadStatus::Cancelled);
     rig.service.remove(queued).await.unwrap();
@@ -708,7 +711,7 @@ async fn a_trackers_copy_of_other_data_is_refused_and_nothing_changes() {
         .add_tracker_copy(job.id, copy)
         .await
         .unwrap_err();
-    assert_eq!(refused.code(), Some(codes::TORRENT_COPY_DIFFERENT));
+    assert_eq!(refused.code(), Some(TorrentCode::CopyDifferent));
     assert_eq!(
         refused.to_string(),
         format!(
@@ -756,13 +759,16 @@ async fn a_job_whose_saved_listing_is_unreadable_fails_and_the_next_runs() {
     let row = rig.settled(old).await;
     assert_eq!(
         (row.status, row.error_code.as_deref()),
-        (UploadStatus::Failed, Some(codes::TORRENT_STATE_UNREADABLE))
+        (
+            UploadStatus::Failed,
+            Some(TorrentCode::StateUnreadable.as_str())
+        )
     );
     let row = rig.settled(broken).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
         row.error_code.as_deref(),
-        Some(codes::TORRENT_STATE_UNREADABLE)
+        Some(TorrentCode::StateUnreadable.as_str())
     );
     assert!(
         rig.service
@@ -808,7 +814,10 @@ async fn a_job_whose_saved_trackers_are_unreadable_fails_and_the_next_runs() {
     let row = rig.settled(broken).await;
     assert_eq!(
         (row.status, row.error_code.as_deref()),
-        (UploadStatus::Failed, Some(codes::TORRENT_STATE_UNREADABLE))
+        (
+            UploadStatus::Failed,
+            Some(TorrentCode::StateUnreadable.as_str())
+        )
     );
     assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
 }
@@ -875,7 +884,7 @@ async fn a_job_paused_while_hashing_waits_paused_with_nothing_made() {
     assert_eq!(rig.row(job.id).status, UploadStatus::Preparing);
     assert!(rig.service.hashed_pieces(job.id).is_some());
     let refused = rig.service.remove(job.id).await.unwrap_err();
-    assert_eq!(refused.code(), Some(codes::TORRENT_JOB_STATE));
+    assert_eq!(refused.code(), Some(TorrentCode::JobState));
 
     rig.service.pause(job.id).await.unwrap();
     gate.release.send(()).unwrap();
@@ -1014,9 +1023,9 @@ async fn a_pause_while_the_seeding_is_added_is_refused_and_the_job_is_created() 
     gate.reached.recv().await.unwrap();
 
     let paused = rig.service.pause(job.id).await.unwrap_err();
-    assert_eq!(paused.code(), Some(codes::TORRENT_JOB_STATE));
+    assert_eq!(paused.code(), Some(TorrentCode::JobState));
     let cancelled = rig.service.cancel(job.id).await.unwrap_err();
-    assert_eq!(cancelled.code(), Some(codes::TORRENT_JOB_STATE));
+    assert_eq!(cancelled.code(), Some(TorrentCode::JobState));
     gate.release.send(()).unwrap();
     let row = rig.settled(job.id).await;
     assert_eq!((row.status, row.error_code), (UploadStatus::Created, None));
@@ -1035,7 +1044,7 @@ async fn a_refused_pause_does_not_block_a_later_delete() {
     gate.reached.recv().await.unwrap();
 
     let paused = rig.service.pause(job.id).await.unwrap_err();
-    assert_eq!(paused.code(), Some(codes::TORRENT_JOB_STATE));
+    assert_eq!(paused.code(), Some(TorrentCode::JobState));
     rig.service.delete(job.id).await.unwrap();
     gate.release.send(()).unwrap();
     rig.gone(job.id).await;
@@ -1071,7 +1080,7 @@ async fn a_job_kept_as_failed_counts_for_upload_presence() {
     let rig = rig(true).await;
     let (missing, activity) = (rig.dir.path().join("missing"), rig.activity.clone());
     assert!(!activity.presence().torrent_jobs);
-    let error = ("SOURCE_MISSING".to_owned(), "it is not there".to_owned());
+    let error = (TorrentCode::SourceUnreadable, "it is not there".to_owned());
     let row = rig
         .service
         .create_failed(request(&missing), error)
@@ -1181,4 +1190,15 @@ async fn a_url_that_does_not_parse_is_refused_by_its_place() {
     let message = refused(vec![vec![good]], vec!["files".into()]).await;
     assert!(message.contains("web seed 1 is not a URL"), "{message}");
     rig.service.shutdown().await;
+}
+
+// Every code reads back from the row that holds it, none shares its text
+// with another, and one from another version is no code.
+#[test]
+fn each_code_reads_back_as_itself() {
+    for code in TorrentCode::ALL.iter().copied() {
+        assert_eq!(TorrentCode::from_stored(code.as_str()), Some(code));
+    }
+    assert_eq!(TorrentCode::from_stored("TORRENT_LATER"), None);
+    assert_eq!(TorrentCode::TorrentsDisabled.as_str(), "TORRENTS_DISABLED");
 }

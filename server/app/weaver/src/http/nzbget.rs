@@ -22,11 +22,11 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use weaver_server_api::{
-    Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY, PRIORITY_ATTRIBUTE_KEY, QueueItem,
-    QueueItemState, QueuePhase, QueuePhaseProgress, QueueStateFacts, SubmissionOptions,
-    SubmitNzbError, fetch_nzb_from_url, history_item_from_row, normalize_priority_value,
-    queue_item_from_job, queue_item_state, queue_item_state_for_download_accounting,
-    submit_metadata, submit_nzb_bytes_with_options,
+    AttentionCode, Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY,
+    PRIORITY_ATTRIBUTE_KEY, QueueItem, QueueItemState, QueuePhase, QueuePhaseProgress,
+    QueueStateFacts, SubmissionOptions, SubmitNzbError, fetch_nzb_from_url, history_item_from_row,
+    normalize_priority_value, queue_item_from_job, queue_item_state,
+    queue_item_state_for_download_accounting, submit_metadata, submit_nzb_bytes_with_options,
 };
 use weaver_server_core::auth::{ApiKeyCache, CallerScope, LoginAuthCache};
 use weaver_server_core::history::{HistoryFailureKind, NzbgetMarkStatus};
@@ -2508,7 +2508,7 @@ fn nzbget_history_item(
     let cancelled = item
         .attention
         .as_ref()
-        .is_some_and(|attention| attention.code == "CANCELLED");
+        .is_some_and(|attention| attention.code == AttentionCode::Cancelled);
     let failed = item.state == QueueItemState::Failed && !cancelled;
     nzbget_history_entry(
         item.id,

@@ -830,6 +830,8 @@ export const nextDe: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Alle Einstellungsbereiche werden durchsucht.",
   "next.settings.revert": "Verwerfen",
+  "next.settings.discard": "Verwerfen",
+  "next.settings.keepEditing": "Weiter bearbeiten",
   "next.settings.saveChanges": "Änderungen speichern",
   "next.settings.saved": "Gespeichert",
   "next.settings.saveFailed":
@@ -1128,7 +1130,7 @@ export const nextDe: LocaleDictionary = {
     "So lange warten, nachdem sich eine Datei nicht mehr ändert, bevor sie gelesen wird, damit nie eine halb geschriebene NZB eingereiht wird.",
   "next.watchFolder.categoryFromSubfolder": "Kategorie aus Unterordner",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Eine Datei in `watch/tv` wird unter der Kategorie `tv` eingereiht.",
+    "Eine Datei in watch/tv wird unter der Kategorie tv eingereiht.",
   "next.watchFolder.pauseScanning": "Scannen pausieren",
   "next.watchFolder.lastScan": "Letzter Scan",
   "next.watchFolder.lastScanNote":
@@ -1171,7 +1173,7 @@ export const nextDe: LocaleDictionary = {
   "next.proxies.endpoint": "Endpunkt",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Eine eingefügte Zeile `Endpoint = host:port` funktioniert hier ebenfalls.",
+    "Eine eingefügte Zeile Endpoint = host:port funktioniert hier ebenfalls.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Zeitlimit",
   "next.proxies.enabled": "Aktiv",
@@ -1671,19 +1673,23 @@ export const nextDe: LocaleDictionary = {
     "Das heruntergeladene Archiv ist nicht verwendbar.",
   "next.scriptRuntime.error.disk":
     "Das Datenverzeichnis konnte nicht gelesen oder beschrieben werden.",
-  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Die Datei ist größer als 4 MiB.",
   "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
-    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+    "Keine Konfigurationsdatei von SABnzbd, NZBGet oder qBittorrent.",
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
-    "The config file belongs to another client.",
-  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+    "Die Konfigurationsdatei gehört zu einem anderen Client.",
+  "next.refusal.CLIENT_CONFIG_INVALID":
+    "Die Konfigurationsdatei kann nicht gelesen werden.",
   "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
-    "The path mapping is not valid.",
-  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
-  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
-  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
-  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
-  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
+    "Die Pfadzuordnung ist nicht gültig.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Die Datei ist zu groß.",
+  "next.refusal.TORRENT_IMPORT_INVALID":
+    "Die Dateien des Torrents können nicht gelesen werden.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Der Import ist fehlgeschlagen. Siehe Protokoll.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Die Importanfrage ist nicht gültig.",
+  "next.refusal.REAUTH_REQUIRED": "Bestätige dafür erneut dein Passwort.",
   "next.refusal.SCRIPT_RUNTIME_BUSY":
     "Es wird gerade installiert oder entfernt.",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
@@ -1966,7 +1972,7 @@ export const nextDe: LocaleDictionary = {
     "Keine Feeds. Füge einen hinzu, damit Weaver die Suche eines Indexers beobachtet.",
   "next.rss.addFeed": "Feed hinzufügen",
   "next.rss.poll": "Abfragen",
-  "next.rss.rules": "Regeln",
+  "next.rss.rules": "Feed-Regeln",
   "next.rss.rulesNote":
     "der Reihe nach angewendet, der erste Treffer entscheidet",
   "next.rss.feed": "Feed",
@@ -2133,7 +2139,7 @@ export const nextDe: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Leistung",
   "next.firstRun.stepDone": "Fertig",
   "next.firstRun.skipSetup": "Einrichtung überspringen",
-  "next.firstRun.skip": "Skip",
+  "next.firstRun.skip": "Überspringen",
   "next.firstRun.back": "Zurück",
   "next.firstRun.continue": "Weiter",
   "next.firstRun.saving": "Wird gespeichert…",
@@ -2165,183 +2171,194 @@ export const nextDe: LocaleDictionary = {
   "next.firstRun.categories.remove": "{{name}} entfernen",
   "next.firstRun.categories.saveFailed":
     "Kategorie konnte nicht gespeichert werden: {{message}}",
-  "next.firstRun.import.title": "Import",
-  "next.firstRun.import.limits": "Speed limits",
-  "next.firstRun.import.torrentSettings": "Torrent settings",
-  "next.firstRun.import.alreadyAdded": "Already added",
-  "next.firstRun.import.added": "Added",
-  "next.firstRun.import.notAFolder": "Not a folder",
-  "next.firstRun.import.scriptNotValid": "Not valid",
-  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.title": "Importieren",
+  "next.firstRun.import.limits": "Geschwindigkeitslimits",
+  "next.firstRun.import.torrentSettings": "Torrent-Einstellungen",
+  "next.firstRun.import.alreadyAdded": "Bereits hinzugefügt",
+  "next.firstRun.import.added": "Hinzugefügt",
+  "next.firstRun.import.notAFolder": "Kein Ordner",
+  "next.firstRun.import.scriptNotValid": "Nicht gültig",
+  "next.firstRun.import.scriptAmbiguous": "Mehrere Skripte",
   "next.firstRun.import.pathMapFrom":
-    'Enter the client\'s folder as a full path without "..".',
-  "next.firstRun.import.alreadySet": "Already set",
-  "next.firstRun.import.addScripts": "Add imported scripts",
-  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
-  "next.firstRun.import.skip.ownInterface": "Web interface and API",
-  "next.firstRun.import.skip.notification": "Notifications",
-  "next.firstRun.import.skip.noPlanField": "No matching setting",
-  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
-  "next.firstRun.import.skip.incomplete": "Incomplete entries",
-  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
-  "next.firstRun.import.skip.notASetting": "Not a setting",
-  "next.firstRun.import.skip.unknownKey": "Unknown settings",
-  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
-  "next.firstRun.import.setting.listenPort": "Listen port",
-  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
-  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+    "Gib den Ordner des Clients als vollständigen Pfad ohne „..“ ein.",
+  "next.firstRun.import.alreadySet": "Bereits festgelegt",
+  "next.firstRun.import.addScripts": "Importierte Skripte hinzufügen",
+  "next.firstRun.import.skip.queueOrHistory": "Warteschlange und Verlauf",
+  "next.firstRun.import.skip.ownInterface": "Weboberfläche und API",
+  "next.firstRun.import.skip.notification": "Benachrichtigungen",
+  "next.firstRun.import.skip.noPlanField": "Keine passende Einstellung",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Kein passender Skriptauslöser",
+  "next.firstRun.import.skip.incomplete": "Unvollständige Einträge",
+  "next.firstRun.import.skip.ignoredByClient": "Vom Client nicht verwendet",
+  "next.firstRun.import.skip.notASetting": "Keine Einstellung",
+  "next.firstRun.import.skip.unknownKey": "Unbekannte Einstellungen",
+  "next.firstRun.import.skip.unsupportedValue": "Nicht unterstützte Werte",
+  "next.firstRun.import.setting.listenPort": "Lauschport",
+  "next.firstRun.import.setting.ratioLimit": "Verhältnis-Grenze",
+  "next.firstRun.import.setting.seedingLimit": "Grenze der Seed-Zeit (Minuten)",
   "next.firstRun.import.setting.inactiveSeedingLimit":
-    "Inactive seeding time limit (minutes)",
-  "next.firstRun.import.setting.limitAction": "Action at limit",
-  "next.firstRun.import.setting.limitMatch": "Limits to reach",
-  "next.firstRun.import.skip.externalCommand": "External commands",
-  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+    "Grenze der inaktiven Seed-Zeit (Minuten)",
+  "next.firstRun.import.setting.limitAction": "Aktion bei Erreichen der Grenze",
+  "next.firstRun.import.setting.limitMatch": "Zu erreichende Grenzen",
+  "next.firstRun.import.skip.externalCommand": "Externe Befehle",
+  "next.firstRun.import.skip.noWeaverSetting": "Keine Einstellung in Weaver",
   "next.firstRun.import.refused.SERVER_NOT_VALID":
-    "Weaver cannot use this server's settings.",
+    "Weaver kann die Einstellungen dieses Servers nicht verwenden.",
   "next.firstRun.import.refused.FOLDER_MISSING":
-    "The folder is not on this server.",
-  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
+    "Der Ordner ist nicht auf diesem Server.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Der Pfad ist kein Ordner.",
   "next.firstRun.import.refused.FOLDER_UNREADABLE":
-    "The folder cannot be read.",
+    "Der Ordner kann nicht gelesen werden.",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
-    "Weaver uses one scripts folder, and another was saved.",
+    "Weaver verwendet nur einen Skriptordner, und ein anderer wurde gespeichert.",
   "next.firstRun.import.refused.FOLDER_ALREADY_SET":
-    "Weaver has another folder set, and kept it.",
+    "In Weaver ist ein anderer Ordner festgelegt; er wurde beibehalten.",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
-    "Weaver cannot use this category name.",
+    "Weaver kann diesen Kategorienamen nicht verwenden.",
   "next.firstRun.import.refused.SCRIPT_MISSING":
-    "The script is not in the scripts folder.",
+    "Das Skript ist nicht im Skriptordner.",
   "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
-    "{{candidates}} scripts in the scripts folder have this name.",
+    "{{candidates}} Skripte im Skriptordner haben diesen Namen.",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
-    "Weaver cannot use this script.",
+    "Weaver kann dieses Skript nicht verwenden.",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
-    "The config does not say which queue event runs the script.",
+    "Die Konfiguration nennt nicht, welches Warteschlangenereignis das Skript ausführt.",
   "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
-    "A script job has one trigger, and this one was added with another.",
+    "Ein Skriptauftrag hat nur einen Auslöser, und dieser wurde mit einem anderen hinzugefügt.",
   "next.firstRun.import.refused.LISTEN_PORT_PINNED":
-    "The environment sets the listen port.",
-  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
-  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
-  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+    "Die Umgebung legt den Lauschport fest.",
+  "next.firstRun.import.invalid.NOT_BASE64":
+    "Die Datei kam nicht unversehrt an.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Die Datei ist kein UTF-8-Text.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Eine Zeile ist zu lang.",
   "next.firstRun.import.invalid.NEWER_VERSION":
-    "The file is from a newer version of the client.",
+    "Die Datei stammt aus einer neueren Version des Clients.",
   "next.firstRun.import.invalid.MALFORMED":
-    "The file is not a valid config file.",
+    "Die Datei ist keine gültige Konfigurationsdatei.",
   "next.firstRun.import.invalid.SECTION_TOO_DEEP":
-    "Sections are nested too deeply.",
-  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
+    "Abschnitte sind zu tief verschachtelt.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Ein Name ist zu lang.",
   "next.firstRun.import.invalid.TOO_MANY_KEYS":
-    "The file has too many settings.",
+    "Die Datei hat zu viele Einstellungen.",
   "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
-    "A value that refers to others grows too long.",
+    "Ein Wert, der auf andere verweist, wird zu lang.",
   "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
-    "The categories file is not valid JSON.",
+    "Die Kategoriendatei ist kein gültiges JSON.",
   "next.firstRun.import.invalid.TOO_MANY_SERVERS":
-    "The file has too many servers.",
+    "Die Datei hat zu viele Server.",
   "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
-    "The file has too many categories.",
+    "Die Datei hat zu viele Kategorien.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
-    "The file has too many scripts.",
+    "Die Datei hat zu viele Skripte.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
-    "The file has too many script options.",
-  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
-  "next.torrentImport.title": "Import",
-  "next.torrentImport.pathMap": "Path mapping",
-  "next.torrentImport.usable": "Usable",
-  "next.torrentImport.notMapped": "Not mapped",
-  "next.torrentImport.finalNotKnown": "Final folder not known",
-  "next.torrentImport.categoryUnknown": "Not in Weaver",
-  "next.torrentImport.noMetadata": "No metadata",
-  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
-  "next.torrentImport.goalMet": "Goal met: {{action}}",
-  "next.torrentImport.selected": "Selected",
-  "next.torrentImport.selectNone": "Select none",
-  "next.torrentImport.progress": "{{done}} of {{total}}",
-  "next.torrentImport.none": "No .fastresume files in this folder",
+    "Die Datei hat zu viele Skriptoptionen.",
+  "next.firstRun.import.atLine": "Zeile {{line}}: {{reason}}",
+  "next.torrentImport.title": "Importieren",
+  "next.torrentImport.pathMap": "Pfadzuordnung",
+  "next.torrentImport.usable": "Verwendbar",
+  "next.torrentImport.notMapped": "Nicht zugeordnet",
+  "next.torrentImport.finalNotKnown": "Zielordner nicht bekannt",
+  "next.torrentImport.categoryUnknown": "Nicht in Weaver",
+  "next.torrentImport.noMetadata": "Keine Metadaten",
+  "next.torrentImport.unfinishedNames": "Umzubenennende Dateien: {{count}}",
+  "next.torrentImport.goalMet": "Ziel erreicht: {{action}}",
+  "next.torrentImport.selected": "Ausgewählt",
+  "next.torrentImport.selectNone": "Nichts auswählen",
+  "next.torrentImport.progress": "{{done}} von {{total}}",
+  "next.torrentImport.none": "Keine .fastresume-Dateien in diesem Ordner",
   "next.torrentImport.fileUnreadable":
-    "The file cannot be read. Choose the folder again.",
+    "Die Datei kann nicht gelesen werden. Wähle den Ordner erneut aus.",
   "next.torrentImport.pathMapFrom":
-    'Enter qBittorrent\'s folder as a full path without "..".',
+    "Gib den Ordner von qBittorrent als vollständigen Pfad ohne „..“ ein.",
   "next.torrentImport.pathMapTo":
-    'Enter the folder on this server as a full path without "..".',
+    "Gib den Ordner auf diesem Server als vollständigen Pfad ohne „..“ ein.",
   "next.torrentImport.invalid.NOT_BENCODE":
-    "The file is not a qBittorrent file.",
+    "Die Datei ist keine qBittorrent-Datei.",
   "next.torrentImport.invalid.NOT_A_DICTIONARY":
-    "The file does not hold a torrent's data.",
-  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+    "Die Datei enthält keine Torrent-Daten.",
+  "next.torrentImport.invalid.TOO_DEEP": "Die Datei ist zu tief verschachtelt.",
   "next.torrentImport.invalid.TOO_MANY":
-    "The file has more entries than Weaver reads.",
-  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
+    "Die Datei hat mehr Einträge, als Weaver liest.",
+  "next.torrentImport.invalid.MISSING_KEY": "In der Datei fehlt ein Wert.",
   "next.torrentImport.invalid.WRONG_TYPE":
-    "The file has a value of the wrong type.",
-  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
+    "Die Datei hat einen Wert vom falschen Typ.",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "Die Datei enthält Text, der kein UTF-8 ist.",
   "next.torrentImport.invalid.INVALID_VALUE":
-    "The file has a value that is not valid.",
+    "Die Datei hat einen ungültigen Wert.",
   "next.torrentImport.invalid.INFO_HASH_MISMATCH":
-    "The .fastresume and .torrent files are of different torrents.",
+    "Die .fastresume- und die .torrent-Datei gehören zu verschiedenen Torrents.",
   "next.torrentImport.refused.STILL_REMOVING":
-    "Weaver is still removing this torrent.",
-  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+    "Weaver entfernt diesen Torrent noch.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Keine Pfadzuordnung deckt seinen Ordner ab.",
   "next.torrentImport.refused.FINAL_NOT_MAPPED":
-    "No path mapping covers its final folder.",
+    "Keine Pfadzuordnung deckt seinen Zielordner ab.",
   "next.torrentImport.refused.FOLDER_MISSING":
-    "Its folder is not on this server.",
-  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+    "Sein Ordner ist nicht auf diesem Server.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Sein Pfad ist kein Ordner.",
   "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
-    "A file has a priority Weaver does not know.",
+    "Eine Datei hat eine Priorität, die Weaver nicht kennt.",
   "next.torrentImport.refused.INVALID_NAME":
-    "A file has a name Weaver cannot use.",
+    "Eine Datei hat einen Namen, den Weaver nicht verwenden kann.",
   "next.torrentImport.refused.NAME_TAKEN":
-    "A file cannot be renamed: the name is taken.",
+    "Eine Datei kann nicht umbenannt werden: Der Name ist vergeben.",
   "next.torrentImport.refused.LINKED_PATH":
-    "A file to rename is in a linked folder.",
+    "Eine umzubenennende Datei liegt in einem verlinkten Ordner.",
   "next.torrentImport.refused.SHARED_FILE":
-    "Another torrent uses a file to rename.",
-  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+    "Ein anderer Torrent verwendet eine umzubenennende Datei.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Eine Datei konnte nicht umbenannt werden.",
   "next.torrentImport.refused.EXECUTABLE_FILE":
-    "It has an executable file, which the settings refuse.",
-  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+    "Er enthält eine ausführbare Datei, was die Einstellungen ablehnen.",
+  "next.torrentImport.refused.UNNAMED": "Der Torrent hat keinen Namen.",
   "next.torrentImport.refused.FILES_LEAVING":
-    "Its files are being removed with another torrent.",
-  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
-  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
-  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
-  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
-  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
-  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+    "Seine Dateien werden gerade mit einem anderen Torrent entfernt.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrents sind ausgeschaltet.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Der Torrent ist nicht gültig.",
+  "next.torrentImport.refused.STOPPING": "Weaver wird beendet.",
+  "next.torrentImport.refused.FAILED":
+    "Der Import ist fehlgeschlagen. Siehe Protokoll.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Melde dich erneut an.",
+  "next.torrentImport.access.INVALID_API_KEY":
+    "Der API-Schlüssel ist nicht gültig.",
   "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
-    "The browser session could not be verified. Reload the page.",
-  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
-  "next.firstRun.import.schedule.serverOn": "Turn on server",
-  "next.firstRun.import.schedule.serverOff": "Turn off server",
-  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
-  "next.firstRun.import.schedule.resumeAll": "Resume all",
-  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+    "Die Browsersitzung konnte nicht überprüft werden. Lade die Seite neu.",
+  "next.torrentImport.access.FORBIDDEN":
+    "Administratorzugriff ist erforderlich.",
+  "next.firstRun.import.schedule.serverOn": "Server einschalten",
+  "next.firstRun.import.schedule.serverOff": "Server ausschalten",
+  "next.firstRun.import.schedule.everyHour": "Jede Stunde um :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Alles fortsetzen",
+  "next.firstRun.import.schedule.scanWatchFolder": "Überwachten Ordner scannen",
   "next.firstRun.import.schedule.removeFailed":
-    "Remove failed downloads and their files",
+    "Fehlgeschlagene Downloads und ihre Dateien entfernen",
   "next.firstRun.import.schedule.removeCompleted":
-    "Remove completed downloads from history",
-  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
-  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
-  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
-  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
-  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
-  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+    "Abgeschlossene Downloads aus dem Verlauf entfernen",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS-Feeds abrufen",
+  "next.firstRun.import.schedule.noWeaverAction": "Keine Aktion in Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Server nicht hinzugefügt",
+  "next.firstRun.import.schedule.scriptNotValid": "Skript nicht gültig",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Mehrere Skripte",
+  "next.firstRun.import.schedule.scriptMissing": "Skript fehlt",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
-    "Weaver has no action that does this.",
+    "Weaver hat keine Aktion, die das tut.",
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
-    "The server is not saved in Weaver.",
+    "Der Server ist nicht in Weaver gespeichert.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
-    "The file has too many schedules.",
-  "next.firstRun.interests.title": "What are you interested in?",
-  "next.firstRun.network.title": "Proxies, VPN and routes",
-  "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.body": "Set these up now or later in Settings.",
-  "next.firstRun.gate.now": "Set up now",
-  "next.firstRun.addAnother": "Add another",
-  "next.firstRun.torrentImport.title": "Import torrents",
-  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
+    "Die Datei hat zu viele Zeitpläne.",
+  "next.firstRun.interests.title": "Woran bist du interessiert?",
+  "next.firstRun.network.title": "Proxys, VPN und Routen",
+  "next.firstRun.trackers.title": "Private Tracker",
+  "next.firstRun.gate.body":
+    "Richte dies jetzt oder später in den Einstellungen ein.",
+  "next.firstRun.gate.now": "Jetzt einrichten",
+  "next.firstRun.addAnother": "Weiteren hinzufügen",
+  "next.firstRun.torrentImport.title": "Torrents importieren",
+  "next.firstRun.scripts.saveFailed":
+    "Skripte konnten nicht gespeichert werden: {{message}}",
   "next.firstRun.done.title": "Alles bereit",
   "next.firstRun.done.body":
     "Füge eine NZB hinzu, um deinen ersten Download zu starten. Alles hier lässt sich später in den Einstellungen ändern.",
@@ -3132,6 +3149,8 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frage Tracker, DHT und LSD nach Peers",
   "next.torrents.stated.FETCH_WAITING": "Keine Peers von Trackern",
+  "next.torrents.stated.COPY_FAILED":
+    "Angehalten: Daten einer Datei konnten nicht kopiert werden",
   "next.torrents.stated.LINKED_FILES":
     "Angehalten: teilt Dateien mit einem anderen Torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -3532,7 +3551,9 @@ export const nextDe: LocaleDictionary = {
   "next.networking.pools.title": "Proxy-Pools",
   "next.networking.pools.count.one": "{{count}} Pool",
   "next.networking.pools.count.other": "{{count}} Pools",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pools lassen Proxys desselben Typs gegeneinander antreten und bevorzugen dann Mitglieder mit Liefernachweisen. WireGuard erlaubt bis zu {{count}} Tunnel über alle Egress-Pfade; er reserviert {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pools lassen Proxys desselben Typs gegeneinander antreten und bevorzugen dann Mitglieder mit Liefernachweisen. WireGuard erlaubt bis zu {{count}} Tunnel über alle Egress-Pfade; jeder reserviert {{budget}} MiB.",
   "next.networking.pools.name": "Name",
   "next.networking.pools.type": "Proxy-Typ",
@@ -4284,7 +4305,7 @@ export const nextDe: LocaleDictionary = {
   "next.posting.start": "Starten",
   "next.posting.profileName": "Profilname",
   "next.posting.field.groups": "Newsgroups",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Absender (From)",
   "next.posting.field.domain": "Message-ID-Domain",
   "next.posting.field.obfuscation": "Verschleierung",
   "next.posting.field.articleBytes": "Artikelgröße",
@@ -4434,6 +4455,37 @@ export const nextDe: LocaleDictionary = {
   "next.rules.comparison.IS_NOT_EMPTY": "ist nicht leer",
   "next.rules.comparison.HAS_VALUE": "hat einen Wert",
   "next.rules.comparison.HAS_NO_VALUE": "hat keinen Wert",
+  "next.rules.field.age": "Alter",
+  "next.rules.field.runUploaded": "In diesem Lauf hochgeladen",
+  "next.rules.field.runDownloaded": "In diesem Lauf heruntergeladen",
+  "next.rules.field.have": "Vorhandene Daten",
+  "next.rules.field.wanted": "Größe der gewünschten Dateien",
+  "next.rules.field.remaining": "Verbleibende Daten",
+  "next.rules.field.peersSeeding": "Verbundene Seeds",
+  "next.rules.field.peersLeeching": "Verbundene Leecher",
+  "next.rules.field.swarmSeeds": "Seeds im Schwarm",
+  "next.rules.field.swarmLeechers": "Leecher im Schwarm",
+  "next.rules.field.active": "Aktive Zeit",
+  "next.rules.field.seedingRun": "Seed-Zeit ohne Unterbrechung",
+  "next.rules.field.idle": "Leerlaufzeit",
+  "next.rules.field.completedFor": "Zeit seit Abschluss",
+  "next.rules.field.lastSeenComplete": "Zeit seit zuletzt vollständig gesehen",
+  "next.rules.field.crossSeed": "Cross-Seed",
+  "next.rules.field.infohash": "Info-Hash",
+  "next.rules.field.originalName": "Ursprünglicher Name",
+  "next.rules.field.trackerHosts": "Tracker-Hosts",
+  "next.rules.field.trackerStatus": "Tracker-Status",
+  "next.rules.field.queuePosition": "Position in der Warteschlange",
+  "next.rules.field.pausedBy": "Pausiert durch",
+  "next.rules.field.diskFree": "Freier Speicherplatz",
+  "next.rules.field.completedFiles": "Fertige Dateien",
+  "next.rules.field.recoveryLeft": "Übrige Wiederherstellungsdateien",
+  "next.rules.field.hasPassword": "Hat ein Passwort",
+  "next.rules.field.acceptedArticles": "Angenommene Artikel",
+  "next.rules.field.errorCode": "Fehlercode",
+  "next.rules.choice.kind.usenet_upload": "Usenet-Upload",
+  "next.rules.choice.kind.torrent_upload": "Torrent-Upload",
+  "next.rules.choice.paused_by.wifi": "WLAN",
   "next.rules.choice.state.queued": "Eingereiht",
   "next.rules.choice.state.checking": "Wird geprüft",
   "next.rules.choice.state.fetching_metadata": "Metadaten werden abgerufen",
@@ -4569,8 +4621,6 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Der Regeltext ist zu groß.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Die Regel liest ein Feld, das dieser Server nicht hat.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Die Regel setzt eine Aktion, die dieser Server nicht hat.",
   "next.refusal.RULE_NAME_TAKEN": "Eine andere Regel hat diesen Namen.",
   "next.refusal.RULE_NAME_INVALID": "Der Name kann nicht verwendet werden.",
   "next.refusal.RULE_LIMIT_REACHED":
@@ -4591,6 +4641,29 @@ export const nextDe: LocaleDictionary = {
   "next.webhooks.removeConfirm": "{{name}} entfernen?",
   "next.webhooks.empty": "Keine Webhooks.",
   "next.webhooks.events": "Ereignisse",
+  "next.webhooks.eventName.JOB_ADDED": "Download hinzugefügt",
+  "next.webhooks.eventName.JOB_DOWNLOADED": "Alle Dateien heruntergeladen",
+  "next.webhooks.eventName.JOB_FINISHED": "Download beendet",
+  "next.webhooks.eventName.JOB_DELETED": "Download entfernt",
+  "next.webhooks.eventName.URL_COMPLETED": "Link verarbeitet",
+  "next.webhooks.eventName.FILE_DOWNLOADED": "Datei heruntergeladen",
+  "next.webhooks.eventName.NZB_ADDED": "NZB hinzugefügt",
+  "next.webhooks.eventName.NZB_NAMED": "NZB benannt",
+  "next.webhooks.eventName.NZB_DOWNLOADED": "NZB heruntergeladen",
+  "next.webhooks.eventName.NZB_MARKED": "NZB markiert",
+  "next.webhooks.eventName.NZB_DELETED": "NZB entfernt",
+  "next.webhooks.eventName.TORRENT_ADDED": "Torrent hinzugefügt",
+  "next.webhooks.eventName.TORRENT_DOWNLOADED": "Torrent heruntergeladen",
+  "next.webhooks.eventName.TORRENT_MARKED": "Torrent markiert",
+  "next.webhooks.eventName.TORRENT_DELETED": "Torrent entfernt",
+  "next.webhooks.eventName.SEEDING_FINISHED": "Seeding beendet",
+  "next.webhooks.eventName.SEEDING_STOPPED": "Seeding gestoppt",
+  "next.webhooks.eventName.QUOTA_NORMAL": "Kontingent: normale Geschwindigkeit",
+  "next.webhooks.eventName.QUOTA_TRICKLE":
+    "Kontingent: reduzierte Geschwindigkeit",
+  "next.webhooks.eventName.QUOTA_STOPPED": "Kontingent: gestoppt",
+  "next.webhooks.eventName.ROUTE_UP": "Route verfügbar",
+  "next.webhooks.eventName.ROUTE_DOWN": "Route ausgefallen",
   "next.webhooks.eventGroup.jobs": "Jobs",
   "next.webhooks.eventGroup.usenet": "Usenet",
   "next.webhooks.eventGroup.torrents": "Torrents",
@@ -4689,30 +4762,30 @@ export const nextDe: LocaleDictionary = {
     "Ein Webhook kann höchstens {{limit}} Header haben.",
   "next.webhooks.header.VALUE_MISSING": "Gib einen Header-Wert ein.",
   "next.refusal.FEED_ROUTE_IN_USE":
-    "The webhook {{webhook}} uses this feed's route.",
-  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
+    "Der Webhook {{webhook}} verwendet die Route dieses Feeds.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Dieser Webhook existiert nicht mehr.",
   "next.refusal.WEBHOOK_LIMIT_REACHED":
-    "There can be at most {{limit}} webhooks.",
-  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
+    "Es kann höchstens {{limit}} Webhooks geben.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Gib einen Namen ein.",
   "next.refusal.WEBHOOK_NAME_LENGTH":
-    "The name is longer than {{limit}} characters.",
-  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
-  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
-  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
-  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+    "Der Name ist länger als {{limit}} Zeichen.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Wähle mindestens ein Ereignis aus.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver löst {{event}} nie aus.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Diese Route existiert nicht mehr.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Die Vorlage ist nicht gültig.",
   "next.refusal.WEBHOOK_ADDRESS_INVALID":
-    "Enter a valid HTTP or HTTPS address.",
-  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+    "Gib eine gültige HTTP- oder HTTPS-Adresse ein.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Ein Header ist nicht gültig.",
   "next.refusal.WEBHOOK_USERNAME_INVALID":
-    "The user name cannot hold a colon or a control character.",
+    "Der Benutzername darf weder einen Doppelpunkt noch ein Steuerzeichen enthalten.",
   "next.refusal.WEBHOOK_BASIC_LENGTH":
-    "The user name or password is longer than {{limit}} bytes.",
+    "Der Benutzername oder das Passwort ist länger als {{limit}} Bytes.",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+    "Das Signaturgeheimnis muss nach dem Dekodieren aus base64 {{minimum}} bis {{maximum}} Bytes lang sein.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
-    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+    "Schreibe das Signaturgeheimnis in base64, mit oder ohne vorangestelltes whsec_.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
-    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+    "Webhooks werden nicht gespeichert, solange der Verschlüsselungsschlüssel nur im Arbeitsspeicher liegt. Richte einen Schlüsselspeicher ein oder setze WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Die Anmeldung ist fehlgeschlagen.",
   "next.oauth.apps": "Verbundene Apps",
   "next.oauth.empty": "Keine verbundenen Apps.",
@@ -4975,13 +5048,83 @@ export const nextDe: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY": "Die Freigabe ist ausgelastet",
   "next.shares.outcome.SIGN_IN_REFUSED":
     "Der Server hat die Anmeldung abgelehnt",
+  "next.shares.outcome.SESSION_REFUSED": "Der Server hat die Sitzung abgelehnt",
   "next.shares.outcome.ACCESS_DENIED":
     "Das Konto darf die Freigabe nicht nutzen",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Das Konto darf nicht in die Freigabe schreiben",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Der Server bietet keine Verschlüsselung an",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Der Server verlangt Verschlüsselung, und dafür ist ein Konto nötig",
   "next.shares.outcome.SHARE_NOT_FOUND": "Der Server hat keine solche Freigabe",
   "next.shares.outcome.TAMPERED":
     "Die Antworten des Servers bestehen die Signaturprüfung nicht",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Der Server hat das SMB-Protokoll verletzt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Der Server hat den Zugriff auf {{path}} verweigert",
+  "next.shares.failure.SHARE_GONE":
+    "Die Kategorie sendet nicht mehr an diese Freigabe",
+  "next.shares.failure.NAME_INVALID":
+    "Die Freigabe kann den Namen nicht speichern",
+  "next.shares.failure.VERIFY_FAILED":
+    "Die Datei auf der Freigabe weicht von der des Jobs ab",
+  "next.shares.failure.LOCAL_READ":
+    "Eine Datei auf dem Weaver-Rechner war nicht lesbar",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Der Server hat unerwartet geantwortet",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Auf der Freigabe fehlt eine Datei oder ein Ordner",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Eine andere Datei auf der Freigabe hat den Namen",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Auf der Freigabe liegt eine Datei, wo ein Ordner hingehört",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Auf der Freigabe liegt ein Ordner, wo eine Datei hingehört",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Ein Ordner auf der Freigabe ist nicht leer",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Der Server unterstützt keine Hardlinks",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Der Server unterstützt kein Kopieren von Dateien",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Die Pfade liegen auf verschiedenen Laufwerken",
+  "next.shares.failure.TOO_LARGE": "Die Datei ist zu groß für den Server",
+  "next.shares.failure.RESUME_REFUSED":
+    "Der Upload kann nicht fortgesetzt werden",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Die gespeicherte Position des Uploads ist nicht lesbar",
+  "next.shares.failure.IS_A_LINK":
+    "Auf der Freigabe liegt ein Link, wo eine Datei hingehört",
+  "next.shares.failure.SHORT_WRITE":
+    "Der Server hat weniger geschrieben, als er erhalten hat",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Der Server unterstützt das sofortige Schreiben auf die Platte nicht",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Die Freigabe unterstützt keine Sparse-Dateien",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Der Server unterstützt das Reservieren von Speicherplatz nicht",
+  "next.refusal.NAME_TAKEN": "Der Name ist bereits vergeben.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Gib einen Namen ein.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Gib einen Server ein.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Gib nur den Namen oder die Adresse des Servers ein.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Der Port muss zwischen 1 und 65535 liegen.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Gib eine Freigabe ein.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Der Name der Freigabe darf keinen Schrägstrich enthalten.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Gib einen Benutzernamen ein.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Die Freigabe existiert nicht mehr.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Die Kategorie {{category}} sendet ihre Jobs an diese Freigabe.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Das Passwort konnte nicht gespeichert werden.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Das gespeicherte Passwort konnte nicht gelesen werden.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Der Ordner auf der Freigabe ist ungültig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Wähle eine gespeicherte Freigabe oder einen Server, nicht beides.",
 };

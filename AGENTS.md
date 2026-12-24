@@ -49,6 +49,19 @@ Stringly typed code forbidden. Every change + review.
 - Torrent files, trackers, peers, DHT, web seeds = attacker input: bound before parse, write only inside torrent location, delete only listed files, seed only verified data, redact credentials for callers below scope `SECURITY.md` names.
 - Operator scripts = operator's code. What script does, prints, is handed (tracker URL too) is theirs: not leak, not finding.
 
+## Access (summary; `SECURITY.md` "Access" is the rule)
+
+- One operator. Sign-in, sessions, API keys with scope (READ, CONTROL, ADMIN): one path, no second check, parser, hash routine or scope test elsewhere.
+- Every entry point guarded (resolver, mutation, subscription, REST, facade, socket, `/mcp` tool), default deny, guard declared beside definition.
+- Scopes closed enum. Web hides, server decides. Credentials hashed, shown once, revocable. Changes audited. Fail closed. Tests: allowed + denied.
+- Ways in = closed set: password (+ one-time code), passkey, saved provider, API key, linked app token, paired device token. New one -> `SECURITY.md` change.
+- Local admin always exists; provider linked after setup, never the only way in.
+- Provider: one, secret sealed, return checked (state, nonce, issuer). No token, code, claim in any browser address.
+- Linked apps: code + challenge only, rotating refresh token, reuse refused, stored hashed. Consent page never yields API key.
+- Passkey ceremony: in memory, bounded, short-lived, taken once. No answer reveals a login or passkey exists.
+- Paired device: access until removed. Other devices off -> same refusal on every route they could use.
+- Every guessable secret: failure limit, bounded memory. Android app: no sign-in path.
+
 ## Private trackers
 
 Tracker bans account for leak, wrong numbers, or client unlike its claim. Cost = account. Scope: every change + review under `engines/weaver-torrent`, server `torrents/`.

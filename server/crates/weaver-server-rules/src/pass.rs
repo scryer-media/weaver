@@ -17,7 +17,7 @@ use weaver_server_rules_store::{
 };
 
 use crate::facts::{FactMask, JobFacts};
-use crate::judge::JudgeStopped;
+use crate::judge::{JUDGE_CHUNK, JudgeStopped};
 use crate::ledger::{Act, JudgedJob, Ledger, Pairs};
 use crate::plan::plan;
 use crate::ports::{Clock, JobActions, JobSource, Planned};
@@ -49,6 +49,8 @@ enum PassError {
     Store(#[from] RulesStoreError),
     #[error(transparent)]
     Judge(#[from] JudgeStopped),
+    #[error("{asked} jobs were to be judged and {answered} were")]
+    Unanswered { asked: usize, answered: usize },
     #[error(transparent)]
     Task(#[from] JoinError),
 }
@@ -138,7 +140,11 @@ where
                     self.shared.seen.settled();
                     self.wait().await;
                 }
-                Err(error @ (PassError::Judge(_) | PassError::Task(_))) => {
+                Err(
+                    error @ (PassError::Judge(_)
+                    | PassError::Unanswered { .. }
+                    | PassError::Task(_)),
+                ) => {
                     tracing::error!(%error, "the rules service stopped");
                     return;
                 }
@@ -276,30 +282,59 @@ where
         }
 
         let mut jobs = Vec::with_capacity(taken.jobs.len());
+        let mut asks = Vec::with_capacity(taken.jobs.len());
         for (id, (source, facts)) in taken.jobs {
             let prints = facts.prints(wanted);
             let rules = ledger.select(set, id, &prints);
-            let judged = if rules.is_empty() {
-                Vec::new()
-            } else {
-                #[cfg(test)]
-                self.shared.seen.judged(id, &rules);
-                self.shared
-                    .judge
-                    .judge(&set.engine, set.revision, facts.to_input(), rules)
-                    .await?
-            };
+            jobs.push(JudgedJob {
+                id,
+                source,
+                prints,
+                judged: Vec::new(),
+            });
+            asks.push((facts, rules));
+        }
+
+        // A job no rule is to judge is not sent.
+        let due: Vec<_> = jobs
+            .iter_mut()
+            .zip(asks)
+            .filter(|(_, (_, rules))| !rules.is_empty())
+            .collect();
+        let mut due = due.into_iter();
+        while !due.as_slice().is_empty() {
+            let (chunk, asked): (Vec<_>, Vec<_>) = due
+                .by_ref()
+                .take(JUDGE_CHUNK)
+                .map(|(job, (facts, rules))| {
+                    #[cfg(test)]
+                    self.shared.seen.judged(job.id, &rules);
+                    (job, (facts.to_input(), rules))
+                })
+                .unzip();
+            let answers = self
+                .shared
+                .judge
+                .judge(&set.engine, set.revision, asked)
+                .await?;
+            if answers.len() != chunk.len() {
+                return Err(PassError::Unanswered {
+                    asked: chunk.len(),
+                    answered: answers.len(),
+                });
+            }
+            for (job, judged) in chunk.into_iter().zip(answers) {
+                job.judged = judged;
+            }
             // Nothing is done by rules that changed meanwhile. The next set
             // starts over with every job.
             if stopping(&self.stop) || self.rules_signal.has_changed().unwrap_or(true) {
                 return Ok(());
             }
-            jobs.push(JudgedJob {
-                id,
-                source,
-                prints,
-                judged,
-            });
+        }
+        // A turn that judged nothing is held to the same.
+        if stopping(&self.stop) || self.rules_signal.has_changed().unwrap_or(true) {
+            return Ok(());
         }
 
         let total = self.shared.sources.iter().map(JobSource::len).sum();

@@ -53,6 +53,11 @@ class AppSettings(context: Context, private val isTv: Boolean) {
         get() = prefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false)
         set(value) = prefs.edit { putBoolean(KEY_ASKED_NOTIFICATIONS, value) }
 
+    /** When the app whose pages the web view has kept was installed. */
+    var pagesOfInstall: Long
+        get() = prefs.getLong(KEY_PAGES_OF_INSTALL, 0)
+        set(value) = prefs.edit { putLong(KEY_PAGES_OF_INSTALL, value) }
+
     /** Absolute path of the media folder picked for downloads, if one was. */
     var storageRoot: String?
         get() = prefs.getString(KEY_STORAGE, null)
@@ -87,6 +92,7 @@ class AppSettings(context: Context, private val isTv: Boolean) {
         const val KEY_FIRST_RUN_DONE = "first_run_done"
         const val KEY_FOLDERS_SEEDED = "folders_seeded"
         const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
+        const val KEY_PAGES_OF_INSTALL = "pages_of_install"
         const val KEY_STORAGE = "storage_root"
         const val KEY_OLD_PALETTE = "palette"
         const val KEY_PALETTE_DAY = "palette_day"

@@ -534,6 +534,23 @@ const _: () = {
     }
 };
 
+/// The code of an add a class cannot take because it is not running or is
+/// turned off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisabledCode {
+    Nzb,
+    Torrents,
+}
+
+impl DisabledCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nzb => "NZB_DISABLED",
+            Self::Torrents => "TORRENTS_DISABLED",
+        }
+    }
+}
+
 /// Every name a class of job goes by, and what an operator's hold over it
 /// does: one row per protocol, read in place of a match at each caller.
 #[derive(Debug)]
@@ -545,7 +562,7 @@ pub struct ClassNames {
     pub runner: &'static str,
     /// The GraphQL error code of an add the class cannot take because it is
     /// not running or is turned off.
-    pub disabled_code: &'static str,
+    pub disabled_code: DisabledCode,
     /// The operator's hold over the class alone, when it has one.
     pub hold: Option<ClassHold>,
 }
@@ -562,14 +579,14 @@ pub struct ClassHold {
 const NZB_CLASS: ClassNames = ClassNames {
     key: "nzb",
     runner: "download pipeline",
-    disabled_code: "NZB_DISABLED",
+    disabled_code: DisabledCode::Nzb,
     hold: None,
 };
 
 const TORRENT_CLASS: ClassNames = ClassNames {
     key: "torrent",
     runner: "torrent client",
-    disabled_code: "TORRENTS_DISABLED",
+    disabled_code: DisabledCode::Torrents,
     // The operator's pause of the torrents stops them whole, seeding too.
     hold: Some(ClassHold {
         scope: HoldScope::Everything,

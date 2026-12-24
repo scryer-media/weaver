@@ -168,10 +168,12 @@ export function PoolsPage({
   return (
     <>
       <Hint>
-        {t("next.networking.pools.note", {
-          count: data.platformNetworking.maxWireguardInstances,
-          budget: WIREGUARD_BUDGET_MIB,
-        })}
+        {countLabel(
+          t,
+          "next.networking.pools.note",
+          data.platformNetworking.maxWireguardInstances,
+          { budget: WIREGUARD_BUDGET_MIB },
+        )}
       </Hint>
       <SettingsBlocks blocks={blocks} />
       {proxies}

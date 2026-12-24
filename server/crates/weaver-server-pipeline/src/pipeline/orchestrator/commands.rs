@@ -585,6 +585,7 @@ impl Pipeline {
         let health = health_milli(total, state.failed_bytes);
         let row = crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
@@ -655,6 +656,7 @@ impl Pipeline {
         self.db.cancel_event_scripts(job_id.0);
         let row = crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: job_id.0,
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,

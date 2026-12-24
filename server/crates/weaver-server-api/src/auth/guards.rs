@@ -7,6 +7,7 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 
 use crate::auth::CallerIdentity;
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::auth::CallerScope;
 
 // The only general queries exposed to run credentials: the two lists, and
@@ -23,7 +24,7 @@ fn script_run_verdict(ctx: &Context<'_>) -> Result<()> {
         Ok(())
     } else {
         Err(graphql_error(
-            "NOT_ALLOWED_FOR_SCRIPT_RUN",
+            RefusalCode::NotAllowedForScriptRun,
             "a script run's token may only read queueItems, historyItems, its own job's details and its own scriptRun",
         ))
     }
@@ -64,7 +65,7 @@ impl Guard for ReadGuard {
         if scope.can_read() {
             Ok(())
         } else {
-            Err(graphql_error("FORBIDDEN", "read scope required"))
+            Err(graphql_error(RefusalCode::Forbidden, "read scope required"))
         }
     }
 }
@@ -82,7 +83,10 @@ impl Guard for AdminGuard {
         if scope.is_admin() {
             Ok(())
         } else {
-            Err(graphql_error("FORBIDDEN", "admin scope required"))
+            Err(graphql_error(
+                RefusalCode::Forbidden,
+                "admin scope required",
+            ))
         }
     }
 }
@@ -104,7 +108,7 @@ impl Guard for DeviceGuard {
                 | CallerIdentity::PairedDevice(_),
             )
             | None => Err(graphql_error(
-                "FORBIDDEN",
+                RefusalCode::Forbidden,
                 "only the app that runs Weaver can do this",
             )),
         }
@@ -138,13 +142,13 @@ impl Guard for FreshAdminGuard {
             // all, would outlive the removal of its link.
             CallerIdentity::OauthGrant(_) => {
                 return Err(graphql_error(
-                    "FORBIDDEN",
+                    RefusalCode::Forbidden,
                     "a linked app cannot make this change",
                 ));
             }
             CallerIdentity::Local(_) | CallerIdentity::ScriptRun(_) => {
                 return Err(graphql_error(
-                    "REAUTH_REQUIRED",
+                    RefusalCode::ReauthRequired,
                     "recent password verification required",
                 ));
             }
@@ -163,7 +167,7 @@ impl Guard for FreshAdminGuard {
             .map_err(|error| internal_error(error.to_string()))?;
         if verified_at.is_none_or(|then| then > now || now - then >= 15 * 60) {
             return Err(graphql_error(
-                "REAUTH_REQUIRED",
+                RefusalCode::ReauthRequired,
                 "recent password verification required",
             ));
         }
@@ -182,12 +186,16 @@ impl Guard for ControlGuard {
         if scope.can_control() {
             Ok(())
         } else {
-            Err(graphql_error("FORBIDDEN", "control scope required"))
+            Err(graphql_error(
+                RefusalCode::Forbidden,
+                "control scope required",
+            ))
         }
     }
 }
 
-pub fn graphql_error(code: &'static str, message: impl Into<String>) -> Error {
+pub fn graphql_error(code: impl Into<&'static str>, message: impl Into<String>) -> Error {
+    let code: &'static str = code.into();
     Error::new(message.into()).extend_with(|_, ext| {
         ext.set("code", code);
     })
@@ -195,14 +203,17 @@ pub fn graphql_error(code: &'static str, message: impl Into<String>) -> Error {
 
 // The caller's input was refused, worded as given.
 pub fn invalid_input(message: impl Into<String>) -> Error {
-    graphql_error("INVALID_INPUT", message)
+    graphql_error(RefusalCode::InvalidInput, message)
 }
 
 // What the caller named does not exist, worded as given.
 pub fn not_found(message: impl Into<String>) -> Error {
-    graphql_error("NOT_FOUND", message)
+    graphql_error(RefusalCode::NotFound, message)
 }
 
 pub fn internal_error(message: impl Into<String>) -> Error {
-    graphql_error("INTERNAL", format!("internal: {}", message.into()))
+    graphql_error(
+        RefusalCode::Internal,
+        format!("internal: {}", message.into()),
+    )
 }

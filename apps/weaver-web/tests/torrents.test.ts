@@ -101,8 +101,9 @@ test("a remove either removed or failed with the daemon's words", () => {
 });
 
 test("the seeding column shows while a torrent seeds or has stopped", () => {
-  assert.equal(showsSeeding("SEEDING"), true);
-  assert.equal(showsSeeding("STOPPED"), true);
+  const at = "2026-12-24T00:00:00Z";
+  assert.equal(showsSeeding({ state: "SEEDING", completedAt: at }), true);
+  assert.equal(showsSeeding({ state: "STOPPED", completedAt: at }), true);
   for (const state of [
     "QUEUED",
     "FETCHING_METADATA",
@@ -111,8 +112,12 @@ test("the seeding column shows while a torrent seeds or has stopped", () => {
     "STALLED",
     "PAUSED",
   ] as const) {
-    assert.equal(showsSeeding(state), false);
+    assert.equal(showsSeeding({ state, completedAt: at }), false);
   }
+});
+
+test("a torrent stopped before it completed does not show as one that seeded", () => {
+  assert.equal(showsSeeding({ state: "STOPPED", completedAt: null }), false);
 });
 
 const torrent = (overrides: Partial<TorrentData> = {}): TorrentData => ({
@@ -247,7 +252,9 @@ test("the transfer section reads as qBittorrent's, with the swarm's totals and a
 });
 
 test("the information section names the pieces, the maker and where the torrent is", () => {
-  const values = byLabel(informationFields(t, torrent()));
+  const values = byLabel(
+    informationFields(t, torrent({ routeKey: "5e0c" }), "linux images"),
+  );
   assert.equal(values["Pieces"], `8/16 × ${formatSize(256 * 1024)}`);
   assert.equal(values["Created by"], "maker 1.0");
   // Dates come as ISO-8601 strings and read as every other date does.
@@ -261,17 +268,20 @@ test("the information section names the pieces, the maker and where the torrent 
   assert.equal(values["Info hash v1"], "ab".repeat(20));
   assert.equal(values["Info hash v2"], undefined);
   assert.equal(values["Save path"], "/complete/set");
-  assert.equal(values["Route"], undefined);
+  // The route goes by its name, never by its id.
+  assert.equal(values["Route"], "linux images");
   assert.equal(values["Unpack"], "On");
   const hybrid = byLabel(
-    informationFields(t, torrent({ infohashV2: "cd".repeat(32) })),
+    informationFields(t, torrent({ infohashV2: "cd".repeat(32) }), null),
   );
+  assert.equal(hybrid["Route"], undefined);
   assert.equal(hybrid["Info hash v2"], "cd".repeat(32));
   // A field the torrent has no value for is left out: a magnet without its metainfo has no pieces yet.
   const magnet = byLabel(
     informationFields(
       t,
       torrent({ pieceCount: null, pieceSize: null, piecesHave: null }),
+      null,
     ),
   );
   assert.equal(magnet["Pieces"], undefined);

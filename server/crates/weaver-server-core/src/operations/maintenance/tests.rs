@@ -200,6 +200,7 @@ fn staging_cleanup_keeps_a_history_job_s_staging_until_its_record_goes() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 31,
         job_hash: None,
         name: "Silver Horizon".to_string(),

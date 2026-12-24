@@ -457,6 +457,11 @@ fn a_shares_refusal_has_a_cause_and_is_kept() {
         (ShareError::ServerUnresponsive, Cause::Offline),
         (ShareError::SignInRefused, Cause::Permission),
         (ShareError::GuestRefused, Cause::Permission),
+        (ShareError::EncryptionRequired, Cause::Permission),
+        (
+            ShareError::SessionRefused,
+            other(io::ErrorKind::ConnectionRefused),
+        ),
         (
             ShareError::EncryptionUnavailable,
             other(io::ErrorKind::ConnectionRefused),

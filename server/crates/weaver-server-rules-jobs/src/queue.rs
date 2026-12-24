@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use weaver_rules::job::JobField;
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::model::epoch_ms_now;
@@ -168,7 +169,7 @@ impl Shared {
 
     // The tags when they are asked for: `Err` while they are not in memory.
     fn tags(&self, wanted: FactMask) -> Result<Option<Arc<TagSnapshot>>, TagsAway> {
-        if !wanted.has_field("tags") {
+        if !wanted.has_field(JobField::Tags) {
             return Ok(None);
         }
         self.db.cached_tag_snapshot().map(Some).ok_or(TagsAway)

@@ -2263,6 +2263,7 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
     };
     let row = |job_id: u64, protocol, metadata: Vec<(String, String)>| crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
@@ -2435,6 +2436,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         .unwrap();
     let history = |job_id: u64| crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
@@ -2795,6 +2797,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         .map(|n| {
             let entry = JobHistoryRow {
                 output_share: None,
+                failure: None,
                 job_id: n,
                 job_hash: Some(n.to_be_bytes().to_vec()),
                 name: format!("torrent {n}"),
@@ -2983,6 +2986,7 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
     .unwrap();
     db.insert_stored_job_history(&JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 7,
         job_hash: None,
         name: "torrent 7".to_owned(),

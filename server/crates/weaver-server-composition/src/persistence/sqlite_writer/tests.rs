@@ -6,6 +6,7 @@ use crate::jobs::queries::JobsQueries;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore, sql_writes};
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_base::security::CallerScope;
 
 async fn open() -> Database {
     tokio::task::spawn_blocking(Database::open_in_memory)
@@ -70,7 +71,7 @@ async fn a_write_waits_for_the_gate_instead_of_failing_busy() {
     let db = open().await;
     let key = {
         let db = db.clone();
-        tokio::task::spawn_blocking(move || db.insert_api_key("pin", &[7; 32], "admin"))
+        tokio::task::spawn_blocking(move || db.insert_api_key("pin", &[7; 32], CallerScope::Admin))
             .await
             .unwrap()
             .unwrap()

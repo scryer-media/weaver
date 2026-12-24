@@ -434,6 +434,7 @@ pub async fn recover_server_state_with(
         initial_history.push(JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(recovered.nzb_hash),
@@ -459,6 +460,8 @@ pub async fn recover_server_state_with(
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,
@@ -640,6 +643,7 @@ pub async fn recover_server_state_with(
                 initial_history.push(JobInfo {
                     send_wait: None,
                     output_share: row.output_share,
+                    failure: row.failure,
                     protocol: row.protocol,
                     job_id,
                     job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -667,6 +671,8 @@ pub async fn recover_server_state_with(
                     phase_progress: Vec::new(),
                     failed_bytes: row.failed_bytes,
                     health: row.health,
+                    critical_health: None,
+                    feed_stop: None,
                     terminal_discards: Vec::new(),
                     total_files: 0,
                     completed_files: 0,
@@ -826,6 +832,7 @@ fn try_archive_unfinished_terminal_job(
     let completed_at = (crate::jobs::epoch_ms_now() / 1_000.0) as i64;
     let row = crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(recovered.nzb_hash.to_vec()),
@@ -1214,6 +1221,7 @@ mod tests {
 
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 2,
             job_hash: None,
@@ -1266,6 +1274,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: 2,
             protocol: Default::default(),
             job_hash: None,
@@ -1575,6 +1584,7 @@ mod tests {
         db.set_nzb_admitted(JobId(12), true).unwrap();
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 12,
             job_hash: None,

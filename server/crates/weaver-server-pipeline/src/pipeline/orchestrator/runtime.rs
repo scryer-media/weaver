@@ -108,7 +108,14 @@ impl Pipeline {
             backlog_base_bytes,
             write_backlog_budget_bytes,
         );
-        let (hardware_profile, webrtc, profile_tuning, hold_settings, propagation_delay) = {
+        let (
+            hardware_profile,
+            webrtc,
+            profile_tuning,
+            hold_settings,
+            propagation_delay,
+            configured_bandwidth,
+        ) = {
             let cfg = config.read().await;
             // An install that never chose one — every upgraded install — runs
             // the profile this machine is recommended. A saved choice the
@@ -134,6 +141,7 @@ impl Pipeline {
                 tuning,
                 crate::pipeline::graph::limits::HoldSettings::resolve(&cfg, host),
                 Duration::from_secs(u64::from(cfg.propagation_delay_secs())),
+                cfg.bandwidth,
             )
         };
         let nzb_limit = config.read().await.max_concurrent_nzbs();
@@ -509,7 +517,7 @@ impl Pipeline {
             applied_storage_classification: None,
             backlog_base_bytes,
             rate_limit_reservations: HashMap::new(),
-            configured_bandwidth: crate::proxies::Bandwidth::default(),
+            configured_bandwidth,
             scheduled_bandwidth: None,
             scheduled_split: None,
             rate_limiter: TokenBucket::new(None),
@@ -643,6 +651,9 @@ impl Pipeline {
             inner.globals.webrtc = pipeline.webrtc;
             crate::pipeline::queue::Change::changed(())
         });
+        // The saved limits hold the first dispatch: a schedule replayed later
+        // applies over them.
+        pipeline.apply_global_rate();
         pipeline.publish_download_block();
         pipeline.refresh_download_pressure();
         // The very first lease a lane takes must already know the depth its
@@ -1209,6 +1220,9 @@ impl Pipeline {
     }
 
     pub async fn run(&mut self) {
+        // The torrent client was seated since construction put the limits in
+        // force: usenet gives it its side of the split before it moves a byte.
+        self.apply_global_rate();
         let mut metrics_live = true;
         let mut metrics_snapshot_interval = Self::metrics_snapshot_timer(metrics_live);
         // Whether the periodic drivers ran through the previous turn.
@@ -2227,13 +2241,13 @@ impl Pipeline {
             .post_probes
             .verdicts
             .get(&job_id)
-            .is_some_and(|verdict| {
-                verdict
-                    .abandoned_files
-                    .contains(&segment_id.file_id.file_index)
-            })
+            .is_some_and(|verdict| verdict.abandons_file(segment_id.file_id.file_index))
         {
-            self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned);
+            if self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned)
+                && let Some(verdict) = self.post_probes.verdicts.get_mut(&job_id)
+            {
+                verdict.abandon_article(segment_id.file_id.file_index, segment_id.segment_number);
+            }
             self.update_queue_metrics();
             self.maybe_finish_download_pass(job_id);
             return None;

@@ -6,10 +6,11 @@
 //! the same actions taken one at a time end.
 
 use super::disk_room::DiskHeld;
+use super::fault::Shared;
 use super::intake::Resolving;
 use super::retire::Shown;
 use super::scripts::{Ending, StoppedSeeding};
-use super::{ActionError, Asked, TorrentService, locked, state_error};
+use super::{ActionError, Asked, StateFault, TorrentService, locked, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget};
@@ -218,7 +219,7 @@ impl TorrentService {
             // other change of these torrents lands between it and theirs.
             let written = self.db(move |db| db.set_torrent_settings(&rows)).await;
             if let Err(error) = written {
-                return failed(outcome, &ids_of(&checked), &error);
+                return failed(outcome, &ids_of(&checked), error);
             }
             for (job_id, change) in checked {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -327,7 +328,7 @@ impl TorrentService {
             // once these torrents are set, and `intend` takes their ledgers.
             drop(steps);
             if let Err(error) = written {
-                return failed(outcome, &present, &error);
+                return failed(outcome, &present, error);
             }
             for &job_id in &present {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -385,7 +386,7 @@ impl TorrentService {
                 }
             }
             if let Err(error) = written {
-                return failed(outcome, &present, &error);
+                return failed(outcome, &present, error);
             }
             for &job_id in &present {
                 let Some(torrent) = live.get_mut(&job_id) else {
@@ -532,7 +533,7 @@ impl TorrentService {
                 .await
             {
                 let ids: Vec<JobId> = asked.iter().map(|(job_id, _, _)| *job_id).collect();
-                return failed(outcome, &ids, &error);
+                return failed(outcome, &ids, error);
             }
             any_forced = forcing;
             for (job_id, category, forced) in asked {
@@ -642,12 +643,11 @@ impl TorrentService {
         match removed {
             Ok(removed) => outcome.extend(removed),
             Err(error) => {
+                let ended = StateFault::RemovalEnded(error.into());
                 for &(job_id, _) in removals {
-                    outcome.entry(job_id).or_insert_with(|| {
-                        Err(ActionError::State(format!(
-                            "the removal did not finish: {error}"
-                        )))
-                    });
+                    outcome
+                        .entry(job_id)
+                        .or_insert_with(|| Err(ActionError::State(ended.clone())));
                 }
             }
         }
@@ -689,8 +689,9 @@ impl TorrentService {
                 tracing::warn!(error = %error, torrents = begun.len(), "no room to mark the torrents' removal; it goes on unmarked");
             }
             Err(error) => {
+                let error = Shared::from(error);
                 for (job_id, _) in begun {
-                    let refused = self.mark_refused(job_id, &error).await;
+                    let refused = self.mark_refused(job_id, error.clone()).await;
                     outcome.insert(job_id, Err(refused));
                 }
                 return outcome;
@@ -905,9 +906,10 @@ fn ids_of<T>(changes: &[(JobId, T)]) -> Vec<JobId> {
 }
 
 // A write that failed fails every torrent it was for.
-pub(super) fn failed(mut outcome: Outcome, job_ids: &[JobId], error: &StateError) -> Outcome {
+pub(super) fn failed(mut outcome: Outcome, job_ids: &[JobId], error: StateError) -> Outcome {
+    let fault = StateFault::from(error);
     for &job_id in job_ids {
-        outcome.insert(job_id, Err(ActionError::State(error.to_string())));
+        outcome.insert(job_id, Err(ActionError::State(fault.clone())));
     }
     outcome
 }

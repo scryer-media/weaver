@@ -13,7 +13,7 @@ use weaver_server_core::runtime::log_buffer::LogRingBuffer;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::{Database, JobHistoryRow, JobInfo, SchedulerHandle};
 
-use crate::auth::types::{ApiKey, ApiKeyScope};
+use crate::auth::types::ApiKey;
 use crate::auth::{AdminGuard, ControlGuard, ReadGuard, graphql_error};
 use crate::categories::types::Category;
 use crate::history::timeline::build_job_timeline;

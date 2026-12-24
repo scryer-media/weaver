@@ -45,10 +45,17 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     // read after it.
     fn mark_torrents_retiring(&self, marks: &[(JobId, bool)]) -> Result<(), StateError> {
         #[cfg(any(test, feature = "test-support"))]
-        match MARK_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => return Err(StateError::OutOfSpace("database or disk is full".into())),
-            2 => return Err(StateError::Database("the mark was refused".into())),
-            _ => {}
+        match *MARK_REFUSED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(MarkRefusal::NoRoom) => {
+                return Err(StateError::OutOfSpace("database or disk is full".into()));
+            }
+            Some(MarkRefusal::Failed) => {
+                return Err(StateError::Database("the mark was refused".into()));
+            }
+            None => {}
         }
         if marks.is_empty() {
             return Ok(());
@@ -276,9 +283,19 @@ pub static RETIRING_REFUSED: std::sync::Mutex<Vec<JobId>> = std::sync::Mutex::ne
 pub static HISTORIES_REFUSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-// Test seam: a removal's mark is refused, 1 for want of room, 2 otherwise.
+// Why the seam below refuses a removal's mark.
 #[cfg(any(test, feature = "test-support"))]
-pub static MARK_REFUSED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkRefusal {
+    // The database's disk has no room for it.
+    NoRoom,
+    // The write failed in another way.
+    Failed,
+}
+
+// Test seam: a removal's mark is refused.
+#[cfg(any(test, feature = "test-support"))]
+pub static MARK_REFUSED: std::sync::Mutex<Option<MarkRefusal>> = std::sync::Mutex::new(None);
 
 // Test seam: the retiring torrents do not read.
 #[cfg(any(test, feature = "test-support"))]
@@ -354,6 +371,7 @@ fn retiring_row(
     let files_dir = row.opt_text("files_dir")?;
     let history = JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: job_id.0,
         job_hash: hash,
         // The name it was shown by.

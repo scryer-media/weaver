@@ -122,6 +122,7 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
         KeptIntent::Intent(TorrentIntent::Stopped),
         KeptIntent::WoundDown,
         KeptIntent::AwaitingCheck,
+        KeptIntent::CopyFailed,
     ];
     for kept in kept {
         assert_eq!(KeptIntent::parse(kept.as_str()), Some(kept));
@@ -136,7 +137,8 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
             "paused",
             "stopped",
             "wound_down",
-            "awaiting_check"
+            "awaiting_check",
+            "copy_failed"
         ]
     );
     // A wind-down's stop is a stop; it is no intent of the operator's.
@@ -144,7 +146,11 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
     assert_eq!(TorrentIntent::parse("wound_down"), None);
     // One that waits on its check does not run.
     assert_eq!(KeptIntent::AwaitingCheck.intent(), TorrentIntent::Paused);
+    // One whose copy failed is stopped, for a reason of its own.
+    assert_eq!(KeptIntent::CopyFailed.intent(), TorrentIntent::Stopped);
+    assert_eq!(TorrentIntent::parse("copy_failed"), None);
     assert_eq!(KeptIntent::parse("Stopped"), None);
+    assert_eq!(KeptIntent::parse("copy failed"), None);
 
     for named_by in [NamedBy::Torrent, NamedBy::Operator] {
         assert_eq!(parse_named_by(named_by_str(named_by)), Some(named_by));

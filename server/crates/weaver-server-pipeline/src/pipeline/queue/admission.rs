@@ -275,6 +275,7 @@ pub fn initial_info(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: id,
         protocol: crate::jobs::Protocol::Nzb,
         job_hash: Some(hash),
@@ -301,6 +302,8 @@ pub fn initial_info(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: spec.files.len() as u32,
         completed_files: 0,

@@ -3,6 +3,7 @@
 
 import { useCallback, useState } from "react";
 import { useNavigate } from "react-router";
+import { leaveLayers } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
@@ -16,6 +17,8 @@ import {
 import { CursorPager } from "../../../components/CursorPager";
 import { Icon, type IconName } from "../../../components/icons";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
+import { leaveFromRow, useReturnToRow } from "../../../components/tv-page";
 import { EM_DASH, formatDate } from "../../../data/format";
 import { useWebhookApi } from "../../../features/webhooks/data";
 import {
@@ -26,6 +29,7 @@ import type { WebhookRow } from "../../../features/webhooks/types";
 import { useCursorPages } from "../../../features/webhooks/use-cursor-pages";
 import { WebhookEditor } from "../../../features/webhooks/WebhookEditor";
 import { WebhookTestDialog } from "../../../features/webhooks/WebhookTestDialog";
+import { eventLabel } from "../../../features/webhooks/words";
 import {
   SettingsBlocks,
   usePanelStatus,
@@ -67,6 +71,7 @@ export function WebhooksPanel() {
   );
   const pages = useCursorPages(read);
   usePanelStatus(error, error !== null);
+  useReturnToRow(pages.rows !== null);
 
   /** Shows a webhook on screen as the server answered a change of it. */
   const keep = (webhook: WebhookRow) =>
@@ -108,8 +113,12 @@ export function WebhooksPanel() {
 
   /** What can be done with a webhook, the same on a row and on a card. */
   const actionsOf = (webhook: WebhookRow) => ({
+    // The row is noted on the page's own place in the history, under the menu's.
     deliveries: () =>
-      void navigate(`${WEBHOOK_DELIVERIES_PATH}?webhook=${webhook.id}`),
+      leaveLayers(() => {
+        if (onTv()) leaveFromRow(testIds.row("webhooks", String(webhook.id)));
+        void navigate(`${WEBHOOK_DELIVERIES_PATH}?webhook=${webhook.id}`);
+      }),
     test: () => setTesting(webhook),
     remove: () => setRemoving(webhook),
   });
@@ -155,10 +164,11 @@ export function WebhooksPanel() {
       rows: (pages.rows ?? []).map((webhook) => {
         const last = webhook.lastDelivery;
         const actions = actionsOf(webhook);
-        const events = eventsText(webhook.events);
+        const events = webhook.events.map((event) => eventLabel(t, event));
+        const eventsShown = eventsText(events);
         return {
           id: String(webhook.id),
-          searchText: `${webhook.name} ${webhook.destination} ${webhook.events.join(" ")}`,
+          searchText: `${webhook.name} ${webhook.destination} ${events.join(" ")}`,
           touch: {
             name: webhook.name,
             status:
@@ -178,7 +188,7 @@ export function WebhooksPanel() {
                 }
               />,
               webhook.destination,
-              events,
+              eventsShown,
             ],
             end: toggle(webhook),
             actions: (
@@ -221,11 +231,10 @@ export function WebhooksPanel() {
             </Cell>,
             <Cell
               key="events"
-              mono
               className="text-wv-secondary"
-              title={webhook.events.join(", ")}
+              title={events.join(", ")}
             >
-              {events}
+              {eventsShown}
             </Cell>,
             last === null ? (
               <Cell key="last" mono className="text-wv-faint">

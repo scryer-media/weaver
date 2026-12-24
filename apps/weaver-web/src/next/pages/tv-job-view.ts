@@ -21,6 +21,8 @@ import {
   formatWhen,
 } from "../data/format";
 import { statusColor, WV } from "../data/palette";
+import { shareWait } from "../data/wait-reason";
+import { transferNote } from "../features/torrents/general";
 import {
   seedingLead,
   torrentFacts,
@@ -55,6 +57,7 @@ export function tvView({
   t,
   job,
   torrent,
+  routeName,
   inQueue,
   finished,
   state,
@@ -74,6 +77,8 @@ export function tvView({
   t: Translate;
   job: JobData;
   torrent: TorrentData | null;
+  /** The name of the route the torrent takes; null while there is none known. */
+  routeName: string | null;
   inQueue: boolean;
   /** The job is over: its actions and figures are those of history. */
   finished: boolean;
@@ -151,6 +156,11 @@ export function tvView({
             }
           : { value: `${Math.floor(percent)}%`, of: size, left },
     cause,
+    reason: finished
+      ? null
+      : torrent === null
+        ? shareWait(t, job)
+        : (transferNote(t, torrent) ?? null),
     bar:
       finished || !isTorrent
         ? null
@@ -163,7 +173,7 @@ export function tvView({
     work: finished && cause === null ? [] : work,
     facts:
       torrent !== null && !finished
-        ? torrentFacts(t, torrent, formatWhen(job.createdAt))
+        ? torrentFacts(t, torrent, formatWhen(job.createdAt), routeName)
         : finished
           ? finishedFacts()
           : runningFacts(),
@@ -235,6 +245,7 @@ export function tvView({
     const sets = summary?.recovery?.flatMap((entry) => entry.sets) ?? [];
     const sum = (of: (set: (typeof sets)[number]) => number) =>
       formatCount(sets.reduce((total, set) => total + of(set), 0));
+    const damaged = sets.reduce((total, set) => total + set.damagedSlices, 0);
     const missing = summary?.post?.missingArticles ?? null;
     return [
       {
@@ -289,8 +300,8 @@ export function tvView({
             {
               id: "damaged-blocks",
               label: t("next.job.damagedBlocks"),
-              value: sum((set) => set.damagedSlices),
-              color: WV.error,
+              value: formatCount(damaged),
+              color: damaged > 0 ? WV.error : undefined,
             },
             {
               id: "recovery-blocks",

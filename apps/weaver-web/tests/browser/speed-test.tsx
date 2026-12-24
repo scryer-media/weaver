@@ -659,6 +659,21 @@ window.fetch = async (request, init) => {
 };
 /* With `?routes` it is the routes table and its editor; otherwise the speed test page, opened on the server. */
 const query = new URLSearchParams(window.location.search);
+/** With `?blocked`, Default outbound may not leave at all: its one path has no rung and does not go direct. */
+const blocked: NetworkRoute = {
+  failover: "REDISTRIBUTE",
+  legs: [
+    {
+      ...directLeg(),
+      path: { kind: "LADDER", rungs: [], directFallback: false },
+    },
+  ],
+};
+const listed = query.has("blocked")
+  ? consumers.map((consumer) =>
+      consumer.kind === "OUTBOUND" ? { ...consumer, route: blocked } : consumer,
+    )
+  : consumers;
 const screen = query.has("routes") ? (
   <RoutesPage
     data={data}
@@ -668,7 +683,7 @@ const screen = query.has("routes") ? (
     busy={false}
   />
 ) : (
-  <SpeedPage data={data} consumers={consumers} />
+  <SpeedPage data={data} consumers={listed} />
 );
 /*
  * With `?downloading` a job is downloading, so a run asks before it pauses downloads; otherwise the queue is idle.

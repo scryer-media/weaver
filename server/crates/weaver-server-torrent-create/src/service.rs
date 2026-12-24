@@ -25,11 +25,11 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
 use weaver_server_disk::store::Location;
-use weaver_server_posting::{PostingClock, UPLOADS_UNAVAILABLE, UploadActivity};
+use weaver_server_posting::{PostingClock, UploadActivity};
 use weaver_server_posting_store::{
-    MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentJobFormat, TorrentOptions,
-    TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
-    check_tags, check_torrent_texts,
+    MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode, TorrentJobFormat,
+    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
+    UploadTorrentRow, check_tags, check_torrent_texts,
 };
 use weaver_server_torrent_store::torrents::metainfo;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
@@ -44,7 +44,7 @@ use weaver_torrent::create::{
 };
 use weaver_torrent::storage::ReadTurns;
 
-use crate::codes;
+use crate::code::code_of;
 use crate::files::torrent_path;
 use crate::snapshot::{self, Snapshot};
 
@@ -139,22 +139,22 @@ pub enum TorrentCreateError {
 
 impl TorrentCreateError {
     // The stable code a caller decides on, where the error has one.
-    pub fn code(&self) -> Option<&'static str> {
+    pub fn code(&self) -> Option<TorrentCode> {
         Some(match self {
-            Self::Disabled => codes::TORRENTS_DISABLED,
-            Self::Unavailable => UPLOADS_UNAVAILABLE,
-            Self::Refused(error) => codes::of(error),
+            Self::Disabled => TorrentCode::TorrentsDisabled,
+            Self::Unavailable => TorrentCode::UploadsUnavailable,
+            Self::Refused(error) => code_of(error),
             Self::Invalid(_) | Self::Store(StoreError::TorrentOptions(_)) => {
-                codes::TORRENT_OPTIONS_INVALID
+                TorrentCode::OptionsInvalid
             }
-            Self::Store(StoreError::Tags(_)) => codes::TORRENT_OPTIONS_INVALID,
-            Self::Store(StoreError::StateTooLarge(_)) => codes::TORRENT_SOURCE_TOO_LARGE,
-            Self::JobNotFound(_) | Self::NotTorrent(_) => codes::TORRENT_JOB_NOT_FOUND,
-            Self::JobState { .. } => codes::TORRENT_JOB_STATE,
-            Self::CopyInvalid(_) => codes::TORRENT_COPY_INVALID,
-            Self::CopyNotAdded(_) => codes::TORRENT_COPY_NOT_ADDED,
-            Self::CopyDifferent(_) => codes::TORRENT_COPY_DIFFERENT,
-            Self::FileUnreadable(..) => codes::TORRENT_FILE_UNREADABLE,
+            Self::Store(StoreError::Tags(_)) => TorrentCode::OptionsInvalid,
+            Self::Store(StoreError::StateTooLarge(_)) => TorrentCode::SourceTooLarge,
+            Self::JobNotFound(_) | Self::NotTorrent(_) => TorrentCode::JobNotFound,
+            Self::JobState { .. } => TorrentCode::JobState,
+            Self::CopyInvalid(_) => TorrentCode::CopyInvalid,
+            Self::CopyNotAdded(_) => TorrentCode::CopyNotAdded,
+            Self::CopyDifferent(_) => TorrentCode::CopyDifferent,
+            Self::FileUnreadable(..) => TorrentCode::FileUnreadable,
             Self::Store(_) | Self::State(_) | Self::Task(_) => return None,
         })
     }
@@ -588,7 +588,7 @@ impl TorrentCreateService {
     pub async fn create_failed(
         &self,
         mut request: TorrentRequest,
-        error: (String, String),
+        error: (TorrentCode, String),
     ) -> Result<UploadJobRow, TorrentCreateError> {
         self.inner.check_on()?;
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
@@ -639,7 +639,7 @@ impl TorrentCreateService {
                 options,
                 texts_of(&request),
                 now,
-                error,
+                (error.0.as_str().to_owned(), error.1),
             )?;
             inner.count_jobs();
             drop(control);
@@ -1131,7 +1131,7 @@ fn settle(
     inner: &Inner,
     row: &UploadJobRow,
     status: UploadStatus,
-    error: Option<(String, String)>,
+    error: Option<(TorrentCode, String)>,
 ) -> Settle {
     let now = inner.env.clock.unix_ms();
     let elapsed = row
@@ -1146,7 +1146,7 @@ fn settle(
         },
         totals: None,
         failure: None,
-        error,
+        error: error.map(|(code, text)| (code.as_str().to_owned(), text)),
         nzb: None,
     }
 }
@@ -1244,7 +1244,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             let unreadable = |what: &str, text: String| {
                 let row = inner.torrent_job(id)?;
                 let failure = (
-                    codes::TORRENT_STATE_UNREADABLE.to_owned(),
+                    TorrentCode::StateUnreadable,
                     format!("the job's saved {what} could not be read back: {text}"),
                 );
                 inner.store.settle_torrent(
@@ -1516,7 +1516,7 @@ fn write_end(
     let made = match made {
         Ok(made) => made,
         Err(error) => {
-            let failure = (codes::of(&error).to_owned(), error.to_string());
+            let failure = (code_of(&error), error.to_string());
             inner.store.settle_torrent(
                 id,
                 settle(inner, &row, UploadStatus::Failed, Some(failure)),
@@ -1537,7 +1537,7 @@ fn write_end(
         Ok(written) => written,
         Err(error) => {
             let failure = (
-                codes::TORRENT_WRITE_FAILED.to_owned(),
+                TorrentCode::WriteFailed,
                 format!("the .torrent could not be written: {error}"),
             );
             inner.store.settle_torrent(
@@ -1600,7 +1600,7 @@ async fn seed(
     };
     let (seed_job, error) = match added {
         Ok(job) => (Some(job.0), None),
-        Err(text) => (None, Some((codes::TORRENT_SEED_FAILED.to_owned(), text))),
+        Err(text) => (None, Some((TorrentCode::SeedFailed, text))),
     };
     let inner = Arc::clone(inner);
     let live = Arc::clone(live);

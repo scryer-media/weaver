@@ -53,6 +53,7 @@ mod batch_intents;
 mod checkpoints;
 mod completion;
 mod cross_seed;
+mod departures;
 mod disk_room;
 mod import;
 mod intake;
@@ -583,9 +584,45 @@ async fn tracker(peer: std::net::SocketAddrV4) -> String {
     answering_tracker(peer).await.0
 }
 
-// The `event` of each announce an answering tracker answered ("" for
-// none), and the Unix time in ms just before its answer went out.
-type Answered = tokio::sync::watch::Receiver<Vec<(String, i64)>>;
+// What an announce tells its tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Told {
+    Started,
+    Completed,
+    Stopped,
+    // One made because it was due: it names no event.
+    Regular,
+}
+
+impl Told {
+    // The announce's `event`, none when it has none.
+    fn of(event: Option<&str>) -> Self {
+        match event {
+            Some("started") => Self::Started,
+            Some("completed") => Self::Completed,
+            Some("stopped") => Self::Stopped,
+            None | Some("") => Self::Regular,
+            Some(other) => panic!("an announce of an unknown event: {other}"),
+        }
+    }
+
+    // What the HTTP announce `request` tells.
+    fn in_request(request: &str) -> Self {
+        let line = request.lines().next().unwrap_or_default();
+        Self::of(
+            line.split(['?', '&', ' '])
+                .find_map(|pair| pair.strip_prefix("event=")),
+        )
+    }
+
+    // The event it names, if it names one.
+    fn named(self) -> Option<Self> {
+        (self != Self::Regular).then_some(self)
+    }
+}
+
+// What each announce an answering tracker answered told it, and the Unix time in ms just before its answer went out.
+type Answered = tokio::sync::watch::Receiver<Vec<(Told, i64)>>;
 
 // `tracker`, and what it has answered.
 async fn answering_tracker(peer: std::net::SocketAddrV4) -> (String, Answered) {
@@ -616,13 +653,7 @@ async fn answering_tracker(peer: std::net::SocketAddrV4) -> (String, Answered) {
                     body.len()
                 );
                 let answer = [head.as_bytes(), &body].concat();
-                let line = String::from_utf8_lossy(&request);
-                let line = line.lines().next().unwrap_or_default();
-                let event = line
-                    .split(['?', '&', ' '])
-                    .find_map(|pair| pair.strip_prefix("event="))
-                    .unwrap_or_default()
-                    .to_owned();
+                let event = Told::in_request(&String::from_utf8_lossy(&request));
                 let at = i64::try_from(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -991,9 +1022,9 @@ impl Seeded {
     // sent again, and the tracker counts an answer before the torrent reads
     // it, so the force waits until the `completed` the run owes is answered
     // and no announce of the torrent waits.
-    async fn reannounced(&mut self) -> Vec<(String, i64)> {
+    async fn reannounced(&mut self) -> Vec<(Told, i64)> {
         self.answered
-            .wait_for(|answers| answers.iter().any(|(event, _)| event == "completed"))
+            .wait_for(|answers| answers.iter().any(|(event, _)| *event == Told::Completed))
             .await
             .unwrap();
         trackers_once(&self.rig.service, self.job_id, |announces| {
@@ -1076,9 +1107,7 @@ async fn announces_answered(service: &TorrentService, job_id: JobId) {
 
 // The next announce the tracker on `listener` hears, unanswered, and its
 // event.
-async fn heard_event(
-    listener: &tokio::net::TcpListener,
-) -> (tokio::net::TcpStream, Option<String>) {
+async fn heard_event(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Told) {
     use tokio::io::AsyncReadExt;
 
     let (mut stream, _) = listener.accept().await.unwrap();
@@ -1089,14 +1118,7 @@ async fn heard_event(
         assert!(read > 0, "the announce ended before its request was read");
         request.extend_from_slice(&buf[..read]);
     }
-    let request = String::from_utf8_lossy(&request);
-    let path = request.split(' ').nth(1).unwrap();
-    let event = path
-        .split_once('?')
-        .map_or_default(|(_, query)| query)
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("event="))
-        .map(str::to_owned);
+    let event = Told::in_request(&String::from_utf8_lossy(&request));
     (stream, event)
 }
 

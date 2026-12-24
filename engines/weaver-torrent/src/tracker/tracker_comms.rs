@@ -202,6 +202,35 @@ pub trait TorrentStatsProvider: Send + Sync {
     fn run_ended(&self) -> BoxFuture<'static, TrackerCommsStats> {
         futures::future::ready(self.get()).boxed()
     }
+
+    /// What the run [`Self::run_ended`] reports on lacked as it was paused,
+    /// None in it until the pause has counted that. Asked with it.
+    fn ending_left(&self) -> Option<tokio::sync::watch::Receiver<Option<u64>>> {
+        None
+    }
+}
+
+/// [`TorrentStatsProvider::run_ended`] of the run `stats` is of, asked now
+/// and waited for until `until`. A run that outlasts it reports the counters
+/// as they are then, and what it lacked as it was paused once that is known.
+pub(crate) fn run_ended_by(
+    stats: &Arc<dyn TorrentStatsProvider>,
+    until: Instant,
+) -> BoxFuture<'static, TrackerCommsStats> {
+    let left = stats.ending_left();
+    let ended = stats.run_ended();
+    let stats = stats.clone();
+    async move {
+        if let Ok(ended) = tokio::time::timeout_at(until, ended).await {
+            return ended;
+        }
+        let mut so_far = stats.get();
+        // Read after the counters, which wait for a pause under way.
+        let lacked = left.and_then(|left| *left.borrow());
+        so_far.left_bytes = lacked.or(so_far.left_bytes);
+        so_far
+    }
+    .boxed()
 }
 
 impl TorrentStatsProvider for () {
@@ -1696,6 +1725,9 @@ pub enum AnnounceErrorKind {
     /// The tracker is on I2P and the route's I2P has no destination yet:
     /// nothing was sent, and it is asked once there is one.
     AwaitsDestination,
+    /// The tracker came with the torrent, or was moved to, and no address
+    /// of it is public, so it was not asked ([`NotPublic`]).
+    NotPublic,
     /// Anything else: no answer, an answer that does not parse, a filtered
     /// address.
     Failed,
@@ -1720,6 +1752,7 @@ impl AnnounceErrorKind {
             Self::AwaitsDestination => false,
             Self::Refused
             | Self::Skipped
+            | Self::NotPublic
             | Self::Failed
             | Self::NoI2p
             | Self::I2p(_)
@@ -1753,6 +1786,8 @@ impl From<&anyhow::Error> for AnnounceError {
         }) || matches!(http, Some(weaver_tunnel::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
         let uncarried = e.chain().any(|c| c.is::<Uncarried>());
+        // The reason may be context on the refusal: read off the error too.
+        let not_public = e.is::<NotPublic>() || e.chain().any(|c| c.is::<NotPublic>());
         let udp = e
             .chain()
             .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
@@ -1779,6 +1814,7 @@ impl From<&anyhow::Error> for AnnounceError {
                 _ if uncarried => AnnounceErrorKind::AwaitsDestination,
                 (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
                 (_, true) => AnnounceErrorKind::Skipped,
+                _ if not_public => AnnounceErrorKind::NotPublic,
                 _ => AnnounceErrorKind::Failed,
             },
             message: format!("{e:#}"),
@@ -3412,18 +3448,8 @@ impl TrackerComms {
         let whole = run_end + timeout;
         // A pending start uses the original socket's departure machinery:
         // only that stream knows whether it received an acknowledgement.
-        let ended = (!trackers.is_empty() || !pending_starts.is_empty()).then(|| {
-            let ended = self.stats.run_ended();
-            let stats = self.stats.clone();
-            let until = Instant::now() + run_end;
-            async move {
-                tokio::time::timeout_at(until, ended)
-                    .await
-                    .unwrap_or_else(|_| stats.get())
-            }
-            .boxed()
-            .shared()
-        });
+        let ended = (!trackers.is_empty() || !pending_starts.is_empty())
+            .then(|| run_ended_by(&self.stats, Instant::now() + run_end).shared());
         if let Some(ended) = &ended {
             for url in pending_starts {
                 self.status

@@ -12,6 +12,7 @@ use weaver_server_disk::store::Location;
 fn history(job_id: u64, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

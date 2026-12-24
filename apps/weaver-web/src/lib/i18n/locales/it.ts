@@ -92,7 +92,8 @@ const it: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Rimuovi File",
   "upload.rejected": "Il caricamento è stato rifiutato dal server.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "Il caricamento preparato è scaduto. Aggiungi di nuovo il file.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Quota di uscita",
@@ -100,7 +101,7 @@ const it: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Quota server",
   "jobs.serverQuotaEta": "In attesa della quota server",
   "jobs.speedTestBadge": "Test",
-  "jobs.wifiBadge": "No Wi-Fi",
+  "jobs.wifiBadge": "Senza Wi-Fi",
 
   // Table headers
   "table.name": "Nome",

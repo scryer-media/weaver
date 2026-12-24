@@ -70,10 +70,130 @@ fn torrent(job_id: u64, trackers: &[&str], down: u64, up: u64, seeded: u64) -> T
     TorrentUsageReading {
         job_id,
         trackers: trackers.iter().map(|host| (*host).to_string()).collect(),
+        start: LedgerTotals::default(),
+        now: ledger(down, up, seeded),
+    }
+}
+
+fn ledger(down: u64, up: u64, seeded: u64) -> LedgerTotals {
+    LedgerTotals {
         downloaded_bytes: down,
         uploaded_bytes: up,
         seeding_seconds: seeded,
     }
+}
+
+// `torrent`, whose ledger held `start` when the run took it.
+fn started(start: LedgerTotals, torrent: TorrentUsageReading) -> TorrentUsageReading {
+    TorrentUsageReading { start, ..torrent }
+}
+
+// What a recorder primed with nothing counts of each reading in turn, for
+// all torrents.
+fn all_torrents(readings: Vec<Vec<TorrentUsageReading>>) -> Vec<UsageCounts> {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    recorder.prime(&UsageReading::default(), 0);
+    readings
+        .into_iter()
+        .map(|list| {
+            recorder.observe(&torrents(list), today, 5);
+            recorder
+                .take(today)
+                .rows
+                .into_iter()
+                .find(|row| row.kind == UsageConsumerKind::Torrent.as_str())
+                .map_or_else(UsageCounts::default, |row| row.counts)
+        })
+        .collect()
+}
+
+fn moved(bytes: u64, bytes_uploaded: u64, seeded: u64) -> UsageCounts {
+    UsageCounts {
+        bytes,
+        bytes_uploaded,
+        duration_ms: seeded * 1000,
+        ..UsageCounts::default()
+    }
+}
+
+// A torrent added while running counts what it moved before the first
+// reading that shows it, under each tracker and in the total.
+#[test]
+fn a_torrent_first_seen_with_bytes_counts_them() {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    recorder.prime(&UsageReading::default(), 0);
+    recorder.observe(
+        &torrents(vec![torrent(1, &["a.test"], 300_000_000, 40, 3)]),
+        today,
+        5,
+    );
+    let counts = moved(300_000_000, 40, 3);
+    assert_eq!(
+        sorted(recorder.take(today).rows),
+        sorted(vec![
+            counted(UsageConsumerKind::Torrent, "", counts, today),
+            counted(UsageConsumerKind::Tracker, "a.test", counts, today),
+        ])
+    );
+}
+
+// What an import brought with it was not moved here, and a torrent restored
+// after priming counts from the ledger it was restored with.
+#[test]
+fn a_torrent_counts_from_the_ledger_the_run_took_it_with() {
+    let kept = ledger(9_000, 8_000, 700);
+    assert_eq!(
+        all_torrents(vec![
+            vec![started(kept, torrent(1, &[], 9_000, 8_000, 700))],
+            vec![started(kept, torrent(1, &[], 9_010, 8_000, 700))],
+        ]),
+        [UsageCounts::default(), moved(10, 0, 0)]
+    );
+    assert_eq!(
+        all_torrents(vec![vec![started(
+            kept,
+            torrent(1, &[], 9_500, 8_100, 702)
+        )]]),
+        [moved(500, 100, 2)]
+    );
+}
+
+// What a torrent moved between the start of the run and priming is counted
+// by the first reading, not taken for its kept lifetime.
+#[test]
+fn a_torrent_that_moved_before_priming_counts_it() {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    let list = vec![started(ledger(1_000, 0, 0), torrent(1, &[], 1_200, 0, 0))];
+    recorder.prime(&torrents(list.clone()), 0);
+    recorder.observe(&torrents(list), today, 5);
+    assert_eq!(
+        sorted(recorder.take(today).rows),
+        sorted(vec![
+            counted(UsageConsumerKind::Torrent, "", moved(200, 0, 0), today),
+            counted(UsageConsumerKind::Tracker, "", moved(200, 0, 0), today),
+        ])
+    );
+}
+
+// A reading of older figures landing after a newer one counts nothing, and
+// nothing is counted again when the newer ones come back.
+#[test]
+fn an_older_ledger_seen_late_is_not_counted_again() {
+    assert_eq!(
+        all_torrents(vec![
+            vec![torrent(1, &[], 1_000, 100, 10)],
+            vec![torrent(1, &[], 400, 40, 4)],
+            vec![torrent(1, &[], 1_005, 100, 10)],
+        ]),
+        [
+            moved(1_000, 100, 10),
+            UsageCounts::default(),
+            moved(5, 0, 0)
+        ]
+    );
 }
 
 fn torrents(list: Vec<TorrentUsageReading>) -> UsageReading {
@@ -639,6 +759,7 @@ fn assert_finished_counts(db: &Database) {
         // As stored: no writer uses `paused`.
         db.insert_stored_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,
@@ -809,14 +930,20 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
     let recorder = UsageRecorder::new();
     // The kept lifetime at priming is not today's.
     recorder.prime(
-        &torrents(vec![torrent(1, &["a.test", "b.test"], 1_000, 500, 60)]),
+        &torrents(vec![started(
+            ledger(1_000, 500, 60),
+            torrent(1, &["a.test", "b.test"], 1_000, 500, 60),
+        )]),
         0,
     );
     recorder.observe(
         &torrents(vec![
             torrent(1, &["a.test", "b.test"], 1_100, 800, 70),
-            // First seen after priming, with a kept lifetime: from now.
-            torrent(2, &[], 9_000, 9_000, 9_000),
+            // First seen after priming, with a kept lifetime: from there.
+            started(
+                ledger(9_000, 9_000, 9_000),
+                torrent(2, &[], 9_000, 9_000, 9_000),
+            ),
         ]),
         today,
         5,
@@ -850,9 +977,16 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
             counted(UsageConsumerKind::Tracker, "", two, today),
         ])
     );
-    // A torrent removed and its id seen again starts from its new totals.
+    // A torrent removed and its id seen again starts from its new start.
     recorder.observe(&torrents(Vec::new()), today, 15);
-    recorder.observe(&torrents(vec![torrent(1, &["a.test"], 5, 5, 5)]), today, 20);
+    recorder.observe(
+        &torrents(vec![started(
+            ledger(5, 5, 5),
+            torrent(1, &["a.test"], 5, 5, 5),
+        )]),
+        today,
+        20,
+    );
     assert!(recorder.take(today).rows.is_empty());
 }
 
@@ -1022,6 +1156,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     ] {
         db.insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol,
             job_id: id,
             job_hash: None,

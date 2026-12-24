@@ -22,6 +22,7 @@ import { saveResponseAsDownload } from "@/lib/download";
 import { KeyValueRow } from "../../../components/chrome";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { DangerButton, SecondaryButton } from "../../../components/controls";
+import { PathText } from "../../../components/PathText";
 import { Cell } from "../../../components/rows";
 import { onTv } from "../../../components/tv";
 import { formatDate } from "../../../data/format";
@@ -337,6 +338,9 @@ export function BackupPanel() {
   const [busy, setBusy] = useState(false);
   const [backupGeneration, setBackupGeneration] = useState(0);
   const createAction = useBackupAdminAction();
+  const [storedEdited, setStoredEdited] = useState(false);
+  // A new round starts the stored settings over from what is saved.
+  const [storedRound, setStoredRound] = useState(0);
 
   // The TV has no files to restore from, and nowhere to keep a download.
   const files = !onTv();
@@ -363,6 +367,10 @@ export function BackupPanel() {
   usePanelStatus(
     errorLine ?? createAction.error ?? note,
     error !== null || createAction.error !== null,
+    {
+      edited: storedEdited,
+      revert: () => setStoredRound((round) => round + 1),
+    },
   );
 
   useEffect(() => {
@@ -542,6 +550,7 @@ export function BackupPanel() {
       id: "intermediateDir",
       label: t("next.backup.intermediateDir"),
       help: t("next.backup.blankUses", { path: `${baseDir}/intermediate` }),
+      helpPath: `${baseDir}/intermediate`,
       control: {
         kind: "path",
         value: intermediateDir,
@@ -553,6 +562,7 @@ export function BackupPanel() {
       id: "completeDir",
       label: t("next.general.completeDir"),
       help: t("next.backup.blankUses", { path: `${baseDir}/complete` }),
+      helpPath: `${baseDir}/complete`,
       control: {
         kind: "path",
         value: completeDir,
@@ -734,26 +744,16 @@ export function BackupPanel() {
               ) : null}
               <KeyValueRow
                 label={t("next.backup.sourceDataDir")}
-                value={
-                  <span className="break-all">
-                    {manifest.source_paths.data_dir}
-                  </span>
-                }
+                value={<PathText path={manifest.source_paths.data_dir} />}
               />
               <KeyValueRow
                 label={t("next.backup.sourceCompleteDir")}
-                value={
-                  <span className="break-all">
-                    {manifest.source_paths.complete_dir}
-                  </span>
-                }
+                value={<PathText path={manifest.source_paths.complete_dir} />}
               />
               <KeyValueRow
                 label={t("next.backup.sourceIntermediateDir")}
                 value={
-                  <span className="break-all">
-                    {manifest.source_paths.intermediate_dir}
-                  </span>
+                  <PathText path={manifest.source_paths.intermediate_dir} />
                 }
               />
               {manifest.notes.map((entry) => (
@@ -855,7 +855,11 @@ export function BackupPanel() {
       </PanelControls>
 
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
-      <StoredBackups generation={backupGeneration} />
+      <StoredBackups
+        key={storedRound}
+        generation={backupGeneration}
+        onEdited={setStoredEdited}
+      />
       {createAction.reauthentication}
 
       <ConfirmDialog

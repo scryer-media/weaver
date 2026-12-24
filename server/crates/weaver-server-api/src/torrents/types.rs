@@ -582,6 +582,9 @@ pub enum TorrentStateReasonGql {
     FetchDiscovery,
     /// Fetching its metadata, with no peers named that may serve it.
     FetchWaiting,
+    /// Stopped, as the bytes of a file it wants could not be copied to that
+    /// file. `stateDetail` says why.
+    CopyFailed,
     /// Stopped, as its files are another torrent's too, which it never
     /// writes: one no longer matches it, or a piece would have to be
     /// written. `stateDetail` says which.
@@ -609,6 +612,7 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
+            Stated::CopyFailed => Self::CopyFailed,
             Stated::Linked(LinkedFault::ListedByAnother { .. }) => Self::ListedFiles,
             Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => Self::LinkedFiles,
             Stated::ListersUnknown => Self::ListersUnknown,
@@ -2037,6 +2041,7 @@ mod tests {
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",
                 "LISTERS_UNKNOWN",
+                "COPY_FAILED",
                 "LINKED_FILES",
                 "LISTED_FILES",
             ]

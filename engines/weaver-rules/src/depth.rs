@@ -78,10 +78,11 @@ pub(crate) struct Use {
 }
 
 /// What of a rule goes too deep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TooDeep {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TooDeep {
     /// A rule or function uses itself.
     Cycle,
+    /// Its expressions and queries.
     Nesting,
     /// The value it builds.
     Value,

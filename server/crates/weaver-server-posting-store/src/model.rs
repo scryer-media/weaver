@@ -3,6 +3,8 @@
 
 // An upload job's row and the states it moves through.
 
+use crate::code::UploadErrorCode;
+
 // What an upload job uploads. The stored value is the code; it never
 // changes once released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -230,7 +232,7 @@ pub struct UploadOutline {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub counters: UploadCounters,
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCode>,
     pub has_password: bool,
     // The private option of the .torrent it makes; false for a post.
     pub private: bool,

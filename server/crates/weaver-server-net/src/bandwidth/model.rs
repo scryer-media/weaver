@@ -138,7 +138,10 @@ pub struct PruneFiles {
 // in place until the operator or another rule changes it.
 //
 // Tracks are applied in this order, so a single egress's quota rule is
-// applied after the rule for every egress.
+// applied after the rule for every egress. The split and the global speed
+// limit come before every track whose action waits for the running pipeline
+// (a server's limit or its switch rebuilds the connections): the start of a
+// run waits for those two before the pipeline runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScheduleTrack {
     Downloads,
@@ -147,13 +150,13 @@ pub enum ScheduleTrack {
     PostProcessing,
     WatchFolder,
     Rss,
-    Speed(SpeedTarget),
     // A split rule is not a speed limit: it shares out whatever download
     // limit is in force and never lowers it, so the speed limits' rule that
     // a schedule may lower a limit but never raise it does not apply here.
     // Split rules hold this track alone: one never ends a pause or a speed
     // limit, and neither of those ends it.
     Split,
+    Speed(SpeedTarget),
     Profile,
     Quota(QuotaTarget),
     Server(u32),

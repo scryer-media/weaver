@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
 
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, LoginAuthCache, hash_api_key};
+use weaver_server_core::auth::{
+    ApiKeyAuthRow, ApiKeyCache, CallerScope, LoginAuthCache, hash_api_key,
+};
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::metrics::PipelineMetrics;
@@ -258,11 +260,14 @@ fn rig_around(
     let complete = dir.path().join("complete");
     let config = config(&complete);
     let keys = ApiKeyCache::default();
-    for (id, key, scope) in [(1, ADMIN, "admin"), (2, READER, "read")] {
+    for (id, key, scope) in [
+        (1, ADMIN, CallerScope::Admin),
+        (2, READER, CallerScope::Read),
+    ] {
         keys.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_owned(),
+            scope,
         });
     }
     if let Some(torrents) = &torrents {
@@ -509,6 +514,7 @@ fn view(state: TorrentState) -> TorrentView {
         state,
         detail: None,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,
@@ -777,6 +783,7 @@ fn every_weaver_state_maps_to_one_client_state() {
             TorrentView {
                 completed_at_ms: done,
                 stated: Some(status::Stated::GoalMet),
+                stop_cause: Some(status::StopCause::GoalMet),
                 ..view(TorrentState::Stopped)
             },
             "stoppedUP",
@@ -784,6 +791,7 @@ fn every_weaver_state_maps_to_one_client_state() {
         (
             TorrentView {
                 detail: Some("disk failed".into()),
+                stop_cause: Some(status::StopCause::Error),
                 ..view(TorrentState::Stopped)
             },
             "error",
@@ -825,11 +833,58 @@ fn every_weaver_state_maps_to_one_client_state() {
         (
             TorrentView {
                 completed_at_ms: done,
+                stop_cause: Some(status::StopCause::TorrentsOff),
                 ..view(TorrentState::Stopped)
             },
             "queuedUP",
         ),
-        (view(TorrentState::Stopped), "queuedDL"),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::TorrentsOff),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::Asked),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedUP",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        // A failed copy is a fault, complete or not.
+        (
+            TorrentView {
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
@@ -1235,6 +1290,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let met = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         ..ruled(TorrentState::Stopped, 2.0)
     };
     assert_eq!(row(&met)["state"], "stoppedUP");
@@ -1242,6 +1298,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let own = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         seeding_override: Some(SeedingPolicy {
             ratio_goal: Leaf::Set(1.0),
             ..SeedingPolicy::default()
@@ -2887,7 +2944,7 @@ async fn rig_with_a_control_key() -> (Rig, PathBuf, PathBuf) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let tv = rig._dir.path().join("media").join("tv");
@@ -2930,7 +2987,7 @@ async fn an_add_refused_for_its_save_folder_fetches_no_url() {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let elsewhere = rig._dir.path().join("elsewhere");
@@ -5838,7 +5895,7 @@ fn with_control_key(rig: &Rig) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
 }
 

@@ -20,7 +20,7 @@ use weaver_server_core::torrents::service::cross_seed::{
     SnatchState, Unseen,
 };
 use weaver_server_core::torrents::service::listing::Shown;
-use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
+use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource, StateFault};
 
 use super::mutation::{add_error, torrent_source};
 use super::query::{DEFAULT_TORRENT_PAGE, MAX_TORRENT_PAGE};
@@ -770,7 +770,7 @@ impl CrossSeedRefusalGql {
                 Self::new(Code::NotProven, Why::of(Reason::SourceNotRestored)).about(source_job)
             }
             CrossSeedRefusal::Failed(cause) => {
-                return Err(add_error(AddError::State(cause.to_string())));
+                return Err(add_error(AddError::State(StateFault::CrossSeed(cause))));
             }
         })
     }
@@ -1043,8 +1043,10 @@ mod tests {
             );
         }
         assert!(
-            CrossSeedRefusalGql::of(CrossSeedRefusal::Add(AddError::State("locked".into())))
-                .is_err(),
+            CrossSeedRefusalGql::of(CrossSeedRefusal::Add(AddError::State(
+                weaver_server_core::StateError::Database("locked".into()).into()
+            )))
+            .is_err(),
             "a failure of the state is an error, as for any add"
         );
     }

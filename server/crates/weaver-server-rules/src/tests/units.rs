@@ -5,74 +5,76 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use weaver_rules::job::{Hold, Job, JobDecision, RateLimit, Unmeasured};
-use weaver_rules::{Family, Observation, Reads, Scalar, ScalarKind};
+use weaver_rules::job::{Hold, Job, JobDecision, JobFact, JobField, RateLimit, Unmeasured};
+use weaver_rules::{Family, Name, Observation, Reads, Scalar, ScalarKind};
 use weaver_server_rules_store::{ActionKind, ActionValue, JobId};
 
-use crate::facts::{BUCKETS, Bucket, CATALOG, FactMask, JobFacts, catalog};
+use crate::facts::{Bucket, CATALOG, FactMask, JobFacts};
 use crate::ledger::too_much;
 use crate::plan::plan;
 use crate::ports::Action;
 
 #[test]
-fn every_catalog_entry_has_a_bucket_that_takes_its_kind() {
-    let names: BTreeSet<&str> = catalog().map(|field| field.name).collect();
-    assert_eq!(names.len(), CATALOG, "a field and a fact share a name");
-    let rows: BTreeSet<&str> = BUCKETS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, rows);
-    for (name, bucket) in BUCKETS {
-        let kind = catalog().find(|field| field.name == name).unwrap().kind;
-        match bucket {
-            Bucket::Exact => {}
-            Bucket::Ratio => assert_eq!(kind, ScalarKind::Float, "{name}"),
-            Bucket::Bytes | Bucket::Speed | Bucket::Eta => {
-                assert_eq!(kind, ScalarKind::Uint, "{name}");
-            }
-        }
+fn every_bucket_takes_the_kind_of_its_entry() {
+    let takes = |bucket: Bucket, kind: ScalarKind| match bucket {
+        Bucket::Exact => true,
+        Bucket::Ratio => kind == ScalarKind::Float,
+        Bucket::Bytes | Bucket::Speed | Bucket::Eta => kind == ScalarKind::Uint,
+    };
+    for spec in Job::FIELDS {
+        assert!(takes(Bucket::of_field(spec.field), spec.kind), "{spec:?}");
+    }
+    for spec in Job::FACTS {
+        assert!(takes(Bucket::of_fact(spec.field), spec.kind), "{spec:?}");
     }
 }
 
 #[test]
 fn every_entry_in_hours_moves_with_the_hour() {
-    let named = |catalog: &'static [weaver_rules::Field]| {
-        catalog
-            .iter()
-            .map(|field| field.name)
-            .filter(|name| name.ends_with("_hours"))
-    };
-    let hours = Reads {
-        fields: named(Job::FIELDS).collect(),
-        facts: named(Job::FACTS).collect(),
+    fn hourly<N: Name>(name: &N) -> bool {
+        name.name().ends_with("_hours")
+    }
+    let hours = Reads::<Job> {
+        fields: JobField::ALL.into_iter().filter(hourly).collect(),
+        facts: JobFact::ALL.into_iter().filter(hourly).collect(),
     };
     assert_eq!(FactMask::of(&hours), FactMask::HOURS);
 }
 
 type Value = Observation<Scalar, Unmeasured>;
 
-fn printed(name: &'static str, value: Value) -> Vec<u32> {
+fn printed(fact: JobFact, value: Value) -> Vec<u32> {
     let mut facts = JobFacts::new(JobId(1));
-    facts.fact(name, value);
+    facts.fact(fact, value);
     facts.prints(FactMask::ALL)
 }
 
-fn same(name: &'static str, one: Scalar, other: Scalar) -> bool {
-    printed(name, Observation::Known(one)) == printed(name, Observation::Known(other))
+fn same(fact: JobFact, one: Scalar, other: Scalar) -> bool {
+    printed(fact, Observation::Known(one)) == printed(fact, Observation::Known(other))
 }
 
 #[test]
 fn a_print_moves_with_the_bucket() {
     use Scalar::{Float, Uint};
     const MIB: u64 = 1 << 20;
-    assert!(same("ratio", Float(1.001), Float(1.004)));
-    assert!(!same("ratio", Float(1.001), Float(1.011)));
-    assert!(same("uploaded_bytes", Uint(1), Uint(16 * MIB)));
-    assert!(!same("uploaded_bytes", Uint(16 * MIB), Uint(16 * MIB + 1)));
-    assert!(!same("remaining_bytes", Uint(0), Uint(1)));
-    assert!(same("upload_bps", Uint(1), Uint(64 * 1024)));
-    assert!(!same("upload_bps", Uint(64 * 1024), Uint(64 * 1024 + 1)));
-    assert!(same("eta_seconds", Uint(61), Uint(120)));
-    assert!(!same("eta_seconds", Uint(120), Uint(121)));
-    assert!(!same("peers", Uint(4), Uint(5)));
+    assert!(same(JobFact::Ratio, Float(1.001), Float(1.004)));
+    assert!(!same(JobFact::Ratio, Float(1.001), Float(1.011)));
+    assert!(same(JobFact::UploadedBytes, Uint(1), Uint(16 * MIB)));
+    assert!(!same(
+        JobFact::UploadedBytes,
+        Uint(16 * MIB),
+        Uint(16 * MIB + 1)
+    ));
+    assert!(!same(JobFact::RemainingBytes, Uint(0), Uint(1)));
+    assert!(same(JobFact::UploadBps, Uint(1), Uint(64 * 1024)));
+    assert!(!same(
+        JobFact::UploadBps,
+        Uint(64 * 1024),
+        Uint(64 * 1024 + 1)
+    ));
+    assert!(same(JobFact::EtaSeconds, Uint(61), Uint(120)));
+    assert!(!same(JobFact::EtaSeconds, Uint(120), Uint(121)));
+    assert!(!same(JobFact::Peers, Uint(4), Uint(5)));
 }
 
 #[test]
@@ -84,7 +86,7 @@ fn known_absent_and_each_unknown_print_apart() {
         Observation::Unknown(Unmeasured::NotRead),
     ]
     .into_iter()
-    .map(|value| printed("peers", value))
+    .map(|value| printed(JobFact::Peers, value))
     .collect();
     assert_eq!(prints.len(), 4);
 }
@@ -98,22 +100,21 @@ fn an_entry_nobody_asked_for_prints_nothing() {
 
 #[test]
 #[cfg(debug_assertions)]
-#[should_panic(expected = "not an entry of the catalog")]
+#[should_panic(expected = "not of that kind in the catalog")]
 fn a_value_of_the_wrong_kind_is_a_programmer_error() {
-    JobFacts::new(JobId(1)).field("size_bytes", Scalar::Bool(true));
+    JobFacts::new(JobId(1)).field(JobField::SizeBytes, Scalar::Bool(true));
 }
 
 #[test]
 fn the_mask_covers_the_whole_catalog() {
-    for field in Job::FIELDS {
-        assert!(FactMask::ALL.has_field(field.name));
-        assert!(!FactMask::EMPTY.has_field(field.name));
+    for field in JobField::ALL {
+        assert!(FactMask::ALL.has_field(field));
+        assert!(!FactMask::EMPTY.has_field(field));
     }
-    for fact in Job::FACTS {
-        assert!(FactMask::ALL.has_fact(fact.name));
+    for fact in JobFact::ALL {
+        assert!(FactMask::ALL.has_fact(fact));
+        assert!(!FactMask::EMPTY.has_fact(fact));
     }
-    assert!(!FactMask::ALL.has_field("ratio"));
-    assert!(!FactMask::ALL.has_fact("kind"));
 }
 
 #[test]

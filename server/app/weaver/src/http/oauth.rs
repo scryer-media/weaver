@@ -27,6 +27,7 @@ use weaver_server_core::auth::{OauthScope, RevocationOutcome};
 use super::assets::BaseUrl;
 use super::auth::{carries_machine_credential, require_fresh_admin, validate_browser_csrf};
 use super::{Refused, RequestAuthContext};
+use weaver_server_api::refusal_code::RefusalCode;
 
 const REGISTRATION_BODY_LIMIT_BYTES: usize = 16 * 1024;
 const DECISION_BODY_LIMIT_BYTES: usize = 16 * 1024;
@@ -230,7 +231,7 @@ async fn decision_handler(
     if carries_machine_credential(&headers) {
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "a signed-in browser is required",
         );
     }

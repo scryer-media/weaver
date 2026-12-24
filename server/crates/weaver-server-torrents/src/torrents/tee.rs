@@ -491,7 +491,7 @@ impl Drop for Leased {
 
 // Why a tee's job could not be built again from its checkpoint.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Unrestored {
+pub enum Unrestored {
     #[error(transparent)]
     Rows(#[from] crate::pipeline::graph::checkpoint::CheckpointError),
     #[error(transparent)]
@@ -1722,6 +1722,14 @@ fn unpacked(work: &Location, listed: &HashSet<PathBuf>, spent: &HashSet<Location
         .collect()
 }
 
+// A file with an unwanted extension that could not be removed.
+#[derive(Debug, thiserror::Error)]
+#[error("could not remove {name}, which has an unwanted extension: {source}")]
+pub struct NotRemoved {
+    pub name: String,
+    pub source: std::io::Error,
+}
+
 // Deletes each file unpacking made that `policy` leaves out of the delivery
 // for its unwanted extension, before the rest are placed: the names of the
 // ones it deleted, `/`-separated, or why one could not be.
@@ -1730,18 +1738,19 @@ pub(crate) fn remove_unwanted_outputs(
     listed: &HashSet<PathBuf>,
     spent: &HashSet<Location>,
     policy: &crate::post_processing::model::PostProcessingSettings,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, NotRemoved> {
     let mut removed = Vec::new();
     for relative in unpacked(work, listed, spent) {
         let name = relative.to_string_lossy().replace('\\', "/");
         if !policy.removes(&name) {
             continue;
         }
-        Disk::local()
-            .remove_file_blocking(&work.join(&relative))
-            .map_err(|error| {
-                format!("could not remove {name}, which has an unwanted extension: {error}")
-            })?;
+        if let Err(error) = Disk::local().remove_file_blocking(&work.join(&relative)) {
+            return Err(NotRemoved {
+                name,
+                source: error.into(),
+            });
+        }
         removed.push(name);
     }
     Ok(removed)

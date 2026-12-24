@@ -116,13 +116,20 @@ test("the screen shows the address and the code, and every control is an arrow a
     `http://192.168.1.52:${new URL(baseUrl).port}`,
   );
   await page.getByTestId("devices-qr").waitFor();
+  // The time left runs under the code and ends where it does.
+  const end = (box) => Math.round(box.x + box.width);
+  assert.equal(
+    end(await page.getByRole("progressbar").boundingBox()),
+    end(await code.locator("span").last().boundingBox()),
+  );
   assert.match(
     await page.getByTestId("devices-device-7").innerText(),
-    /^Android phone\nToday /,
+    /^Android phone\n\d{2}:\d{2}$/,
   );
-  assert.equal(
+  // The day is in front of the time for any day but today.
+  assert.match(
     await page.getByTestId("devices-device-8").innerText(),
-    "Mac\nYesterday",
+    /^Mac\n.*\D \d{2}:\d{2}$/,
   );
   assert.equal(
     await page.getByTestId("devices-app-3").innerText(),

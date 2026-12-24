@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useMemo, useState } from "react";
-import { useQuery } from "urql";
-import { SMB_SHARES_QUERY } from "@/graphql/shares";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
+import { useQuery, useSubscription } from "urql";
+import {
+  SMB_SHARE_ROUTES_SUBSCRIPTION,
+  SMB_SHARES_QUERY,
+} from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { ConsumerKind } from "@/lib/networking";
+import { usePageVisible } from "@/lib/page-visible";
 import { refusalMessage } from "@/lib/refusal";
 import {
-  foundHost,
-  outcomeKey,
+  foundAddress,
+  sharePlace,
+  smbAddress,
+  testResultText,
   type SmbServerFound,
   type SmbShare,
 } from "@/lib/smb-shares";
@@ -30,6 +37,18 @@ import {
 import { FindServersDialog, HostSharesDialog } from "./ShareLookups";
 import { useShareEditor } from "./share-operations";
 import { TvServerScreen, TvShareScreen, TvSharesScreen } from "./TvShares";
+
+interface ShareRoutes {
+  networkFlow: {
+    consumers: { id: number; name: string; kind: ConsumerKind }[];
+  };
+}
+
+/** Which shares there are and what they are called, as one value to compare. */
+const standing = (shares: readonly { id: number; name: string }[]) =>
+  JSON.stringify(
+    shares.map(({ id, name }) => [id, name] as const).sort(([a], [b]) => a - b),
+  );
 
 /**
  * SMB shares: the servers a category's finished jobs can be sent to. Each has
@@ -58,6 +77,30 @@ export function SharesPanel() {
     [data?.smbShares],
   );
   const reread = () => reexecute({ requestPolicy: "network-only" });
+
+  // A share added, renamed or removed elsewhere changes the network's routes.
+  const visible = usePageVisible();
+  const [routes] = useSubscription<ShareRoutes>({
+    query: SMB_SHARE_ROUTES_SUBSCRIPTION,
+    pause: !active || searching || !visible,
+  });
+  const routed = useMemo(
+    () =>
+      routes.data === undefined
+        ? null
+        : standing(
+            routes.data.networkFlow.consumers.filter(
+              ({ kind }) => kind === "SHARE",
+            ),
+          ),
+    [routes.data],
+  );
+  const follow = useEffectEvent((now: string) => {
+    if (data !== undefined && now !== standing(data.smbShares)) reread();
+  });
+  useEffect(() => {
+    if (routed !== null) follow(routed);
+  }, [routed]);
   const onOff = (on: boolean) => t(on ? "next.common.on" : "next.common.off");
 
   const blocks: SettingsBlock[] = [
@@ -93,11 +136,11 @@ export function SharesPanel() {
         setEditing(shares.find((share) => String(share.id) === id) ?? null),
       rows: shares.map((share) => ({
         id: String(share.id),
-        searchText: `${share.name} ${share.host} ${share.share}`,
+        searchText: `${share.name} ${smbAddress(share)} ${share.share}`,
         touch: {
           name: share.name,
           lines: [
-            `${share.host}:${share.port} · ${share.share}`,
+            sharePlace(share),
             `${t("next.shares.encryption")}: ${onOff(share.requireEncryption)} · ${t("next.shares.verify")}: ${onOff(share.verifyUploads)}`,
           ],
         },
@@ -105,9 +148,8 @@ export function SharesPanel() {
           <Cell key="name" title={share.name}>
             {share.name}
           </Cell>,
-          <Cell key="host" mono title={share.host}>
-            {share.host}
-            <span className="text-[11px] text-wv-faint">:{share.port}</span>
+          <Cell key="host" mono title={smbAddress(share)}>
+            {smbAddress(share)}
           </Cell>,
           <Cell key="share" mono className="text-wv-secondary">
             {share.share}
@@ -205,6 +247,7 @@ function ShareEditor({
     form,
     patch,
     error,
+    addressProblem,
     busy,
     testing,
     result,
@@ -235,6 +278,7 @@ function ShareEditor({
           ) : undefined
         }
         error={error}
+        errorCode={addressProblem}
         busy={busy}
         onSave={() => void save()}
         onDismiss={() => onClose(false)}
@@ -275,8 +319,9 @@ function ShareEditor({
                       <TextField
                         testId={testIds.field("shareHost")}
                         label={t("next.providers.host")}
-                        value={form.host}
-                        onChange={(host) => patch({ host })}
+                        value={form.address}
+                        invalid={addressProblem !== null}
+                        onChange={(address) => patch({ address })}
                         className="min-w-0 flex-[1_1_180px]"
                       />
                       <SecondaryButton
@@ -288,17 +333,6 @@ function ShareEditor({
                       </SecondaryButton>
                     </div>
                   ),
-                },
-              },
-              {
-                id: "sharePort",
-                label: t("next.providers.port"),
-                control: {
-                  kind: "number",
-                  value: form.port,
-                  min: 1,
-                  max: 65535,
-                  onChange: (port) => patch({ port }),
                 },
               },
               {
@@ -394,7 +428,7 @@ function ShareEditor({
               <Icon name="test" size={22} className="flex-none self-start" />
               <span className="flex min-w-0 flex-col gap-[5px]">
                 <span className="text-[13.5px] leading-[1.35] font-semibold tracking-[-0.005em]">
-                  {t(outcomeKey(result.outcome))}
+                  {testResultText(t, result)}
                 </span>
                 {result.freeBytes === null ||
                 result.totalBytes === null ? null : (
@@ -415,7 +449,7 @@ function ShareEditor({
         <FindServersDialog
           onDismiss={() => setPicking(null)}
           onChoose={(server) => {
-            patch({ host: foundHost(server), port: server.port });
+            patch({ address: foundAddress(server) });
             setPicking(null);
           }}
         />

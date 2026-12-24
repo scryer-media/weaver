@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::duplicate::SemanticTerminalCause;
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
 
 // Serialized only to keep a torrent's row a removal could not write for want
 // of room on the torrent itself, which a start then writes.
@@ -42,6 +43,21 @@ pub struct JobHistoryRow {
     // one. `None` for a job whose files stayed on this machine.
     #[serde(default)]
     pub output_share: Option<OutputShare>,
+    // Why the job's send to its share failed. `None` for a job that failed
+    // for anything else, and for one that failed before this was kept: those
+    // have their `error_message` alone.
+    #[serde(default)]
+    pub failure: Option<ShareSendFailure>,
+}
+
+impl JobHistoryRow {
+    // Why the job ended, when the row holds the cause itself and not only
+    // its text.
+    pub fn typed_terminal_cause(&self) -> Option<SemanticTerminalCause> {
+        self.failure
+            .as_ref()
+            .map(|failure| failure.code.terminal_cause())
+    }
 }
 
 #[derive(Debug, Clone)]

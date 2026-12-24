@@ -30,6 +30,7 @@ use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
+use weaver_server_base::security::CallerScope;
 use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
@@ -114,6 +115,7 @@ fn postgres_sample_job(job_id: weaver_server_base::jobs::ids::JobId) -> ActiveJo
 fn postgres_sample_history(job_id: weaver_server_base::jobs::ids::JobId) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(vec![0xA5; 32]),
@@ -2275,7 +2277,7 @@ async fn postgres_converted_autocommit_ops_roundtrip_when_configured() {
 
     // --- insert_api_key (execute_returning) -------------------------------
     let api_key_id = db
-        .insert_api_key("converted-ops", &[0x5a; 32], "integration")
+        .insert_api_key("converted-ops", &[0x5a; 32], CallerScope::Control)
         .unwrap();
     assert!(api_key_id > 0);
     assert_eq!(
@@ -3013,7 +3015,7 @@ async fn postgres_runtime_smoke_when_configured() {
     assert_eq!(db.reserve_next_job_id().unwrap().0, 10_000);
 
     let api_key_id = db
-        .insert_api_key("integration", &[0x31_u8; 32], "integration")
+        .insert_api_key("integration", &[0x31_u8; 32], CallerScope::Control)
         .unwrap();
     assert!(api_key_id > 0);
 
@@ -3047,6 +3049,7 @@ async fn postgres_runtime_smoke_when_configured() {
         job_id,
         &JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(vec![0xA5; 32]),
@@ -3467,6 +3470,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
     let job_id = 4242;
     db.insert_job_history(&crate::history::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

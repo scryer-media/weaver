@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ReactNode } from "react";
+import { remoteFirst } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Dialog } from "./Dialog";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
@@ -57,9 +58,15 @@ export function ConfirmDialog({
       testId={testId}
       footer={
         <>
-          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
-            {dismissLabel ?? t("action.cancel")}
-          </SecondaryButton>
+          {/* A remote's first OK lands on the way out, whatever the body holds. */}
+          <span className="contents" {...(destructive ? remoteFirst : {})}>
+            <SecondaryButton
+              onClick={onDismiss}
+              testId={testIds.confirmDismiss}
+            >
+              {dismissLabel ?? t("action.cancel")}
+            </SecondaryButton>
+          </span>
           {alternative === undefined ? null : alternative.plain ? (
             <SecondaryButton
               onClick={alternative.onConfirm}

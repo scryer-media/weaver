@@ -305,7 +305,12 @@ export const tvHistory = [
     progressPercent: 94,
   }),
   ended(SENT, "alpine-3.23-x86_64", "COMPLETE", {
-    outputShare: { host: "nas.lan", share: "media", path: "linux/alpine" },
+    outputShare: {
+      host: "nas.lan",
+      port: 445,
+      share: "media",
+      path: "linux/alpine",
+    },
   }),
 ];
 
@@ -333,6 +338,9 @@ const timeline = (job: { id: number }) => {
   };
 };
 
+/** The failed job's damaged blocks, for a test to change. */
+export const failedJob = { damaged: 58 };
+
 /** What the daemon says of one job, with `queue` as it is now. */
 export function tvSnapshot(queue: readonly GraphqlJobData[], id: number) {
   const queueItem = queue.find((job) => job.id === id) ?? null;
@@ -354,7 +362,13 @@ export function tvSnapshot(queue: readonly GraphqlJobData[], id: number) {
     downloadSummary:
       id === FAILED
         ? {
-            recovery: [{ sets: [{ blocksReachable: 40, damagedSlices: 58 }] }],
+            recovery: [
+              {
+                sets: [
+                  { blocksReachable: 40, damagedSlices: failedJob.damaged },
+                ],
+              },
+            ],
             post: { missingArticles: 3 },
           }
         : null,

@@ -13,17 +13,17 @@ use tracing::warn;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::spawn_blocking;
 use weaver_server_composition::jobs::share_send::{
-    OutputShare, SendCheckpoint, SendWait, SendingFile, ShareSendRow,
+    OutputShare, SendCheckpoint, SendWait, SendingFile, SentFile, ShareSendRow,
 };
 use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::phase_progress::PhaseCounters;
 
-use super::source::{LocalFile, SourceFile, walk};
+use super::source::{LocalFile, SourceFile, files_under};
 use super::{SendEnd, SendEvent, SendLedger, SendStop, ShareConnector};
 use crate::history::delete_files::{CopyKept, DeliveredCopy, remove_delivered_copy};
 use crate::pipeline::completion::finalize::output::complete_destination_name;
 use crate::shares::{
-    Checkpoint, EntryKind, NamePolicy, ProtocolFault, SendFailure, SendOutcome, Share, ShareConfig,
+    About, Checkpoint, EntryKind, NamePolicy, SendFailure, SendOutcome, Share, ShareConfig,
     ShareError, ShareName, SharePath, ShareStoreError, SharesPersistenceQueries as _, Upload,
     UploadOptions, Verify,
 };
@@ -76,7 +76,7 @@ enum Refused {
 }
 
 impl Refused {
-    fn about(self, about: &str) -> Halt {
+    fn about(self, about: About<'_>) -> Halt {
         match self {
             Self::Stopped => Halt::Stopped,
             Self::Share(error) => Halt::Outcome(SendOutcome::of(error, about)),
@@ -204,13 +204,7 @@ impl SendRun {
         }
         let folder = self.destination_folder().await?;
         let saved = saved_share(&self.db, self.share_id).await?;
-        let source = self.source.clone();
-        let files: Arc<[SourceFile]> = spawn_blocking(move || walk(&source))
-            .await
-            .map_err(|_| SendFailure::LocalRead {
-                file: self.source.to_string(),
-            })??
-            .into();
+        let files: Arc<[SourceFile]> = files_under(self.source.clone()).await?.into();
         if files.is_empty() {
             return Ok(SendEnd::Nothing);
         }
@@ -221,7 +215,7 @@ impl SendRun {
         let connector = Arc::clone(&self.connector);
         let share = unless_stopped(&mut self.stop, connector.connect(&saved))
             .await
-            .map_err(|refused| refused.about(&saved.name))?;
+            .map_err(|refused| refused.about(About::Whole(&saved.name)))?;
 
         let (dest, present, mut resume) = match &row {
             Some(row) => {
@@ -263,7 +257,7 @@ impl SendRun {
             .store(sent + part, Ordering::Relaxed);
         let space = unless_stopped(&mut self.stop, share.free_space())
             .await
-            .map_err(|refused| refused.about(&saved.name))?;
+            .map_err(|refused| refused.about(About::Whole(&saved.name)))?;
         if total.saturating_sub(sent + part) > space.free_bytes {
             return Err(SendWait::ShareFull.into());
         }
@@ -292,7 +286,7 @@ impl SendRun {
             // The folder may have been taken away while the send waited.
             unless_stopped(&mut self.stop, share.create_dir_all(&dest))
                 .await
-                .map_err(|refused| refused.about(&dest.to_string()))?;
+                .map_err(|refused| refused.about(About::Folder(&dest)))?;
         }
         for (file, present) in files.iter().zip(&present) {
             if *present {
@@ -306,7 +300,12 @@ impl SendRun {
                     .fold(dest.clone(), |path, name| path.join(name));
                 unless_stopped(&mut self.stop, share.create_dir_all(&folder))
                     .await
-                    .map_err(|refused| refused.about(&file.rel))?;
+                    .map_err(|refused| {
+                        refused.about(About::Item {
+                            name: &file.rel,
+                            path: &folder,
+                        })
+                    })?;
             }
             let from = match resume.take() {
                 Some((rel, checkpoint)) if rel == file.rel => Some(checkpoint),
@@ -322,7 +321,7 @@ impl SendRun {
         }
         self.sweep_leftovers(&share, &dest, &files).await?;
         share.close().await;
-        Ok(SendEnd::Sent(self.keep_only_the_share().await))
+        Ok(SendEnd::Sent(self.keep_only_the_share(&files).await))
     }
 
     // Where in the share the category sends its jobs, as the settings stand.
@@ -354,7 +353,7 @@ impl SendRun {
         for folder in folders_of(dest, files) {
             let entries = unless_stopped(&mut self.stop, list_all(share, &folder))
                 .await
-                .map_err(|refused| refused.about(&folder.to_string()))?;
+                .map_err(|refused| refused.about(About::Folder(&folder)))?;
             for (name, kind, size) in entries {
                 if kind == EntryKind::File {
                     sizes.insert(folder.join(&name).to_string(), size);
@@ -382,7 +381,7 @@ impl SendRun {
             .unwrap_or_default();
         unless_stopped(&mut self.stop, share.create_dir_all(folder))
             .await
-            .map_err(|refused| refused.about(&folder.to_string()))?;
+            .map_err(|refused| refused.about(About::Folder(folder)))?;
         for attempt in 0u32..=u32::MAX {
             if *self.stop.borrow() != SendStop::Go {
                 return Err(Halt::Stopped);
@@ -412,11 +411,15 @@ impl SendRun {
                 }
                 Err(ShareError::AlreadyExists) => {}
                 Err(error) => {
-                    return Err(SendOutcome::of(error, candidate.as_str()).into());
+                    let about = About::Item {
+                        name: candidate.as_str(),
+                        path: &dest,
+                    };
+                    return Err(SendOutcome::of(error, about).into());
                 }
             }
         }
-        Err(SendFailure::Protocol(ProtocolFault::AlreadyExists).into())
+        Err(SendOutcome::of(ShareError::AlreadyExists, About::Folder(folder)).into())
     }
 
     // Sends one file. One that reads back different is sent once more, from
@@ -460,6 +463,10 @@ impl SendRun {
             modified: file.modified,
             replace: false,
         };
+        let about = About::Item {
+            name: &file.rel,
+            path: to,
+        };
         let mut offset = 0;
         let mut resumed = None;
         if let Some(checkpoint) = resume {
@@ -478,7 +485,7 @@ impl SendRun {
                         false
                     }
                     Err(Refused::Share(ShareError::ResumeRefused(_))) => true,
-                    Err(refused) => return Err(refused.about(&file.rel)),
+                    Err(refused) => return Err(refused.about(about)),
                 }
             };
             if refused {
@@ -489,7 +496,7 @@ impl SendRun {
                     .join(&checkpoint.temp);
                 match unless_stopped(&mut self.stop, share.remove_file(&temp)).await {
                     Ok(()) | Err(Refused::Share(ShareError::NotFound)) => {}
-                    Err(refused) => return Err(refused.about(&file.rel)),
+                    Err(refused) => return Err(refused.about(about)),
                 }
             }
         }
@@ -497,9 +504,9 @@ impl SendRun {
             Some(upload) => upload,
             None => unless_stopped(&mut self.stop, share.upload(to, options()))
                 .await
-                .map_err(|refused| refused.about(&file.rel))?,
+                .map_err(|refused| refused.about(about))?,
         };
-        let filled = self.fill(share, file, &mut upload, offset, sent).await;
+        let filled = self.fill(share, file, to, &mut upload, offset, sent).await;
         if let Err(halt) = filled {
             self.let_go(upload, file, &halt).await;
             return Err(halt);
@@ -507,7 +514,7 @@ impl SendRun {
         unless_stopped(&mut self.stop, upload.finish())
             .await
             .map(|_| ())
-            .map_err(|refused| refused.about(&file.rel))
+            .map_err(|refused| refused.about(about))
     }
 
     // Writes the file's bytes from `offset` on, a chunk at a time, keeping a
@@ -516,12 +523,17 @@ impl SendRun {
         &mut self,
         share: &Share,
         file: &SourceFile,
+        to: &SharePath,
         upload: &mut Upload,
         offset: u64,
         sent: u64,
     ) -> Result<(), Halt> {
         let unread = |_| SendFailure::LocalRead {
             file: file.rel.clone(),
+        };
+        let about = About::Item {
+            name: &file.rel,
+            path: to,
         };
         let most = share.capabilities().max_write.max(1);
         let mut local = LocalFile::open(file.path.clone(), offset)
@@ -537,7 +549,7 @@ impl SendRun {
             }
             unless_stopped(&mut self.stop, upload.write(local.chunk()))
                 .await
-                .map_err(|refused| refused.about(&file.rel))?;
+                .map_err(|refused| refused.about(about))?;
             written += local.chunk().len() as u64;
             let confirmed = upload.confirmed_bytes();
             if confirmed > offset {
@@ -554,7 +566,7 @@ impl SendRun {
                     }
                     // The server names no file it could be resumed by.
                     Err(ShareError::ResumeRefused(_)) => keeps = false,
-                    Err(error) => return Err(SendOutcome::of(error, &file.rel).into()),
+                    Err(error) => return Err(SendOutcome::of(error, about).into()),
                 }
             }
         }
@@ -625,7 +637,7 @@ impl SendRun {
         for folder in folders_of(dest, files) {
             let entries = unless_stopped(&mut self.stop, list_all(share, &folder))
                 .await
-                .map_err(|refused| refused.about(&folder.to_string()))?;
+                .map_err(|refused| refused.about(About::Folder(&folder)))?;
             for (name, kind, _) in entries {
                 let path = folder.join(&name);
                 if kind != EntryKind::File
@@ -636,7 +648,7 @@ impl SendRun {
                 }
                 match unless_stopped(&mut self.stop, share.remove_file(&path)).await {
                     Ok(()) | Err(Refused::Share(ShareError::NotFound)) => {}
-                    Err(refused) => return Err(refused.about(&path.to_string())),
+                    Err(refused) => return Err(refused.about(About::Folder(&path))),
                 }
             }
         }
@@ -645,16 +657,23 @@ impl SendRun {
 
     // Every file is on the share. The local copy goes only once the row says
     // so, so a restart never looks for files that were removed.
-    async fn keep_only_the_share(&self) -> DeliveredCopy {
+    async fn keep_only_the_share(&self, files: &[SourceFile]) -> DeliveredCopy {
         let Some(row) = self.ledger.row() else {
             return DeliveredCopy::Kept(CopyKept::Failed);
         };
+        let sent = files
+            .iter()
+            .map(|file| SentFile {
+                rel_path: file.rel.clone(),
+                size_bytes: file.size,
+            })
+            .collect();
         let row = ShareSendRow {
             file: None,
             sent: true,
             ..row
         };
-        let Some(written) = self.ledger.save_committed(&self.db, self.job_id, row) else {
+        let Some(written) = self.ledger.save_sent(&self.db, self.job_id, row, sent) else {
             return DeliveredCopy::Kept(CopyKept::Failed);
         };
         match written.await {
@@ -668,6 +687,7 @@ fn output_share(share: &ShareConfig, path: String) -> OutputShare {
     OutputShare {
         share_id: share.id,
         host: share.host.clone(),
+        port: Some(share.port),
         share: share.share.clone(),
         path,
     }

@@ -33,6 +33,9 @@ import {
   type BuilderOutput,
   type BuilderProblemCode,
   type BuilderSchema,
+  type RuleEntry,
+  type RuleFactName,
+  type RuleFieldName,
 } from "../src/next/features/rules/builder-model.ts";
 
 const NUMERIC: BuilderField["comparisons"] = [
@@ -53,18 +56,20 @@ const LISTED: BuilderField["comparisons"] = [
   { comparison: "CONTAINS_NONE", operand: "TEXT_SET" },
 ];
 
+const of = (name: RuleFieldName): RuleEntry => ({ section: "SUBJECT", name });
+const fact = (name: RuleFactName): RuleEntry => ({ section: "FACTS", name });
+
 function field(
-  section: BuilderField["section"],
-  name: string,
+  entry: RuleEntry,
   kind: BuilderField["kind"],
   comparisons: BuilderField["comparisons"],
   choices: readonly string[] = [],
 ): BuilderField {
-  return { section, name, kind, comparisons, choices };
+  return { entry, kind, comparisons, choices };
 }
 
 function head(
-  name: string,
+  name: BuilderHead["name"],
   kind: BuilderHead["kind"],
   patch: Partial<BuilderHead> = {},
 ): BuilderHead {
@@ -81,25 +86,24 @@ function head(
 
 const schema: BuilderSchema = {
   fields: [
-    field("SUBJECT", "category", "TEXT", TEXTUAL),
-    field("SUBJECT", "title", "TEXT", TEXTUAL.slice(1)),
-    field("SUBJECT", "protocol", "TEXT", TEXTUAL, ["usenet", "torrent"]),
-    field("SUBJECT", "size", "UINT", NUMERIC),
-    field("FACTS", "size", "UINT", NUMERIC),
-    field("FACTS", "offset", "INT", NUMERIC),
-    field("FACTS", "ratio", "FLOAT", NUMERIC),
-    field("FACTS", "statuses", "TEXT_LIST", LISTED, ["up", "down", "off"]),
+    field(of("CATEGORY"), "TEXT", TEXTUAL),
+    field(of("NAME"), "TEXT", TEXTUAL.slice(1)),
+    field(of("KIND"), "TEXT", TEXTUAL, ["usenet", "torrent"]),
+    field(of("SIZE_BYTES"), "UINT", NUMERIC),
+    field(fact("UPLOADED_BYTES"), "UINT", NUMERIC),
+    field(fact("ETA_SECONDS"), "INT", NUMERIC),
+    field(fact("RATIO"), "FLOAT", NUMERIC),
+    field(fact("TRACKER_STATUSES"), "TEXT_LIST", LISTED, ["up", "down", "off"]),
   ],
   heads: [
-    head("pause", "FLAG"),
-    head("limit", "UINT", { max: "18446744073709551615" }),
-    head("priority", "UINT", { max: "100" }),
-    head("category", "TEXT", { maxLength: 8 }),
-    head("add_tags", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
-    head("remove_tags", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
-    head("resume", "FLAG"),
-    head("run_script", "TEXT", { maxLength: 8 }),
-    head("remove", "FLAG", { destructive: true }),
+    head("PAUSE", "FLAG"),
+    head("SET_UPLOAD_LIMIT", "UINT", { max: "18446744073709551615" }),
+    head("SET_DOWNLOAD_LIMIT", "UINT", { max: "100" }),
+    head("ADD_TAGS", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
+    head("REMOVE_TAGS", "TEXT_LIST", { maxLength: 4, maxItems: 2 }),
+    head("RESUME", "FLAG"),
+    head("RUN_SCRIPT", "TEXT", { maxLength: 8 }),
+    head("STOP_SEEDING", "FLAG", { destructive: true }),
   ],
   maxConditions: 3,
   maxSetItems: 2,
@@ -117,8 +121,7 @@ function frozen<T>(value: T): T {
 
 function condition(patch: Partial<BuilderCondition> = {}): BuilderCondition {
   return {
-    section: "",
-    name: "",
+    entry: null,
     comparison: "",
     value: "",
     values: [],
@@ -135,8 +138,7 @@ function model(patch: Partial<BuilderModel> = {}): BuilderModel {
 }
 
 const category = condition({
-  section: "SUBJECT",
-  name: "category",
+  entry: of("CATEGORY"),
   comparison: "NOT_EQUALS",
   value: "tv",
 });
@@ -151,14 +153,14 @@ test("a new form holds one unfinished row of each", () => {
 });
 
 test("a field is found by its section and its name", () => {
-  const facts = condition({ section: "FACTS", name: "size" });
+  const facts = condition({ entry: fact("UPLOADED_BYTES") });
   assert.equal(fieldOf(schema, facts), schema.fields[4]);
   assert.equal(fieldOf(schema, condition()), null);
+  assert.equal(fieldOf(schema, condition({ entry: fact("COMMENT") })), null);
   assert.equal(
-    fieldOf(schema, condition({ section: "FACTS", name: "category" })),
-    null,
+    headOf(schema, output({ head: "SET_UPLOAD_LIMIT" })),
+    schema.heads[1],
   );
-  assert.equal(headOf(schema, output({ head: "limit" })), schema.heads[1]);
   assert.equal(headOf(schema, output()), null);
 });
 
@@ -175,16 +177,16 @@ test("a condition's operand follows its comparison", () => {
 test("another field of the same kind keeps a comparison it offers", () => {
   const before = model({ conditions: [category] });
   assert.deepEqual(
-    setConditionField(before, 0, "SUBJECT", "title", schema).conditions,
-    [{ ...category, name: "title" }],
+    setConditionField(before, 0, of("NAME"), schema).conditions,
+    [{ ...category, entry: of("NAME") }],
   );
   const equals = model({
     conditions: [{ ...category, comparison: "EQUALS" }],
   });
   // The title does not offer EQUALS.
   assert.deepEqual(
-    setConditionField(equals, 0, "SUBJECT", "title", schema).conditions,
-    [condition({ section: "SUBJECT", name: "title" })],
+    setConditionField(equals, 0, of("NAME"), schema).conditions,
+    [condition({ entry: of("NAME") })],
   );
 });
 
@@ -194,12 +196,12 @@ test("a field of another kind clears the rest of the row", () => {
   });
   // The size offers EQUALS too, of a number.
   assert.deepEqual(
-    setConditionField(before, 0, "FACTS", "size", schema).conditions,
-    [condition({ section: "FACTS", name: "size" })],
+    setConditionField(before, 0, fact("UPLOADED_BYTES"), schema).conditions,
+    [condition({ entry: fact("UPLOADED_BYTES") })],
   );
   assert.deepEqual(
-    setConditionField(model(), 0, "FACTS", "size", schema).conditions,
-    [condition({ section: "FACTS", name: "size" })],
+    setConditionField(model(), 0, fact("UPLOADED_BYTES"), schema).conditions,
+    [condition({ entry: fact("UPLOADED_BYTES") })],
   );
 });
 
@@ -265,28 +267,30 @@ test("the join changes alone", () => {
 
 test("a head is offered to one row only, in the schema's order", () => {
   const before = model({
-    outputs: [output({ head: "limit" }), output({ head: "pause" }), output()],
+    outputs: [
+      output({ head: "SET_UPLOAD_LIMIT" }),
+      output({ head: "PAUSE" }),
+      output(),
+    ],
   });
   const names = (row: number) =>
     availableHeads(before, schema, row, true).map((entry) => entry.name);
   assert.deepEqual(names(0), [
-    "limit",
-    "priority",
-    "category",
-    "add_tags",
-    "remove_tags",
-    "resume",
-    "run_script",
-    "remove",
+    "SET_UPLOAD_LIMIT",
+    "SET_DOWNLOAD_LIMIT",
+    "ADD_TAGS",
+    "REMOVE_TAGS",
+    "RESUME",
+    "RUN_SCRIPT",
+    "STOP_SEEDING",
   ]);
   assert.deepEqual(names(2), [
-    "priority",
-    "category",
-    "add_tags",
-    "remove_tags",
-    "resume",
-    "run_script",
-    "remove",
+    "SET_DOWNLOAD_LIMIT",
+    "ADD_TAGS",
+    "REMOVE_TAGS",
+    "RESUME",
+    "RUN_SCRIPT",
+    "STOP_SEEDING",
   ]);
 });
 
@@ -302,41 +306,44 @@ test("running a script is offered to a new output only where scripts are", () =>
     heads(fresh, 0, false),
     schema.heads
       .map((entry) => entry.name)
-      .filter((name) => name !== "run_script"),
+      .filter((name) => name !== "RUN_SCRIPT"),
   );
 });
 
 test("an output that runs a script keeps its head where scripts are not offered", () => {
-  const run = output({ head: "run_script", value: "31" });
+  const run = output({ head: "RUN_SCRIPT", value: "31" });
   const stored = frozen(model({ outputs: [run] }));
   assert.ok(
     availableHeads(stored, schema, 0, false).some(
-      (entry) => entry.name === "run_script",
+      (entry) => entry.name === "RUN_SCRIPT",
     ),
   );
-  assert.equal(headOf(schema, run)?.name, "run_script");
+  assert.equal(headOf(schema, run)?.name, "RUN_SCRIPT");
   const added = addOutput(stored, schema, false);
   assert.deepEqual(added.outputs, [run, output()]);
   assert.ok(
     !availableHeads(added, schema, 1, false).some(
-      (entry) => entry.name === "run_script",
+      (entry) => entry.name === "RUN_SCRIPT",
     ),
   );
 });
 
 test("a head of another kind clears the value", () => {
-  const before = model({ outputs: [output({ head: "limit", value: "5" })] });
-  assert.deepEqual(setOutputHead(before, 0, "priority", schema).outputs, [
-    output({ head: "priority", value: "5" }),
-  ]);
-  assert.deepEqual(setOutputHead(before, 0, "category", schema).outputs, [
-    output({ head: "category" }),
+  const before = model({
+    outputs: [output({ head: "SET_UPLOAD_LIMIT", value: "5" })],
+  });
+  assert.deepEqual(
+    setOutputHead(before, 0, "SET_DOWNLOAD_LIMIT", schema).outputs,
+    [output({ head: "SET_DOWNLOAD_LIMIT", value: "5" })],
+  );
+  assert.deepEqual(setOutputHead(before, 0, "RUN_SCRIPT", schema).outputs, [
+    output({ head: "RUN_SCRIPT" }),
   ]);
 });
 
 test("a head another row has is refused", () => {
-  const before = model({ outputs: [output({ head: "pause" }), output()] });
-  assert.equal(setOutputHead(before, 1, "pause", schema), before);
+  const before = model({ outputs: [output({ head: "PAUSE" }), output()] });
+  assert.equal(setOutputHead(before, 1, "PAUSE", schema), before);
 });
 
 test("an output's value changes its own row alone", () => {
@@ -360,7 +367,7 @@ test("outputs are added until every head is chosen", () => {
   assert.equal(addOutput(full, schema, true), full);
 
   const noScript = model({
-    outputs: full.outputs.filter((entry) => entry.head !== "run_script"),
+    outputs: full.outputs.filter((entry) => entry.head !== "RUN_SCRIPT"),
   });
   assert.equal(everyHeadChosen(noScript, schema, true), false);
   assert.equal(everyHeadChosen(noScript, schema, false), true);
@@ -368,8 +375,8 @@ test("outputs are added until every head is chosen", () => {
 });
 
 test("the last output is cleared rather than removed", () => {
-  const pause = output({ head: "pause" });
-  const two = model({ outputs: [pause, output({ head: "remove" })] });
+  const pause = output({ head: "PAUSE" });
+  const two = model({ outputs: [pause, output({ head: "STOP_SEEDING" })] });
   assert.deepEqual(removeOutput(two, 1).outputs, [pause]);
   assert.deepEqual(removeOutput(model({ outputs: [pause] }), 0).outputs, [
     output(),
@@ -386,7 +393,7 @@ function problemOf(
 
 test("a condition is unfinished until the schema lists all of it", () => {
   assert.equal(problemOf({}), "UNFINISHED");
-  assert.equal(problemOf({ ...category, name: "gone" }), "UNFINISHED");
+  assert.equal(problemOf({ ...category, entry: of("TAGS") }), "UNFINISHED");
   assert.equal(problemOf({ ...category, comparison: "" }), "UNFINISHED");
   assert.equal(problemOf({ ...category, comparison: "IS_TRUE" }), "UNFINISHED");
   assert.equal(
@@ -396,40 +403,40 @@ test("a condition is unfinished until the schema lists all of it", () => {
 });
 
 test("a number is judged by its field's kind", () => {
-  const cases: [string, string, BuilderProblemCode | undefined][] = [
-    ["size", "", "EMPTY"],
-    ["size", "0", undefined],
-    ["size", "18446744073709551615", undefined],
-    ["size", "18446744073709551616", "TOO_LARGE"],
-    ["offset", "9223372036854775807", undefined],
-    ["offset", "9223372036854775808", "TOO_LARGE"],
-    ["offset", "-9223372036854775808", undefined],
-    ["offset", "-9223372036854775809", "TOO_LARGE"],
-    ["ratio", "18446744073709551615.5", undefined],
-    ["ratio", "-18446744073709551616", "TOO_LARGE"],
-    ["size", "1.5", "NOT_WHOLE"],
-    ["size", "-1.5", "NOT_WHOLE"],
-    ["size", "-1", "NEGATIVE"],
-    ["size", "1e5", "NOT_A_NUMBER"],
-    ["size", " 5", "NOT_A_NUMBER"],
-    ["size", "+5", "NOT_A_NUMBER"],
-    ["size", "007", "NOT_A_NUMBER"],
-    ["size", "00", "NOT_A_NUMBER"],
-    ["offset", "-07", "NOT_A_NUMBER"],
-    ["ratio", "01.5", "NOT_A_NUMBER"],
-    ["ratio", "0.5", undefined],
-    ["offset", "-1", undefined],
-    ["offset", "1.0", "NOT_WHOLE"],
-    ["ratio", "1", undefined],
-    ["ratio", "-1.123456", undefined],
-    ["ratio", "1.1234567", "TOO_LONG"],
-    ["ratio", "1.", "NOT_A_NUMBER"],
-    ["ratio", ".5", "NOT_A_NUMBER"],
-    ["ratio", "NaN", "NOT_A_NUMBER"],
+  const cases: [RuleFactName, string, BuilderProblemCode | undefined][] = [
+    ["UPLOADED_BYTES", "", "EMPTY"],
+    ["UPLOADED_BYTES", "0", undefined],
+    ["UPLOADED_BYTES", "18446744073709551615", undefined],
+    ["UPLOADED_BYTES", "18446744073709551616", "TOO_LARGE"],
+    ["ETA_SECONDS", "9223372036854775807", undefined],
+    ["ETA_SECONDS", "9223372036854775808", "TOO_LARGE"],
+    ["ETA_SECONDS", "-9223372036854775808", undefined],
+    ["ETA_SECONDS", "-9223372036854775809", "TOO_LARGE"],
+    ["RATIO", "18446744073709551615.5", undefined],
+    ["RATIO", "-18446744073709551616", "TOO_LARGE"],
+    ["UPLOADED_BYTES", "1.5", "NOT_WHOLE"],
+    ["UPLOADED_BYTES", "-1.5", "NOT_WHOLE"],
+    ["UPLOADED_BYTES", "-1", "NEGATIVE"],
+    ["UPLOADED_BYTES", "1e5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", " 5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "+5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "007", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "00", "NOT_A_NUMBER"],
+    ["ETA_SECONDS", "-07", "NOT_A_NUMBER"],
+    ["RATIO", "01.5", "NOT_A_NUMBER"],
+    ["RATIO", "0.5", undefined],
+    ["ETA_SECONDS", "-1", undefined],
+    ["ETA_SECONDS", "1.0", "NOT_WHOLE"],
+    ["RATIO", "1", undefined],
+    ["RATIO", "-1.123456", undefined],
+    ["RATIO", "1.1234567", "TOO_LONG"],
+    ["RATIO", "1.", "NOT_A_NUMBER"],
+    ["RATIO", ".5", "NOT_A_NUMBER"],
+    ["RATIO", "NaN", "NOT_A_NUMBER"],
   ];
   for (const [name, value, expected] of cases) {
     assert.equal(
-      problemOf({ section: "FACTS", name, comparison: "GREATER_THAN", value }),
+      problemOf({ entry: fact(name), comparison: "GREATER_THAN", value }),
       expected,
       `${name} ${value}`,
     );
@@ -443,7 +450,7 @@ test("a text operand is bounded in bytes and held to its choices", () => {
   // Three characters of three bytes each.
   assert.equal(problemOf({ ...category, value: "映画館" }), "TOO_LONG");
   assert.equal(problemOf({ ...category, value: "映画" }), undefined);
-  const protocol = { ...category, name: "protocol" };
+  const protocol = { ...category, entry: of("KIND") };
   assert.equal(problemOf({ ...protocol, value: "torrent" }), undefined);
   assert.equal(problemOf({ ...protocol, value: "ftp" }), "NOT_A_CHOICE");
   assert.equal(problemOf({ ...protocol, value: "" }), "EMPTY");
@@ -462,7 +469,7 @@ test("a set of texts is bounded in length and in number", () => {
 });
 
 test("a list's operands are held to the choices of its items", () => {
-  const statuses = condition({ section: "FACTS", name: "statuses" });
+  const statuses = condition({ entry: fact("TRACKER_STATUSES") });
   for (const comparison of ["CONTAINS", "NOT_CONTAINS"] as const) {
     const one = { ...statuses, comparison };
     assert.equal(problemOf({ ...one, value: "up" }), undefined);
@@ -477,8 +484,7 @@ test("a list's operands are held to the choices of its items", () => {
   }
   // A text with choices is held to them in a set as well.
   const protocol = condition({
-    section: "SUBJECT",
-    name: "protocol",
+    entry: of("KIND"),
     comparison: "IS_ONE_OF",
     values: ["usenet", "ftp"],
   });
@@ -486,9 +492,9 @@ test("a list's operands are held to the choices of its items", () => {
 });
 
 test("a tag is refused when it is blank, holds a comma, or is both added and removed", () => {
-  const add = (...values: string[]) => output({ head: "add_tags", values });
+  const add = (...values: string[]) => output({ head: "ADD_TAGS", values });
   const remove = (...values: string[]) =>
-    output({ head: "remove_tags", values });
+    output({ head: "REMOVE_TAGS", values });
   const cases: [BuilderOutput[], ReturnType<typeof outputProblems>][] = [
     [[add(" ")], [{ row: 0, code: "EMPTY" }]],
     [[remove("a,b", " ")], [{ row: 0, code: "EMPTY" }]],
@@ -518,9 +524,9 @@ test("a tag is refused when it is blank, holds a comma, or is both added and rem
 });
 
 test("a pause and a resume together are the later row's problem", () => {
-  const pause = output({ head: "pause" });
-  const resume = output({ head: "resume" });
-  const between = output({ head: "priority", value: "5" });
+  const pause = output({ head: "PAUSE" });
+  const resume = output({ head: "RESUME" });
+  const between = output({ head: "SET_DOWNLOAD_LIMIT", value: "5" });
   for (const outputs of [
     [pause, between, resume],
     [resume, between, pause],
@@ -536,7 +542,7 @@ test("a script job that is gone marks its row, and one turned off does not", () 
     { id: "1", name: "Notify", enabled: true },
     { id: "2", name: "Notify", enabled: false },
   ];
-  const run = (value: string) => output({ head: "run_script", value });
+  const run = (value: string) => output({ head: "RUN_SCRIPT", value });
   const marked = (value: string) =>
     missingScripts(model({ outputs: [run(value)] }), jobs);
   assert.deepEqual(marked("1"), []);
@@ -545,7 +551,7 @@ test("a script job that is gone marks its row, and one turned off does not", () 
   assert.deepEqual(marked("9"), [{ row: 0, code: "NOT_A_CHOICE" }]);
   assert.deepEqual(
     missingScripts(
-      model({ outputs: [output({ head: "category", value: "9" })] }),
+      model({ outputs: [output({ head: "SET_UPLOAD_LIMIT", value: "9" })] }),
       jobs,
     ),
     [],
@@ -555,24 +561,23 @@ test("a script job that is gone marks its row, and one turned off does not", () 
 test("an output is judged by its head", () => {
   const cases: [Partial<BuilderOutput>, BuilderProblemCode | undefined][] = [
     [{}, "UNFINISHED"],
-    [{ head: "gone" }, "UNFINISHED"],
-    [{ head: "pause" }, undefined],
-    [{ head: "priority", value: "" }, "EMPTY"],
-    [{ head: "priority", value: "x" }, "NOT_A_NUMBER"],
-    [{ head: "priority", value: "-101.5" }, "NOT_WHOLE"],
-    [{ head: "priority", value: "-101" }, "NEGATIVE"],
-    [{ head: "priority", value: "100" }, undefined],
-    [{ head: "priority", value: "007" }, "NOT_A_NUMBER"],
-    [{ head: "priority", value: "101" }, "TOO_LARGE"],
+    [{ head: "PAUSE" }, undefined],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "" }, "EMPTY"],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "x" }, "NOT_A_NUMBER"],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "-101.5" }, "NOT_WHOLE"],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "-101" }, "NEGATIVE"],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "100" }, undefined],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "007" }, "NOT_A_NUMBER"],
+    [{ head: "SET_DOWNLOAD_LIMIT", value: "101" }, "TOO_LARGE"],
     // Next to each other past what a JavaScript number tells apart.
-    [{ head: "limit", value: "18446744073709551615" }, undefined],
-    [{ head: "limit", value: "18446744073709551616" }, "TOO_LARGE"],
-    [{ head: "category", value: "" }, "EMPTY"],
-    [{ head: "category", value: "映画館" }, "TOO_LONG"],
-    [{ head: "add_tags", values: [] }, "EMPTY"],
-    [{ head: "add_tags", values: ["a", "b"] }, undefined],
-    [{ head: "add_tags", values: ["a", "b", "c"] }, "TOO_MANY"],
-    [{ head: "add_tags", values: ["abcde"] }, "TOO_LONG"],
+    [{ head: "SET_UPLOAD_LIMIT", value: "18446744073709551615" }, undefined],
+    [{ head: "SET_UPLOAD_LIMIT", value: "18446744073709551616" }, "TOO_LARGE"],
+    [{ head: "RUN_SCRIPT", value: "" }, "EMPTY"],
+    [{ head: "RUN_SCRIPT", value: "映画館" }, "TOO_LONG"],
+    [{ head: "ADD_TAGS", values: [] }, "EMPTY"],
+    [{ head: "ADD_TAGS", values: ["a", "b"] }, undefined],
+    [{ head: "ADD_TAGS", values: ["a", "b", "c"] }, "TOO_MANY"],
+    [{ head: "ADD_TAGS", values: ["abcde"] }, "TOO_LONG"],
   ];
   for (const [patch, expected] of cases) {
     assert.equal(
@@ -581,6 +586,16 @@ test("an output is judged by its head", () => {
       JSON.stringify(patch),
     );
   }
+});
+
+test("an output the schema does not list is unfinished", () => {
+  assert.deepEqual(
+    outputProblems(model({ outputs: [output({ head: "PAUSE" })] }), {
+      ...schema,
+      heads: [],
+    }),
+    [{ row: 0, code: "UNFINISHED" }],
+  );
 });
 
 test("a text the source cannot hold is refused", () => {
@@ -609,8 +624,8 @@ test("a text the source cannot hold is refused", () => {
       shown,
     );
     for (const set of [
-      output({ head: "category", value }),
-      output({ head: "add_tags", values: [value] }),
+      output({ head: "RUN_SCRIPT", value }),
+      output({ head: "ADD_TAGS", values: [value] }),
     ]) {
       assert.deepEqual(
         outputProblems(model({ outputs: [set] }), schema),
@@ -626,7 +641,7 @@ test("a text the source cannot hold is refused", () => {
 });
 
 test("a head set twice is the later row's problem", () => {
-  const pause = output({ head: "pause" });
+  const pause = output({ head: "PAUSE" });
   assert.deepEqual(
     outputProblems(model({ outputs: [pause, pause, pause] }), schema),
     [
@@ -635,7 +650,7 @@ test("a head set twice is the later row's problem", () => {
     ],
   );
   // Two rows with no head yet are unfinished, and a problem of the value comes first.
-  const priority = output({ head: "priority", value: "5" });
+  const priority = output({ head: "SET_DOWNLOAD_LIMIT", value: "5" });
   assert.deepEqual(
     outputProblems(
       model({
@@ -667,7 +682,7 @@ test("each problem names its row, one for a row", () => {
 });
 
 test("a form is complete with a sound condition and a sound output", () => {
-  const outputs = [output({ head: "pause" })];
+  const outputs = [output({ head: "PAUSE" })];
   const whole = model({ conditions: [category], outputs });
   assert.equal(isComplete(whole, schema), true);
   assert.equal(isComplete(model(), schema), false);

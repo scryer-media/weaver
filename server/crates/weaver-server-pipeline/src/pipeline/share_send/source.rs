@@ -30,16 +30,36 @@ impl SourceFile {
     }
 }
 
+// A folder's own name, never the path that leads to it.
+fn own_name(folder: &Location) -> String {
+    folder.file_name().map_or_else(
+        || folder.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+// The files `walk` finds under `root`, on a thread that may block.
+pub(super) async fn files_under(root: Location) -> Result<Vec<SourceFile>, SendFailure> {
+    walked(root, walk).await
+}
+
+async fn walked(
+    root: Location,
+    walk: impl FnOnce(&Location) -> Result<Vec<SourceFile>, SendFailure> + Send + 'static,
+) -> Result<Vec<SourceFile>, SendFailure> {
+    let file = own_name(&root);
+    weaver_server_base::runtime::panic_trap::spawn_blocking(move || walk(&root))
+        .await
+        .unwrap_or(Err(SendFailure::LocalRead { file }))
+}
+
 // Every regular file under `root`, in a stable order. Links and Weaver's own
 // markers are not among them, and neither is what a link leads to. A name the
 // share cannot hold is refused here, before anything is sent. Blocking.
 pub(super) fn walk(root: &Location) -> Result<Vec<SourceFile>, SendFailure> {
     let unread = |file: &str| SendFailure::LocalRead {
         file: if file.is_empty() {
-            root.file_name().map_or_else(
-                || root.to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            )
+            own_name(root)
         } else {
             file.to_string()
         },
@@ -154,5 +174,22 @@ impl LocalFile {
 
     pub(super) fn chunk(&self) -> &[u8] {
         &self.chunk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_walk_that_dies_names_the_jobs_folder_alone() {
+        let root = Location::local("/srv/complete/tv/Slate Harbour");
+        let died = walked(root, |_| std::panic::resume_unwind(Box::new("died"))).await;
+        assert_eq!(
+            died.unwrap_err(),
+            SendFailure::LocalRead {
+                file: "Slate Harbour".to_string()
+            }
+        );
     }
 }

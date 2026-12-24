@@ -110,8 +110,14 @@ function Labelled({
   children: ReactNode;
 }) {
   return (
-    <div className="flex flex-none flex-col gap-2">
-      <div className="flex items-center justify-between text-[length:calc(var(--spacing)*4)] text-wv-muted">
+    <div
+      className={cn(
+        "flex flex-none flex-col gap-2",
+        // Its mark ends where what it labels does.
+        mark !== undefined && "self-start",
+      )}
+    >
+      <div className="flex items-center justify-between gap-6 text-[length:calc(var(--spacing)*4)] text-wv-muted">
         <span>{label}</span>
         {mark === undefined ? null : <span>{mark}</span>}
       </div>
@@ -142,16 +148,7 @@ export function Paused({ until }: { until: number }) {
   );
 }
 
-export function Code({
-  code,
-  expiresAt,
-  countdown = false,
-}: {
-  code: string;
-  expiresAt: number;
-  /** Says how long the code has as a bare time, with no bar under it. */
-  countdown?: boolean;
-}) {
+export function Code({ code, expiresAt }: { code: string; expiresAt: number }) {
   const t = useTranslate();
   const now = useNow(1000);
   const left = secondsLeft(expiresAt, now);
@@ -162,11 +159,7 @@ export function Code({
   return (
     <Labelled
       label={t("next.pair.code")}
-      mark={
-        countdown
-          ? formatCountdown(left)
-          : t("next.devices.newCode", { time: formatCountdown(left) })
-      }
+      mark={t("next.devices.newCode", { time: formatCountdown(left) })}
     >
       <div
         role="img"
@@ -186,21 +179,19 @@ export function Code({
           </span>
         ))}
       </div>
-      {countdown ? null : (
+      <div
+        role="progressbar"
+        aria-label={t("next.devices.timeLeft")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={share}
+        className="h-2 overflow-hidden rounded-full bg-wv-button-hover"
+      >
         <div
-          role="progressbar"
-          aria-label={t("next.devices.timeLeft")}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={share}
-          className="h-2 overflow-hidden rounded-full bg-wv-button-hover"
-        >
-          <div
-            style={{ width: `${share}%` }}
-            className="h-full rounded-full bg-wv-accent"
-          />
-        </div>
-      )}
+          style={{ width: `${share}%` }}
+          className="h-full rounded-full bg-wv-accent"
+        />
+      </div>
     </Labelled>
   );
 }

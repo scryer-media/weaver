@@ -391,6 +391,7 @@ fn recorded_job_ids_among_matches_the_full_read() {
     db.create_active_job(&sample_active_job(7)).unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 40_001,
         job_hash: None,
         name: "Kept".to_string(),

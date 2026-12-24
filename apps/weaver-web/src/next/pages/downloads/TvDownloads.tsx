@@ -1,31 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useContext, type ReactNode } from "react";
+import { memo, useContext } from "react";
 import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
-import { formatPairCode, pairLink } from "@/lib/pairing";
+import { pairLink } from "@/lib/pairing";
 import { isActiveStatus, statusToken } from "@/lib/status-tokens";
 import type { TorrentSummaryData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { useJobProgress } from "@/next/components/PhaseBars";
 import {
-  storageMounts,
-  type StorageMount,
-  type StorageVolume,
-} from "@/next/components/storage";
-import { STRIP, TvAction, TvBar, TvLine } from "@/next/components/tv-page";
-import { EM_DASH, formatRate, formatSize } from "@/next/data/format";
+  leaveFromRow,
+  STRIP,
+  TvAction,
+  TvBar,
+  TvLine,
+  useReturnToRow,
+} from "@/next/components/tv-page";
+import { formatRate, formatSize } from "@/next/data/format";
 import { statusColor, WV } from "@/next/data/palette";
 import { useDownloadRate } from "@/next/data/use-download-rate";
 import {
   useSpeedLimitDialog,
   useSpeedLimitInForce,
 } from "@/next/features/SpeedLimitDialog";
-import { settingsIds, testIds, torrentIds, tvIds } from "@/next/testids";
+import { testIds, torrentIds, tvIds } from "@/next/testids";
 import { BlankTile, QrTile } from "../settings/panels/TvPairing";
 import { AllowOtherDevices } from "../settings/panels/AllowOtherDevices";
+import { LinkFacts } from "../settings/panels/LinkPairing";
 import { useLinkPairing } from "../settings/panels/use-link-pairing";
 import { useHeldRate } from "./DownloadRow";
 import { QueueEtaContext } from "./queue-eta";
@@ -33,9 +36,6 @@ import { QueueEtaContext } from "./queue-eta";
 /** The TV app's Downloads: the queue as lines a remote goes down. */
 
 const TEXT_SMALL = "text-[length:calc(var(--spacing)*3.75)]";
-
-/** With no more downloads than this, the page has room for its figures over the list. */
-export const FIGURES_WITH_AT_MOST = 4;
 
 /** Pause and the speed limit, in the title bar. */
 export function TvQueueControls({
@@ -68,58 +68,6 @@ export function TvQueueControls({
       </TvAction>
       {dialog}
     </>
-  );
-}
-
-/** When the queue is done, and what each disk has free. */
-export function TvFigures({
-  completeIn,
-  volumes,
-}: {
-  completeIn: string | null;
-  volumes: readonly StorageVolume[];
-}) {
-  const t = useTranslate();
-  return (
-    <div
-      data-testid={tvIds.figures}
-      className={cn(
-        "flex flex-none gap-6 border-b border-wv-card-line bg-wv-card py-3.5",
-        STRIP,
-      )}
-    >
-      <Figure label={t("next.downloads.completeIn")}>
-        {completeIn ?? EM_DASH}
-      </Figure>
-      {storageMounts(volumes)
-        .filter(
-          (
-            mount,
-          ): mount is StorageMount & {
-            capacity: NonNullable<StorageMount["capacity"]>;
-          } => mount.capacity !== null,
-        )
-        .slice(0, 3)
-        .map((mount) => (
-          <Figure key={mount.key} label={mount.label}>
-            {formatSize(mount.capacity.freeBytes)}
-            <span className="ml-3.5 text-[length:calc(var(--spacing)*4)] font-normal text-wv-muted">
-              {t("next.vpn.flagFree")}
-            </span>
-          </Figure>
-        ))}
-    </div>
-  );
-}
-
-function Figure({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0 flex-1">
-      <div className={cn("truncate text-wv-muted", TEXT_SMALL)}>{label}</div>
-      <div className="truncate text-[length:calc(var(--spacing)*6)] leading-[1.4] font-semibold">
-        {children}
-      </div>
-    </div>
   );
 }
 
@@ -198,33 +146,36 @@ export const TvDownloadLine = memo(function TvDownloadLine({
       >
         {formatSize(job.totalBytes)}
       </span>
-      <span
-        className={cn(
-          "w-34 flex-none truncate text-right whitespace-nowrap text-wv-muted tabular-nums",
-          TEXT_SMALL,
-        )}
-      >
-        {hold !== null ? (
-          <span style={{ color: WV.warn }}>{hold}</span>
-        ) : seeding !== null ? (
-          <span data-testid={torrentIds.queueRowSeeding}>
-            {`${seeding.ratio.toFixed(2)} · ${formatRate(seeding.uploadBps)}`}
-          </span>
-        ) : rate > 0 ? (
-          formatRate(rate)
-        ) : statusToken(job.status) === "paused" ? null : later !==
-          undefined ? (
-          `${Math.floor(later.progressPercent)}%`
-        ) : (
-          <Wait id={job.id} held={held} />
-        )}
-      </span>
-      <span
-        data-testid={torrentIds.queueRowStatus(progress.status)}
-        className="w-32 flex-none truncate text-right font-semibold"
-        style={{ color }}
-      >
-        {statusLabel(progress.status)}
+      {/* A long status takes the room of the figure beside it. */}
+      <span className="flex w-79 flex-none items-center gap-4.5">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-right whitespace-nowrap text-wv-muted tabular-nums",
+            TEXT_SMALL,
+          )}
+        >
+          {hold !== null ? (
+            <span style={{ color: WV.warn }}>{hold}</span>
+          ) : seeding !== null ? (
+            <span data-testid={torrentIds.queueRowSeeding}>
+              {`${seeding.ratio.toFixed(2)} · ${formatRate(seeding.uploadBps)}`}
+            </span>
+          ) : rate > 0 ? (
+            formatRate(rate)
+          ) : statusToken(job.status) === "paused" ? null : later !==
+            undefined ? (
+            `${Math.floor(later.progressPercent)}%`
+          ) : (
+            <Wait id={job.id} held={held} />
+          )}
+        </span>
+        <span
+          data-testid={torrentIds.queueRowStatus(progress.status)}
+          className="max-w-full min-w-32 flex-none truncate text-right font-semibold"
+          style={{ color }}
+        >
+          {statusLabel(progress.status)}
+        </span>
       </span>
     </TvLine>
   );
@@ -241,6 +192,8 @@ export function TvNoDownloads() {
   const t = useTranslate();
   const navigate = useNavigate();
   const { view, access, allow } = useLinkPairing(true);
+  // Weaver restarts and the page with it; what was pressed is then this button.
+  useReturnToRow(access === "on");
   const open = view?.kind === "open" ? view : null;
   return (
     <div
@@ -262,20 +215,14 @@ export function TvNoDownloads() {
         <h2 className="font-wv-title text-[length:calc(var(--spacing)*7)] font-semibold text-wv-strong">
           {t("next.downloads.emptyTitle")}
         </h2>
-        {open === null ? null : (
-          <div>
-            <div className={cn("text-wv-muted", TEXT_SMALL)}>
-              {t("next.pair.code")}
-            </div>
-            <div
-              data-testid={settingsIds.devicesCode}
-              className="text-[length:calc(var(--spacing)*8.5)] leading-[1.3] font-semibold tracking-[0.12em] text-wv-strong"
-            >
-              {formatPairCode(open.code).replace("-", " ")}
-            </div>
-          </div>
-        )}
-        <AllowOtherDevices access={access} allow={allow} />
+        {view === null ? null : <LinkFacts view={view} />}
+        <AllowOtherDevices
+          access={access}
+          allow={() => {
+            leaveFromRow(tvIds.emptyLink);
+            allow();
+          }}
+        />
         {access === "on" || access === "unknown" ? (
           <TvAction
             icon="linkDevice"

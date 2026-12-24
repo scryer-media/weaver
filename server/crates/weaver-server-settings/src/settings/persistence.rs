@@ -97,7 +97,7 @@ impl SettingsPersistenceQueries for Database {
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         &[
                             SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()),
-                            SqlArg::Text(weaver_server_base::security::AUTHENTICATED_POLICY_REVISION.to_string()),
+                            SqlArg::Text(weaver_server_base::security::PolicyRevision::Authenticated.as_str().to_string()),
                         ],
                     ).await?;
                     Ok(())

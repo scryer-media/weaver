@@ -11,6 +11,8 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     progressPercent
@@ -50,6 +52,12 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
+    error
+    failure {
+      code
+      file
+    }
     waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
@@ -110,6 +118,7 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     outputDir
     outputShare {
       host
+      port
       share
       path
     }
@@ -137,6 +146,11 @@ export const HISTORY_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    error
+    failure {
+      code
+      file
+    }
     totalBytes
     health
     category: storedCategory
@@ -500,6 +514,7 @@ export const JOB_OUTPUT_FILES_QUERY = gql`
       totalBytes
       totalCount
       archived
+      onShare
       nextCursor
     }
   }
@@ -882,9 +897,14 @@ export const JOB_QUERY = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
+          port
           share
           path
         }
@@ -894,6 +914,10 @@ export const JOB_QUERY = gql`
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -987,9 +1011,14 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
+          port
           share
           path
         }
@@ -999,6 +1028,10 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -1041,9 +1074,14 @@ const TV_JOB_FIELDS = `
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
+          port
           share
           path
         }
@@ -1053,6 +1091,10 @@ const TV_JOB_FIELDS = `
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -2075,6 +2117,19 @@ export const TORRENT_ROUTES_QUERY = gql`
   }
 `;
 
+/** Every torrent route's key and the scopes that name it. */
+export const TORRENT_ROUTE_NAMES_QUERY = gql`
+  query TorrentRouteNames {
+    torrentRoutes {
+      key
+      scopes {
+        scope
+        name
+      }
+    }
+  }
+`;
+
 export const SAVE_TRACKER_RULE_MUTATION = gql`
   mutation SaveTrackerRule($id: Int, $input: TrackerRuleInput!) {
     saveTrackerRule(id: $id, input: $input) {
@@ -2182,6 +2237,18 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
         superSeeding
         completedAt
       }
+    }
+  }
+`;
+
+/** Why a torrent is in its state, and nothing else of it. */
+export const TORRENT_REASON_SUBSCRIPTION = gql`
+  subscription TorrentReason($id: Int!) {
+    torrentUpdates(id: $id) {
+      id
+      stateReason
+      stateDetail
+      routeReason
     }
   }
 `;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useMutation, useQuery, type CombinedError } from "urql";
 import {
   ARCHIVE_PASSWORD_SETTINGS_QUERY,
@@ -42,6 +43,7 @@ import {
 } from "../../../data/hardware-profiles";
 import { AppearancePicker } from "../../../components/AppearancePicker";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { PathText } from "../../../components/PathText";
 import {
   SecondaryButton,
   Select,
@@ -221,6 +223,9 @@ const DUPLICATE_FIELDS: {
   },
 ];
 
+/** The address the Android app's own screen opens this panel at to change the folders. */
+const TO_FOLDERS = "#intermediateDir";
+
 export function GeneralPanel() {
   const t = useTranslate();
   const torrentsOn = useTorrentAddsOffered();
@@ -316,6 +321,22 @@ export function GeneralPanel() {
     [settings, archive, extensions, extensionAction],
   );
   const values = stored ? { ...stored, ...edits } : null;
+
+  // Answered once: the address then names the panel alone, so the same way in
+  // leads here again.
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const toFolders = stored !== null && hash === TO_FOLDERS;
+  useEffect(() => {
+    if (!toFolders) return;
+    const browse = document.querySelector<HTMLElement>(
+      `[data-testid="${testIds.browse(testIds.field("intermediateDir"))}"]`,
+    );
+    browse?.scrollIntoView({ block: "center" });
+    browse?.focus({ preventScroll: true });
+    void navigate({ hash: "" }, { replace: true });
+  }, [navigate, toFolders]);
+
   const dataDir = settings?.dataDir ?? "";
   // Whether the daemon holds a password list; the list itself never comes back.
   const hasPasswords = archive?.hasPasswords ?? false;
@@ -745,7 +766,10 @@ export function GeneralPanel() {
               label: t("next.settings.dataDirectory"),
               help: t("next.general.dataDirHelp"),
               keywords: dataDir,
-              control: { kind: "static", value: dataDir },
+              control: {
+                kind: "static",
+                value: <PathText path={dataDir} />,
+              },
             },
             {
               id: "intermediateDir",
