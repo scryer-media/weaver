@@ -761,6 +761,13 @@ test("a share being added in any other browser can be tested before it is saved"
   await page.getByTestId("add-shares").click();
   const editor = page.getByTestId("dialog-share");
   await editor.waitFor();
+  // Its connection is held to encryption until that is switched off.
+  assert.equal(
+    await page
+      .getByTestId("field-shareRequireEncryption")
+      .getAttribute("aria-checked"),
+    "true",
+  );
   const test = page.getByTestId("share-test");
   assert.equal(await test.isDisabled(), true);
   await page.getByTestId("field-shareName").fill("Attic");

@@ -99,6 +99,7 @@ test("a server is asked only once there is an account to ask with, and not where
   assert.equal(hostSharesInput(NEW_SMB_SHARE, null), null);
   const typed = {
     ...NEW_SMB_SHARE,
+    requireEncryption: false,
     address: "tower",
     username: "weaver",
     password: "typed",
@@ -289,4 +290,9 @@ test("an address is shown with its port only where that is not 445", () => {
     smbShareForm({ ...SAVED, port: 1445 }).address,
     "tower.lan:1445",
   );
+});
+
+test("a new share requires encryption until it is switched off", () => {
+  assert.equal(NEW_SMB_SHARE.requireEncryption, true);
+  assert.equal(NEW_SMB_SHARE.verifyUploads, true);
 });

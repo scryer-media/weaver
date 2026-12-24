@@ -91,7 +91,7 @@ export const NEW_SMB_SHARE: SmbShareForm = {
   username: "",
   domain: "",
   password: "",
-  requireEncryption: false,
+  requireEncryption: true,
   verifyUploads: true,
 };
 

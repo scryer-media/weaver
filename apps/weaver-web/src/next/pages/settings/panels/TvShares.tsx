@@ -210,9 +210,13 @@ export function TvServerScreen({
   const t = useTranslate();
   const editor = useShareEditor({
     saved: null,
-    start: server
-      ? { ...NEW_SMB_SHARE, address: foundAddress(server) }
-      : NEW_SMB_SHARE,
+    // The shares are listed first, which cannot be held to encryption; the one
+    // picked requires it.
+    start: {
+      ...NEW_SMB_SHARE,
+      requireEncryption: false,
+      address: server ? foundAddress(server) : "",
+    },
     onSaved,
   });
   const { form, listing: account } = editor;
