@@ -220,6 +220,24 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         super::torrent_facade::Api::LATEST,
         Some(Arc::clone(&disk_space)),
     );
+    let sabnzbd_context = super::sabnzbd::SabnzbdFacadeContext::new(
+        db.clone(),
+        handle.clone(),
+        pipeline_state.clone(),
+        config.clone(),
+        auth_cache.clone(),
+        api_key_cache.clone(),
+        session_token.clone(),
+        security.clone(),
+        rss.clone(),
+        watch_folder.clone(),
+        scheduled_resume.clone(),
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Complete),
+        super::sabnzbd::Api::LATEST,
+    )
+    .with_download_capacity(
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Intermediate),
+    );
     let nzbget_context = super::nzbget::NzbgetFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -265,6 +283,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/healthz", get(super::health::healthz_handler))
         .route("/readyz", get(super::health::readyz_handler))
         .merge(nzbget_rpc_routes)
+        .merge(super::sabnzbd::build_sabnzbd_routes(sabnzbd_context))
         .merge(super::torrent_facade::build_torrent_facade_routes(
             torrent_availability,
             torrent_facade,

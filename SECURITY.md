@@ -52,6 +52,6 @@ Torrent files, magnets, trackers, peers, DHT nodes and web seeds are attacker in
   - Web seed, RSS and proxy URL secrets are shown only to an Admin key. Read and Control keys get the redacted form.
   - Events, metrics, logs, diagnostics bundles and error text get the redacted form whatever the key. A request error is stored with its URL stripped.
 - **Private torrents** use their trackers only: no DHT, no peer exchange, no local discovery.
-- **The API costs what it returns.** `/graphql` checks the credential before reading a body. A socket holds at most 32 live subscriptions; a credential holds at most 8 sockets. State-changing facade calls are POST only. A poll or subscription never rebuilds every torrent per tick.
+- **The API costs what it returns.** `/graphql` checks the credential before reading a body. A socket holds at most 32 live subscriptions; a credential holds at most 8 sockets. State-changing facade calls are POST only wherever a cookie is accepted. The SABnzbd facade takes only a key in the request, never a cookie, and accepts them as GET too, as its clients send them. A poll or subscription never rebuilds every torrent per tick.
 - **Listeners are accounted.** Every listening socket is taken through the route's ledger and released when its session ends.
 - **No bound that breaks real downloads.** A new limit comes with a measured margin over real torrents, swarms and clients, and its refusal says what was refused. With no data, ask the operator.
