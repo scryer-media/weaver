@@ -10,8 +10,8 @@ mod support;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
 use support::{CLIENT_ID, CLIENT_SECRET, EcKey, Idp, Method, NOW_SECS, Reply, SUBJECT, shifted};
+use weaver_json::{Value, json};
 use weaver_server_core::auth::oidc_sign_in::{
     CaChange, OidcSignIn, ProviderConnector, ProviderDraft, SystemClock,
 };
@@ -200,7 +200,7 @@ impl Server {
                 .collect(),
             body: {
                 let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+                weaver_json::from_slice(&bytes).unwrap_or(Value::Null)
             },
         }
     }
@@ -235,7 +235,10 @@ impl Server {
             format!("{ORIGIN}{BASE}/auth/oidc/callback")
         );
         let mut claims = shifted(self.idp.id_claims(&sent["nonce"]), offset());
-        claims["sub"] = json!(subject);
+        claims
+            .as_object_mut()
+            .unwrap()
+            .insert("sub", json!(subject));
         self.idp.once(
             Method::Post,
             "/token",
@@ -533,8 +536,14 @@ async fn a_logout_notice_needs_no_browser_proof_and_tells_nothing() {
 
     let unknown = server
         .logout_notice(|claims| {
-            claims["sub"] = json!("someone-else");
-            claims["jti"] = json!("unknown");
+            claims
+                .as_object_mut()
+                .unwrap()
+                .insert("sub", json!("someone-else"));
+            claims
+                .as_object_mut()
+                .unwrap()
+                .insert("jti", json!("unknown"));
         })
         .await;
     assert!(server.authenticated(&provider).await);
@@ -548,7 +557,12 @@ async fn a_logout_notice_needs_no_browser_proof_and_tells_nothing() {
     assert_eq!(repeated.status, StatusCode::BAD_REQUEST);
     assert_eq!(repeated.body["code"], "OIDC_LOGOUT_TOKEN_REPEATED");
     let wrong = server
-        .logout_notice(|claims| claims["aud"] = json!("another-client"))
+        .logout_notice(|claims| {
+            claims
+                .as_object_mut()
+                .unwrap()
+                .insert("aud", json!("another-client"));
+        })
         .await;
     assert_eq!(wrong.body["code"], "OIDC_TOKEN_AUDIENCE_MISMATCH");
     let large = server

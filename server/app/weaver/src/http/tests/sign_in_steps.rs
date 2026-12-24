@@ -4,7 +4,7 @@
 // One-time codes at password sign-in, and signing in with a passkey, over the
 // HTTP routes.
 
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 use weaver_server_core::auth::test_support::{
     CountingRandom, ManualClock, SoftwareAuthenticator, authenticator_code,
 };
@@ -110,7 +110,7 @@ impl Server {
                 .map(|(cookie, _)| cookie.to_owned()),
             body: {
                 let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+                weaver_json::from_slice(&bytes).unwrap_or(Value::Null)
             },
         }
     }
@@ -125,7 +125,7 @@ impl Server {
     async fn login(&self, password: &str, code: Option<&str>) -> Answer {
         let mut body = json!({"username": "admin", "password": password});
         if let Some(code) = code {
-            body["code"] = json!(code);
+            body.as_object_mut().unwrap().insert("code", json!(code));
         }
         self.post("/api/login", ORIGIN, &body).await
     }
@@ -163,13 +163,13 @@ impl Server {
     fn add_passkey(&self, origin: &str) -> SoftwareAuthenticator {
         let mut authenticator = SoftwareAuthenticator::new(origin, b"first");
         let started = self.passkeys.start_registration(&self.db, origin).unwrap();
-        let made = authenticator.register(&serde_json::to_value(&started.options).unwrap());
+        let made = authenticator.register(&weaver_json::to_value(&started.options).unwrap());
         self.passkeys
             .finish_registration(
                 &self.db,
                 origin,
                 started.ceremony.expose(),
-                &serde_json::from_value(made).unwrap(),
+                &weaver_json::from_value(made).unwrap(),
                 "Laptop",
             )
             .unwrap();
