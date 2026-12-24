@@ -33,6 +33,37 @@ fn read_action_cursor(cursor: &str) -> Option<(i64, ActionId)> {
     Some((at_ms.parse().ok()?, ActionId(id.parse().ok()?)))
 }
 
+/// A field of `Rule` that is not in the rule's row.
+#[derive(Clone, Copy)]
+enum StandingField {
+    Matches,
+    LastActionAt,
+    Health,
+    Held,
+}
+
+impl StandingField {
+    const ALL: [Self; 4] = [Self::Matches, Self::LastActionAt, Self::Health, Self::Held];
+
+    /// Its name in the schema.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Matches => "matches",
+            Self::LastActionAt => "lastActionAt",
+            Self::Health => "health",
+            Self::Held => "held",
+        }
+    }
+
+    /// Whether a field that answers rules was asked for any of them.
+    fn any_selected(ctx: &Context<'_>) -> bool {
+        let asked = ctx.look_ahead();
+        Self::ALL
+            .into_iter()
+            .any(|field| asked.field(field.name()).exists())
+    }
+}
+
 /// Every rule as the API gives it. What is not in a rule's row is read here
 /// when `selected`, else when a field asks for it.
 pub(crate) async fn rules_of(ctx: &Context<'_>, selected: bool) -> Result<Vec<RuleGql>> {
@@ -60,10 +91,7 @@ impl RulesQuery {
     /// Every rule, in the order they are heard.
     #[graphql(guard = "AdminGuard")]
     async fn rules(&self, ctx: &Context<'_>) -> Result<Vec<RuleGql>> {
-        let selected = ["matches", "lastActionAt", "health", "held"]
-            .into_iter()
-            .any(|field| ctx.look_ahead().field(field).exists());
-        rules_of(ctx, selected).await
+        rules_of(ctx, StandingField::any_selected(ctx)).await
     }
 
     /// One rule with its text; null when there is none.
@@ -178,7 +206,21 @@ fn full(rows: usize, limit: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
+
     use super::*;
+
+    #[test]
+    fn a_standing_field_is_named_as_the_schema_names_it() {
+        let schema = Schema::new(RulesQuery, EmptyMutation, EmptySubscription);
+        let sdl = schema.sdl();
+        let (_, rule) = sdl.split_once("type Rule {").expect("the type");
+        let (rule, _) = rule.split_once("\n}").expect("its end");
+        for field in StandingField::ALL {
+            let named = format!("{}:", field.name());
+            assert!(rule.lines().any(|line| line.trim().starts_with(&named)));
+        }
+    }
 
     #[test]
     fn an_action_cursor_reads_back_and_no_other_does() {
