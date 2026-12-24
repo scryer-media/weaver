@@ -7275,6 +7275,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-json"
+version = "0.18.2"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "sonic-rs",
+]
+
+[[package]]
 name = "weaver-log-throttle"
 version = "0.18.2"
 dependencies = [
@@ -8961,12 +8971,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "sonic-rs",
  "sqlx",
  "tar",
  "tempfile",
  "tokio",
  "toml_edit",
+ "weaver-json",
 ]
 
 [[package]]

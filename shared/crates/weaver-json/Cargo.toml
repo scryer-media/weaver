@@ -1,0 +1,16 @@
+[package]
+name = "weaver-json"
+description = "JSON reading and writing for Weaver"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true }
+sonic-rs = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }

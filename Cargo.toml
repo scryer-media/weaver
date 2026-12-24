@@ -3,6 +3,7 @@ members = [
     "xtask",
     "shared/crates/weaver-model",
     "shared/crates/weaver-log-throttle",
+    "shared/crates/weaver-json",
     "server/app/weaver",
     "server/crates/weaver-server-base",
     "server/crates/weaver-server-disk",
@@ -114,6 +115,7 @@ weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
+weaver-json = { path = "shared/crates/weaver-json" }
 # SMB shares. An unpublished crate, on a development branch only: a pinned
 # published version replaces the path before any release.
 smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.1", default-features = false }

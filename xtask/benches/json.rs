@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Times `serde_json` against `sonic-rs` over the JSON Weaver reads and
+//! Times `serde_json` against `weaver-json` over the JSON Weaver reads and
 //! writes: a facade queue answer, a GraphQL answer, a settings value, a
 //! WebSocket tracker offer, a release listing, a log record, a small RPC
 //! request, a GraphQL request answered through a schema, and a JSON column
@@ -289,14 +289,14 @@ macro_rules! typed_rows {
         group.bench_function("parse/serde_json", |b| {
             b.iter(|| serde_json::from_slice::<$kind>(black_box(text.as_bytes())).unwrap())
         });
-        group.bench_function("parse/sonic_rs", |b| {
-            b.iter(|| sonic_rs::from_slice::<$kind>(black_box(text.as_bytes())).unwrap())
+        group.bench_function("parse/weaver_json", |b| {
+            b.iter(|| weaver_json::from_slice::<$kind>(black_box(text.as_bytes())).unwrap())
         });
         group.bench_function("write/serde_json", |b| {
             b.iter(|| serde_json::to_vec(black_box(&held)).unwrap())
         });
-        group.bench_function("write/sonic_rs", |b| {
-            b.iter(|| sonic_rs::to_vec(black_box(&held)).unwrap())
+        group.bench_function("write/weaver_json", |b| {
+            b.iter(|| weaver_json::to_vec(black_box(&held)).unwrap())
         });
         group.finish();
     }};
@@ -306,7 +306,7 @@ macro_rules! value_rows {
     ($criterion:expr, $name:literal, $text:expr) => {{
         let text: String = $text;
         let held: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let sonic_held: sonic_rs::Value = sonic_rs::from_str(&text).unwrap();
+        let module_held: weaver_json::Value = weaver_json::from_str(&text).unwrap();
         let mut group = $criterion.benchmark_group($name);
         group.throughput(Throughput::Bytes(text.len() as u64));
         group.bench_function("parse/serde_json", |b| {
@@ -314,14 +314,16 @@ macro_rules! value_rows {
                 serde_json::from_slice::<serde_json::Value>(black_box(text.as_bytes())).unwrap()
             })
         });
-        group.bench_function("parse/sonic_rs", |b| {
-            b.iter(|| sonic_rs::from_slice::<sonic_rs::Value>(black_box(text.as_bytes())).unwrap())
+        group.bench_function("parse/weaver_json", |b| {
+            b.iter(|| {
+                weaver_json::from_slice::<weaver_json::Value>(black_box(text.as_bytes())).unwrap()
+            })
         });
         group.bench_function("write/serde_json", |b| {
             b.iter(|| serde_json::to_vec(black_box(&held)).unwrap())
         });
-        group.bench_function("write/sonic_rs", |b| {
-            b.iter(|| sonic_rs::to_vec(black_box(&sonic_held)).unwrap())
+        group.bench_function("write/weaver_json", |b| {
+            b.iter(|| weaver_json::to_vec(black_box(&module_held)).unwrap())
         });
         group.finish();
     }};
@@ -380,10 +382,10 @@ fn values(criterion: &mut Criterion) {
             }
         })
     });
-    group.bench_function("json/sonic_rs", |b| {
+    group.bench_function("json/weaver_json", |b| {
         b.iter(|| {
             for (index, item) in items.iter().enumerate() {
-                black_box(slot!(sonic_rs::json, item, index));
+                black_box(slot!(weaver_json::json, item, index));
             }
         })
     });
@@ -397,12 +399,12 @@ fn values(criterion: &mut Criterion) {
             black_box(out.len())
         })
     });
-    group.bench_function("json_and_write/sonic_rs", |b| {
+    group.bench_function("json_and_write/weaver_json", |b| {
         let mut out = Vec::new();
         b.iter(|| {
             out.clear();
             for (index, item) in items.iter().enumerate() {
-                sonic_rs::to_writer(&mut out, &slot!(sonic_rs::json, item, index)).unwrap();
+                weaver_json::to_writer(&mut out, &slot!(weaver_json::json, item, index)).unwrap();
             }
             black_box(out.len())
         })
@@ -468,14 +470,14 @@ fn graphql(criterion: &mut Criterion) {
     group.bench_function("request/serde_json", |b| {
         b.iter(|| serde_json::from_slice::<BatchRequest>(black_box(request.as_bytes())).unwrap())
     });
-    group.bench_function("request/sonic_rs", |b| {
-        b.iter(|| sonic_rs::from_slice::<BatchRequest>(black_box(request.as_bytes())).unwrap())
+    group.bench_function("request/weaver_json", |b| {
+        b.iter(|| weaver_json::from_slice::<BatchRequest>(black_box(request.as_bytes())).unwrap())
     });
     group.bench_function("response/serde_json", |b| {
         b.iter(|| serde_json::to_vec(black_box(&held)).unwrap())
     });
-    group.bench_function("response/sonic_rs", |b| {
-        b.iter(|| sonic_rs::to_vec(black_box(&held)).unwrap())
+    group.bench_function("response/weaver_json", |b| {
+        b.iter(|| weaver_json::to_vec(black_box(&held)).unwrap())
     });
     group.bench_function("round_trip/serde_json", |b| {
         b.iter(|| {
@@ -483,10 +485,10 @@ fn graphql(criterion: &mut Criterion) {
             serde_json::to_vec(&runtime.block_on(schema.execute_batch(request))).unwrap()
         })
     });
-    group.bench_function("round_trip/sonic_rs", |b| {
+    group.bench_function("round_trip/weaver_json", |b| {
         b.iter(|| {
-            let request = sonic_rs::from_slice(black_box(request.as_bytes())).unwrap();
-            sonic_rs::to_vec(&runtime.block_on(schema.execute_batch(request))).unwrap()
+            let request = weaver_json::from_slice(black_box(request.as_bytes())).unwrap();
+            weaver_json::to_vec(&runtime.block_on(schema.execute_batch(request))).unwrap()
         })
     });
     group.finish();
@@ -515,9 +517,9 @@ fn column(criterion: &mut Criterion) {
             serde_json::from_str::<Settings>(&read).unwrap()
         })
     });
-    group.bench_function("round_trip/sonic_rs", |b| {
+    group.bench_function("round_trip/weaver_json", |b| {
         b.iter(|| {
-            let text = sonic_rs::to_string(black_box(&held)).unwrap();
+            let text = weaver_json::to_string(black_box(&held)).unwrap();
             let read: String = runtime
                 .block_on(
                     sqlx::query_scalar("SELECT ?1")
@@ -525,7 +527,7 @@ fn column(criterion: &mut Criterion) {
                         .fetch_one(&mut connection),
                 )
                 .unwrap();
-            sonic_rs::from_str::<Settings>(&read).unwrap()
+            weaver_json::from_str::<Settings>(&read).unwrap()
         })
     });
     group.finish();

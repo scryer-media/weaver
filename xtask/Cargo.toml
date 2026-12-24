@@ -35,9 +35,9 @@ async-graphql = { workspace = true }
 criterion = "0.8"
 # The features the shipped binary's build of it has.
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
-sonic-rs = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
+weaver-json = { workspace = true }
 
 [[bench]]
 name = "json"
