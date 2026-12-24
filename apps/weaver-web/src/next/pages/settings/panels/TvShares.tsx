@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useLayoutEffect, useRef, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   NEW_SMB_SHARE,
@@ -217,6 +217,8 @@ export function TvServerScreen({
   });
   const { form, listing: account } = editor;
   const { answer, failure, listing, list, clear } = useHostShares();
+  // A picked share that did not pass its test, on the form it can be changed in.
+  const [checking, setChecking] = useState(false);
   const name = serverName(form.address, server);
 
   const address = useRef<HTMLInputElement>(null);
@@ -248,85 +250,110 @@ export function TvServerScreen({
     }
   }, [answer]);
 
+  const pick = async (share: string) => {
+    if (editor.busy) return;
+    if (await editor.save(pickedShare(name, share))) setChecking(true);
+  };
+
   const signedIn = answer?.outcome === "OK";
   return (
-    <TvScreen
-      title={name || t("next.shares.enterAddress")}
-      crumb={useSharesCrumb()}
-      testId={testIds.dialog("share")}
-      initialFocus={server ? username : address}
-      onBack={onClose}
-      form
-    >
-      <div className="flex min-h-0 flex-1 gap-14">
-        <TvScroll>
-          <TvField
-            ref={address}
-            testId={testIds.field("shareHost")}
-            label={t("next.providers.host")}
-            value={form.address}
-            invalid={editor.addressProblem !== null}
-            onChange={(next) => patch({ address: next })}
-          />
-          <AccountFields form={form} patch={patch} usernameRef={username} />
-          <TvField
-            ref={password}
-            testId={testIds.field("sharePassword")}
-            label={t("next.providers.password")}
-            type="password"
-            value={form.password}
-            onChange={(next) => patch({ password: next })}
-          />
-          <TvButton primary={!signedIn} onClick={signIn}>
-            {t("next.vpn.signInAction")}
-          </TvButton>
-        </TvScroll>
-        <TvScroll>
-          {/* A refused address, before there are any shares to tell it above. */}
-          {editor.error !== null && answer === null ? (
-            <TvAlert>{editor.error}</TvAlert>
-          ) : null}
-          {listing || failure !== null || answer !== null ? (
-            <TvSection
-              label={t("next.shares.shares")}
-              mark={
-                listing
-                  ? t("next.common.loading")
-                  : signedIn
-                    ? t("next.shares.signedIn")
-                    : null
-              }
-            >
-              {failure === null ? null : <TvAlert>{failure}</TvAlert>}
-              {editor.error === null || answer === null ? null : (
-                <TvAlert>{editor.error}</TvAlert>
-              )}
-              {answer === null ? null : answer.outcome === "SIGN_IN_REFUSED" ? (
-                <TvAlert>{t("next.shares.signInRefused")}</TvAlert>
-              ) : answer.outcome !== "OK" ? (
-                <TvAlert>{t(outcomeKey(answer.outcome))}</TvAlert>
-              ) : answer.shares.length === 0 ? (
-                <TvNote>{t("next.shares.noShares")}</TvNote>
-              ) : (
-                <TvCard ref={card}>
-                  {answer.shares.map((share) => (
-                    <TvRow
-                      key={share}
-                      testId={settingsIds.shareListed(share)}
-                      cells={[[share, 1]]}
-                      onClick={() => {
-                        if (!editor.busy)
-                          void editor.save(pickedShare(name, share));
-                      }}
-                    />
-                  ))}
-                </TvCard>
-              )}
-            </TvSection>
-          ) : null}
-        </TvScroll>
-      </div>
-    </TvScreen>
+    <>
+      <TvScreen
+        title={name || t("next.shares.enterAddress")}
+        crumb={useSharesCrumb()}
+        testId={testIds.dialog("share")}
+        initialFocus={server ? username : address}
+        onBack={onClose}
+        form
+      >
+        <div className="flex min-h-0 flex-1 gap-14">
+          <TvScroll>
+            <TvField
+              ref={address}
+              testId={testIds.field("shareHost")}
+              label={t("next.providers.host")}
+              value={form.address}
+              invalid={editor.addressProblem !== null}
+              onChange={(next) => patch({ address: next })}
+            />
+            <AccountFields form={form} patch={patch} usernameRef={username} />
+            <TvField
+              ref={password}
+              testId={testIds.field("sharePassword")}
+              label={t("next.providers.password")}
+              type="password"
+              value={form.password}
+              onChange={(next) => patch({ password: next })}
+            />
+            <TvButton primary={!signedIn} onClick={signIn}>
+              {t("next.vpn.signInAction")}
+            </TvButton>
+          </TvScroll>
+          <TvScroll>
+            {/* A refused address, before there are any shares to tell it above. */}
+            {editor.error !== null && answer === null ? (
+              <TvAlert>{editor.error}</TvAlert>
+            ) : null}
+            {listing || failure !== null || answer !== null ? (
+              <TvSection
+                label={t("next.shares.shares")}
+                mark={
+                  listing
+                    ? t("next.common.loading")
+                    : editor.testing
+                      ? t("next.providers.testing")
+                      : signedIn
+                        ? t("next.shares.signedIn")
+                        : null
+                }
+              >
+                {failure === null ? null : <TvAlert>{failure}</TvAlert>}
+                {editor.error === null || answer === null ? null : (
+                  <TvAlert>{editor.error}</TvAlert>
+                )}
+                {answer === null ? null : answer.outcome ===
+                  "SIGN_IN_REFUSED" ? (
+                  <TvAlert>{t("next.shares.signInRefused")}</TvAlert>
+                ) : answer.outcome !== "OK" ? (
+                  <TvAlert>{t(outcomeKey(answer.outcome))}</TvAlert>
+                ) : answer.shares.length === 0 ? (
+                  <TvNote>{t("next.shares.noShares")}</TvNote>
+                ) : (
+                  <TvCard ref={card}>
+                    {answer.shares.map((share) => (
+                      <TvRow
+                        key={share}
+                        testId={settingsIds.shareListed(share)}
+                        cells={[[share, 1]]}
+                        onClick={() => void pick(share)}
+                      />
+                    ))}
+                  </TvCard>
+                )}
+              </TvSection>
+            ) : null}
+          </TvScroll>
+        </div>
+      </TvScreen>
+      {checking ? (
+        <ShareFormScreen
+          editor={{
+            ...editor,
+            // Its server and account are the ones the shares were asked for with.
+            patch: (next) =>
+              "address" in next ||
+              "username" in next ||
+              "domain" in next ||
+              "password" in next
+                ? patch(next)
+                : editor.patch(next),
+          }}
+          title={form.name}
+          hasPassword={false}
+          onClose={() => setChecking(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -350,132 +377,158 @@ export function TvShareScreen({
     onSaved: onChanged,
     onRemoved: onChanged,
   });
-  const { form, patch, busy, testing, result } = editor;
-  const onOff = (on: boolean) => t(on ? "next.common.on" : "next.common.off");
   return (
     <>
-      <TvScreen
+      <ShareFormScreen
+        editor={editor}
         title={share.name}
-        crumb={useSharesCrumb()}
-        testId={testIds.dialog("share")}
-        onBack={onClose}
-        form
-        bar={
-          <>
-            <TvButton
-              primary
-              testId={testIds.editorSave}
-              onClick={() => {
-                if (!busy) void editor.save();
-              }}
-            >
-              {t("action.save")}
-            </TvButton>
-            <TvButton
-              testId={settingsIds.shareTest}
-              disabled={!editor.testable}
-              onClick={() => {
-                if (!busy && !testing) void editor.test();
-              }}
-            >
-              {t(testing ? "next.providers.testing" : "next.providers.test")}
-            </TvButton>
-            <TvButton
-              testId={testIds.editorDelete}
-              onClick={() => editor.setRemoving(true)}
-            >
-              {t("next.shares.remove")}
-            </TvButton>
-          </>
-        }
-      >
-        <div className="flex min-h-0 flex-1 gap-14">
-          <TvScroll>
-            <TvField
-              testId={testIds.field("shareHost")}
-              label={t("next.providers.host")}
-              value={form.address}
-              invalid={editor.addressProblem !== null}
-              onChange={(address) => patch({ address })}
-            />
-            <AccountFields form={form} patch={patch} />
-            <TvField
-              testId={testIds.field("sharePassword")}
-              label={t("next.providers.password")}
-              type="password"
-              placeholder={share.hasPassword ? "••••••••" : ""}
-              value={form.password}
-              onChange={(password) => patch({ password })}
-            />
-          </TvScroll>
-          <TvScroll>
-            {editor.error === null ? null : <TvAlert>{editor.error}</TvAlert>}
-            <TvField
-              testId={testIds.field("shareName")}
-              label={t("next.categories.name")}
-              value={form.name}
-              onChange={(name) => patch({ name })}
-            />
-            <TvField
-              testId={testIds.field("shareShare")}
-              label={t("next.shares.share")}
-              value={form.share}
-              onChange={(next) => patch({ share: next })}
-            />
-            <TvCard>
-              <TvRow
-                testId={testIds.field("shareRequireEncryption")}
-                switched={form.requireEncryption}
-                cells={[
-                  [t("next.shares.encryption"), 3],
-                  [onOff(form.requireEncryption), 1],
-                ]}
-                onClick={() =>
-                  patch({ requireEncryption: !form.requireEncryption })
-                }
-              />
-              <TvRow
-                testId={testIds.field("shareVerifyUploads")}
-                switched={form.verifyUploads}
-                cells={[
-                  [t("next.shares.verify"), 3],
-                  [onOff(form.verifyUploads), 1],
-                ]}
-                onClick={() => patch({ verifyUploads: !form.verifyUploads })}
-              />
-            </TvCard>
-            {result === null ? null : (
-              <div ref={bringIntoView} className="flex-none">
-                {result.outcome === "OK" ? (
-                  <TvNote
-                    testId={settingsIds.shareTestResult}
-                    outcome={result.outcome}
-                  >
-                    {result.freeBytes === null || result.totalBytes === null
-                      ? t(outcomeKey(result.outcome))
-                      : t("next.shares.room", {
-                          free: formatSize(result.freeBytes),
-                          total: formatSize(result.totalBytes),
-                        })}
-                  </TvNote>
-                ) : (
-                  <TvAlert>{t(outcomeKey(result.outcome))}</TvAlert>
-                )}
-              </div>
-            )}
-          </TvScroll>
-        </div>
-      </TvScreen>
+        hasPassword={share.hasPassword}
+        onRemove={() => editor.setRemoving(true)}
+        onClose={onClose}
+      />
       <ConfirmDialog
         open={editor.removing}
         testId={testIds.dialog("share-remove")}
         title={t("next.shares.remove")}
         body={t("next.shares.removeBody", { name: share.name })}
-        busy={busy}
+        busy={editor.busy}
         confirmLabel={t("next.shares.remove")}
         onConfirm={() => void editor.remove()}
         onDismiss={() => editor.setRemoving(false)}
       />
     </>
+  );
+}
+
+/** The form of one share, saved or about to be, with what a test of it came to. */
+function ShareFormScreen({
+  editor,
+  title,
+  hasPassword,
+  onRemove,
+  onClose,
+}: {
+  editor: ReturnType<typeof useShareEditor>;
+  title: string;
+  hasPassword: boolean;
+  /** Missing for a share that is not saved yet. */
+  onRemove?: () => void;
+  onClose: () => void;
+}) {
+  const t = useTranslate();
+  const { form, patch, busy, testing, result } = editor;
+  const onOff = (on: boolean) => t(on ? "next.common.on" : "next.common.off");
+  return (
+    <TvScreen
+      title={title}
+      crumb={useSharesCrumb()}
+      testId={testIds.dialog("share")}
+      onBack={onClose}
+      form
+      bar={
+        <>
+          <TvButton
+            primary
+            testId={testIds.editorSave}
+            onClick={() => {
+              if (!busy) void editor.save();
+            }}
+          >
+            {t("action.save")}
+          </TvButton>
+          <TvButton
+            testId={settingsIds.shareTest}
+            disabled={!editor.testable}
+            onClick={() => {
+              if (!busy && !testing) void editor.test();
+            }}
+          >
+            {t(testing ? "next.providers.testing" : "next.providers.test")}
+          </TvButton>
+          {onRemove === undefined ? null : (
+            <TvButton testId={testIds.editorDelete} onClick={onRemove}>
+              {t("next.shares.remove")}
+            </TvButton>
+          )}
+        </>
+      }
+    >
+      <div className="flex min-h-0 flex-1 gap-14">
+        <TvScroll>
+          <TvField
+            testId={testIds.field("shareHost")}
+            label={t("next.providers.host")}
+            value={form.address}
+            invalid={editor.addressProblem !== null}
+            onChange={(address) => patch({ address })}
+          />
+          <AccountFields form={form} patch={patch} />
+          <TvField
+            testId={testIds.field("sharePassword")}
+            label={t("next.providers.password")}
+            type="password"
+            placeholder={hasPassword ? "••••••••" : ""}
+            value={form.password}
+            onChange={(password) => patch({ password })}
+          />
+        </TvScroll>
+        <TvScroll>
+          {editor.error === null ? null : <TvAlert>{editor.error}</TvAlert>}
+          <TvField
+            testId={testIds.field("shareName")}
+            label={t("next.categories.name")}
+            value={form.name}
+            onChange={(name) => patch({ name })}
+          />
+          <TvField
+            testId={testIds.field("shareShare")}
+            label={t("next.shares.share")}
+            value={form.share}
+            onChange={(next) => patch({ share: next })}
+          />
+          <TvCard>
+            <TvRow
+              testId={testIds.field("shareRequireEncryption")}
+              switched={form.requireEncryption}
+              cells={[
+                [t("next.shares.encryption"), 3],
+                [onOff(form.requireEncryption), 1],
+              ]}
+              onClick={() =>
+                patch({ requireEncryption: !form.requireEncryption })
+              }
+            />
+            <TvRow
+              testId={testIds.field("shareVerifyUploads")}
+              switched={form.verifyUploads}
+              cells={[
+                [t("next.shares.verify"), 3],
+                [onOff(form.verifyUploads), 1],
+              ]}
+              onClick={() => patch({ verifyUploads: !form.verifyUploads })}
+            />
+          </TvCard>
+          {result === null ? null : (
+            <div ref={bringIntoView} className="flex-none">
+              {result.outcome === "OK" ? (
+                <TvNote
+                  testId={settingsIds.shareTestResult}
+                  outcome={result.outcome}
+                >
+                  {result.freeBytes === null || result.totalBytes === null
+                    ? t(outcomeKey(result.outcome))
+                    : t("next.shares.room", {
+                        free: formatSize(result.freeBytes),
+                        total: formatSize(result.totalBytes),
+                      })}
+                </TvNote>
+              ) : (
+                <TvAlert>{t(outcomeKey(result.outcome))}</TvAlert>
+              )}
+            </div>
+          )}
+        </TvScroll>
+      </div>
+    </TvScreen>
   );
 }

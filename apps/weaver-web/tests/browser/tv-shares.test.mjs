@@ -275,7 +275,78 @@ test("a share picked after a sign-in is saved at once and has focus in the list"
       },
     },
   ]);
+  // It was tested before it was let stay.
+  assert.deepEqual(await sent(page, "TestSmbShare"), [{ id: 9 }]);
+  assert.deepEqual(await sent(page, "DeleteSmbShare"), []);
   assert.equal(await page.getByTestId("dialog-share").count(), 0);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a picked share that fails its test is not saved until its answer has been on the screen", async () => {
+  const { page, context, errors } = await openShares();
+  const tested = (outcome) => ({
+    testSmbShare: { outcome, freeBytes: null, totalBytes: null },
+  });
+  await answer(page, "TestSmbShare", tested("ENCRYPTION_UNAVAILABLE"));
+  await signIn(page);
+  await focusOn(page, "share-listed-media");
+  await page.keyboard.press("Enter");
+  // Its form opens with the answer, and the share is not kept meanwhile.
+  await focusOn(page, "field-shareHost");
+  const alert = page.getByRole("alert");
+  await alert
+    .getByText("The server does not offer encryption", { exact: false })
+    .waitFor();
+  assert.equal((await sent(page, "AddSmbShare")).length, 1);
+  assert.deepEqual(await sent(page, "DeleteSmbShare"), [{ id: 9 }]);
+  const encryption = page.getByTestId("field-shareRequireEncryption");
+  assert.equal(await encryption.getAttribute("aria-checked"), "true");
+  assert.deepEqual(await insetFaults(page), []);
+  // Back is to the shares, on the one picked, which can be picked again.
+  await back(page);
+  await focusOn(page, "share-listed-media");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-shareHost");
+  await alert.waitFor();
+  // Without encryption it is another share to test, and it passes.
+  await answer(page, "TestSmbShare", tested("OK"));
+  await encryption.focus();
+  await page.keyboard.press("Enter");
+  await alert.waitFor({ state: "detached" });
+  await page.getByTestId("editor-save").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shares-9");
+  const added = await sent(page, "AddSmbShare");
+  assert.deepEqual(
+    added.map(({ input }) => input.requireEncryption),
+    [true, true, false],
+  );
+  assert.equal((await sent(page, "DeleteSmbShare")).length, 2);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a share whose failed test has been seen is saved as it is", async () => {
+  const { page, context, errors } = await openShares();
+  await answer(page, "TestSmbShare", {
+    testSmbShare: {
+      outcome: "ENCRYPTION_UNAVAILABLE",
+      freeBytes: null,
+      totalBytes: null,
+    },
+  });
+  await signIn(page);
+  await focusOn(page, "share-listed-media");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-shareHost");
+  await page.getByRole("alert").waitFor();
+  await page.getByTestId("editor-save").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shares-9");
+  assert.equal((await sent(page, "TestSmbShare")).length, 1);
+  const added = await sent(page, "AddSmbShare");
+  assert.equal(added.at(-1).input.requireEncryption, true);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -673,6 +744,56 @@ test("a full-screen form that was edited is left only after it is asked about", 
   await focusOn(page, "row-shareDest-4");
   await back(page);
   await form.waitFor({ state: "detached" });
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a share being added in any other browser can be tested before it is saved", async () => {
+  const { page, context, errors } = await open({
+    tv: false,
+    viewport: { width: 1280, height: 800 },
+  });
+  await go(page, "/settings/shares");
+  await page.getByTestId("add-shares").click();
+  const editor = page.getByTestId("dialog-share");
+  await editor.waitFor();
+  const test = page.getByTestId("share-test");
+  assert.equal(await test.isDisabled(), true);
+  await page.getByTestId("field-shareName").fill("Attic");
+  await page.getByTestId("field-shareHost").fill("nas.lan");
+  await page.getByTestId("field-shareUsername").fill("media");
+  await page.getByTestId("field-sharePassword").fill("typed");
+  await page.getByTestId("field-shareShare").fill("public");
+  assert.equal(await test.isDisabled(), false);
+  await answer(page, "TestSmbShare", {
+    testSmbShare: {
+      outcome: "SIGN_IN_REFUSED",
+      freeBytes: null,
+      totalBytes: null,
+    },
+  });
+  await test.click();
+  const result = page.getByTestId("share-test-result");
+  await result.waitFor();
+  assert.equal(await result.getAttribute("data-outcome"), "SIGN_IN_REFUSED");
+  // The server had it for the test alone, and the form is still open.
+  assert.deepEqual(await sent(page, "DeleteSmbShare"), [{ id: 9 }]);
+  assert.equal(await page.getByTestId("row-shares-9").count(), 0);
+  assert.equal(
+    await page.getByTestId("field-sharePassword").inputValue(),
+    "typed",
+  );
+  // An edit takes the answer away, and a save tests before it closes the form.
+  await answer(page, "TestSmbShare", {
+    testSmbShare: { outcome: "OK", freeBytes: null, totalBytes: null },
+  });
+  await page.getByTestId("field-sharePassword").fill("typed again");
+  await result.waitFor({ state: "detached" });
+  await page.getByTestId("editor-save").click();
+  await editor.waitFor({ state: "detached" });
+  await page.getByTestId("row-shares-9").waitFor();
+  assert.equal((await sent(page, "TestSmbShare")).length, 2);
+  assert.equal((await sent(page, "DeleteSmbShare")).length, 1);
   assert.deepEqual(errors, []);
   await context.close();
 });
