@@ -18,6 +18,8 @@ use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate};
 
 pub const FINISHED_JOBS_RUNTIME_CAP: usize = 1_000;
 pub const PROPAGATION_WAIT_REASON: &str = "propagation_delay";
+// The job would download now, but every download slot is taken.
+pub const NZB_SLOT_WAIT_REASON: &str = "nzb_slot";
 // The job waits for room on a disk, in whatever phase it is in.
 pub const DISK_SPACE_WAIT_REASON: &str = "disk_space";
 // The job has more to fetch than its disk holds above the reserve even

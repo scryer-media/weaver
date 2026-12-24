@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::encryption::{
     EncryptionKey, decrypt_value, encrypt_secret_for_write,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{ShareStoreFault, StateError};
 
 use super::{ShareConfig, ShareInvalid};
 use crate::proxies::Consumer;
@@ -119,9 +119,7 @@ impl StoredShare {
                 id: share_id(row)?,
                 name: row.text("name")?,
                 host: row.text("host")?,
-                port: u16::try_from(row.i64("port")?).map_err(|_| {
-                    StateError::Database("SMB share port is outside the supported range".into())
-                })?,
+                port: u16::try_from(row.i64("port")?).map_err(|_| ShareStoreFault::PortRange)?,
                 share: row.text("share")?,
                 username: row.text("username")?,
                 domain: row.text("domain")?,
@@ -147,8 +145,7 @@ impl StoredShare {
 }
 
 fn share_id(row: &SqlRow) -> Result<u32, StateError> {
-    u32::try_from(row.i64("id")?)
-        .map_err(|_| StateError::Database("SMB share id is outside the supported range".into()))
+    u32::try_from(row.i64("id")?).map_err(|_| ShareStoreFault::IdRange.into())
 }
 
 // The columns a save writes, in the order both statements name them, without
@@ -310,9 +307,7 @@ impl SharesPersistenceQueries for SqlDatabase {
                     let id = u32::try_from(last)
                         .ok()
                         .and_then(|last| last.checked_add(1))
-                        .ok_or_else(|| {
-                            StateError::Database("no SMB share ids remain".to_string())
-                        })?;
+                        .ok_or(ShareStoreFault::IdsExhausted)?;
                     args.push(SqlArg::OptText(sealed));
                     args.push(SqlArg::I64(i64::from(id)));
                     tx.execute(

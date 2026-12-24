@@ -764,7 +764,8 @@ impl ScheduleInput {
         if self.action_type == "bandwidth_split"
             && let Some(usenet_pct) = self.split_usenet_pct
         {
-            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)?;
+            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)
+                .map_err(|refused| refused.to_string())?;
         }
         if self.action_type == "set_server_active"
             && (self.server_id.is_none() || self.server_active.is_none())

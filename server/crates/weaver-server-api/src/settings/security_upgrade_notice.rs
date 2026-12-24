@@ -29,7 +29,25 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use crate::observability::spawn_blocking_db;
 
 const SETTING_SECURITY_UPGRADE_NOTICE: &str = "security_upgrade_notice";
-const NOTICE_DISMISSED: &str = "dismissed";
+
+// What is stored of the notice: nothing until it is dismissed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredNotice {
+    Dismissed,
+}
+
+impl StoredNotice {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    // None for a value this version does not know: the notice shows again.
+    fn from_stored(value: &str) -> Option<Self> {
+        (value == Self::Dismissed.as_str()).then_some(Self::Dismissed)
+    }
+}
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct SecurityUpgradeNotice {
@@ -46,11 +64,11 @@ pub struct SecurityUpgradeNotice {
 fn pending(
     legacy_access: bool,
     generation: Option<InstallGeneration>,
-    stored: Option<&str>,
+    stored: Option<StoredNotice>,
 ) -> bool {
     legacy_access
         && generation != Some(InstallGeneration::Authenticated)
-        && stored != Some(NOTICE_DISMISSED)
+        && stored != Some(StoredNotice::Dismissed)
 }
 
 fn notice(pending: bool, auth_cache: &LoginAuthCache) -> SecurityUpgradeNotice {
@@ -76,7 +94,9 @@ pub(crate) async fn status(
                 db.get_setting(SETTING_INSTALL_GENERATION)?
                     .as_deref()
                     .and_then(InstallGeneration::from_stored),
-                db.get_setting(SETTING_SECURITY_UPGRADE_NOTICE)?,
+                db.get_setting(SETTING_SECURITY_UPGRADE_NOTICE)?
+                    .as_deref()
+                    .and_then(StoredNotice::from_stored),
             ))
         })
         .await?
@@ -84,7 +104,7 @@ pub(crate) async fn status(
         (None, None)
     };
     Ok(notice(
-        pending(legacy_access, generation, stored.as_deref()),
+        pending(legacy_access, generation, stored),
         auth_cache,
     ))
 }
@@ -95,7 +115,10 @@ pub(crate) async fn dismiss(
 ) -> async_graphql::Result<SecurityUpgradeNotice> {
     let db = db.clone();
     spawn_blocking_db("settings.security_upgrade_notice.write", move || {
-        db.set_setting(SETTING_SECURITY_UPGRADE_NOTICE, NOTICE_DISMISSED)
+        db.set_setting(
+            SETTING_SECURITY_UPGRADE_NOTICE,
+            StoredNotice::Dismissed.as_str(),
+        )
     })
     .await?;
     Ok(notice(false, auth_cache))
@@ -118,6 +141,6 @@ mod tests {
 
     #[test]
     fn a_dismissed_notice_never_returns() {
-        assert!(!pending(true, None, Some(NOTICE_DISMISSED)));
+        assert!(!pending(true, None, StoredNotice::from_stored("dismissed")));
     }
 }

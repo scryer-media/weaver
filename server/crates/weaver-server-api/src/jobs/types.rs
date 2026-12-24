@@ -303,9 +303,21 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
+// Why an item asks for attention.
+crate::wire_word::wire_words! {
+    AttentionCode {
+        JobFailed => "JOB_FAILED",
+        Attention => "ATTENTION",
+        WaitingForVolumes => "WAITING_FOR_VOLUMES",
+        AwaitingRepair => "AWAITING_REPAIR",
+        UnhealthyArticles => "UNHEALTHY_ARTICLES",
+        Cancelled => "CANCELLED",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct QueueAttention {
-    pub code: String,
+    pub code: AttentionCode,
     pub message: String,
 }
 
@@ -690,6 +702,11 @@ pub struct QueueSnapshot {
     pub generated_at: DateTime<Utc>,
 }
 
+/// A priority that names no level.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
+pub struct UnknownPriority(pub String);
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueuePriority {
     Low,
@@ -702,13 +719,26 @@ impl QueuePriority {
         metadata
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-            .and_then(|(_, value)| normalize_priority_value(value).ok())
-            .as_deref()
-            .map_or(Self::Normal, |value| match value {
-                "HIGH" => Self::High,
-                "LOW" => Self::Low,
-                _ => Self::Normal,
-            })
+            .and_then(|(_, value)| Self::parse(value).ok())
+            .unwrap_or(Self::Normal)
+    }
+
+    /// The word a job's priority attribute holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Normal => "NORMAL",
+            Self::Low => "LOW",
+        }
+    }
+
+    /// The level a caller names, in any case.
+    pub fn parse(value: &str) -> std::result::Result<Self, UnknownPriority> {
+        let value = value.trim();
+        [Self::High, Self::Normal, Self::Low]
+            .into_iter()
+            .find(|level| value.eq_ignore_ascii_case(level.as_str()))
+            .ok_or_else(|| UnknownPriority(value.to_owned()))
     }
 
     pub(crate) const fn rank(self) -> u8 {
@@ -1787,35 +1817,20 @@ pub fn encode_output_files_cursor(cursor: &OutputFilesCursor) -> String {
 
 pub use weaver_server_core::jobs::model::PRIORITY_ATTRIBUTE_KEY;
 
-pub fn normalize_priority_value(value: &str) -> std::result::Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case("high") {
-        return Ok("HIGH".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("normal") {
-        return Ok("NORMAL".to_string());
-    }
-    if trimmed.eq_ignore_ascii_case("low") {
-        return Ok("LOW".to_string());
-    }
-
-    Err(format!(
-        "invalid priority '{trimmed}'; expected HIGH, NORMAL, or LOW"
-    ))
-}
-
-// Why a submission's attributes were refused: a key or value refused as it
-// stands, or the list past one of the attribute bounds.
+// Why a submission's attributes were refused: a key a caller may not set, a
+// priority that names no level, or the list past one of the attribute bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitMetadataError {
-    Refused(String),
+    ReservedKey,
+    Priority(UnknownPriority),
     Limit(weaver_server_core::history::attributes::AttributeLimit),
 }
 
 impl std::fmt::Display for SubmitMetadataError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(message) => f.write_str(message),
+            Self::ReservedKey => f.write_str("reserved attribute key"),
+            Self::Priority(unknown) => write!(f, "{unknown}"),
             Self::Limit(limit) => write!(f, "{limit}"),
         }
     }
@@ -1825,8 +1840,8 @@ impl SubmitMetadataError {
     // `INVALID_INPUT`; a bound also says which in `reason`.
     pub fn into_graphql(self) -> async_graphql::Error {
         match self {
-            Self::Refused(message) => {
-                crate::auth::graphql_error(RefusalCode::InvalidInput, message)
+            Self::ReservedKey | Self::Priority(_) => {
+                crate::auth::graphql_error(RefusalCode::InvalidInput, self.to_string())
             }
             Self::Limit(limit) => attribute_limit_error(limit),
         }
@@ -1850,15 +1865,16 @@ pub fn submit_metadata(
     let mut metadata: Vec<(String, String)> = Vec::new();
     for entry in attributes.unwrap_or_default() {
         if !is_public_history_attribute_key(&entry.key) {
-            return Err(SubmitMetadataError::Refused(
-                "reserved attribute key".to_string(),
-            ));
+            return Err(SubmitMetadataError::ReservedKey);
         }
         if entry.key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY) {
             metadata.retain(|(key, _)| !key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY));
             metadata.push((
                 PRIORITY_ATTRIBUTE_KEY.to_string(),
-                normalize_priority_value(&entry.value).map_err(SubmitMetadataError::Refused)?,
+                QueuePriority::parse(&entry.value)
+                    .map_err(SubmitMetadataError::Priority)?
+                    .as_str()
+                    .to_string(),
             ));
         } else {
             metadata.push((entry.key, entry.value));
@@ -2437,7 +2453,7 @@ fn resolve_queue_item_state(
         return state;
     }
 
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait_reason == Some(weaver_server_core::jobs::handle::NZB_SLOT_WAIT_REASON)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2536,7 +2552,7 @@ pub fn queue_item_state_for_download_accounting(info: QueueStateFacts<'_>) -> Qu
     if let Some(state) = terminal_queue_item_state(info) {
         return state;
     }
-    if info.download_wait_reason == Some("nzb_slot")
+    if info.download_wait_reason == Some(weaver_server_core::jobs::handle::NZB_SLOT_WAIT_REASON)
         && info.run_state != weaver_server_core::RunState::Paused
     {
         return QueueItemState::Queued;
@@ -2560,8 +2576,8 @@ fn attention_for_live_job(
     if let Some(error) = &info.error {
         return Some(QueueAttention {
             code: match state {
-                QueueItemState::Failed => "JOB_FAILED".to_string(),
-                _ => "ATTENTION".to_string(),
+                QueueItemState::Failed => AttentionCode::JobFailed,
+                _ => AttentionCode::Attention,
             },
             message: error.clone(),
         });
@@ -2570,14 +2586,14 @@ fn attention_for_live_job(
     match info.post_state {
         weaver_server_core::PostState::WaitingForVolumes => {
             return Some(QueueAttention {
-                code: "WAITING_FOR_VOLUMES".to_string(),
+                code: AttentionCode::WaitingForVolumes,
                 message: "Waiting for additional archive volumes before extraction can continue"
                     .to_string(),
             });
         }
         weaver_server_core::PostState::AwaitingRepair => {
             return Some(QueueAttention {
-                code: "AWAITING_REPAIR".to_string(),
+                code: AttentionCode::AwaitingRepair,
                 message: "Waiting for verification or repair before extraction can resume"
                     .to_string(),
             });
@@ -2587,7 +2603,7 @@ fn attention_for_live_job(
 
     if info.failed_bytes > 0 && state != QueueItemState::Completed {
         return Some(QueueAttention {
-            code: "UNHEALTHY_ARTICLES".to_string(),
+            code: AttentionCode::UnhealthyArticles,
             message: format!(
                 "{} bytes are currently missing or unhealthy for this item",
                 info.failed_bytes

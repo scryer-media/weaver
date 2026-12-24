@@ -1574,6 +1574,49 @@ pub struct DiskUsage {
     pub free_bytes: u64,
 }
 
+// Whether a news server is asked first.
+crate::wire_word::wire_words! {
+    ServerTier {
+        Primary => "PRIMARY",
+        Backup => "BACKUP",
+    }
+}
+
+// How the pool holds a news server.
+crate::wire_word::wire_words! {
+    ServerHealthState {
+        Healthy => "healthy",
+        Degraded => "degraded",
+        CoolingDown => "cooling_down",
+        Disabled => "disabled",
+    }
+}
+
+impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthState {
+    fn from(state: weaver_server_core::operations::RecordedServerState) -> Self {
+        use weaver_server_core::operations::RecordedServerState as Recorded;
+        match state {
+            Recorded::Healthy => Self::Healthy,
+            Recorded::Degraded => Self::Degraded,
+            Recorded::CoolingDown => Self::CoolingDown,
+            Recorded::Disabled => Self::Disabled,
+        }
+    }
+}
+
+// What a news server is doing.
+crate::wire_word::wire_words! {
+    ServerActivity {
+        Downloading => "downloading",
+        Idle => "idle",
+        Preparing => "preparing",
+        OverLimit => "over_limit",
+        CoolingDown => "cooling_down",
+        Degraded => "degraded",
+        Disabled => "disabled",
+    }
+}
+
 /// Live health for one configured news server, derived from the NNTP connection pool.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
 #[graphql(complex)]
@@ -1584,15 +1627,15 @@ pub struct ServerHealth {
     pub label: String,
     /// "PRIMARY" for every fill server on the top priority level, "BACKUP"
     /// for every other server (lower levels and backfill servers).
-    pub tier: String,
+    pub tier: ServerTier,
     /// One of "healthy", "degraded", "cooling_down", "disabled".
-    pub state: String,
+    pub state: ServerHealthState,
     /// What this server is doing right now, as one word a rail can lead with:
     /// "downloading", "idle", "preparing", "over_limit", "cooling_down",
     /// "degraded" or "disabled". A bare connection fraction reads as a fault
     /// when the pool is deliberately holding back, so the state is the
     /// headline and the counts are the detail.
-    pub activity: String,
+    pub activity: ServerActivity,
     /// When the current activity is expected to end, if the daemon knows:
     /// the holdoff deadline while "over_limit", the cooldown deadline while
     /// "cooling_down". Absent for every activity that has no deadline.
@@ -1686,7 +1729,7 @@ impl ServerHealth {
             .data_opt::<Option<std::sync::Arc<weaver_server_core::operations::UsageRecorder>>>()?
             .as_ref()?;
         let (state, since) = recorder.server_state_since(self.server_id?)?;
-        if state != self.state {
+        if ServerHealthState::from(state) != self.state {
             return None;
         }
         u64::try_from(since)
@@ -1785,31 +1828,31 @@ pub(crate) fn pinned_address_in(
 // requests: a backup whose sockets sit open behind a busy primary is not
 // preparing anything, the job simply has no work for it yet.
 pub(crate) fn server_activity(
-    state: &str,
+    state: ServerHealthState,
     holdoff_active: bool,
     work_waiting: bool,
     pool_busy: bool,
     connections_open: u32,
     connections_busy: u32,
-) -> &'static str {
+) -> ServerActivity {
     match state {
-        "disabled" => return "disabled",
-        "cooling_down" => return "cooling_down",
-        _ => {}
+        ServerHealthState::Disabled => return ServerActivity::Disabled,
+        ServerHealthState::CoolingDown => return ServerActivity::CoolingDown,
+        ServerHealthState::Healthy | ServerHealthState::Degraded => {}
     }
     if holdoff_active {
-        return "over_limit";
+        return ServerActivity::OverLimit;
     }
-    if state == "degraded" {
-        return "degraded";
+    if state == ServerHealthState::Degraded {
+        return ServerActivity::Degraded;
     }
     if connections_busy > 0 {
-        return "downloading";
+        return ServerActivity::Downloading;
     }
     if connections_open > 0 && work_waiting && !pool_busy {
-        return "preparing";
+        return ServerActivity::Preparing;
     }
-    "idle"
+    ServerActivity::Idle
 }
 
 #[cfg(test)]
@@ -1821,45 +1864,45 @@ mod tests {
     #[test]
     fn a_switched_off_server_outranks_every_other_signal() {
         assert_eq!(
-            server_activity("disabled", true, true, true, 8, 8),
-            "disabled"
+            server_activity(ServerHealthState::Disabled, true, true, true, 8, 8),
+            ServerActivity::Disabled
         );
         assert_eq!(
-            server_activity("cooling_down", true, true, true, 8, 8),
-            "cooling_down"
+            server_activity(ServerHealthState::CoolingDown, true, true, true, 8, 8),
+            ServerActivity::CoolingDown
         );
     }
 
     #[test]
     fn a_running_holdoff_outranks_degraded_and_the_socket_counts() {
         assert_eq!(
-            server_activity("healthy", true, true, true, 1, 0),
-            "over_limit"
+            server_activity(ServerHealthState::Healthy, true, true, true, 1, 0),
+            ServerActivity::OverLimit
         );
         assert_eq!(
-            server_activity("degraded", true, true, true, 4, 4),
-            "over_limit"
+            server_activity(ServerHealthState::Degraded, true, true, true, 4, 4),
+            ServerActivity::OverLimit
         );
     }
 
     #[test]
     fn degraded_outranks_the_socket_counts() {
         assert_eq!(
-            server_activity("degraded", false, true, true, 4, 4),
-            "degraded"
+            server_activity(ServerHealthState::Degraded, false, true, true, 4, 4),
+            ServerActivity::Degraded
         );
     }
 
     #[test]
     fn held_open_sockets_with_no_request_read_as_preparing_only_while_work_waits() {
         assert_eq!(
-            server_activity("healthy", false, true, false, 4, 0),
-            "preparing"
+            server_activity(ServerHealthState::Healthy, false, true, false, 4, 0),
+            ServerActivity::Preparing
         );
         // The pool's keep-alive after a finished download is not preparation.
         assert_eq!(
-            server_activity("healthy", false, false, false, 4, 0),
-            "idle"
+            server_activity(ServerHealthState::Healthy, false, false, false, 4, 0),
+            ServerActivity::Idle
         );
     }
 
@@ -1867,20 +1910,26 @@ mod tests {
     fn idle_sockets_behind_a_busy_server_are_idle_not_preparing() {
         // A backup with open sockets while the primary carries the requests
         // is not fetching anything; the job has no work for it yet.
-        assert_eq!(server_activity("healthy", false, true, true, 8, 0), "idle");
+        assert_eq!(
+            server_activity(ServerHealthState::Healthy, false, true, true, 8, 0),
+            ServerActivity::Idle
+        );
     }
 
     #[test]
     fn busy_sockets_read_as_downloading_and_none_reads_as_idle() {
         assert_eq!(
-            server_activity("healthy", false, true, true, 4, 1),
-            "downloading"
+            server_activity(ServerHealthState::Healthy, false, true, true, 4, 1),
+            ServerActivity::Downloading
         );
         assert_eq!(
-            server_activity("healthy", false, false, true, 4, 1),
-            "downloading"
+            server_activity(ServerHealthState::Healthy, false, false, true, 4, 1),
+            ServerActivity::Downloading
         );
-        assert_eq!(server_activity("healthy", false, true, false, 0, 0), "idle");
+        assert_eq!(
+            server_activity(ServerHealthState::Healthy, false, true, false, 0, 0),
+            ServerActivity::Idle
+        );
     }
 
     #[test]

@@ -13,11 +13,44 @@ use crate::system::types::{
     MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
     StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
+use crate::system::types::{ServerActivity, ServerHealthState, ServerTier};
 use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
+
+// What the system's facts are probed for.
+crate::selected_field::selected_fields! {
+    SystemInfoField of "SystemInfo" {
+        ConfiguredStorage => "configuredStorage",
+    }
+}
+
+// What a torrent history's days are read for.
+crate::selected_field::selected_fields! {
+    TorrentHistorySpanField of "TorrentHistory" {
+        Today => "today",
+        RangeStart => "rangeStart",
+        RangeEnd => "rangeEnd",
+        Total => "total",
+    }
+}
+
+// What a torrent history is read for beside its days.
+crate::selected_field::selected_fields! {
+    TorrentHistoryField of "TorrentHistory" {
+        Trackers => "trackers",
+        Live => "live",
+    }
+}
+
+// What a server's health is worked out for.
+crate::selected_field::selected_fields! {
+    ServerHealthField of "ServerHealth" {
+        Activity => "activity",
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct SystemQuery;
@@ -60,7 +93,7 @@ impl SystemQuery {
         let database = ctx.data::<Database>()?;
         // The folders are read and looked at only when the query asks for
         // them: a look can wait on a slow disk.
-        let configured_storage = if ctx.look_ahead().field("configuredStorage").exists() {
+        let configured_storage = if SystemInfoField::ConfiguredStorage.asked(&ctx.look_ahead()) {
             let storage_inputs =
                 with_timed_config_read(config, "system.query.system_info", |cfg| {
                     configured_storage_inputs(cfg)
@@ -310,12 +343,10 @@ impl SystemQuery {
             .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let fields = ctx.look_ahead();
         let wants = TorrentHistoryWants {
-            span: ["today", "rangeStart", "rangeEnd", "total"]
-                .iter()
-                .any(|name| fields.field(name).exists()),
-            trackers: fields.field("trackers").exists(),
+            span: TorrentHistorySpanField::any_asked(&fields),
+            trackers: TorrentHistoryField::Trackers.asked(&fields),
         };
-        let live = match fields.field("live").exists() {
+        let live = match TorrentHistoryField::Live.asked(&fields) {
             true => ctx
                 .data_opt::<weaver_server_core::torrents::service::TorrentService>()
                 .map_or_default(|torrents| TorrentLiveTotals::of(&torrents.metrics().published)),
@@ -456,7 +487,7 @@ impl SystemQuery {
         // Only `activity` reads it, and only to tell "preparing" from "idle",
         // so a query that does not select `activity` does not look.
         let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
-        let work_waiting = ctx.look_ahead().field("activity").exists()
+        let work_waiting = ServerHealthField::Activity.asked(&ctx.look_ahead())
             && !handle.is_globally_paused()
             && state.read_queue(|inner| inner.work_waiting());
         match live_pool.or(fallback_pool) {
@@ -814,7 +845,7 @@ async fn collect_server_health(
     struct ServerLoadSnapshot {
         host: String,
         port: u16,
-        tier: String,
+        tier: ServerTier,
         active: usize,
         configured: usize,
         penalty_until: Option<u64>,
@@ -841,7 +872,7 @@ async fn collect_server_health(
             ServerLoadSnapshot {
                 host: cfg.host.clone(),
                 port: cfg.port,
-                tier: tier.to_string(),
+                tier,
                 active,
                 configured,
                 penalty_until,
@@ -873,10 +904,10 @@ async fn collect_server_health(
             let srv = health.server(idx);
             let body = transport_by_server.get(&idx).copied();
             let state = match srv.state() {
-                weaver_nntp::ServerState::Healthy => "healthy",
-                weaver_nntp::ServerState::Degraded { .. } => "degraded",
-                weaver_nntp::ServerState::CoolingDown { .. } => "cooling_down",
-                weaver_nntp::ServerState::Disabled { .. } => "disabled",
+                weaver_nntp::ServerState::Healthy => ServerHealthState::Healthy,
+                weaver_nntp::ServerState::Degraded { .. } => ServerHealthState::Degraded,
+                weaver_nntp::ServerState::CoolingDown { .. } => ServerHealthState::CoolingDown,
+                weaver_nntp::ServerState::Disabled { .. } => ServerHealthState::Disabled,
             };
             let open = snapshot.open;
             let busy = snapshot.busy;
@@ -892,26 +923,29 @@ async fn collect_server_health(
             // a quarantine carries a monotonic one, which only means anything
             // to the browser once it is rebased on the wall clock here.
             let activity_until = match activity {
-                "over_limit" => snapshot.penalty_until,
-                "cooling_down" => match srv.state() {
+                ServerActivity::OverLimit => snapshot.penalty_until,
+                ServerActivity::CoolingDown => match srv.state() {
                     weaver_nntp::ServerState::CoolingDown { until, .. } => {
                         instant_to_epoch_ms(*until)
                     }
                     _ => None,
                 },
-                "disabled" => match srv.state() {
+                ServerActivity::Disabled => match srv.state() {
                     weaver_nntp::ServerState::Disabled { until, .. } => instant_to_epoch_ms(*until),
                     _ => None,
                 },
-                _ => None,
+                ServerActivity::Downloading
+                | ServerActivity::Idle
+                | ServerActivity::Preparing
+                | ServerActivity::Degraded => None,
             };
             ServerHealth {
                 label: format!("{}:{}", snapshot.host, snapshot.port),
                 host: snapshot.host,
                 port: snapshot.port,
                 tier: snapshot.tier,
-                state: state.to_string(),
-                activity: activity.to_string(),
+                state,
+                activity,
                 activity_until_epoch_ms: activity_until,
                 connections_open: open,
                 connections_busy: busy,
@@ -949,7 +983,7 @@ async fn collect_server_health(
 // priority number any fill server has), "BACKUP" for every other server:
 // lower levels and backfill servers. One pass for the level, one for the
 // labels, whatever the number of servers and levels.
-fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
+fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<ServerTier> {
     let top = groups
         .iter()
         .zip(backfill)
@@ -961,9 +995,9 @@ fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
         .zip(backfill)
         .map(|(group, backfill)| {
             if !backfill && Some(*group) == top {
-                "PRIMARY"
+                ServerTier::Primary
             } else {
-                "BACKUP"
+                ServerTier::Backup
             }
         })
         .collect()
@@ -980,7 +1014,7 @@ fn absolutize_default_browse_path(path: String) -> std::io::Result<std::path::Pa
 
 #[cfg(test)]
 mod server_tier_tests {
-    use super::server_tiers;
+    use super::{ServerTier, server_tiers};
 
     // Thirteen servers over five levels, three of them on the top level and
     // one a backfill server placed on it: all three fill servers are
@@ -992,8 +1026,11 @@ mod server_tier_tests {
         backfill[3] = true;
         backfill[12] = true;
         let tiers = server_tiers(&groups, &backfill);
-        assert_eq!(tiers[..3], ["PRIMARY"; 3]);
-        assert!(tiers[3..].iter().all(|tier| *tier == "BACKUP"), "{tiers:?}");
+        assert_eq!(tiers[..3], [ServerTier::Primary; 3]);
+        assert!(
+            tiers[3..].iter().all(|tier| *tier == ServerTier::Backup),
+            "{tiers:?}"
+        );
     }
 
     // The top level is the lowest priority number in use, not zero, and a
@@ -1002,9 +1039,17 @@ mod server_tier_tests {
     fn the_top_level_is_the_lowest_number_a_fill_server_has() {
         assert_eq!(
             server_tiers(&[0, 5, 5, 9], &[true, false, false, false]),
-            ["BACKUP", "PRIMARY", "PRIMARY", "BACKUP"]
+            [
+                ServerTier::Backup,
+                ServerTier::Primary,
+                ServerTier::Primary,
+                ServerTier::Backup
+            ]
         );
-        assert_eq!(server_tiers(&[0, 1], &[true, true]), ["BACKUP", "BACKUP"]);
+        assert_eq!(
+            server_tiers(&[0, 1], &[true, true]),
+            [ServerTier::Backup, ServerTier::Backup]
+        );
         assert!(server_tiers(&[], &[]).is_empty());
     }
 }

@@ -588,6 +588,11 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::Server(_)
         | StateError::Schedule(_)
         | StateError::Confirmation(_)
+        | StateError::Routing(_)
+        | StateError::Vpn(_)
+        | StateError::Share(_)
+        | StateError::Setting(_)
+        | StateError::Seal(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => ActionResult::Failed,
     }

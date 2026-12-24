@@ -76,14 +76,58 @@ pub(super) enum ImportError {
     Failed,
 }
 
-impl ImportError {
-    const fn code(self) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportCode {
+    TooLarge,
+    Invalid,
+    BadRequest,
+    Disabled,
+    Failed,
+}
+
+impl ImportCode {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::TooLarge => "TORRENT_IMPORT_TOO_LARGE",
-            Self::Invalid(_) => "TORRENT_IMPORT_INVALID",
+            Self::Invalid => "TORRENT_IMPORT_INVALID",
             Self::BadRequest => "TORRENT_IMPORT_BAD_REQUEST",
             Self::Disabled => Protocol::Torrent.names().disabled_code.as_str(),
             Self::Failed => "TORRENT_IMPORT_FAILED",
+        }
+    }
+}
+
+impl Serialize for ImportCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+// What is wrong with files qBittorrent did not save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum InvalidReason {
+    TooLarge,
+    NotBencode,
+    NotADictionary,
+    TooDeep,
+    TooMany,
+    MissingKey,
+    WrongType,
+    #[serde(rename = "NOT_UTF8")]
+    NotUtf8,
+    InvalidValue,
+    InfoHashMismatch,
+}
+
+impl ImportError {
+    const fn code(self) -> ImportCode {
+        match self {
+            Self::TooLarge => ImportCode::TooLarge,
+            Self::Invalid(_) => ImportCode::Invalid,
+            Self::BadRequest => ImportCode::BadRequest,
+            Self::Disabled => ImportCode::Disabled,
+            Self::Failed => ImportCode::Failed,
         }
     }
 
@@ -96,7 +140,7 @@ impl ImportError {
         }
     }
 
-    const fn reason(self) -> Option<&'static str> {
+    const fn reason(self) -> Option<InvalidReason> {
         match self {
             Self::Invalid(error) => Some(invalid_reason(error)),
             Self::TooLarge | Self::BadRequest | Self::Disabled | Self::Failed => None,
@@ -104,18 +148,18 @@ impl ImportError {
     }
 }
 
-const fn invalid_reason(error: TorrentImportError) -> &'static str {
+const fn invalid_reason(error: TorrentImportError) -> InvalidReason {
     match error {
-        TorrentImportError::TooLarge { .. } => "TOO_LARGE",
-        TorrentImportError::NotBencode { .. } => "NOT_BENCODE",
-        TorrentImportError::NotADictionary { .. } => "NOT_A_DICTIONARY",
-        TorrentImportError::TooDeep { .. } => "TOO_DEEP",
-        TorrentImportError::TooMany(_) => "TOO_MANY",
-        TorrentImportError::MissingKey(_) => "MISSING_KEY",
-        TorrentImportError::WrongType(_) => "WRONG_TYPE",
-        TorrentImportError::NotUtf8(_) => "NOT_UTF8",
-        TorrentImportError::InvalidValue(_) => "INVALID_VALUE",
-        TorrentImportError::InfoHashMismatch => "INFO_HASH_MISMATCH",
+        TorrentImportError::TooLarge { .. } => InvalidReason::TooLarge,
+        TorrentImportError::NotBencode { .. } => InvalidReason::NotBencode,
+        TorrentImportError::NotADictionary { .. } => InvalidReason::NotADictionary,
+        TorrentImportError::TooDeep { .. } => InvalidReason::TooDeep,
+        TorrentImportError::TooMany(_) => InvalidReason::TooMany,
+        TorrentImportError::MissingKey(_) => InvalidReason::MissingKey,
+        TorrentImportError::WrongType(_) => InvalidReason::WrongType,
+        TorrentImportError::NotUtf8(_) => InvalidReason::NotUtf8,
+        TorrentImportError::InvalidValue(_) => InvalidReason::InvalidValue,
+        TorrentImportError::InfoHashMismatch => InvalidReason::InfoHashMismatch,
     }
 }
 
@@ -150,9 +194,9 @@ impl IntoResponse for ImportError {
     fn into_response(self) -> Response {
         #[derive(Serialize)]
         struct Body {
-            code: &'static str,
+            code: ImportCode,
             #[serde(skip_serializing_if = "Option::is_none")]
-            reason: Option<&'static str>,
+            reason: Option<InvalidReason>,
         }
         let body = Body {
             code: self.code(),

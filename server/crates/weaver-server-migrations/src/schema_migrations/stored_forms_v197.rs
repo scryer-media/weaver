@@ -13,6 +13,12 @@
 // older versions read past. An access mode in other letters is left as it is:
 // it never admitted anyone, and does not start to here.
 //
+// The torrent encryption `prefer`, the word for allowed before preferred
+// existed, becomes `allowed`: in the setting, in a tracker rule, and in the
+// recommendation of the tracker file a rule is bound to. Migration 154 did
+// the first two for a database it upgraded; a restored bundle from before it
+// still holds them.
+//
 // A restore of an older bundle runs the same step. The keys and the values
 // are spelled out here as they stood at schema 197, so later changes to the
 // code do not change what this step does.
@@ -32,6 +38,17 @@ const SWITCHES: [&str; 4] = [
     "torrent.i2p_rule_offered",
 ];
 const ACCESS_MODE: &str = "access_mode";
+
+// A binding is kept as compact JSON, where only the member itself has these
+// quotes unescaped. One row per rule the operator made.
+const ENCRYPTIONS: [&str; 3] = [
+    "UPDATE settings SET value = 'allowed'
+      WHERE key = 'torrent.encryption' AND value = 'prefer'",
+    "UPDATE tracker_rules SET encryption = 'allowed' WHERE encryption = 'prefer'",
+    r#"UPDATE tracker_rules
+          SET bound = REPLACE(bound, '"encryption":"prefer"', '"encryption":"allowed"')
+        WHERE bound LIKE '%"encryption":"prefer"%'"#,
+];
 
 fn switch_form(stored: &str) -> Option<&'static str> {
     match stored.trim().to_ascii_lowercase().as_str() {
@@ -98,5 +115,9 @@ pub async fn store_one_form(conn: &mut SqlConn<'_>, now: i64) -> Result<(), Stat
     for key in SWITCHES {
         rewrite_setting(conn, key, switch_form).await?;
     }
-    rewrite_setting(conn, ACCESS_MODE, access_mode_form).await
+    rewrite_setting(conn, ACCESS_MODE, access_mode_form).await?;
+    for statement in ENCRYPTIONS {
+        conn.execute(statement, &[]).await?;
+    }
+    Ok(())
 }

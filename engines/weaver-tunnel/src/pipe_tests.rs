@@ -1290,7 +1290,7 @@ async fn destination_failures_do_not_cool_rungs_and_path_cooldown_is_flat() {
             Some(&DialError::Refused(io::Error::other("origin refused"))),
         );
     }
-    assert_eq!(ladder.rung_states(), ["STANDBY"]);
+    assert_eq!(ladder.rung_states(), [RungState::Standby]);
     for _ in 0..3 {
         for _ in 0..20 {
             ladder.report_rung(0, Some(&DialError::Egress(io::Error::other("link failed"))));
@@ -2812,7 +2812,7 @@ async fn a_full_tunnel_waits_for_room_without_cooling_its_rung() {
     };
     assert!(Arc::ptr_eq(&waits.waits[0], &freed.notify()));
     assert_eq!(host.dials(), 0, "nothing leaves by the host's own address");
-    assert_eq!(ladder.rung_states()[0], "STANDBY");
+    assert_eq!(ladder.rung_states()[0], RungState::Standby);
 
     // A probe of the leg waits as well.
     target.purpose = Purpose::NntpProbe { server: 1, leg: 0 };
@@ -2829,7 +2829,7 @@ async fn a_full_tunnel_waits_for_room_without_cooling_its_rung() {
         panic!("a full tunnel is at capacity");
     };
     assert!(Arc::ptr_eq(&waits.waits[0], &freed.notify()));
-    assert_eq!(ladder.rung_states(), ["STANDBY"]);
+    assert_eq!(ladder.rung_states(), [RungState::Standby]);
 }
 
 // A full first proxy does not spill a usenet connection onto the second
@@ -3056,7 +3056,7 @@ async fn other_dials_over_a_full_tunnel_go_on_to_the_next_rung() {
         ]);
         let dialed = ladder.dial(&target).await.unwrap();
         assert_eq!(dialed.path.rung, Some(1));
-        assert_eq!(ladder.rung_states()[0], "STANDBY");
+        assert_eq!(ladder.rung_states()[0], RungState::Standby);
         listener.accept().await.unwrap();
     }
 }
@@ -4448,7 +4448,7 @@ async fn a_dial_that_skipped_a_cooling_rung_wakes_when_its_cooldown_ends() {
     assert!(ladder.room(&nntp).is_err());
     notified.await;
     assert!(ladder.room(&nntp).is_ok());
-    assert_eq!(ladder.rung_states()[0], "FAILING");
+    assert_eq!(ladder.rung_states()[0], RungState::Failing);
 }
 
 // A rung that is cooling and full gives both of its signals.

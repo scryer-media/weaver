@@ -30,6 +30,13 @@ use crate::jobs::types::{
 use crate::refusal_code::RefusalCode;
 use crate::settings::types::SeedingPolicyInput;
 
+// What an add reads its torrent for.
+crate::selected_field::selected_fields! {
+    SubmitTorrentField of "SubmitTorrentResult" {
+        Torrent => "torrent",
+    }
+}
+
 pub(super) fn action_error(error: ActionError) -> async_graphql::Error {
     let (code, message) = action_refusal(&error);
     graphql_error(code, message)
@@ -166,9 +173,13 @@ impl TorrentsMutation {
             }
             Err(error) => return Err(add_error(error)),
         };
-        let torrent = read_torrent(ctx, &ctx.look_ahead().field("torrent"), job_id.0)
-            .await?
-            .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
+        let torrent = read_torrent(
+            ctx,
+            &SubmitTorrentField::Torrent.within(&ctx.look_ahead()),
+            job_id.0,
+        )
+        .await?
+        .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
         Ok(SubmitTorrentResultGql {
             accepted: status != SubmitTorrentStatusGql::Duplicate,
             status,

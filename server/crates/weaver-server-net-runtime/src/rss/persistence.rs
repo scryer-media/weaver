@@ -45,9 +45,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
     // it has yet to do, a page at a time, each page in one write
     // transaction, so a pass cut short goes on at the next start.
     fn seal_rss_links(&self, key: &EncryptionKey) -> Result<(), StateError> {
-        use weaver_server_db::persistence::encryption::{
-            decrypt_value, encrypt_value, is_encrypted,
-        };
+        use weaver_server_db::persistence::encryption::{decrypt_value, is_encrypted, seal_value};
 
         let key = key.clone();
         let datastore = self.borrow().datastore();
@@ -68,7 +66,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                 for row in &rows {
                     page.push((
                         row.i64("id")?,
-                        encrypt_value(&key, &row.text("url")?).map_err(StateError::Database)?,
+                        seal_value(&key, &row.text("url")?)?,
                     ));
                 }
                 let sql = format!(
@@ -129,7 +127,7 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
                             Some(url)
                         }
                         Some(url) => {
-                            Some(encrypt_value(&key, &url).map_err(StateError::Database)?)
+                            Some(seal_value(&key, &url)?)
                         }
                         None => None,
                     };
@@ -286,8 +284,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
 
         let datastore = self.borrow().datastore();
         let encrypted_password =
-            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
-                .map_err(StateError::Database)?;
+            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
         let args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let routing = routing.cloned();
@@ -339,8 +336,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
 
         let datastore = self.borrow().datastore();
         let encrypted_password =
-            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
-                .map_err(StateError::Database)?;
+            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
         let mut args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let id = args.remove(0);

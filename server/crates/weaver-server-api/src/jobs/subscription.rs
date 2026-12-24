@@ -13,6 +13,7 @@ use crate::jobs::types::{
     DuplicateSummaryInfo, PreparedQueueFilter, load_duplicate_summaries_chunked,
     matches_queue_event_filter_prepared,
 };
+use crate::schema::jobs_query::{QueueItemField, items_ask};
 use weaver_server_core::jobs::handle::{HoldOwner, HoldSet};
 
 #[derive(Default)]
@@ -75,8 +76,8 @@ impl JobsSubscription {
             .data::<weaver_server_core::SharedPipelineState>()?
             .clone();
         let prepared_filter = PreparedQueueFilter::new(filter.as_ref());
-        let wants_disk_write = ctx.look_ahead().field("items").field("diskWrite").exists();
-        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
+        let wants_disk_write = items_ask(ctx, QueueItemField::DiskWrite);
+        let wants_torrent = items_ask(ctx, QueueItemField::Torrent);
         let throttled = Box::pin(snapshot_triggers(&handle, &db, FULL_SNAPSHOT_PERIOD));
 
         let memo = Arc::new(std::sync::Mutex::new(QueueSnapshotMemo::default()));
@@ -183,7 +184,7 @@ impl JobsSubscription {
         let replay = ctx.data::<crate::jobs::replay::QueueEventReplay>()?.clone();
         let db = ctx.data::<Database>()?.clone();
         let wants = crate::jobs::query::page_wants(ctx);
-        let wants_torrent = ctx.look_ahead().field("items").field("torrent").exists();
+        let wants_torrent = items_ask(ctx, QueueItemField::Torrent);
         let mut triggers = Box::pin(snapshot_triggers(&handle, &db, PAGE_UPDATE_PERIOD));
         Ok(async_stream::stream! {
             // What a page shows beyond its rows' revision: the live speed in

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::encryption::SealFault;
+
 // An operator's input that was refused. `code` is stable and part of the API;
 // `message` is the plain sentence; `params` holds the values the sentence
 // names, for a client that words the refusal itself.
@@ -86,6 +88,27 @@ pub enum StateError {
     #[error("{0}")]
     Confirmation(ConfirmationStoreFault),
 
+    // Stored routes, proxies, egresses or DNS settings that cannot be read or
+    // written.
+    #[error("{0}")]
+    Routing(RoutingStoreFault),
+
+    // The stored VPN accounts, which cannot be read or written.
+    #[error("{0}")]
+    Vpn(VpnStoreFault),
+
+    // The stored SMB shares, which cannot be read or written.
+    #[error("{0}")]
+    Share(ShareStoreFault),
+
+    // A stored setting that is not one of its key's values.
+    #[error("{0}")]
+    Setting(SettingStoreFault),
+
+    // A secret that was not sealed, so it was not stored.
+    #[error("database error: {0}")]
+    Seal(#[from] SealFault),
+
     // The system's random source gave nothing, so what was to be drawn from
     // it was not made.
     #[error("the system's random source failed: {0}")]
@@ -133,6 +156,68 @@ pub enum ServerStoreFault {
     SpeedRange,
     #[error("database error: server download quota limit exceeds database range")]
     QuotaRange,
+    #[error("database error: speed limit is out of range")]
+    SpeedLimitRange,
+    #[error("database error: server {0} not found")]
+    NotFound(u32),
+    #[error("database error: server id is outside the supported range")]
+    IdRange,
+    #[error("database error: {0}")]
+    StoredId(std::num::TryFromIntError),
+    #[error("database error: {owner} {id} has no transfer policy")]
+    NoTransferPolicy { owner: PolicyOwner, id: u32 },
+    #[error("database error: server download usage reset did not create state for server {0}")]
+    UsageNotReset(u32),
+    #[error("database error: server download usage {0} is too large")]
+    UsageTooLarge(UsageField),
+    #[error("database error: server download usage {0} must not be negative")]
+    UsageNegative(UsageField),
+    #[error("database error: server download usage {0} is invalid")]
+    UsageInvalid(UsageField),
+}
+
+// Whose bytes a transfer policy holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyOwner {
+    Server,
+    Egress,
+}
+
+impl std::fmt::Display for PolicyOwner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Server => "server",
+            Self::Egress => "egress",
+        })
+    }
+}
+
+// A value of a stored usage row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageField {
+    ServerId,
+    LifetimeBytes,
+    QuotaBaselineBytes,
+    UploadLifetimeBytes,
+    UploadQuotaBaselineBytes,
+    WindowStart,
+    WindowEnd,
+    UpdatedAt,
+}
+
+impl std::fmt::Display for UsageField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::ServerId => "server id",
+            Self::LifetimeBytes => "lifetime bytes",
+            Self::QuotaBaselineBytes => "quota baseline bytes",
+            Self::UploadLifetimeBytes => "upload lifetime bytes",
+            Self::UploadQuotaBaselineBytes => "upload quota baseline bytes",
+            Self::WindowStart => "window start",
+            Self::WindowEnd => "window end",
+            Self::UpdatedAt => "updated at",
+        })
+    }
 }
 
 impl From<ServerStoreFault> for StateError {
@@ -206,6 +291,133 @@ impl From<NetworkStoreFault> for StateError {
     }
 }
 
+// Why the stored routes, proxies, egresses and DNS settings cannot be read or
+// written, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum RoutingStoreFault {
+    #[error("database error: {0}")]
+    Number(#[from] std::num::TryFromIntError),
+    #[error("database error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("database error: {0}")]
+    Address(#[from] std::net::AddrParseError),
+    #[error("database error: {0}")]
+    Seal(#[from] SealFault),
+    #[error("database error: encryption key required for proxy credentials")]
+    NoKey,
+    #[error("database error: cannot decrypt proxy credentials")]
+    CredentialsUnreadable,
+    #[error("database error: invalid stored proxy credentials")]
+    CredentialsInvalid,
+    #[error("database error: proxy no longer exists")]
+    ProxyGone,
+    #[error("database error: proxy revision changed")]
+    ProxyRevisionChanged,
+    #[error("database error: SSH host key does not match persisted trust")]
+    HostKeyMismatch,
+    #[error("database error: proxy save returned no profile")]
+    NoProfileSaved,
+    #[error("database error: one save names a proxy twice")]
+    ProxyNamedTwice,
+    #[error("database error: missing interface binding")]
+    InterfaceMissing,
+    #[error("database error: missing source address")]
+    SourceAddressMissing,
+    #[error("database error: unknown stored egress binding")]
+    UnknownBinding,
+    #[error("database error: {}", .0.message)]
+    EgressInvalid(Refusal),
+    #[error("database error: invalid egress quota period '{0}'")]
+    UnknownQuotaPeriod(String),
+    #[error("database error: invalid egress quota weekday '{0}'")]
+    UnknownQuotaWeekday(String),
+    #[error("database error: unknown stored route consumer {0}")]
+    UnknownConsumer(String),
+    #[error("database error: cannot allocate egress id")]
+    NoEgressId,
+    #[error("database error: egress ids are exhausted")]
+    EgressIdsExhausted,
+    #[error("database error: cannot allocate pool id")]
+    NoPoolId,
+    #[error("database error: unknown stored DNS profile kind")]
+    UnknownDnsProfileKind,
+    #[error("database error: unknown stored DNS answerer")]
+    UnknownDnsAnswerer,
+    #[error("database error: unknown stored DNS trust")]
+    UnknownDnsTrust,
+    #[error("database error: unknown stored DNS transit")]
+    UnknownDnsTransit,
+    #[error("database error: cannot allocate an id")]
+    NoDnsId,
+    #[error("database error: cannot count rows")]
+    NoDnsCount,
+    #[error("database error: DNS server list is too large to store")]
+    DnsServersTooLarge,
+}
+
+impl From<RoutingStoreFault> for StateError {
+    fn from(fault: RoutingStoreFault) -> Self {
+        Self::Routing(fault)
+    }
+}
+
+// Why the stored VPN accounts cannot be read or written, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum VpnStoreFault {
+    #[error("database error: {0}")]
+    Number(#[from] std::num::TryFromIntError),
+    #[error("database error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("database error: {0}")]
+    Address(#[from] std::net::AddrParseError),
+    #[error("database error: {0}")]
+    Seal(#[from] SealFault),
+    #[error("database error: unknown VPN account state")]
+    UnknownState,
+    #[error("database error: encryption key required for VPN account secrets")]
+    NoKey,
+    #[error("database error: account count missing")]
+    NoCount,
+    #[error("database error: VPN account ids exhausted")]
+    IdsExhausted,
+}
+
+impl From<VpnStoreFault> for StateError {
+    fn from(fault: VpnStoreFault) -> Self {
+        Self::Vpn(fault)
+    }
+}
+
+// Why the stored SMB shares cannot be read or written, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ShareStoreFault {
+    #[error("database error: SMB share port is outside the supported range")]
+    PortRange,
+    #[error("database error: SMB share id is outside the supported range")]
+    IdRange,
+    #[error("database error: no SMB share ids remain")]
+    IdsExhausted,
+}
+
+impl From<ShareStoreFault> for StateError {
+    fn from(fault: ShareStoreFault) -> Self {
+        Self::Share(fault)
+    }
+}
+
+// Why a stored setting is not one of its key's values, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingStoreFault {
+    #[error("database error: {key} is not a port: {stored}")]
+    NotAPort { key: &'static str, stored: String },
+}
+
+impl From<SettingStoreFault> for StateError {
+    fn from(fault: SettingStoreFault) -> Self {
+        Self::Setting(fault)
+    }
+}
+
 // Why stored state did not load. `Read`: the database did not return it, or
 // what it returned did not decrypt, and a later try may read it. `Rows`: it
 // returned it, and a value in it is not one this build takes.
@@ -240,6 +452,11 @@ impl StateError {
             | Self::Server(_)
             | Self::Schedule(_)
             | Self::Confirmation(_)
+            | Self::Routing(_)
+            | Self::Vpn(_)
+            | Self::Share(_)
+            | Self::Setting(_)
+            | Self::Seal(_)
             | Self::TaskEnded(_)
             | Self::NoRandomBytes(_) => None,
         }
@@ -281,6 +498,11 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Server(_)
                 | StateError::Schedule(_)
                 | StateError::Confirmation(_)
+                | StateError::Routing(_)
+                | StateError::Vpn(_)
+                | StateError::Share(_)
+                | StateError::Setting(_)
+                | StateError::Seal(_)
                 | StateError::TaskEnded(_)
                 | StateError::NoRandomBytes(_) => false,
             },

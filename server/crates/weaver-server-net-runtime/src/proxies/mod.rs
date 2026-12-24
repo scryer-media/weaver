@@ -48,5 +48,6 @@ pub use routed_http::{PublicAddress, leg_public_address, public_address};
 pub use routed_http::{RoutedReply, RoutedRequest, routed_send};
 pub use runtime::*;
 pub use socket_ledger::*;
+pub use weaver_server_net::proxies::RungState;
 pub use weaver_server_net::proxies::weighted;
 pub use weighted::*;

@@ -629,7 +629,7 @@ impl SettingsMutation {
             Some(chosen),
             &detected,
             handle,
-            ctx.look_ahead().field("options").exists(),
+            crate::schema::settings_query::HardwareProfileField::Options.asked(&ctx.look_ahead()),
         ))
     }
 

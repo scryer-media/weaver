@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::networking::LegState;
 use crate::refusal_code::RefusalCode;
 use crate::{
     auth::AdminGuard,
@@ -527,7 +528,7 @@ fn refresh_profile<'a>(
     })
 }
 
-mod i2p;
+pub(crate) mod i2p;
 
 #[derive(Default, async_graphql::MergedObject)]
 pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
@@ -698,7 +699,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
             .status(),
         None => proxies::RoutingStatus::default(),
     };
-    let active = legs.iter().find(|leg| leg.state == "UP");
+    let active = legs.iter().find(|leg| leg.state == LegState::Up);
     let selected_proxy_id = active.map_or(status.selected_proxy_id, |leg| leg.selected_proxy_id);
     let state = if let Some(leg) = active {
         if leg.selected_proxy_id.is_some() {
@@ -709,7 +710,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     } else if !legs.is_empty()
         && legs
             .iter()
-            .all(|leg| matches!(leg.state.as_str(), "DOWN" | "BLOCKED"))
+            .all(|leg| matches!(leg.state, LegState::Down | LegState::Blocked))
     {
         RoutingState::Blocked
     } else {

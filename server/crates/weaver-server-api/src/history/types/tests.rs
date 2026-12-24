@@ -44,7 +44,7 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
     assert_eq!(item.attributes.len(), 1);
     assert_eq!(item.attributes[0].key, "source");
     assert_eq!(item.attributes[0].value, "rss");
-    assert_eq!(item.attention.unwrap().code, "JOB_FAILED");
+    assert_eq!(item.attention.unwrap().code, AttentionCode::JobFailed);
     assert_eq!(item.created_at.timestamp(), 1_700_000_000);
     assert_eq!(item.completed_at.timestamp(), 1_700_000_100);
 }

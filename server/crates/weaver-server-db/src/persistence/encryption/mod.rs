@@ -103,25 +103,45 @@ impl EncryptionKey {
     }
 }
 
-// Encrypt a plaintext string. Returns `enc:v1:<base64(nonce || ciphertext || tag)>`.
-pub fn encrypt_value(key: &EncryptionKey, plaintext: &str) -> Result<String, String> {
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
+// Why a secret was not sealed, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum SealFault {
+    #[error("encryption key is required to store secrets")]
+    NoKey,
+    #[error("failed to create cipher: Invalid Length")]
+    KeyLength,
+    #[error("failed to generate nonce: {0}")]
+    NoRandomBytes(getrandom::Error),
+    #[error("failed to create nonce: {0}")]
+    NonceLength(std::array::TryFromSliceError),
+    #[error("encryption failed: {0}")]
+    Cipher(aes_gcm::Error),
+}
 
+// The nonce, then the ciphertext and its tag.
+fn sealed_parts(key: &EncryptionKey, plaintext: &[u8]) -> Result<Vec<u8>, SealFault> {
+    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes).map_err(|_| SealFault::KeyLength)?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce_bytes).map_err(|e| format!("failed to generate nonce: {e}"))?;
-    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-        .map_err(|e| format!("failed to create nonce: {e}"))?;
-
+    getrandom::fill(&mut nonce_bytes).map_err(SealFault::NoRandomBytes)?;
+    let nonce = Nonce::try_from(nonce_bytes.as_slice()).map_err(SealFault::NonceLength)?;
     let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_bytes())
-        .map_err(|e| format!("encryption failed: {e}"))?;
+        .encrypt(&nonce, plaintext)
+        .map_err(SealFault::Cipher)?;
+    let mut sealed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    sealed.extend_from_slice(&nonce_bytes);
+    sealed.extend_from_slice(&ciphertext);
+    Ok(sealed)
+}
 
-    let mut combined = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    combined.extend_from_slice(&nonce_bytes);
-    combined.extend_from_slice(&ciphertext);
+// Encrypt a plaintext string. Returns `enc:v1:<base64(nonce || ciphertext || tag)>`.
+pub fn seal_value(key: &EncryptionKey, plaintext: &str) -> Result<String, SealFault> {
+    let sealed = sealed_parts(key, plaintext.as_bytes())?;
+    Ok(format!("{ENCRYPTED_PREFIX}{}", STANDARD.encode(sealed)))
+}
 
-    Ok(format!("{ENCRYPTED_PREFIX}{}", STANDARD.encode(&combined)))
+// [`seal_value`], for a caller that reports a plain sentence.
+pub fn encrypt_value(key: &EncryptionKey, plaintext: &str) -> Result<String, String> {
+    seal_value(key, plaintext).map_err(|fault| fault.to_string())
 }
 
 // Decrypt a stored value. If it doesn't have the `enc:v1:` prefix, return as-is (plaintext passthrough).
@@ -161,20 +181,10 @@ pub const ENCRYPTED_BYTES_PREFIX: &[u8] = b"enc:b1:";
 // cipher and key as [`encrypt_value`], without its base64, for a value kept
 // in a binary column.
 pub fn encrypt_bytes(key: &EncryptionKey, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce_bytes).map_err(|e| format!("failed to generate nonce: {e}"))?;
-    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-        .map_err(|e| format!("failed to create nonce: {e}"))?;
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
-        .map_err(|e| format!("encryption failed: {e}"))?;
-    let mut stored =
-        Vec::with_capacity(ENCRYPTED_BYTES_PREFIX.len() + NONCE_LEN + ciphertext.len());
+    let sealed = sealed_parts(key, plaintext).map_err(|fault| fault.to_string())?;
+    let mut stored = Vec::with_capacity(ENCRYPTED_BYTES_PREFIX.len() + sealed.len());
     stored.extend_from_slice(ENCRYPTED_BYTES_PREFIX);
-    stored.extend_from_slice(&nonce_bytes);
-    stored.extend_from_slice(&ciphertext);
+    stored.extend_from_slice(&sealed);
     Ok(stored)
 }
 
@@ -225,16 +235,7 @@ pub fn maybe_encrypt(
     key: Option<&EncryptionKey>,
     value: &Option<String>,
 ) -> Result<Option<String>, String> {
-    let Some(v) = value.as_deref() else {
-        return Ok(None);
-    };
-    if v.is_empty() || is_encrypted(v) {
-        return Ok(Some(v.to_string()));
-    }
-    let Some(key) = key else {
-        return Err("encryption key is required to store secrets".to_string());
-    };
-    encrypt_value(key, v).map(Some)
+    encrypt_secret_for_write(key, value).map_err(|fault| fault.to_string())
 }
 
 // Encrypt a secret for new writes. Plaintext compatibility is read-only: callers
@@ -242,7 +243,7 @@ pub fn maybe_encrypt(
 pub fn encrypt_secret_for_write(
     key: Option<&EncryptionKey>,
     value: &Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, SealFault> {
     let Some(v) = value.as_deref() else {
         return Ok(None);
     };
@@ -250,9 +251,9 @@ pub fn encrypt_secret_for_write(
         return Ok(Some(v.to_string()));
     }
     let Some(key) = key else {
-        return Err("encryption key is required to store secrets".to_string());
+        return Err(SealFault::NoKey);
     };
-    encrypt_value(key, v).map(Some)
+    seal_value(key, v).map(Some)
 }
 
 // Decrypt a value if it's encrypted. Returns as-is if not encrypted or empty/None.

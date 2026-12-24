@@ -11,6 +11,30 @@ use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
 use weaver_server_core::torrents::queries::TorrentsQueries;
 
+// What the hardware profile is worked out for.
+crate::selected_field::selected_fields! {
+    HardwareProfileField of "HardwareProfileSettings" {
+        Options => "options",
+    }
+}
+
+// What a tracker rule is read for beside its row.
+crate::selected_field::selected_fields! {
+    TrackerRuleField of "TrackerRule" {
+        HostPatterns => "hostPatterns",
+        ArchivePasswordCount => "archivePasswordCount",
+    }
+}
+
+// What a tracker rule's certificate is read for.
+crate::selected_field::selected_fields! {
+    TrackerRuleCertificateField of "TrackerRule" {
+        HasSsl => "hasSsl",
+        SslSubject => "sslSubject",
+        SslNotAfter => "sslNotAfter",
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SettingsQuery;
 
@@ -88,7 +112,7 @@ impl SettingsQuery {
             selected,
             &probe,
             handle,
-            ctx.look_ahead().field("options").exists(),
+            HardwareProfileField::Options.asked(&ctx.look_ahead()),
         ))
     }
 
@@ -123,11 +147,9 @@ impl SettingsQuery {
     ) -> Result<Vec<crate::settings::types::TrackerRule>> {
         let db = ctx.data::<Database>()?.clone();
         let selected = ctx.look_ahead();
-        let hosts = selected.field("hostPatterns").exists();
-        let certificate = ["hasSsl", "sslSubject", "sslNotAfter"]
-            .iter()
-            .any(|name| selected.field(name).exists());
-        let passwords = selected.field("archivePasswordCount").exists();
+        let hosts = TrackerRuleField::HostPatterns.asked(&selected);
+        let certificate = TrackerRuleCertificateField::any_asked(&selected);
+        let passwords = TrackerRuleField::ArchivePasswordCount.asked(&selected);
         spawn_blocking_with(
             move || {
                 let rules = db.tracker_rules_for_display(hosts, certificate, passwords)?;

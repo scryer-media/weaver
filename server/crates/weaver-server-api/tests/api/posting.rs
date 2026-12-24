@@ -255,8 +255,10 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
 // article (a refused login) answers no Message-ID, sends or Message-IDs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_job_answers_its_reason_and_last_try() {
+    use weaver_posting::{PostFailureReason, PostStage};
     use weaver_server_core::posting::store::{
-        JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, Settle, UploadCounters, UploadStatus,
+        JobFailure, JobFailureReason, LastTry, MAX_FAILURE_FIELD_CHARS, Settle, UploadCounters,
+        UploadStatus,
     };
 
     let harness = TestHarness::new_with_posting(false).await;
@@ -281,11 +283,11 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 with_try,
                 settle(JobFailure {
-                    reason: "REJECTED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::Rejected),
                     last_try: Some(LastTry {
                         server: Some(host),
                         message_id: Some("part@example.invalid".to_owned()),
-                        stage: "AWAITING_REPLY".to_owned(),
+                        stage: PostStage::AwaitingReply,
                         reply_code: Some(441),
                         reply_text: Some("posting failed".to_owned()),
                         sends: Some(2),
@@ -299,11 +301,11 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 refused,
                 settle(JobFailure {
-                    reason: "SERVER_REFUSED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::ServerRefused),
                     last_try: Some(LastTry {
                         server: Some("news.example.invalid".to_owned()),
                         message_id: None,
-                        stage: "LOGIN".to_owned(),
+                        stage: PostStage::Login,
                         reply_code: Some(481),
                         reply_text: Some("Authentication failed".to_owned()),
                         sends: None,
@@ -317,7 +319,7 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             .settle(
                 without,
                 settle(JobFailure {
-                    reason: "INPUT_CHANGED".to_owned(),
+                    reason: JobFailureReason::Post(PostFailureReason::InputChanged),
                     last_try: None,
                 }),
             )

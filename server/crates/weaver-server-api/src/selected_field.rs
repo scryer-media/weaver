@@ -11,10 +11,10 @@ macro_rules! selected_fields {
             $($name,)+
         }
 
+        #[allow(dead_code)]
         impl $fields {
             #[cfg(test)]
             pub(crate) const TYPE: &'static str = $type;
-            #[allow(dead_code)]
             pub(crate) const ALL: &'static [Self] = &[$(Self::$name,)+];
 
             pub(crate) const fn name(self) -> &'static str {
@@ -30,6 +30,21 @@ macro_rules! selected_fields {
             ) -> async_graphql::Lookahead<'a> {
                 selection.field(self.name())
             }
+
+            // Whether `selection`, one of the type, asks for the field.
+            pub(crate) fn asked(self, selection: &async_graphql::Lookahead<'_>) -> bool {
+                self.within(selection).exists()
+            }
+
+            // Whether `selection` asks for any of the fields here.
+            pub(crate) fn any_asked(selection: &async_graphql::Lookahead<'_>) -> bool {
+                Self::ALL.iter().any(|field| field.asked(selection))
+            }
+
+            // The field a request names `name`. None for one not here.
+            pub(crate) fn named(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|field| field.name() == name)
+            }
         }
     };
 }
@@ -38,9 +53,32 @@ pub(crate) use selected_fields;
 
 #[cfg(test)]
 mod tests {
+    use crate::auth::guards::ScriptRunQuery;
     use crate::auth::other_devices::OtherDevicesField;
+    use crate::history::types::{HistoryAttributeField, HistoryItemField};
     use crate::posting::servers::PostingServerField;
     use crate::posting::types::{UploadJobField, UploadJobPageField, UploadTorrentTextField};
+    use crate::proxies::i2p::accepted::{I2pNameField, I2pNamesPageField};
+    use crate::proxies::i2p::{
+        I2pBootstrapField, I2pListPreviewField, I2pRouterDetailField, I2pRouterStatusField,
+        I2pSignerField,
+    };
+    use crate::schema::history_query::{HistoryPageField, JobDetailField};
+    use crate::schema::jobs_query::{
+        JobOutputTotalsField, QueueItemField, QueuePageField, QueueSnapshotField,
+    };
+    use crate::schema::rules_query::StandingField;
+    use crate::schema::settings_query::{
+        HardwareProfileField, TrackerRuleCertificateField, TrackerRuleField,
+    };
+    use crate::schema::system_query::{
+        ServerHealthField, SystemInfoField, TorrentHistoryField, TorrentHistorySpanField,
+    };
+    use crate::torrents::cross_seed::CrossSeedPageField;
+    use crate::torrents::mutation::SubmitTorrentField;
+    use crate::torrents::query::TorrentPageField;
+    use crate::torrents::subscription::TorrentChangesField;
+    use crate::torrents::{SharedTorrentField, TorrentField, TorrentUnpackingField};
     use crate::vpn_providers::VpnServerPageField;
     use crate::webhooks::{WebhookPageField, WebhookRowField};
 
@@ -72,8 +110,39 @@ mod tests {
             };
         }
         check!(
+            CrossSeedPageField,
+            HardwareProfileField,
+            HistoryAttributeField,
+            HistoryItemField,
+            HistoryPageField,
+            I2pBootstrapField,
+            I2pListPreviewField,
+            I2pNameField,
+            I2pNamesPageField,
+            I2pRouterDetailField,
+            I2pRouterStatusField,
+            I2pSignerField,
+            JobDetailField,
+            JobOutputTotalsField,
             OtherDevicesField,
             PostingServerField,
+            QueueItemField,
+            QueuePageField,
+            QueueSnapshotField,
+            ScriptRunQuery,
+            ServerHealthField,
+            SharedTorrentField,
+            StandingField,
+            SubmitTorrentField,
+            SystemInfoField,
+            TorrentChangesField,
+            TorrentField,
+            TorrentHistoryField,
+            TorrentHistorySpanField,
+            TorrentPageField,
+            TorrentUnpackingField,
+            TrackerRuleCertificateField,
+            TrackerRuleField,
             UploadJobField,
             UploadJobPageField,
             UploadTorrentTextField,

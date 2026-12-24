@@ -127,6 +127,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_older_word_for_allowed_encryption_becomes_allowed() {
+        use crate::settings::repository::SettingsRepositoryQueries as _;
+        use weaver_server_settings::settings::model::{TorrentEncryption, TrackerRule};
+
+        // The words in a binding's own text stay as they are.
+        let named = r#"say \"encryption\":\"prefer\" here"#;
+        let bound = |encryption: &str| {
+            format!(
+                r#"{{"name":"{named}","revision":"1","imported_at_ms":1,"locked":[],"recommended":{{"encryption":"{encryption}"}},"host_patterns":["tracker.example"]}}"#
+            )
+        };
+        let rule = |id: u8, encryption: &str, bound: &str| {
+            format!(
+                "INSERT INTO tracker_rules (id, name, encryption, bound, never_pause,
+                     created_at_ms, updated_at_ms)
+                 VALUES ({id}, 'rule {id}', '{encryption}', '{bound}', 0, 1, 1);"
+            )
+        };
+        let rows = format!(
+            "INSERT INTO settings (key, value) VALUES ('torrent.encryption', 'prefer');{}{}",
+            rule(1, "prefer", &bound("prefer")),
+            rule(2, "require", &bound("preferred")),
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let db = upgraded_from_196(&directory, &rows).await;
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(
+                db.get_setting("torrent.encryption").unwrap().as_deref(),
+                Some("allowed")
+            );
+            let rules: Vec<TrackerRule> = db.list_tracker_rules().unwrap();
+            let read: Vec<_> = rules
+                .iter()
+                .map(|rule| {
+                    let binding = rule.bound.as_ref().expect("the rule stays bound");
+                    assert_eq!(binding.name, r#"say "encryption":"prefer" here"#);
+                    (rule.encryption, binding.recommended.encryption)
+                })
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    (
+                        Some(TorrentEncryption::Allowed),
+                        Some(TorrentEncryption::Allowed)
+                    ),
+                    (
+                        Some(TorrentEncryption::Require),
+                        Some(TorrentEncryption::Preferred)
+                    ),
+                ]
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn a_mark_already_in_the_form_is_kept_and_a_fresh_install_has_none() {
         for (rows, mark) in [
             (

@@ -1262,8 +1262,12 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
             FIELD_PEX => terms.pex = switch()?,
             FIELD_LSD => terms.lsd = switch()?,
             FIELD_ENCRYPTION => {
-                terms.encryption =
-                    Some(named(value, &path, TorrentEncryption::parse, ENCRYPTIONS)?);
+                terms.encryption = Some(named(
+                    value,
+                    &path,
+                    TorrentEncryption::parse_input,
+                    ENCRYPTIONS,
+                )?);
             }
             FIELD_PEER_TCP => terms.peer_tcp = switch()?,
             FIELD_PEER_UTP => terms.peer_utp = switch()?,

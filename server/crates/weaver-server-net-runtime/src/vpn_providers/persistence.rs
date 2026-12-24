@@ -7,15 +7,15 @@ use super::{
 };
 use crate::database::NetDatabase;
 use std::collections::HashMap;
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::{StateError, VpnStoreFault};
 use weaver_server_db::persistence::{
-    encryption::{decrypt_value, encrypt_value},
+    encryption::{decrypt_value, seal_value},
     sql_runtime::{SqlArg, SqlRow, SqlRuntime, max_rows_for_engine, max_rows_for_tx},
 };
 
 // A storage fault. Input the operator can correct is a `VpnProviderRefusal`.
-fn error(e: impl std::fmt::Display) -> StateError {
-    StateError::Database(e.to_string())
+fn error(fault: impl Into<VpnStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 const ACCOUNT_COLUMNS: &str = "id, provider, label, state, servers_fetched_at, created_at";
@@ -28,7 +28,7 @@ fn account_row(row: &SqlRow) -> Result<VpnAccount, StateError> {
         provider: row.text("provider")?,
         label: row.text("label")?,
         state: VpnAccountState::parse(&row.text("state")?)
-            .ok_or_else(|| error("unknown VPN account state"))?,
+            .ok_or_else(|| error(VpnStoreFault::UnknownState))?,
         servers_fetched_at_ms: row.opt_i64("servers_fetched_at")?,
         created_at_ms: row.i64("created_at")?,
     })
@@ -233,14 +233,14 @@ fn key_for<D: NetDatabase>(
     db.borrow()
         .encryption_key()
         .cloned()
-        .ok_or_else(|| error("encryption key required for VPN account secrets"))
+        .ok_or_else(|| error(VpnStoreFault::NoKey))
 }
 
 fn seal_session(
     key: &weaver_server_db::persistence::encryption::EncryptionKey,
     session: &SessionBlob,
 ) -> Result<String, StateError> {
-    encrypt_value(key, &serde_json::to_string(session).map_err(error)?).map_err(error)
+    seal_value(key, &serde_json::to_string(session).map_err(error)?).map_err(error)
 }
 
 impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
@@ -322,7 +322,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         let session = session
             .map(|session| seal_session(&key, session))
             .transpose()?;
-        let tunnel = encrypt_value(&key, &tunnel.to_sealed_json()).map_err(error)?;
+        let tunnel = seal_value(&key, &tunnel.to_sealed_json()).map_err(error)?;
         let (provider, label) = (provider.to_owned(), label.to_owned());
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
@@ -336,7 +336,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                             &[],
                         )
                         .await?
-                        .ok_or_else(|| error("account count missing"))?;
+                        .ok_or_else(|| error(VpnStoreFault::NoCount))?;
                     if usize::try_from(row.i64("accounts")?).map_err(error)? >= MAX_VPN_ACCOUNTS {
                         return Err(VpnProviderRefusal::AccountLimitReached.into());
                     }
@@ -345,7 +345,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                         .max(i64::from(after))
                         .checked_add(1)
                         .and_then(|id| u32::try_from(id).ok())
-                        .ok_or_else(|| error("VPN account ids exhausted"))?;
+                        .ok_or_else(|| error(VpnStoreFault::IdsExhausted))?;
                     let state = VpnAccountState::Linked;
                     tx.execute(
                         "INSERT INTO vpn_provider_accounts (id, provider, label, session, tunnel, state, servers_fetched_at, servers_digest, created_at) VALUES ({}, {}, {}, {}, {}, {}, NULL, NULL, {})",

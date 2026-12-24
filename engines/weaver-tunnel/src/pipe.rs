@@ -2762,7 +2762,7 @@ impl Dialer for SessionHop {
     }
 }
 
-struct RungState {
+struct RungRecord {
     until: Option<tokio::time::Instant>,
     failures: u32,
     // Raised when the rung's cooldown ends, so a dial that skipped the rung
@@ -2771,7 +2771,7 @@ struct RungState {
     // The timer that raises `cooled` at `until`.
     timer: Option<tokio::task::AbortHandle>,
 }
-impl RungState {
+impl RungRecord {
     fn new() -> Self {
         Self {
             until: None,
@@ -2809,7 +2809,7 @@ impl RungState {
         }
     }
 }
-impl Drop for RungState {
+impl Drop for RungRecord {
     fn drop(&mut self) {
         if let Some(timer) = self.timer.take() {
             timer.abort();
@@ -2817,16 +2817,27 @@ impl Drop for RungState {
     }
 }
 
+// What a ladder makes of one of its rungs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RungState {
+    // Ready to carry.
+    Standby,
+    // Its last dials failed, and it may be tried.
+    Failing,
+    // Its path failed, and it is left alone for a while.
+    Cooldown,
+}
+
 pub struct Fallback {
     rungs: Vec<Arc<dyn Dialer>>,
-    states: Arc<Mutex<Vec<RungState>>>,
+    states: Arc<Mutex<Vec<RungRecord>>>,
     // How long a rung whose path failed is left alone before it is tried
     // again. Flat: a rung is a whole path, and the ladder below it carries
     // the work meanwhile.
     rung_cooldown: Duration,
 }
 impl Fallback {
-    pub fn rung_states(&self) -> Vec<&'static str> {
+    pub fn rung_states(&self) -> Vec<RungState> {
         let now = tokio::time::Instant::now();
         self.states
             .lock()
@@ -2834,11 +2845,11 @@ impl Fallback {
             .iter()
             .map(|state| {
                 if state.until.is_some_and(|until| until > now) {
-                    "COOLDOWN"
+                    RungState::Cooldown
                 } else if state.failures > 0 {
-                    "FAILING"
+                    RungState::Failing
                 } else {
-                    "STANDBY"
+                    RungState::Standby
                 }
             })
             .collect()
@@ -2881,7 +2892,7 @@ impl Fallback {
     }
     // A ladder that leaves a failed rung alone for `rung_cooldown`.
     pub fn with_rung_cooldown(rungs: Vec<Arc<dyn Dialer>>, rung_cooldown: Duration) -> Self {
-        let states = (0..rungs.len()).map(|_| RungState::new()).collect();
+        let states = (0..rungs.len()).map(|_| RungRecord::new()).collect();
         Self {
             rungs,
             states: Arc::new(Mutex::new(states)),

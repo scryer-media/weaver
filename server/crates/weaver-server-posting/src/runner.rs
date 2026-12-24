@@ -25,7 +25,8 @@ use weaver_server_disk::operations::room_wait::Disk;
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_posting_store::store::StartedQueued;
 use weaver_server_posting_store::{
-    JobFailure, PostingCode, Settle, UploadCounters, UploadErrorCode, UploadKind, UploadStatus,
+    JobFailure, JobFailureReason, PostingCode, Settle, UploadCounters, UploadErrorCode, UploadKind,
+    UploadStatus,
 };
 
 use crate::files;
@@ -79,7 +80,7 @@ enum Pick {
 pub(crate) enum Failure {
     Job(JobError),
     Nzb(std::io::Error),
-    Panicked(String),
+    Panicked(tokio::task::JoinError),
 }
 
 pub(crate) struct RunEnd {
@@ -827,7 +828,7 @@ async fn turn(
         }
     };
     let end = end.unwrap_or_else(|error| RunEnd {
-        outcome: Err(Failure::Panicked(error.to_string())),
+        outcome: Err(Failure::Panicked(error)),
         failed_nzb: None,
         failed_articles: 0,
     });
@@ -1262,13 +1263,13 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                 None,
             )
         }
-        Err(Failure::Panicked(text)) => {
+        Err(Failure::Panicked(error)) => {
             delete_staging(inner, id, staging);
             settle(
                 UploadStatus::Failed,
-                Some((PostingCode::PostFailed.into(), text)),
+                Some((PostingCode::PostFailed.into(), error.to_string())),
                 Some(JobFailure {
-                    reason: "PANICKED".to_owned(),
+                    reason: JobFailureReason::Panicked,
                     last_try: None,
                 }),
                 None,
@@ -1290,16 +1291,16 @@ fn warn_failed(id: u64, failure: &JobFailure) {
     match &failure.last_try {
         Some(last) => tracing::warn!(
             id,
-            reason = %failure.reason,
+            reason = failure.reason.code(),
             server = last.server.as_deref().unwrap_or("-"),
             message_id = last.message_id.as_deref().unwrap_or("-"),
-            stage = %last.stage,
+            stage = last.stage.code(),
             reply_code = last.reply_code,
             reply_text = last.reply_text.as_deref().unwrap_or(""),
             sends = last.sends,
             message_ids = last.message_ids,
             "a posting job's part was not delivered"
         ),
-        None => tracing::warn!(id, reason = %failure.reason, "a posting job failed"),
+        None => tracing::warn!(id, reason = failure.reason.code(), "a posting job failed"),
     }
 }

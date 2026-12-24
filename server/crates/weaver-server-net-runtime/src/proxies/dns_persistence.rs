@@ -19,11 +19,11 @@ use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
 };
-use weaver_server_db::persistence::{NetworkStoreFault, StateError};
+use weaver_server_db::persistence::{NetworkStoreFault, RoutingStoreFault, StateError};
 use weaver_tunnel::pipe::DnsChoice;
 
-fn error(value: impl std::fmt::Display) -> StateError {
-    StateError::Database(value.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 /// A stored server list whose servers cannot be read: its id, and why.
@@ -133,15 +133,16 @@ fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<StoredServersFault>),
 fn profile_row(row: &SqlRow) -> Result<DnsProfile, StateError> {
     let id = u32::try_from(row.i64("id")?).map_err(error)?;
     let text = |column: &str| row.text(column);
-    let kind =
-        super::kind_of(&text("kind")?).ok_or_else(|| error("unknown stored DNS profile kind"))?;
-    let who = super::who_of(&text("who")?).ok_or_else(|| error("unknown stored DNS answerer"))?;
-    let trust =
-        super::trust_of(&text("trust")?).ok_or_else(|| error("unknown stored DNS trust"))?;
+    let kind = super::kind_of(&text("kind")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsProfileKind))?;
+    let who =
+        super::who_of(&text("who")?).ok_or_else(|| error(RoutingStoreFault::UnknownDnsAnswerer))?;
+    let trust = super::trust_of(&text("trust")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsTrust))?;
     let transit = row
         .opt_text("transit")?
         .map(|transit| {
-            super::transit_of(&transit).ok_or_else(|| error("unknown stored DNS transit"))
+            super::transit_of(&transit).ok_or_else(|| error(RoutingStoreFault::UnknownDnsTransit))
         })
         .transpose()?;
     let server_list_id = row
@@ -500,7 +501,7 @@ async fn next_id(tx: &mut SqlTx<'_>, table: &str) -> Result<u32, StateError> {
             &[],
         )
         .await?
-        .ok_or_else(|| error("cannot allocate an id"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsId))?;
     u32::try_from(row.i64("next_id")?).map_err(error)
 }
 
@@ -508,7 +509,7 @@ async fn count(tx: &mut SqlTx<'_>, table: &str) -> Result<usize, StateError> {
     let row = tx
         .fetch_optional(&format!("SELECT COUNT(*) AS n FROM {table}"), &[])
         .await?
-        .ok_or_else(|| error("cannot count rows"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsCount))?;
     usize::try_from(row.i64("n")?).map_err(error)
 }
 
@@ -743,7 +744,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         list.validate()?;
         let stored = super::stored_servers(&list.servers).map_err(error)?;
         if stored.len() > super::MAX_STORED_SERVERS_BYTES {
-            return Err(error("DNS server list is too large to store"));
+            return Err(error(RoutingStoreFault::DnsServersTooLarge));
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {

@@ -191,8 +191,7 @@ impl OidcProviderQueries for Database {
         let sealed = encrypt_secret_for_write(
             self.encryption_key(),
             &Some(provider.client_secret.expose().to_string()),
-        )
-        .map_err(StateError::Database)?
+        )?
         .unwrap_or_default();
         let datastore = self.datastore();
         let provider = provider.clone();

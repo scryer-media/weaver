@@ -19,8 +19,8 @@ use weaver_torrent::core::Id20;
 use weaver_torrent::{FetchPhase, Magnet};
 
 use super::{
-    FailureVerdict, JobSource, OutputShape, ReportEnvironment, SupportReport, SupportReportError,
-    clip, human_age, human_bytes, known_status, write_environment, yes_no,
+    FailureVerdict, JobSource, OTHER_STATUS, OutputShape, ReportEnvironment, SupportReport,
+    SupportReportError, clip, human_age, human_bytes, recorded_status, write_environment, yes_no,
 };
 use crate::history::JobEvent;
 use crate::jobs::JobId;
@@ -36,7 +36,7 @@ use crate::torrents::metrics::{
 use crate::torrents::service::{PeerKinds, TorrentLeg, TorrentSupport};
 use crate::torrents::sessions::TorrentRouteReason;
 use crate::torrents::status::{self, StopCause};
-use crate::torrents::{NamedBy, TorrentTracker, TrackerStatus};
+use crate::torrents::{NamedBy, TorrentState, TorrentTracker, TrackerStatus};
 use crate::{JobHistoryRow, JobInfo};
 
 // Trackers listed in the text before the rest are left to the JSON.
@@ -270,6 +270,25 @@ impl TrackerOutcome {
     }
 }
 
+// The job status a held torrent's state answers to. The states no job has
+// are said by `state` alone.
+const fn torrent_status(state: TorrentState) -> &'static str {
+    match state {
+        TorrentState::Queued
+        | TorrentState::FetchingMetadata
+        | TorrentState::CheckingFiles
+        | TorrentState::Downloading
+        | TorrentState::Stalled
+        | TorrentState::Seeding
+        | TorrentState::Paused
+        | TorrentState::Moving => state.as_str(),
+        TorrentState::CheckingResumeData
+        | TorrentState::Stopped
+        | TorrentState::NeedsCertificate
+        | TorrentState::FilesMissing => OTHER_STATUS,
+    }
+}
+
 fn tracker_status(status: TrackerStatus) -> &'static str {
     match status {
         TrackerStatus::NotContacted => "not_contacted",
@@ -495,7 +514,7 @@ impl TorrentJobSection {
 
     pub fn from_held(held: &TorrentSupport, now_ms: i64) -> Self {
         let view = &held.view;
-        let mut section = Self::empty(JobSource::Queue, known_status(view.state.as_str()));
+        let mut section = Self::empty(JobSource::Queue, torrent_status(view.state));
         section.state = Some(view.state.as_str());
         section.why = why(view.stated, view.detail.as_deref());
         section.route_reason = view.route_reason.map(route_reason);
@@ -567,18 +586,15 @@ impl TorrentJobSection {
     // The queue's word on the job, where it has one. A failure its stop
     // names already stands: the queue has only the words of it.
     fn apply_live(&mut self, info: &JobInfo) {
-        self.status = known_status(info.status.persisted_status());
+        self.status = info.status.persisted_status();
         if let (None, Some(error)) = (self.failure, info.error.as_deref()) {
             self.failure = Some(FailureVerdict::classify(error));
         }
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (
-            HistoryStatus::parse(&row.status),
-            row.error_message.as_deref(),
-        ) {
+        let mut section = Self::empty(JobSource::History, recorded_status(row));
+        section.failure = match (row.recorded_status(), row.error_message.as_deref()) {
             (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
             (Some(HistoryStatus::Failed), message) => {
                 Some(FailureVerdict::classify(message.unwrap_or("")))

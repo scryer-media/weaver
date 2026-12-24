@@ -17,6 +17,7 @@ use weaver_server_core::tags::TagsQueries;
 
 use super::*;
 use crate::history::types::history_delete_row_state_from_core;
+use crate::history::types::{HistoryAttributeField, HistoryItemField};
 use crate::jobs::types::load_duplicate_summaries_chunked;
 
 enum HistoryQueryPlan {
@@ -282,10 +283,9 @@ pub(crate) async fn load_history_items(
     let HistoryQueryPlan::Query(mut history_filter) = plan else {
         return Ok(Vec::new());
     };
-    let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
-    let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
-    history_filter.attributes =
-        crate::history::types::history_items_read_attributes(&ctx.look_ahead());
+    let want_delete_states = HistoryItemField::DeleteOperation.asked(&ctx.look_ahead());
+    let want_duplicates = HistoryItemField::DuplicateSummary.asked(&ctx.look_ahead());
+    history_filter.attributes = HistoryAttributeField::any_asked(&ctx.look_ahead());
     spawn_blocking_with(
         move || {
             // Live rows are left out in SQL, before the page is cut, so a page
@@ -349,6 +349,25 @@ pub(crate) async fn server_hosts_by_id(config: &SharedConfig) -> HashMap<u32, St
     .await
 }
 
+// What a job's event log is read for.
+crate::selected_field::selected_fields! {
+    JobDetailField of "JobDetailSnapshot" {
+        JobTimeline => "jobTimeline",
+        JobEvents => "jobEvents",
+    }
+}
+
+// What a history page is read for.
+crate::selected_field::selected_fields! {
+    HistoryPageField of "HistoryPage" {
+        Items => "items",
+        TotalCount => "totalCount",
+        Counts => "counts",
+        CategoryCounts => "categoryCounts",
+        ProtocolCounts => "protocolCounts",
+    }
+}
+
 // How much of a job's event log a detail snapshot reads: nothing when the
 // query selects neither `jobTimeline` nor `jobEvents`, only the page's newest
 // window when it selects `jobEvents` alone, and the timeline's wider tail
@@ -362,9 +381,9 @@ pub(crate) enum JobDetailEventRead {
 
 impl JobDetailEventRead {
     pub(crate) fn for_selection(selection: async_graphql::Lookahead<'_>) -> Self {
-        if selection.field("jobTimeline").exists() {
+        if JobDetailField::JobTimeline.asked(&selection) {
             Self::Timeline
-        } else if selection.field("jobEvents").exists() {
+        } else if JobDetailField::JobEvents.asked(&selection) {
             Self::Window
         } else {
             Self::Nothing
@@ -562,15 +581,15 @@ impl HistoryPageFields {
 
     fn selected(ctx: &Context<'_>) -> Self {
         let page = ctx.look_ahead();
-        let items = page.field("items");
+        let items = HistoryPageField::Items.within(&page);
         Self {
-            total_count: page.field("totalCount").exists(),
-            counts: page.field("counts").exists(),
-            category_counts: page.field("categoryCounts").exists(),
-            protocol_counts: page.field("protocolCounts").exists(),
-            delete_operation: items.field("deleteOperation").exists(),
-            duplicate_summary: items.field("duplicateSummary").exists(),
-            attributes: crate::history::types::history_items_read_attributes(&items),
+            total_count: HistoryPageField::TotalCount.asked(&page),
+            counts: HistoryPageField::Counts.asked(&page),
+            category_counts: HistoryPageField::CategoryCounts.asked(&page),
+            protocol_counts: HistoryPageField::ProtocolCounts.asked(&page),
+            delete_operation: HistoryItemField::DeleteOperation.asked(&items),
+            duplicate_summary: HistoryItemField::DuplicateSummary.asked(&items),
+            attributes: HistoryAttributeField::any_asked(&items),
         }
     }
 }

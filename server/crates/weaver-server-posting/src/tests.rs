@@ -3950,9 +3950,9 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
         Some(PostingCode::NotPermitted.as_str())
     );
     let failure = held.failure.expect("a held job keeps its last refusal");
-    assert_eq!(failure.reason, "NOT_PERMITTED");
+    assert_eq!(failure.reason.code(), "NOT_PERMITTED");
     let last = failure.last_try.expect("the refusal's try");
-    assert_eq!(last.stage, "AT_POST");
+    assert_eq!(last.stage.code(), "AT_POST");
     assert_eq!(last.reply_code, Some(440));
     assert!(last.message_id.is_some(), "a refused POST is of an article");
     service.shutdown().await;
@@ -3994,8 +3994,9 @@ async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_part_keeps_its_reason_and_last_try() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::PostFailureReason;
     use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage};
-    use weaver_server_posting_store::{JobFailure, LastTry};
+    use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
     let files = inputs(root.path());
@@ -4060,11 +4061,11 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
     assert_eq!(
         failed.failure,
         Some(JobFailure {
-            reason: "REJECTED".to_owned(),
+            reason: JobFailureReason::Post(PostFailureReason::Rejected),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: Some("part2@example.invalid".to_owned()),
-                stage: "AWAITING_REPLY".to_owned(),
+                stage: PostStage::AwaitingReply,
                 reply_code: Some(441),
                 reply_text: Some("posting failed".to_owned()),
                 sends: Some(2),
@@ -4080,8 +4081,9 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_posting::PostFailureReason;
     use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal};
-    use weaver_server_posting_store::{JobFailure, LastTry};
+    use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
     let files = inputs(root.path());
@@ -4138,11 +4140,11 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     assert_eq!(
         held.failure,
         Some(JobFailure {
-            reason: "SERVER_REFUSED".to_owned(),
+            reason: JobFailureReason::Post(PostFailureReason::ServerRefused),
             last_try: Some(LastTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: None,
-                stage: "LOGIN".to_owned(),
+                stage: PostStage::Login,
                 reply_code: Some(481),
                 reply_text: Some("Authentication failed".to_owned()),
                 sends: None,
@@ -5160,7 +5162,7 @@ fn a_made_password_is_32_letters_and_digits() {
                 .zip(0u8..)
                 .for_each(|(byte, i)| *byte = if i % 2 == 0 { 248 } else { i / 2 }),
         }
-        Ok(())
+        Ok::<(), String>(())
     })
     .unwrap();
     assert_eq!(from, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef");

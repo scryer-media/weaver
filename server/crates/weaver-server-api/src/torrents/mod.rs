@@ -3,9 +3,9 @@
 
 pub mod cross_seed;
 mod indexers;
-mod mutation;
-mod query;
-mod subscription;
+pub(crate) mod mutation;
+pub(crate) mod query;
+pub(crate) mod subscription;
 pub mod types;
 
 pub use indexers::{CrossSeedIndexersMutation, CrossSeedIndexersQuery};
@@ -39,13 +39,42 @@ fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
     })
 }
 
+// What a torrent selection is read for.
+crate::selected_field::selected_fields! {
+    TorrentField of "Torrent" {
+        Trackers => "trackers",
+        Tags => "tags",
+        Files => "files",
+        PeerConnections => "peerConnections",
+        CrossSeeds => "crossSeeds",
+        Unpacking => "unpacking",
+        SavePath => "savePath",
+    }
+}
+
+// What a list of torrents reads in one load for them all.
+crate::selected_field::selected_fields! {
+    SharedTorrentField of "Torrent" {
+        MagnetLink => "magnetLink",
+        WebSeeds => "webSeeds",
+        CrossSeedOf => "crossSeedOf",
+    }
+}
+
+// What a torrent's unpacking is read for.
+crate::selected_field::selected_fields! {
+    TorrentUnpackingField of "TorrentUnpacking" {
+        Files => "files",
+    }
+}
+
 // What one torrent's selection `field` shows beside its own fields. Its
 // files are paged by their own read, so the view is read without them.
 fn shown_of(field: &Lookahead<'_>) -> Shown {
     Shown {
         files: false,
-        trackers: field.field("trackers").exists(),
-        tags: field.field("tags").exists(),
+        trackers: TorrentField::Trackers.asked(field),
+        tags: TorrentField::Tags.asked(field),
         attributes: false,
     }
 }
@@ -107,10 +136,7 @@ impl MagnetShare {
     /// `items`, each holding one share of the links of them all, when
     /// `field`, the selection of one of them, asks for what is shared.
     fn share(items: &mut [TorrentGql], field: &Lookahead<'_>) {
-        if !["magnetLink", "webSeeds", "crossSeedOf"]
-            .iter()
-            .any(|name| field.field(name).exists())
-        {
+        if !SharedTorrentField::any_asked(field) {
             return;
         }
         let shared = Self::of(items.iter().map(|item| JobId(item.id)).collect());
@@ -260,34 +286,37 @@ async fn changed_torrent(ctx: &Context<'_>, id: u64) -> Result<TorrentGql> {
 // list: `field` is the selection of one of its torrents. Asked before any
 // read.
 fn refuse_detail_only(field: &Lookahead<'_>, under: &str) -> Result<()> {
-    refuse(
-        &[
-            ("files", field.field("files").exists()),
-            ("peerConnections", field.field("peerConnections").exists()),
-            ("crossSeeds", field.field("crossSeeds").exists()),
-            (
-                "unpacking.files",
-                field.field("unpacking").field("files").exists(),
-            ),
-        ],
-        under,
-    )
+    for name in [
+        TorrentField::Files,
+        TorrentField::PeerConnections,
+        TorrentField::CrossSeeds,
+    ] {
+        if name.asked(field) {
+            return Err(on_detail_only(name.name(), under));
+        }
+    }
+    let unpacking = TorrentField::Unpacking;
+    let files = TorrentUnpackingField::Files;
+    if files.asked(&unpacking.within(field)) {
+        let name = format!("{}.{}", unpacking.name(), files.name());
+        return Err(on_detail_only(&name, under));
+    }
+    Ok(())
 }
 
 // As `refuse_detail_only`, for a torrent read from its published row, which
 // holds no trackers either: they are refused too, never shown as none.
 fn refuse_off_row(field: &Lookahead<'_>, under: &str) -> Result<()> {
     refuse_detail_only(field, under)?;
-    refuse(&[("trackers", field.field("trackers").exists())], under)
+    let trackers = TorrentField::Trackers;
+    if trackers.asked(field) {
+        return Err(on_detail_only(trackers.name(), under));
+    }
+    Ok(())
 }
 
-fn refuse(found: &[(&str, bool)], under: &str) -> Result<()> {
-    match found.iter().find(|(_, exists)| *exists) {
-        Some((name, _)) => Err(invalid_input(format!(
-            "{name} is read on torrent(id), not under {under}"
-        ))),
-        None => Ok(()),
-    }
+fn on_detail_only(name: &str, under: &str) -> async_graphql::Error {
+    invalid_input(format!("{name} is read on torrent(id), not under {under}"))
 }
 
 // After a tracker rule changes: the torrent client matches every torrent's

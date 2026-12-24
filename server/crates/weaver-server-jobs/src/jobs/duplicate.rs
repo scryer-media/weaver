@@ -385,6 +385,8 @@ impl DuplicateMode {
         }
     }
 
+    // The mode a client or a script names, in any letters. No stored value is
+    // read here: a job keeps the client's own text as an attribute.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "enforce" | "normal" => Some(Self::Enforce),

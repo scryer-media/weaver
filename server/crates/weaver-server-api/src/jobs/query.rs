@@ -64,16 +64,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("diskWrite").exists() {
+        if QueueItemField::DiskWrite.asked(&ctx.look_ahead()) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx.look_ahead().field("duplicateSummary").exists() {
+        if QueueItemField::DuplicateSummary.asked(&ctx.look_ahead()) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("torrent").exists() {
+        if QueueItemField::Torrent.asked(&ctx.look_ahead()) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         Ok(items)
@@ -91,7 +91,7 @@ impl JobsQuery {
             &mut DuplicateSummaryCache::default(),
         )
         .await?;
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut page.items);
         }
         Ok(page)
@@ -139,21 +139,16 @@ impl JobsQuery {
         .iter()
         .map(queue_item_from_job)
         .collect();
-        if ctx.look_ahead().field("items").field("diskWrite").exists() {
+        if items_ask(ctx, QueueItemField::DiskWrite) {
             crate::jobs::types::attach_disk_writes(
                 ctx.data::<weaver_server_core::SharedPipelineState>()?,
                 &mut items,
             );
         }
-        if ctx
-            .look_ahead()
-            .field("items")
-            .field("duplicateSummary")
-            .exists()
-        {
+        if items_ask(ctx, QueueItemField::DuplicateSummary) {
             attach_duplicate_summaries(ctx.data::<Database>()?.clone(), &mut items).await?;
         }
-        if ctx.look_ahead().field("items").field("torrent").exists() {
+        if items_ask(ctx, QueueItemField::Torrent) {
             crate::torrents::QueueTorrentRows::share(&mut items);
         }
         let metrics = handle.get_metrics();
@@ -696,9 +691,16 @@ fn torrent_output_page(
     }
 }
 
+// What a job's output is totalled for.
+crate::selected_field::selected_fields! {
+    JobOutputTotalsField of "JobOutputResult" {
+        TotalCount => "totalCount",
+        TotalBytes => "totalBytes",
+    }
+}
+
 fn wants_output_totals(ctx: &Context<'_>) -> bool {
-    let ahead = ctx.look_ahead();
-    ahead.field("totalCount").exists() || ahead.field("totalBytes").exists()
+    JobOutputTotalsField::any_asked(&ctx.look_ahead())
 }
 
 // A torrent in the queue's output files, from its own file list: those it
@@ -935,13 +937,42 @@ fn list_output_files(
     })
 }
 
+// What a queue item is read for beside its own row.
+crate::selected_field::selected_fields! {
+    QueueItemField of "QueueItem" {
+        DiskWrite => "diskWrite",
+        DuplicateSummary => "duplicateSummary",
+        Torrent => "torrent",
+    }
+}
+
+// What a queue page plans its rows for.
+crate::selected_field::selected_fields! {
+    QueuePageField of "QueuePage" {
+        Items => "items",
+        EtaThrough => "etaThrough",
+    }
+}
+
+// What a queue snapshot is read for.
+crate::selected_field::selected_fields! {
+    QueueSnapshotField of "QueueSnapshot" {
+        Items => "items",
+    }
+}
+
+// Whether a queue snapshot's items are asked for `field`.
+pub(crate) fn items_ask(ctx: &Context<'_>, field: QueueItemField) -> bool {
+    field.asked(&QueueSnapshotField::Items.within(&ctx.look_ahead()))
+}
+
 /// What a page request selects beyond the counts: a selection that names no
 /// row field (the screen-wide totals) is planned without any row.
 pub(crate) fn page_wants(ctx: &Context<'_>) -> PageWants {
     let fields = ctx.look_ahead();
     PageWants {
-        rows: fields.field("items").exists() || fields.field("etaThrough").exists(),
-        disk_write: fields.field("items").field("diskWrite").exists(),
+        rows: QueuePageField::any_asked(&fields),
+        disk_write: QueueItemField::DiskWrite.asked(&QueuePageField::Items.within(&fields)),
     }
 }
 

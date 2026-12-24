@@ -8,6 +8,7 @@
 use async_graphql::{Enum, InputObject, SimpleObject};
 use chrono::{Days, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::history::HistoryFailureKind;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
 use weaver_server_core::operations::{
@@ -459,7 +460,10 @@ pub fn load_integrity_history(
         recovery: recovery.into(),
         failures: failures
             .into_iter()
-            .map(|(cause, count)| FailureCount { cause, count })
+            .map(|(cause, count)| FailureCount {
+                cause: cause.map_or("", HistoryFailureKind::as_str).to_owned(),
+                count,
+            })
             .collect(),
     })
 }

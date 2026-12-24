@@ -695,6 +695,38 @@ pub struct PostingProgressGql {
     pub hashed_pieces: Option<u64>,
 }
 
+// What holds a running posting job.
+crate::wire_word::wire_words! {
+    PostingHoldCode {
+        UploadQuota => "POSTING_HELD_UPLOAD_QUOTA",
+        UploadLimitZero => "POSTING_HELD_UPLOAD_LIMIT_ZERO",
+        RouteDown => "POSTING_HELD_ROUTE_DOWN",
+        ServerUnreachable => "POSTING_HELD_SERVER_UNREACHABLE",
+        ConnectionsBusy => "POSTING_HELD_CONNECTIONS_BUSY",
+        ServerBackingOff => "POSTING_HELD_SERVER_BACKING_OFF",
+        ServerRefused => "POSTING_HELD_SERVER_REFUSED",
+        PostingNotPermitted => "POSTING_HELD_NOT_PERMITTED",
+        ServerBusy => "POSTING_HELD_SERVER_BUSY",
+    }
+}
+
+impl From<weaver_server_core::posting::PostHoldCode> for PostingHoldCode {
+    fn from(code: weaver_server_core::posting::PostHoldCode) -> Self {
+        use weaver_server_core::posting::PostHoldCode;
+        match code {
+            PostHoldCode::UploadQuota => Self::UploadQuota,
+            PostHoldCode::UploadLimitZero => Self::UploadLimitZero,
+            PostHoldCode::RouteDown => Self::RouteDown,
+            PostHoldCode::ServerUnreachable => Self::ServerUnreachable,
+            PostHoldCode::ConnectionsBusy => Self::ConnectionsBusy,
+            PostHoldCode::ServerBackingOff => Self::ServerBackingOff,
+            PostHoldCode::ServerRefused => Self::ServerRefused,
+            PostHoldCode::PostingNotPermitted => Self::PostingNotPermitted,
+            PostHoldCode::ServerBusy => Self::ServerBusy,
+        }
+    }
+}
+
 /// Why a running posting job sends nothing now. A live value, not a status.
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "PostingHold")]
@@ -704,7 +736,7 @@ pub struct PostingHoldGql {
     /// `POSTING_HELD_SERVER_BACKING_OFF`, `POSTING_HELD_CONNECTIONS_BUSY`,
     /// `POSTING_HELD_SERVER_REFUSED`, `POSTING_HELD_NOT_PERMITTED` or
     /// `POSTING_HELD_SERVER_BUSY`.
-    pub code: String,
+    pub code: PostingHoldCode,
     /// The name of the egress that holds it; `None` for every code but the
     /// two upload ones.
     pub egress: Option<String>,
@@ -712,31 +744,8 @@ pub struct PostingHoldGql {
 
 impl From<weaver_server_core::posting::PostHold> for PostingHoldGql {
     fn from(hold: weaver_server_core::posting::PostHold) -> Self {
-        let code = match hold.code {
-            weaver_server_core::posting::PostHoldCode::UploadQuota => "POSTING_HELD_UPLOAD_QUOTA",
-            weaver_server_core::posting::PostHoldCode::UploadLimitZero => {
-                "POSTING_HELD_UPLOAD_LIMIT_ZERO"
-            }
-            weaver_server_core::posting::PostHoldCode::RouteDown => "POSTING_HELD_ROUTE_DOWN",
-            weaver_server_core::posting::PostHoldCode::ServerUnreachable => {
-                "POSTING_HELD_SERVER_UNREACHABLE"
-            }
-            weaver_server_core::posting::PostHoldCode::ConnectionsBusy => {
-                "POSTING_HELD_CONNECTIONS_BUSY"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerBackingOff => {
-                "POSTING_HELD_SERVER_BACKING_OFF"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerRefused => {
-                "POSTING_HELD_SERVER_REFUSED"
-            }
-            weaver_server_core::posting::PostHoldCode::PostingNotPermitted => {
-                "POSTING_HELD_NOT_PERMITTED"
-            }
-            weaver_server_core::posting::PostHoldCode::ServerBusy => "POSTING_HELD_SERVER_BUSY",
-        };
         Self {
-            code: code.to_string(),
+            code: hold.code.into(),
             egress: hold.egress,
         }
     }
@@ -887,11 +896,11 @@ impl From<UploadJobRow> for UploadJobGql {
         let nzb_incomplete = row.nzb_incomplete();
         let (error_reason, failed_try) = match row.failure {
             Some(failure) => (
-                Some(failure.reason),
+                Some(failure.reason.code().to_owned()),
                 failure.last_try.map(|last| UploadFailedTryGql {
                     server: last.server,
                     message_id: last.message_id,
-                    stage: last.stage,
+                    stage: last.stage.code().to_owned(),
                     reply_code: last.reply_code,
                     reply_text: last.reply_text,
                     sends: last.sends,

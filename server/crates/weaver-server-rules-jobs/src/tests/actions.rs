@@ -9,7 +9,7 @@ use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::error::{FilesUnsettled, SchedulerError};
 use weaver_server_jobs::jobs::{JobId, assembly::AssemblyError};
 use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
-use weaver_server_posting::PostingError;
+use weaver_server_posting::{PostingError, RandomnessError};
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
@@ -441,6 +441,15 @@ fn every_refusal_has_a_result() {
     ] {
         assert_eq!(of_action(&error), result, "{error:?}");
     }
+    let ended_early = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let task = tokio::spawn(std::future::pending::<()>());
+            task.abort();
+            task.await.unwrap_err()
+        });
+    let no_randomness = RandomnessError::UNEXPECTED;
     let store = || StoreError::Tags(said());
     let state = || StateError::Io(io());
     for (error, result) in [
@@ -460,9 +469,9 @@ fn every_refusal_has_a_result() {
         (PostingError::ProfileNotFound(said()), Failed),
         (PostingError::Store(store()), Failed),
         (PostingError::State(state()), Failed),
-        (PostingError::Task(said()), Failed),
-        (PostingError::Seed(said()), Failed),
-        (PostingError::PasswordRandomness(said()), Failed),
+        (PostingError::Task(ended_early), Failed),
+        (PostingError::Seed(no_randomness), Failed),
+        (PostingError::PasswordRandomness(no_randomness), Failed),
     ] {
         assert_eq!(of_posting(&error), result, "{error:?}");
     }

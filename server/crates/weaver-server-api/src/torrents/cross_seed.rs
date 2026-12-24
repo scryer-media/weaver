@@ -129,6 +129,13 @@ pub struct CrossSeedPageGql {
     made: tokio::sync::OnceCell<Made>,
 }
 
+// What a page of cross-seeds is read for.
+crate::selected_field::selected_fields! {
+    CrossSeedPageField of "CrossSeedPage" {
+        Items => "items",
+    }
+}
+
 impl CrossSeedPageGql {
     pub(super) fn of(
         ctx: &Context<'_>,
@@ -136,7 +143,7 @@ impl CrossSeedPageGql {
         first: Option<u32>,
         after: Option<&str>,
     ) -> Result<Self> {
-        let field = ctx.look_ahead().field("items");
+        let field = CrossSeedPageField::Items.within(&ctx.look_ahead());
         refuse_detail_only(&field, "crossSeeds")?;
         let after = after
             .map(|cursor| cursor_parts::<1>(cursor, MADE_CURSOR))

@@ -408,15 +408,91 @@ impl std::fmt::Display for PartFailure {
     }
 }
 
-impl PartFailure {
-    // Why the part failed, as a stable code.
-    pub fn reason(&self) -> &'static str {
+// Why a post failed. The code is what callers store and show; it never
+// changes once released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostFailureReason {
+    // The server refused the article.
+    Rejected,
+    // No check found it on the server.
+    CheckNeverFound,
+    // It was sent too many times.
+    ResendsExhausted,
+    // Its connection was lost too many times.
+    LostSendsExhausted,
+    // The server answered with too many errors.
+    ServerErrorsExhausted,
+    PlanInvalid,
+    InputChanged,
+    InputUnreadable,
+    ArticleUnbuildable,
+    BufferExhausted,
+    ServerRefused,
+    NotPermitted,
+    Cancelled,
+    NzbUnwritable,
+    NzbFaults,
+    CheckpointMismatch,
+    StateSaveFailed,
+}
+
+impl PostFailureReason {
+    pub const ALL: [Self; 17] = [
+        Self::Rejected,
+        Self::CheckNeverFound,
+        Self::ResendsExhausted,
+        Self::LostSendsExhausted,
+        Self::ServerErrorsExhausted,
+        Self::PlanInvalid,
+        Self::InputChanged,
+        Self::InputUnreadable,
+        Self::ArticleUnbuildable,
+        Self::BufferExhausted,
+        Self::ServerRefused,
+        Self::NotPermitted,
+        Self::Cancelled,
+        Self::NzbUnwritable,
+        Self::NzbFaults,
+        Self::CheckpointMismatch,
+        Self::StateSaveFailed,
+    ];
+
+    pub const fn code(self) -> &'static str {
         match self {
-            Self::Rejected(_) => "REJECTED",
-            Self::Missing => "CHECK_NEVER_FOUND",
-            Self::Resends(_) => "RESENDS_EXHAUSTED",
-            Self::ConnectionDrops(_) => "LOST_SENDS_EXHAUSTED",
-            Self::ServerErrors(_) => "SERVER_ERRORS_EXHAUSTED",
+            Self::Rejected => "REJECTED",
+            Self::CheckNeverFound => "CHECK_NEVER_FOUND",
+            Self::ResendsExhausted => "RESENDS_EXHAUSTED",
+            Self::LostSendsExhausted => "LOST_SENDS_EXHAUSTED",
+            Self::ServerErrorsExhausted => "SERVER_ERRORS_EXHAUSTED",
+            Self::PlanInvalid => "PLAN_INVALID",
+            Self::InputChanged => "INPUT_CHANGED",
+            Self::InputUnreadable => "INPUT_UNREADABLE",
+            Self::ArticleUnbuildable => "ARTICLE_UNBUILDABLE",
+            Self::BufferExhausted => "BUFFER_EXHAUSTED",
+            Self::ServerRefused => "SERVER_REFUSED",
+            Self::NotPermitted => "NOT_PERMITTED",
+            Self::Cancelled => "CANCELLED",
+            Self::NzbUnwritable => "NZB_UNWRITABLE",
+            Self::NzbFaults => "NZB_FAULTS",
+            Self::CheckpointMismatch => "CHECKPOINT_MISMATCH",
+            Self::StateSaveFailed => "STATE_SAVE_FAILED",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.code() == code)
+    }
+}
+
+impl PartFailure {
+    // Why the part failed.
+    pub fn reason(&self) -> PostFailureReason {
+        match self {
+            Self::Rejected(_) => PostFailureReason::Rejected,
+            Self::Missing => PostFailureReason::CheckNeverFound,
+            Self::Resends(_) => PostFailureReason::ResendsExhausted,
+            Self::ConnectionDrops(_) => PostFailureReason::LostSendsExhausted,
+            Self::ServerErrors(_) => PostFailureReason::ServerErrorsExhausted,
         }
     }
 }
@@ -439,8 +515,21 @@ pub enum PostStage {
 }
 
 impl PostStage {
+    pub const ALL: [Self; 6] = [
+        Self::Dial,
+        Self::Login,
+        Self::AtPost,
+        Self::Sending,
+        Self::AwaitingReply,
+        Self::Check,
+    ];
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.code() == code)
+    }
+
     // The stage as a stable code.
-    pub fn code(self) -> &'static str {
+    pub const fn code(self) -> &'static str {
         match self {
             Self::Dial => "DIAL",
             Self::Login => "LOGIN",
@@ -574,29 +663,29 @@ pub enum PostJobError {
 impl PostJobError {
     // Why the post ended, as a stable code: what a caller decides on beside
     // the job's error code.
-    pub fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> PostFailureReason {
         match self {
             Self::PartFailed { why, .. } => why.reason(),
             Self::NoFiles | Self::NoLanes | Self::LineLength(_) | Self::Geometry { .. } => {
-                "PLAN_INVALID"
+                PostFailureReason::PlanInvalid
             }
-            Self::SizeChanged { .. } | Self::PartChanged { .. } => "INPUT_CHANGED",
-            Self::Open { .. } | Self::Read { .. } => "INPUT_UNREADABLE",
-            Self::Article { .. } => "ARTICLE_UNBUILDABLE",
-            Self::Buffer(_) => "BUFFER_EXHAUSTED",
+            Self::SizeChanged { .. } | Self::PartChanged { .. } => PostFailureReason::InputChanged,
+            Self::Open { .. } | Self::Read { .. } => PostFailureReason::InputUnreadable,
+            Self::Article { .. } => PostFailureReason::ArticleUnbuildable,
+            Self::Buffer(_) => PostFailureReason::BufferExhausted,
             Self::ServersRefused {
                 refusal: ServerRefusal::Account,
                 ..
-            } => "SERVER_REFUSED",
+            } => PostFailureReason::ServerRefused,
             Self::ServersRefused {
                 refusal: ServerRefusal::NotPermitted,
                 ..
-            } => "NOT_PERMITTED",
-            Self::Cancelled => "CANCELLED",
-            Self::NzbUnwritable(_) => "NZB_UNWRITABLE",
-            Self::NzbFaults(_) => "NZB_FAULTS",
-            Self::Checkpoint(_) => "CHECKPOINT_MISMATCH",
-            Self::StateSaveFailed(_) => "STATE_SAVE_FAILED",
+            } => PostFailureReason::NotPermitted,
+            Self::Cancelled => PostFailureReason::Cancelled,
+            Self::NzbUnwritable(_) => PostFailureReason::NzbUnwritable,
+            Self::NzbFaults(_) => PostFailureReason::NzbFaults,
+            Self::Checkpoint(_) => PostFailureReason::CheckpointMismatch,
+            Self::StateSaveFailed(_) => PostFailureReason::StateSaveFailed,
         }
     }
 

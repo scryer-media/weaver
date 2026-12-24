@@ -188,6 +188,31 @@ fn propagation_hold_projects_into_the_queue_item_with_a_deadline() {
     );
 }
 
+// A job waiting for a download slot is queued, whatever its download lane
+// says and for the download counters too.
+#[test]
+fn a_job_waiting_for_a_download_slot_is_queued() {
+    for lane in [
+        weaver_server_core::DownloadState::Queued,
+        weaver_server_core::DownloadState::Downloading,
+    ] {
+        let mut info = base_job(JobStatus::Downloading);
+        info.download_state = lane;
+        info.download_wait_reason = None;
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Downloading
+        );
+        info.download_wait_reason =
+            Some(weaver_server_core::jobs::handle::NZB_SLOT_WAIT_REASON.to_string());
+        assert_eq!(queue_item_from_job(&info).state, QueueItemState::Queued);
+        assert_eq!(
+            queue_item_state_from_job_info_for_download_accounting(&info),
+            QueueItemState::Queued
+        );
+    }
+}
+
 #[test]
 fn queue_item_collapses_internal_waiting_states() {
     let repair = queue_item_from_job(&base_job(JobStatus::QueuedRepair));
@@ -600,7 +625,7 @@ fn queue_item_surfaces_unhealthy_attention() {
     job.health = 875;
     let item = queue_item_from_job(&job);
     let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "UNHEALTHY_ARTICLES");
+    assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
     assert!(attention.message.contains("1234"));
 }
 
@@ -623,7 +648,7 @@ fn queue_item_exposes_waiting_post_state_attention() {
     assert_eq!(item.state, QueueItemState::Downloading);
     assert_eq!(item.post_state, QueuePostState::WaitingForVolumes);
     let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "WAITING_FOR_VOLUMES");
+    assert_eq!(attention.code, AttentionCode::WaitingForVolumes);
 }
 
 #[test]

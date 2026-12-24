@@ -600,25 +600,27 @@ fn sort_name(row: &WalkedRow) -> String {
     queue_page_display_name(original_title, name, "")
 }
 
-fn display_state(state: QueueItemState) -> &'static str {
+// Where a state sorts among the states: by the name a list shows it under,
+// so moving is after finalizing a download, and checking is verifying.
+const fn state_order(state: QueueItemState) -> u8 {
     match state {
-        QueueItemState::AwaitingQueueScripts => "AWAITING_QUEUE_SCRIPTS",
-        QueueItemState::Queued => "QUEUED",
-        QueueItemState::Downloading => "DOWNLOADING",
-        QueueItemState::FetchingRepairData => "FETCHING_REPAIR_DATA",
-        QueueItemState::FinalizingDownload => "FINALIZING_DOWNLOAD",
-        QueueItemState::Checking | QueueItemState::Verifying => "VERIFYING",
-        QueueItemState::Repairing => "REPAIRING",
-        QueueItemState::Extracting => "EXTRACTING",
-        QueueItemState::Finalizing => "MOVING",
-        QueueItemState::PostProcessing => "POST_PROCESSING",
-        QueueItemState::Completed => "COMPLETE",
-        QueueItemState::Failed => "FAILED",
-        QueueItemState::Paused => "PAUSED",
-        QueueItemState::FetchingMetadata => "FETCHING_METADATA",
-        QueueItemState::CheckingFiles => "CHECKING_FILES",
-        QueueItemState::Seeding => "SEEDING",
-        QueueItemState::Stalled => "STALLED",
+        QueueItemState::AwaitingQueueScripts => 0,
+        QueueItemState::CheckingFiles => 1,
+        QueueItemState::Completed => 2,
+        QueueItemState::Downloading => 3,
+        QueueItemState::Extracting => 4,
+        QueueItemState::Failed => 5,
+        QueueItemState::FetchingMetadata => 6,
+        QueueItemState::FetchingRepairData => 7,
+        QueueItemState::FinalizingDownload => 8,
+        QueueItemState::Finalizing => 9,
+        QueueItemState::Paused => 10,
+        QueueItemState::PostProcessing => 11,
+        QueueItemState::Queued => 12,
+        QueueItemState::Repairing => 13,
+        QueueItemState::Seeding => 14,
+        QueueItemState::Stalled => 15,
+        QueueItemState::Checking | QueueItemState::Verifying => 16,
     }
 }
 
@@ -851,9 +853,7 @@ fn sorted(
         let (left_row, right_row) = (&walk.rows[left], &walk.rows[right]);
         match field {
             QueueSortField::Name => names[&left].cmp(&names[&right]),
-            QueueSortField::State => {
-                display_state(left_row.state).cmp(display_state(right_row.state))
-            }
+            QueueSortField::State => state_order(left_row.state).cmp(&state_order(right_row.state)),
             QueueSortField::Priority => left_row.priority.rank().cmp(&right_row.priority.rank()),
             QueueSortField::Category => {
                 let category = |row: &WalkedRow| match row.category {

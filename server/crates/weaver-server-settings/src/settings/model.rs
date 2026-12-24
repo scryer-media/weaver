@@ -890,6 +890,7 @@ pub struct TorrentConfig {
     // on (a forwarded port).
     pub announce_port: Option<u16>,
     pub upnp: bool,
+    #[serde(deserialize_with = "encryption_input")]
     pub encryption: TorrentEncryption,
     // Torrents downloading at once; forced and seeding ones take no slot.
     pub max_active_downloads: TorrentLimit,
@@ -1491,13 +1492,10 @@ impl TransportRule {
 //   either way;
 // - disabled is `pe_disabled`: plain only; a new peer PEX says was reached
 //   encrypted is not dialled.
-// The text `prefer`, stored before preferred existed, reads as allowed and
-// is never written.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentEncryption {
     #[default]
-    #[serde(alias = "prefer")]
     Allowed,
     Preferred,
     Require,
@@ -1516,13 +1514,33 @@ impl TorrentEncryption {
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "allowed" | "prefer" => Some(Self::Allowed),
+            "allowed" => Some(Self::Allowed),
             "preferred" => Some(Self::Preferred),
             "require" => Some(Self::Require),
             "disabled" => Some(Self::Disabled),
             _ => None,
         }
     }
+
+    // One an operator wrote in a file: a tracker's rule file, or the
+    // `weaver.toml` a first start imports. Those may name `prefer`, the word
+    // for allowed before preferred existed.
+    pub fn parse_input(value: &str) -> Option<Self> {
+        match value {
+            "prefer" => Some(Self::Allowed),
+            value => Self::parse(value),
+        }
+    }
+}
+
+fn encryption_input<'de, D>(deserializer: D) -> Result<TorrentEncryption, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let named = String::deserialize(deserializer)?;
+    TorrentEncryption::parse_input(&named).ok_or_else(|| {
+        serde::de::Error::unknown_variant(&named, &["allowed", "preferred", "require", "disabled"])
+    })
 }
 
 // How the files of a torrent are matched to those of one held here.

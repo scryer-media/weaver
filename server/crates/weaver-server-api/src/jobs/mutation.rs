@@ -28,7 +28,7 @@ use crate::jobs::types::{
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
     SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
     SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
-    normalize_priority_value, queue_item_from_job, queue_item_from_submission, submit_metadata,
+    queue_item_from_job, queue_item_from_submission, submit_metadata,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
@@ -841,7 +841,12 @@ impl JobsMutation {
         priority: Option<String>,
     ) -> Result<bool> {
         let handle = ctx.data::<SchedulerHandle>()?;
-        let update = job_update(ctx, category.as_deref(), priority.as_deref()).await?;
+        let mut update = job_update(ctx, category.as_deref()).await?;
+        if let Some(priority) = priority {
+            let priority = QueuePriority::parse(&priority)
+                .map_err(|unknown| graphql_error(RefusalCode::InvalidInput, unknown.to_string()))?;
+            update.metadata_edits.push(priority_edit(priority));
+        }
         for &id in &ids {
             handle
                 .update_job(JobId(id), update.clone())
@@ -897,7 +902,7 @@ impl JobsMutation {
         target: QueueBatchTarget,
         category: String,
     ) -> Result<QueueBatchResult> {
-        let update = job_update(ctx, Some(&category), None).await?;
+        let update = job_update(ctx, Some(&category)).await?;
         run_batch(ctx, &target, QueueBatchOp::Update(update)).await
     }
     /// Give every job the target names `priority`.
@@ -908,12 +913,10 @@ impl JobsMutation {
         target: QueueBatchTarget,
         priority: QueuePriority,
     ) -> Result<QueueBatchResult> {
-        let priority = match priority {
-            QueuePriority::High => "HIGH",
-            QueuePriority::Normal => "NORMAL",
-            QueuePriority::Low => "LOW",
+        let update = JobUpdate {
+            metadata_edits: vec![priority_edit(priority)],
+            ..JobUpdate::default()
         };
-        let update = job_update(ctx, None, Some(priority)).await?;
         run_batch(ctx, &target, QueueBatchOp::Update(update)).await
     }
     /// Set or clear a queued job's archive/unpack password. Passing null or
@@ -1316,11 +1319,7 @@ async fn delete_history_ids(
 
 // The edit a category and/or priority change makes to a job. The category
 // resolves as a submission's does; the empty string clears it.
-async fn job_update(
-    ctx: &Context<'_>,
-    category: Option<&str>,
-    priority: Option<&str>,
-) -> Result<JobUpdate> {
+async fn job_update(ctx: &Context<'_>, category: Option<&str>) -> Result<JobUpdate> {
     let mut update = JobUpdate::default();
     if let Some(category) = category {
         let resolved = weaver_server_core::ingest::resolve_submission_category(
@@ -1331,14 +1330,14 @@ async fn job_update(
         .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         update.category = resolved.map_or(FieldUpdate::Clear, FieldUpdate::Set);
     }
-    if let Some(priority) = priority {
-        let priority = normalize_priority_value(priority)
-            .map_err(|message| graphql_error(RefusalCode::InvalidInput, message))?;
-        update
-            .metadata_edits
-            .push((PRIORITY_ATTRIBUTE_KEY.to_string(), Some(priority)));
-    }
     Ok(update)
+}
+
+fn priority_edit(priority: QueuePriority) -> (String, Option<String>) {
+    (
+        PRIORITY_ATTRIBUTE_KEY.to_string(),
+        Some(priority.as_str().to_string()),
+    )
 }
 
 async fn run_batch(

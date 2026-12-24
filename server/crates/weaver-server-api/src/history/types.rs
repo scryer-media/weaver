@@ -18,8 +18,9 @@ use weaver_server_core::{
 
 use crate::jobs::release_display::release_display_info;
 use crate::jobs::types::{
-    Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter, ProtocolGql,
-    QueueAttention, QueueFilterInput, QueueItemState, matches_attribute_filter_prepared,
+    AttentionCode, Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter,
+    ProtocolGql, QueueAttention, QueueFilterInput, QueueItemState,
+    matches_attribute_filter_prepared,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -753,20 +754,24 @@ pub struct JobTimeline {
 
 // The fields of a history item answered from the job's attributes. A list
 // read loads a page's attributes only when its items select one of them.
-const HISTORY_ITEM_ATTRIBUTE_FIELDS: [&str; 7] = [
-    "displayTitle",
-    "originalTitle",
-    "hasPassword",
-    "attributes",
-    "clientRequestId",
-    "fullFileNames",
-    "failedForMemory",
-];
+crate::selected_field::selected_fields! {
+    HistoryAttributeField of "HistoryItem" {
+        DisplayTitle => "displayTitle",
+        OriginalTitle => "originalTitle",
+        HasPassword => "hasPassword",
+        Attributes => "attributes",
+        ClientRequestId => "clientRequestId",
+        FullFileNames => "fullFileNames",
+        FailedForMemory => "failedForMemory",
+    }
+}
 
-pub(crate) fn history_items_read_attributes(items: &async_graphql::Lookahead<'_>) -> bool {
-    HISTORY_ITEM_ATTRIBUTE_FIELDS
-        .iter()
-        .any(|field| items.field(field).exists())
+// What a history item is read for beside its row and attributes.
+crate::selected_field::selected_fields! {
+    HistoryItemField of "HistoryItem" {
+        DeleteOperation => "deleteOperation",
+        DuplicateSummary => "duplicateSummary",
+    }
 }
 
 pub fn history_item_from_row(
@@ -944,16 +949,16 @@ fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {
     if row.recorded_status() == Some(HistoryStatus::Cancelled) {
         return Some(QueueAttention {
-            code: "CANCELLED".to_string(),
+            code: AttentionCode::Cancelled,
             message: "item was cancelled".to_string(),
         });
     }
 
     row.error_message.as_ref().map(|message| QueueAttention {
         code: if state == QueueItemState::Failed {
-            "JOB_FAILED".to_string()
+            AttentionCode::JobFailed
         } else {
-            "ATTENTION".to_string()
+            AttentionCode::Attention
         },
         message: message.clone(),
     })

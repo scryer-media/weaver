@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use weaver_server_net::proxies::network_metrics::LegDialResult;
 use weaver_server_net::proxies::network_metrics::egress_counters;
+use weaver_tunnel::pipe::RungState;
 
 // The proxy-hop, DNS and ladder counters the tunnel engine keeps, re-exported
 // so the exporter reads them without depending on the engine itself.
@@ -133,11 +134,11 @@ impl RungStateLabel {
         }
     }
 
-    fn of(state: &str) -> Self {
+    fn of(state: RungState) -> Self {
         match state {
-            "COOLDOWN" => Self::Cooldown,
-            "FAILING" => Self::Failing,
-            _ => Self::Standby,
+            RungState::Cooldown => Self::Cooldown,
+            RungState::Failing => Self::Failing,
+            RungState::Standby => Self::Standby,
         }
     }
 }

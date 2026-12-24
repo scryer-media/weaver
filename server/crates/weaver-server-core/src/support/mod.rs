@@ -31,7 +31,7 @@ use weaver_nzb::analysis::{NzbReport, analyze};
 use crate::history::JobEvent;
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
-use crate::jobs::model::{HistoryStatus, TerminalDiscardKind};
+use crate::jobs::model::{HistoryStatus, JobStatus, TerminalDiscardKind};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
@@ -63,18 +63,30 @@ pub enum SupportReportError {
     Task(String),
 }
 
+// Why a report could not be made: the stable snake_case code a reader tells
+// the failures apart by. The message is for people and can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportReportCode {
+    JobNotFound,
+    NzbUnavailable,
+    NzbUnreadable,
+    TorrentUnreadable,
+    TorrentUnavailable,
+    StateReadFailed,
+    ReportTaskFailed,
+}
+
 impl SupportReportError {
-    // The stable snake_case code a reader tells the failures apart by; the
-    // message is for people and can change.
-    pub fn code(&self) -> &'static str {
+    pub const fn code(&self) -> SupportReportCode {
         match self {
-            Self::NotFound(_) => "job_not_found",
-            Self::NzbUnavailable(_) => "nzb_unavailable",
-            Self::Parse(_) => "nzb_unreadable",
-            Self::TorrentParse(_) => "torrent_unreadable",
-            Self::TorrentUnavailable(_) => "torrent_unavailable",
-            Self::State(_) => "state_read_failed",
-            Self::Task(_) => "report_task_failed",
+            Self::NotFound(_) => SupportReportCode::JobNotFound,
+            Self::NzbUnavailable(_) => SupportReportCode::NzbUnavailable,
+            Self::Parse(_) => SupportReportCode::NzbUnreadable,
+            Self::TorrentParse(_) => SupportReportCode::TorrentUnreadable,
+            Self::TorrentUnavailable(_) => SupportReportCode::TorrentUnavailable,
+            Self::State(_) => SupportReportCode::StateReadFailed,
+            Self::Task(_) => SupportReportCode::ReportTaskFailed,
         }
     }
 }
@@ -487,7 +499,8 @@ impl DemotionOutcome {
         let demotion = facts.demotion.as_ref()?;
         Some(Self {
             reason: demotion.reason.clone(),
-            stage: known_status(&demotion.stage),
+            stage: JobStatus::from_persisted(&demotion.stage, None)
+                .map_or(OTHER_STATUS, |status| status.persisted_status()),
             at_epoch_secs: demotion.at_epoch_secs,
             age_secs: now_epoch_secs.saturating_sub(demotion.at_epoch_secs),
             sets: demotion.sets,
@@ -644,37 +657,12 @@ pub struct JobSection {
     pub run_secs: Option<u64>,
 }
 
-// Statuses a job can be stored with. Anything else reads as `other`.
-const KNOWN_STATUSES: &[&str] = &[
-    "awaiting_queue_scripts",
-    "queued",
-    "downloading",
-    "checking",
-    "verifying",
-    "queued_repair",
-    "repairing",
-    "queued_extract",
-    "extracting",
-    "moving",
-    "queued_post_processing",
-    "post_processing",
-    "complete",
-    "partial",
-    "failed",
-    "paused",
-    "cancelled",
-    "fetching_metadata",
-    "checking_files",
-    "seeding",
-    "stalled",
-];
+// What a report says for a status it does not name.
+const OTHER_STATUS: &str = "other";
 
-fn known_status(status: &str) -> &'static str {
-    KNOWN_STATUSES
-        .iter()
-        .find(|known| **known == status)
-        .copied()
-        .unwrap_or("other")
+fn recorded_status(row: &JobHistoryRow) -> &'static str {
+    row.recorded_status()
+        .map_or(OTHER_STATUS, HistoryStatus::as_str)
 }
 
 fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
@@ -765,11 +753,8 @@ impl JobSection {
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (
-            HistoryStatus::parse(&row.status),
-            row.error_message.as_deref(),
-        ) {
+        let mut section = Self::empty(JobSource::History, recorded_status(row));
+        section.failure = match (row.recorded_status(), row.error_message.as_deref()) {
             (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
             (Some(HistoryStatus::Failed), message) => {
                 Some(FailureVerdict::classify(message.unwrap_or("")))

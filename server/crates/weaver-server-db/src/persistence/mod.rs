@@ -17,8 +17,9 @@ pub mod test_postgres;
 pub mod wal_checkpoint;
 pub mod write_label;
 pub use error::{
-    ApiKeyStoreFault, ConfirmationStoreFault, NetworkStoreFault, RefusalReason, ScheduleStoreFault,
-    ServerStoreFault, StateError, TorrentStoreFault,
+    ApiKeyStoreFault, ConfirmationStoreFault, NetworkStoreFault, PolicyOwner, RefusalReason,
+    RoutingStoreFault, ScheduleStoreFault, ServerStoreFault, SettingStoreFault, ShareStoreFault,
+    StateError, TorrentStoreFault, UsageField, VpnStoreFault,
 };
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;
 pub use write_label::WriteLabel;

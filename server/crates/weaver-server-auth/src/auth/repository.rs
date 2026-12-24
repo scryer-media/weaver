@@ -122,7 +122,6 @@ impl SignInMethod {
             PASSWORD_SIGN_IN => Some(Self::Password),
             OIDC_SIGN_IN => subject.map(|subject| Self::Oidc { subject }),
             PASSKEY_SIGN_IN => Some(Self::Passkey),
-            DEVICE_SIGN_IN | PAIRED_SIGN_IN => None,
             _ => None,
         }
     }

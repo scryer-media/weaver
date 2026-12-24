@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
 use crate::StateError;
+use crate::history::HistoryFailureKind;
 use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
@@ -359,11 +360,19 @@ pub fn summarize_usage(
 // Recorder
 // ---------------------------------------------------------------------------
 
+/// What a news server is in, without the moment or reason of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedServerState {
+    Healthy,
+    Degraded,
+    CoolingDown,
+    Disabled,
+}
+
 /// What a server is doing, as the recorder sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerStateReading {
-    /// `healthy`, `degraded`, `cooling_down` or `disabled`.
-    pub state: &'static str,
+    pub state: RecordedServerState,
     /// Whether it is out of use: disabled, or cooling down after a transport
     /// fault. A short hold for capacity is not down.
     pub down: bool,
@@ -436,7 +445,7 @@ fn furthest(one: LedgerTotals, other: LedgerTotals) -> LedgerTotals {
 
 #[derive(Debug, Clone, Copy)]
 struct StateMark {
-    state: &'static str,
+    state: RecordedServerState,
     down: bool,
     since_epoch_sec: i64,
 }
@@ -932,7 +941,7 @@ impl UsageRecorder {
     }
 
     /// A server's state as last read and when it was first read so.
-    pub fn server_state_since(&self, server_id: u32) -> Option<(&'static str, i64)> {
+    pub fn server_state_since(&self, server_id: u32) -> Option<(RecordedServerState, i64)> {
         self.lock()
             .states
             .get(&server_id)
@@ -1067,7 +1076,7 @@ pub trait OperationsUsageHistoryQueries {
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(String, u64)>, StateError>;
+    ) -> Result<Vec<(Option<HistoryFailureKind>, u64)>, StateError>;
 }
 
 impl OperationsUsageHistoryQueries for Database {
@@ -1351,12 +1360,13 @@ impl OperationsUsageHistoryQueries for Database {
     }
 
     /// The NZB jobs that failed in `[since, until)`, by the cause their
-    /// history row keeps; the empty cause is a row that keeps none.
+    /// history row keeps, in the order of the stored words: first the rows
+    /// that keep none, or one Weaver does not name.
     fn count_failures_by_cause(
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
-    ) -> Result<Vec<(String, u64)>, StateError> {
+    ) -> Result<Vec<(Option<HistoryFailureKind>, u64)>, StateError> {
         let (mut sql, args) = finished_nzb_jobs(
             "SELECT COALESCE(failure_kind, '') AS cause, COUNT(*) AS count
                FROM job_history",
@@ -1366,11 +1376,20 @@ impl OperationsUsageHistoryQueries for Database {
         sql.push_str(" AND status = 'failed' GROUP BY COALESCE(failure_kind, '') ORDER BY cause");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
-                .await?
-                .iter()
-                .map(|row| Ok((row.text("cause")?, to_u64(row.i64("count")?))))
-                .collect()
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+            let mut unnamed = 0u64;
+            let mut causes = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let count = to_u64(row.i64("count")?);
+                match HistoryFailureKind::from_persisted(&row.text("cause")?) {
+                    Some(kind) => causes.push((Some(kind), count)),
+                    None => unnamed = unnamed.saturating_add(count),
+                }
+            }
+            if unnamed > 0 {
+                causes.insert(0, (None, unnamed));
+            }
+            Ok(causes)
         })
     }
 }

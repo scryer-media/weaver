@@ -17,14 +17,14 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 
 fn healthy() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "healthy",
+        state: RecordedServerState::Healthy,
         down: false,
     })
 }
 
 fn disabled() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "disabled",
+        state: RecordedServerState::Disabled,
         down: true,
     })
 }
@@ -376,9 +376,15 @@ fn time_down_counts_between_two_down_readings_and_state_keeps_its_start() {
     recorder.observe(&reading(vec![down], &[]), today, 105);
     recorder.observe(&reading(vec![down], &[]), today, 110);
     recorder.observe(&reading(vec![down], &[]), today, 117);
-    assert_eq!(recorder.server_state_since(1), Some(("disabled", 105)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Disabled, 105))
+    );
     recorder.observe(&reading(vec![server(1, 0, 0, 0)], &[]), today, 120);
-    assert_eq!(recorder.server_state_since(1), Some(("healthy", 120)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Healthy, 120))
+    );
     let rows = recorder.take(today).rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].counts.down_seconds, 12);
@@ -1188,11 +1194,11 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     );
     assert_eq!(
         db.count_failures_by_cause(Some(101_000), 102_000).unwrap(),
-        vec![(String::new(), 1), ("repair".to_string(), 2)]
+        vec![(None, 1), (Some(HistoryFailureKind::Repair), 2)]
     );
     assert_eq!(
         db.count_failures_by_cause(Some(100_000), 110_000).unwrap(),
-        vec![(String::new(), 2), ("repair".to_string(), 2)]
+        vec![(None, 2), (Some(HistoryFailureKind::Repair), 2)]
     );
 }
 

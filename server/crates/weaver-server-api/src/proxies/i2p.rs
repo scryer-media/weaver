@@ -6,7 +6,7 @@
 //! saved; stopping or updating the router follows in the background, and
 //! a relay can drain independently of unrelated proxy edits.
 
-mod accepted;
+pub(crate) mod accepted;
 mod settings;
 mod signed_list;
 mod status;
@@ -59,22 +59,44 @@ fn rejected(refusal: I2pSettingsRefusal) -> async_graphql::Error {
     }
 }
 
-/// The stable reason a caller decides on, beside `INVALID_INPUT`, for a
-/// path that does not fit the built-in router.
-const fn mismatch_reason(cause: I2pRouteMismatch) -> &'static str {
-    match cause {
-        I2pRouteMismatch::NoPath => "I2P_ROUTE_NO_PATH",
-        I2pRouteMismatch::PathsDiffer => "I2P_ROUTE_PATHS_DIFFER",
-        I2pRouteMismatch::DiscoveryNeedsDirectPath => "I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH",
-        I2pRouteMismatch::ListenPortDiffers => "I2P_ROUTE_LISTEN_PORT_DIFFERS",
-        I2pRouteMismatch::EndpointNotPublic => "I2P_ROUTE_ENDPOINT_NOT_PUBLIC",
-        I2pRouteMismatch::PathDisabled => "I2P_ROUTE_PATH_DISABLED",
-        I2pRouteMismatch::ExitUnfit => "I2P_ROUTE_EXIT_UNFIT",
-        I2pRouteMismatch::DnsProfileUnfit => "I2P_ROUTE_DNS_PROFILE_UNFIT",
-        I2pRouteMismatch::EndpointMissing => "I2P_ROUTE_ENDPOINT_MISSING",
-        I2pRouteMismatch::EndpointStale => "I2P_ROUTE_ENDPOINT_STALE",
-        I2pRouteMismatch::FamilyDiffers => "I2P_ROUTE_FAMILY_DIFFERS",
-        I2pRouteMismatch::Firewalled => "I2P_ROUTE_FIREWALLED",
+// The stable reason a caller decides on, beside the error's code.
+crate::wire_word::wire_words! {
+    I2pReason {
+        NoPath => "I2P_ROUTE_NO_PATH",
+        PathsDiffer => "I2P_ROUTE_PATHS_DIFFER",
+        DiscoveryNeedsDirectPath => "I2P_ROUTE_DISCOVERY_NEEDS_DIRECT_PATH",
+        ListenPortDiffers => "I2P_ROUTE_LISTEN_PORT_DIFFERS",
+        EndpointNotPublic => "I2P_ROUTE_ENDPOINT_NOT_PUBLIC",
+        PathDisabled => "I2P_ROUTE_PATH_DISABLED",
+        ExitUnfit => "I2P_ROUTE_EXIT_UNFIT",
+        DnsProfileUnfit => "I2P_ROUTE_DNS_PROFILE_UNFIT",
+        EndpointMissing => "I2P_ROUTE_ENDPOINT_MISSING",
+        EndpointStale => "I2P_ROUTE_ENDPOINT_STALE",
+        FamilyDiffers => "I2P_ROUTE_FAMILY_DIFFERS",
+        Firewalled => "I2P_ROUTE_FIREWALLED",
+        ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
+        Stopping => "I2P_STOPPING",
+        NameInvalid => "I2P_NAME_INVALID",
+        DestinationInvalid => "I2P_DESTINATION_INVALID",
+    }
+}
+
+impl From<I2pRouteMismatch> for I2pReason {
+    fn from(cause: I2pRouteMismatch) -> Self {
+        match cause {
+            I2pRouteMismatch::NoPath => Self::NoPath,
+            I2pRouteMismatch::PathsDiffer => Self::PathsDiffer,
+            I2pRouteMismatch::DiscoveryNeedsDirectPath => Self::DiscoveryNeedsDirectPath,
+            I2pRouteMismatch::ListenPortDiffers => Self::ListenPortDiffers,
+            I2pRouteMismatch::EndpointNotPublic => Self::EndpointNotPublic,
+            I2pRouteMismatch::PathDisabled => Self::PathDisabled,
+            I2pRouteMismatch::ExitUnfit => Self::ExitUnfit,
+            I2pRouteMismatch::DnsProfileUnfit => Self::DnsProfileUnfit,
+            I2pRouteMismatch::EndpointMissing => Self::EndpointMissing,
+            I2pRouteMismatch::EndpointStale => Self::EndpointStale,
+            I2pRouteMismatch::FamilyDiffers => Self::FamilyDiffers,
+            I2pRouteMismatch::Firewalled => Self::Firewalled,
+        }
     }
 }
 
@@ -113,7 +135,7 @@ fn route_mismatch(cause: I2pRouteMismatch) -> async_graphql::Error {
         I2pRouteMismatch::Firewalled => "A firewalled router cannot publish a relay.",
     };
     invalid_input(message)
-        .extend_with(|_, extensions| extensions.set("reason", mismatch_reason(cause)))
+        .extend_with(|_, extensions| extensions.set("reason", I2pReason::from(cause)))
 }
 
 fn now() -> Result<UnixSeconds> {
@@ -142,11 +164,10 @@ impl From<TryAcquireError> for Busy {
 }
 
 impl Busy {
-    // The stable reason a caller decides on, beside the error's code.
-    const fn reason(self) -> &'static str {
+    const fn reason(self) -> I2pReason {
         match self {
-            Self::ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
-            Self::Stopping => "I2P_STOPPING",
+            Self::ChangeInProgress => I2pReason::ChangeInProgress,
+            Self::Stopping => I2pReason::Stopping,
         }
     }
 
@@ -306,6 +327,49 @@ async fn save_list(
     .await
 }
 
+// What the router's status is read for beside the router itself.
+crate::selected_field::selected_fields! {
+    I2pRouterStatusField of "I2pRouterStatus" {
+        ChangePending => "changePending",
+    }
+}
+
+// What the router is asked for its own state for.
+crate::selected_field::selected_fields! {
+    I2pRouterDetailField of "I2pRouterStatus" {
+        State => "state",
+        Reason => "reason",
+        OutboundOnly => "outboundOnly",
+        Counters => "counters",
+        SourceIssues => "sourceIssues",
+    }
+}
+
+// What the bootstrap list is read for.
+crate::selected_field::selected_fields! {
+    I2pBootstrapField of "I2pBootstrap" {
+        Sources => "sources",
+        Su3Sha256 => "su3Sha256",
+        Signers => "signers",
+    }
+}
+
+// What a bootstrap signer is read for.
+crate::selected_field::selected_fields! {
+    I2pSignerField of "I2pSigner" {
+        Name => "name",
+        ModulusBase64 => "modulusBase64",
+        AddedAt => "addedAt",
+    }
+}
+
+// What a list preview compares the stored names for.
+crate::selected_field::selected_fields! {
+    I2pListPreviewField of "I2pListPreview" {
+        NameChanges => "nameChanges",
+    }
+}
+
 #[derive(Default)]
 pub(super) struct I2pQuery;
 
@@ -336,18 +400,9 @@ impl I2pQuery {
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]
     async fn router_status(&self, ctx: &Context<'_>) -> Result<I2pRouterStatus> {
         let fields = ctx.look_ahead();
-        let change_pending =
-            fields.field("changePending").exists() && runtime(ctx)?.network.i2p_change_pending();
-        let details = if [
-            "state",
-            "reason",
-            "outboundOnly",
-            "counters",
-            "sourceIssues",
-        ]
-        .iter()
-        .any(|key| fields.field(key).exists())
-        {
+        let change_pending = I2pRouterStatusField::ChangePending.asked(&fields)
+            && runtime(ctx)?.network.i2p_change_pending();
+        let details = if I2pRouterDetailField::any_asked(&fields) {
             runtime(ctx)?.network.i2p_diagnostics()
         } else {
             // The proxy editor asks only about platform support.
@@ -356,8 +411,8 @@ impl I2pQuery {
         Ok(I2pRouterStatus::new(
             details,
             change_pending,
-            fields.field("counters").exists(),
-            fields.field("sourceIssues").exists(),
+            I2pRouterDetailField::Counters.asked(&fields),
+            I2pRouterDetailField::SourceIssues.asked(&fields),
         ))
     }
 
@@ -365,15 +420,15 @@ impl I2pQuery {
     async fn bootstrap(&self, ctx: &Context<'_>) -> Result<I2pBootstrap> {
         let store = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
         let fields = ctx.look_ahead();
-        let signers = fields.field("signers");
+        let signers = I2pBootstrapField::Signers.within(&fields);
         let value = store
             .bootstrap_fields(
-                fields.field("sources").exists(),
-                fields.field("su3Sha256").exists(),
+                I2pBootstrapField::Sources.asked(&fields),
+                I2pBootstrapField::Su3Sha256.asked(&fields),
                 signers.exists().then(|| store::SignerFields {
-                    name: signers.field("name").exists(),
-                    modulus: signers.field("modulusBase64").exists(),
-                    added_at: signers.field("addedAt").exists(),
+                    name: I2pSignerField::Name.asked(&signers),
+                    modulus: I2pSignerField::ModulusBase64.asked(&signers),
+                    added_at: I2pSignerField::AddedAt.asked(&signers),
                 }),
             )
             .await
@@ -413,7 +468,7 @@ impl I2pQuery {
     #[graphql(name = "previewI2pList", guard = "AdminGuard")]
     async fn preview_list(&self, ctx: &Context<'_>, json: String) -> Result<I2pListPreview> {
         let parsed = Parsed::read(json, now()?).await?;
-        let changes = if ctx.look_ahead().field("nameChanges").exists() {
+        let changes = if I2pListPreviewField::NameChanges.asked(&ctx.look_ahead()) {
             let db = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
             Some(db.list_changes(parsed.names()).await.map_err(unavailable)?)
         } else {

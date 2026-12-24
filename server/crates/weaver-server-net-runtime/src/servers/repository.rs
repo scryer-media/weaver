@@ -6,9 +6,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, TimeZone, Utc};
 
 use crate::servers::ServerDownloadUsage;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use weaver_server_db::persistence::{ServerStoreFault, StateError, UsageField};
 
 pub trait ServersRepositoryQueries {
     fn server_download_usage(
@@ -152,11 +152,8 @@ impl ServersRepositoryQueries for SqlDatabase {
             .await?;
             Ok(())
         })?;
-        self.server_download_usage(server_id)?.ok_or_else(|| {
-            StateError::Database(format!(
-                "server download usage reset did not create state for server {server_id}"
-            ))
-        })
+        self.server_download_usage(server_id)?
+            .ok_or_else(|| ServerStoreFault::UsageNotReset(server_id).into())
     }
 
     // Download usage counted against an egress. The egress id is carried in
@@ -233,10 +230,13 @@ impl ServersRepositoryQueries for SqlDatabase {
             .await?
             .map(|row| {
                 Ok((
-                    u64_from_i64(row.i64("upload_lifetime_bytes")?, "upload lifetime bytes")?,
+                    u64_from_i64(
+                        row.i64("upload_lifetime_bytes")?,
+                        UsageField::UploadLifetimeBytes,
+                    )?,
                     u64_from_i64(
                         row.i64("upload_quota_baseline_bytes")?,
-                        "upload quota baseline bytes",
+                        UsageField::UploadQuotaBaselineBytes,
                     )?,
                 ))
             })
@@ -254,8 +254,14 @@ impl ServersRepositoryQueries for SqlDatabase {
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
         let args = [
-            SqlArg::I64(i64_from_u64(lifetime_bytes, "upload lifetime bytes")?),
-            SqlArg::I64(i64_from_u64(baseline_bytes, "upload quota baseline bytes")?),
+            SqlArg::I64(i64_from_u64(
+                lifetime_bytes,
+                UsageField::UploadLifetimeBytes,
+            )?),
+            SqlArg::I64(i64_from_u64(
+                baseline_bytes,
+                UsageField::UploadQuotaBaselineBytes,
+            )?),
             SqlArg::I64(i64::from(egress_id)),
         ];
         self.run_sql_blocking(async move {
@@ -323,18 +329,21 @@ const EGRESS_USAGE_UPSERT: &str = "INSERT INTO egress_download_usage
 
 fn server_download_usage_from_row(row: SqlRow) -> Result<ServerDownloadUsage, StateError> {
     Ok(ServerDownloadUsage {
-        server_id: u32_from_i64(row.i64("server_id")?, "server id")?,
-        lifetime_bytes: u64_from_i64(row.i64("lifetime_bytes")?, "lifetime bytes")?,
+        server_id: u32_from_i64(row.i64("server_id")?, UsageField::ServerId)?,
+        lifetime_bytes: u64_from_i64(row.i64("lifetime_bytes")?, UsageField::LifetimeBytes)?,
         quota_baseline_bytes: u64_from_i64(
             row.i64("quota_baseline_bytes")?,
-            "quota baseline bytes",
+            UsageField::QuotaBaselineBytes,
         )?,
         window_start: optional_timestamp(
             row.opt_i64("window_start_epoch_seconds")?,
-            "window start",
+            UsageField::WindowStart,
         )?,
-        window_end: optional_timestamp(row.opt_i64("window_end_epoch_seconds")?, "window end")?,
-        updated_at: timestamp(row.i64("updated_at_epoch_seconds")?, "updated at")?,
+        window_end: optional_timestamp(
+            row.opt_i64("window_end_epoch_seconds")?,
+            UsageField::WindowEnd,
+        )?,
+        updated_at: timestamp(row.i64("updated_at_epoch_seconds")?, UsageField::UpdatedAt)?,
     })
 }
 
@@ -360,10 +369,13 @@ fn usages_of(
 fn server_download_usage_args(usage: &ServerDownloadUsage) -> Result<Vec<SqlArg>, StateError> {
     Ok(vec![
         SqlArg::I64(i64::from(usage.server_id)),
-        SqlArg::I64(i64_from_u64(usage.lifetime_bytes, "lifetime bytes")?),
+        SqlArg::I64(i64_from_u64(
+            usage.lifetime_bytes,
+            UsageField::LifetimeBytes,
+        )?),
         SqlArg::I64(i64_from_u64(
             usage.quota_baseline_bytes,
-            "quota baseline bytes",
+            UsageField::QuotaBaselineBytes,
         )?),
         SqlArg::OptI64(usage.window_start.map(|value| value.timestamp())),
         SqlArg::OptI64(usage.window_end.map(|value| value.timestamp())),
@@ -378,33 +390,27 @@ fn egress_download_usage_args(usage: &ServerDownloadUsage) -> Result<Vec<SqlArg>
     Ok(args)
 }
 
-fn i64_from_u64(value: u64, field: &str) -> Result<i64, StateError> {
-    i64::try_from(value)
-        .map_err(|_| StateError::Database(format!("server download usage {field} is too large")))
+fn i64_from_u64(value: u64, field: UsageField) -> Result<i64, StateError> {
+    i64::try_from(value).map_err(|_| ServerStoreFault::UsageTooLarge(field).into())
 }
 
-fn u64_from_i64(value: i64, field: &str) -> Result<u64, StateError> {
-    u64::try_from(value).map_err(|_| {
-        StateError::Database(format!(
-            "server download usage {field} must not be negative"
-        ))
-    })
+fn u64_from_i64(value: i64, field: UsageField) -> Result<u64, StateError> {
+    u64::try_from(value).map_err(|_| ServerStoreFault::UsageNegative(field).into())
 }
 
-fn u32_from_i64(value: i64, field: &str) -> Result<u32, StateError> {
-    u32::try_from(value)
-        .map_err(|_| StateError::Database(format!("server download usage {field} is invalid")))
+fn u32_from_i64(value: i64, field: UsageField) -> Result<u32, StateError> {
+    u32::try_from(value).map_err(|_| ServerStoreFault::UsageInvalid(field).into())
 }
 
 fn optional_timestamp(
     value: Option<i64>,
-    field: &str,
+    field: UsageField,
 ) -> Result<Option<DateTime<Utc>>, StateError> {
     value.map(|value| timestamp(value, field)).transpose()
 }
 
-fn timestamp(value: i64, field: &str) -> Result<DateTime<Utc>, StateError> {
+fn timestamp(value: i64, field: UsageField) -> Result<DateTime<Utc>, StateError> {
     Utc.timestamp_opt(value, 0)
         .single()
-        .ok_or_else(|| StateError::Database(format!("server download usage {field} is invalid")))
+        .ok_or_else(|| ServerStoreFault::UsageInvalid(field).into())
 }

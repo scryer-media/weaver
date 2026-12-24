@@ -73,8 +73,7 @@ impl ServersPersistenceQueries for SqlDatabase {
 
         let datastore = self.datastore();
         let record = ServerRecord::from_config(server);
-        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)
-            .map_err(StateError::Database)?;
+        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)?;
         let mut args = server_args(record, encrypted_password)?;
         let id = args.remove(0);
         args.push(id);
@@ -238,8 +237,7 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
 
         let datastore = self.datastore();
         let record = ServerRecord::from_config(server);
-        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)
-            .map_err(StateError::Database)?;
+        let encrypted_password = encrypt_secret_for_write(self.encryption_key(), &record.password)?;
         let args = server_args(record, encrypted_password)?;
         let routing = routing.cloned();
         let posting = posting.clone();

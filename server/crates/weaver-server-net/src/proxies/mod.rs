@@ -19,4 +19,5 @@ pub use interfaces::*;
 pub use model::*;
 pub use network::*;
 pub use refusal::*;
+pub use weaver_tunnel::pipe::RungState;
 pub use weaver_tunnel::resolution::record::ResolvedBy;

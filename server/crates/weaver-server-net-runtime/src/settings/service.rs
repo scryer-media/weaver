@@ -5,9 +5,9 @@ use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::{SettingStoreFault, StateError};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -78,9 +78,13 @@ impl SettingsServiceInternalQueries for SqlDatabase {
         use crate::torrents::sessions::{LISTEN_PORTS, random_port};
         let drawn = random_port(LISTEN_PORTS)?;
         let stored = self.setting_or_insert(BASE_PORT_KEY, &drawn.to_string())?;
-        stored
-            .parse()
-            .map_err(|_| StateError::Database(format!("{BASE_PORT_KEY} is not a port: {stored}")))
+        stored.parse().map_err(|_| {
+            SettingStoreFault::NotAPort {
+                key: BASE_PORT_KEY,
+                stored: stored.clone(),
+            }
+            .into()
+        })
     }
 }
 
@@ -923,14 +927,12 @@ mod tests {
         assert_eq!(torrent_port_pin(Some("65535")), Ok(Some(65_535)));
     }
 
-    // A stored `torrent.encryption` row reads by its text; `prefer`, stored
-    // before `preferred` existed, reads as allowed, and an unknown text as
-    // the default.
+    // A stored `torrent.encryption` row reads by its text, and an unknown text
+    // as the default.
     #[test]
     fn a_stored_encryption_reads_by_its_text() {
         use super::TorrentEncryption;
         for (stored, read) in [
-            ("prefer", TorrentEncryption::Allowed),
             ("allowed", TorrentEncryption::Allowed),
             ("preferred", TorrentEncryption::Preferred),
             ("require", TorrentEncryption::Require),
@@ -953,7 +955,6 @@ mod tests {
             TorrentEncryption::Require,
             TorrentEncryption::Disabled,
         ] {
-            assert_ne!(written.as_str(), "prefer");
             assert_eq!(TorrentEncryption::parse(written.as_str()), Some(written));
         }
     }

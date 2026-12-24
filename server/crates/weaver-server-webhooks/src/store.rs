@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, encrypt_value};
+use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::deliveries::{
@@ -36,7 +36,7 @@ fn seal(key: Option<&EncryptionKey>, secret: &str) -> Result<String, StateError>
     let key = key
         .filter(|key| !key.is_ephemeral())
         .ok_or(WebhookRefusal::KeyNotKept)?;
-    encrypt_value(key, secret).map_err(StateError::Database)
+    Ok(seal_value(key, secret)?)
 }
 
 fn open(key: Option<&EncryptionKey>, stored: Option<String>) -> StoredSecret {

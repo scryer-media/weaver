@@ -471,7 +471,7 @@ impl LiveLeg {
         self.address_plan = other.address_plan.clone();
         self.ladder = other.ladder.clone();
     }
-    pub fn rung_states(&self) -> Vec<&'static str> {
+    pub fn rung_states(&self) -> Vec<weaver_tunnel::pipe::RungState> {
         self.ladder
             .as_ref()
             .map_or_else(Vec::new, |ladder| ladder.rung_states())

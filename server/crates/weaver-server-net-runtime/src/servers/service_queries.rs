@@ -4,9 +4,9 @@
 // The server writes the servers service makes, on the plain database, so the
 // settings below the scheduler can make them too.
 use crate::servers::ServerConfig;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
+use weaver_server_db::persistence::{ServerStoreFault, StateError};
 
 pub trait ServersServiceQueries {
     fn set_server_max_download_speed(
@@ -23,8 +23,7 @@ impl ServersServiceQueries for SqlDatabase {
         server_id: u32,
         bytes_per_sec: u64,
     ) -> Result<(), StateError> {
-        let stored = i64::try_from(bytes_per_sec)
-            .map_err(|_| StateError::Database("speed limit is out of range".into()))?;
+        let stored = i64::try_from(bytes_per_sec).map_err(|_| ServerStoreFault::SpeedLimitRange)?;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
             let changed = SqlRuntime::execute(
@@ -34,9 +33,7 @@ impl ServersServiceQueries for SqlDatabase {
             )
             .await?;
             if changed == 0 {
-                return Err(StateError::Database(format!(
-                    "server {server_id} not found"
-                )));
+                return Err(ServerStoreFault::NotFound(server_id).into());
             }
             Ok(())
         })
@@ -58,9 +55,7 @@ impl ServersServiceQueries for SqlDatabase {
                         )
                         .await?;
                     if changed == 0 {
-                        return Err(StateError::Database(format!(
-                            "server {server_id} not found"
-                        )));
+                        return Err(ServerStoreFault::NotFound(server_id).into());
                     }
                     Ok(())
                 })
@@ -89,8 +84,7 @@ impl ServersServiceInternalQueries for SqlDatabase {
             }
             let record = crate::servers::record::ServerRecord::from_config(server);
             let encrypted_password =
-                encrypt_secret_for_write(encryption_key.as_ref(), &record.password)
-                    .map_err(StateError::Database)?;
+                encrypt_secret_for_write(encryption_key.as_ref(), &record.password)?;
             rows.push(crate::servers::persistence::server_args(
                 record,
                 encrypted_password,
@@ -110,11 +104,7 @@ impl ServersServiceInternalQueries for SqlDatabase {
                         .into_iter()
                         .map(|row| {
                             let id = row.i64("id")?;
-                            u32::try_from(id).map_err(|_| {
-                                StateError::Database(
-                                    "server id is outside the supported range".to_string(),
-                                )
-                            })
+                            u32::try_from(id).map_err(|_| StateError::from(ServerStoreFault::IdRange))
                         })
                         .collect::<Result<Vec<_>, _>>()?
                         .into_iter()

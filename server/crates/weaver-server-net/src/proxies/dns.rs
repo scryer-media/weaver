@@ -379,12 +379,11 @@ const STORED_SERVERS_VERSION: u32 = 1;
 // HTTPS path fit in a little over 20 KiB.
 pub const MAX_STORED_SERVERS_BYTES: usize = 64 * 1024;
 
-pub fn stored_servers(servers: &[ListedServer]) -> Result<String, String> {
+pub fn stored_servers(servers: &[ListedServer]) -> Result<String, serde_json::Error> {
     serde_json::to_string(&StoredServers {
         v: STORED_SERVERS_VERSION,
         servers: servers.to_vec(),
     })
-    .map_err(|error| error.to_string())
 }
 
 // Why a stored list's servers cannot be read.

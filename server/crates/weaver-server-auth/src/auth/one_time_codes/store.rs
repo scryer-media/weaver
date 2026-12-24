@@ -93,8 +93,7 @@ pub(super) fn put_pending(
     profile: &Profile,
     secret: &Secret,
 ) -> Result<bool, StateError> {
-    let sealed = encrypt_secret_for_write(db.encryption_key(), &Some(secret.expose().to_string()))
-        .map_err(StateError::Database)?
+    let sealed = encrypt_secret_for_write(db.encryption_key(), &Some(secret.expose().to_string()))?
         .unwrap_or_default();
     let args = [
         SqlArg::Text(sealed),

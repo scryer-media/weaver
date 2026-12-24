@@ -20,14 +20,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use weaver_server_api::{
-    Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY, PRIORITY_ATTRIBUTE_KEY, QueueItem,
-    QueueItemState, QueuePhase, QueuePhaseProgress, QueueStateFacts, SubmissionOptions,
-    SubmitNzbError, fetch_nzb_from_url, history_item_from_row, normalize_priority_value,
-    queue_item_from_job, queue_item_state, queue_item_state_for_download_accounting,
-    submit_metadata, submit_nzb_bytes_with_options,
+    AttentionCode, Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY,
+    PRIORITY_ATTRIBUTE_KEY, QueueItem, QueueItemState, QueuePhase, QueuePhaseProgress,
+    QueuePriority, QueueStateFacts, SubmissionOptions, SubmitNzbError, fetch_nzb_from_url,
+    history_item_from_row, queue_item_from_job, queue_item_state,
+    queue_item_state_for_download_accounting, submit_metadata, submit_nzb_bytes_with_options,
 };
 use weaver_server_core::auth::{ApiKeyCache, CallerScope, LoginAuthCache};
 use weaver_server_core::history::{HistoryFailureKind, NzbgetMarkStatus};
@@ -1133,7 +1133,7 @@ async fn append(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Valu
         .find_map(|(name, value)| (name == "drone").then(|| value.clone()));
     let mut attributes = vec![AttributeInput {
         key: PRIORITY_ATTRIBUTE_KEY.to_string(),
-        value: priority_label(request.priority).to_string(),
+        value: priority_label(request.priority).as_str().to_string(),
     }];
     let dupe_key = request
         .dupe_key
@@ -1994,7 +1994,7 @@ fn nzbget_group(
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0),
         "DupeMode": attribute_value(&item.attributes, "nzbget.dupe_mode")
-            .unwrap_or_else(|| "SCORE".to_string()),
+            .unwrap_or_else(|| DUPE_MODE_SCORE.to_string()),
         "PostInfoText": post_info.text,
         "PostStageProgress": post_info.stage_progress,
         "PostTotalTimeSec": post_info.total_time_sec,
@@ -2016,6 +2016,79 @@ fn merge_json_objects(base: &mut Value, extension: Value) {
     }
 }
 
+// NZBGet's own default, for a job no client named a mode for.
+const DUPE_MODE_SCORE: &str = "SCORE";
+
+// Where a job is in post-processing, as NZBGet names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PostStage {
+    Queued,
+    Verifying,
+    Repairing,
+    Unpacking,
+    Moving,
+    Script,
+}
+
+impl PostStage {
+    const fn of(state: QueueItemState) -> Self {
+        match state {
+            QueueItemState::Checking | QueueItemState::Verifying => Self::Verifying,
+            QueueItemState::Repairing => Self::Repairing,
+            QueueItemState::Extracting => Self::Unpacking,
+            QueueItemState::Finalizing => Self::Moving,
+            QueueItemState::PostProcessing => Self::Script,
+            QueueItemState::AwaitingQueueScripts
+            | QueueItemState::Queued
+            | QueueItemState::Downloading
+            | QueueItemState::FetchingRepairData
+            | QueueItemState::FinalizingDownload
+            | QueueItemState::Completed
+            | QueueItemState::Failed
+            | QueueItemState::Paused
+            | QueueItemState::FetchingMetadata
+            | QueueItemState::CheckingFiles
+            | QueueItemState::Seeding
+            | QueueItemState::Stalled => Self::Queued,
+        }
+    }
+
+    // `Stage` in the post queue.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "QUEUED",
+            Self::Verifying => "VERIFYING_SOURCES",
+            Self::Repairing => "REPAIRING",
+            Self::Unpacking => "UNPACKING",
+            Self::Moving => "MOVING",
+            Self::Script => "EXECUTING_SCRIPT",
+        }
+    }
+
+    // `ScriptStatus` in the post queue. Per-script live state is not kept:
+    // results land on the job when the pass finishes.
+    const fn script_status(self) -> &'static str {
+        match self {
+            Self::Script => "RUNNING",
+            Self::Queued | Self::Verifying | Self::Repairing | Self::Unpacking | Self::Moving => {
+                "QUEUED"
+            }
+        }
+    }
+
+    // What the progress text calls the stage, and the phase its figures come
+    // from; None for one with neither.
+    const fn progress(self) -> Option<(&'static str, Option<QueuePhase>)> {
+        match self {
+            Self::Verifying => Some(("Verifying", None)),
+            Self::Repairing => Some(("Repairing", Some(QueuePhase::Repairing))),
+            Self::Unpacking => Some(("Unpacking", Some(QueuePhase::Extracting))),
+            Self::Moving => Some(("Moving", Some(QueuePhase::Moving))),
+            Self::Queued | Self::Script => None,
+        }
+    }
+}
+
 struct PostProgressInfo {
     text: String,
     // 0..1000 like NZBGet's PostStageProgress.
@@ -2030,20 +2103,7 @@ struct PostProgressInfo {
 // milliseconds: the total time runs from there, the stage time from the
 // current stage's start.
 fn post_progress_info(item: &QueueItem, post_started_at: Option<i64>) -> PostProgressInfo {
-    let phase = match item.state {
-        QueueItemState::Repairing => Some(QueuePhase::Repairing),
-        QueueItemState::Extracting => Some(QueuePhase::Extracting),
-        QueueItemState::Finalizing => Some(QueuePhase::Moving),
-        _ => None,
-    };
-    let label = match item.state {
-        QueueItemState::Checking | QueueItemState::Verifying => Some("Verifying"),
-        QueueItemState::Repairing => Some("Repairing"),
-        QueueItemState::Extracting => Some("Unpacking"),
-        QueueItemState::Finalizing => Some("Moving"),
-        _ => None,
-    };
-    let Some(label) = label else {
+    let Some((label, phase)) = PostStage::of(item.state).progress() else {
         return PostProgressInfo {
             text: "NONE".to_string(),
             stage_progress: 0,
@@ -2306,9 +2366,9 @@ async fn history(
                 // The per-stage fields keep what happened; the mark only
                 // changes MarkStatus and the compound Status.
                 let status = match mark {
-                    NzbgetMarkStatus::Bad => "FAILURE/BAD",
-                    NzbgetMarkStatus::Good => "SUCCESS/GOOD",
-                    NzbgetMarkStatus::Success => "SUCCESS/MARK",
+                    NzbgetMarkStatus::Bad => HistoryStatusWord::FailureBad,
+                    NzbgetMarkStatus::Good => HistoryStatusWord::SuccessGood,
+                    NzbgetMarkStatus::Success => HistoryStatusWord::SuccessMark,
                 };
                 object.insert("MarkStatus".to_string(), json!(mark.as_str()));
                 object.insert("Status".to_string(), json!(status));
@@ -2342,25 +2402,79 @@ async fn history(
     Ok(Value::Array(items))
 }
 
+// How one stage of a finished job went. The variants are NZBGet's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum StageStatus {
+    None,
+    Success,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum UnpackStatus {
+    None,
+    Success,
+    Failure,
+    Password,
+    Space,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum DeleteStatus {
+    None,
+    Manual,
+    Dupe,
+    Health,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+enum HistoryStatusWord {
+    #[serde(rename = "NONE")]
+    None,
+    #[serde(rename = "SUCCESS/ALL")]
+    SuccessAll,
+    #[serde(rename = "DELETED/DUPE")]
+    DeletedDupe,
+    #[serde(rename = "DELETED/MANUAL")]
+    DeletedManual,
+    #[serde(rename = "DELETED/HEALTH")]
+    DeletedHealth,
+    #[serde(rename = "FAILURE/PAR")]
+    FailurePar,
+    #[serde(rename = "FAILURE/UNPACK")]
+    FailureUnpack,
+    #[serde(rename = "FAILURE/MOVE")]
+    FailureMove,
+    #[serde(rename = "FAILURE/BAD")]
+    FailureBad,
+    #[serde(rename = "SUCCESS/GOOD")]
+    SuccessGood,
+    #[serde(rename = "SUCCESS/MARK")]
+    SuccessMark,
+}
+
 struct HistoryStatuses {
-    par: &'static str,
-    unpack: &'static str,
-    mv: &'static str,
-    script: &'static str,
-    delete: &'static str,
+    par: StageStatus,
+    unpack: UnpackStatus,
+    mv: StageStatus,
+    script: StageStatus,
+    delete: DeleteStatus,
     // Compound NZBGet v13+ status like "SUCCESS/ALL" or "DELETED/MANUAL".
     // Sonarr/Radarr ignore this and use the granular fields; nzb360 renders
     // the compound form.
-    status: &'static str,
+    status: HistoryStatusWord,
 }
 
 const NO_STATUSES: HistoryStatuses = HistoryStatuses {
-    par: "NONE",
-    unpack: "NONE",
-    mv: "NONE",
-    script: "NONE",
-    delete: "NONE",
-    status: "NONE",
+    par: StageStatus::None,
+    unpack: UnpackStatus::None,
+    mv: StageStatus::None,
+    script: StageStatus::None,
+    delete: DeleteStatus::None,
+    status: HistoryStatusWord::None,
 };
 
 // `failure` is None for a job that succeeded. Each failure kind sets the one
@@ -2372,63 +2486,63 @@ fn history_statuses(cancelled: bool, failure: Option<HistoryFailureKind>) -> His
         // A job removed as a duplicate reports DUPE, any other removal MANUAL.
         if failure == Some(HistoryFailureKind::Duplicate) {
             return HistoryStatuses {
-                delete: "DUPE",
-                status: "DELETED/DUPE",
+                delete: DeleteStatus::Dupe,
+                status: HistoryStatusWord::DeletedDupe,
                 ..NO_STATUSES
             };
         }
         return HistoryStatuses {
-            delete: "MANUAL",
-            status: "DELETED/MANUAL",
+            delete: DeleteStatus::Manual,
+            status: HistoryStatusWord::DeletedManual,
             ..NO_STATUSES
         };
     }
     let Some(failure) = failure else {
         return HistoryStatuses {
-            par: "SUCCESS",
-            unpack: "SUCCESS",
-            mv: "SUCCESS",
+            par: StageStatus::Success,
+            unpack: UnpackStatus::Success,
+            mv: StageStatus::Success,
             // NZBGet reports NONE when no script ran; history() overrides it
             // from the job's stored script results.
-            script: "NONE",
-            delete: "NONE",
-            status: "SUCCESS/ALL",
+            script: StageStatus::None,
+            delete: DeleteStatus::None,
+            status: HistoryStatusWord::SuccessAll,
         };
     };
     match failure {
         HistoryFailureKind::Repair => HistoryStatuses {
-            par: "FAILURE",
-            status: "FAILURE/PAR",
+            par: StageStatus::Failure,
+            status: HistoryStatusWord::FailurePar,
             ..NO_STATUSES
         },
         HistoryFailureKind::Password => HistoryStatuses {
-            unpack: "PASSWORD",
-            status: "FAILURE/UNPACK",
+            unpack: UnpackStatus::Password,
+            status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
         HistoryFailureKind::DiskFull => HistoryStatuses {
-            unpack: "SPACE",
-            status: "FAILURE/UNPACK",
+            unpack: UnpackStatus::Space,
+            status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
         HistoryFailureKind::Unpack => HistoryStatuses {
-            unpack: "FAILURE",
-            status: "FAILURE/UNPACK",
+            unpack: UnpackStatus::Failure,
+            status: HistoryStatusWord::FailureUnpack,
             ..NO_STATUSES
         },
         HistoryFailureKind::Move => HistoryStatuses {
-            mv: "FAILURE",
-            status: "FAILURE/MOVE",
+            mv: StageStatus::Failure,
+            status: HistoryStatusWord::FailureMove,
             ..NO_STATUSES
         },
         HistoryFailureKind::Health => HistoryStatuses {
-            delete: "HEALTH",
-            status: "DELETED/HEALTH",
+            delete: DeleteStatus::Health,
+            status: HistoryStatusWord::DeletedHealth,
             ..NO_STATUSES
         },
         HistoryFailureKind::Duplicate => HistoryStatuses {
-            delete: "DUPE",
-            status: "DELETED/DUPE",
+            delete: DeleteStatus::Dupe,
+            status: HistoryStatusWord::DeletedDupe,
             ..NO_STATUSES
         },
     }
@@ -2482,13 +2596,13 @@ fn nzbget_history_entry(
         "Status": statuses.status,
         "Health": health,
         "CriticalHealth": critical_health,
-        "Deleted": statuses.delete != "NONE",
+        "Deleted": statuses.delete != DeleteStatus::None,
         "DupeKey": attribute_value(attributes, "nzbget.dupe_key").unwrap_or_default(),
         "DupeScore": attribute_value(attributes, "nzbget.dupe_score")
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(0),
         "DupeMode": attribute_value(attributes, "nzbget.dupe_mode")
-            .unwrap_or_else(|| "SCORE".to_string()),
+            .unwrap_or_else(|| DUPE_MODE_SCORE.to_string()),
         "RetryData": false,
         "Message": message,
         "MessageCount": 0,
@@ -2507,7 +2621,7 @@ fn nzbget_history_item(
     let cancelled = item
         .attention
         .as_ref()
-        .is_some_and(|attention| attention.code == "CANCELLED");
+        .is_some_and(|attention| attention.code == AttentionCode::Cancelled);
     let failed = item.state == QueueItemState::Failed && !cancelled;
     nzbget_history_entry(
         item.id,
@@ -3070,7 +3184,7 @@ async fn set_job_priority(
         metadata_edits: vec![
             (
                 PRIORITY_ATTRIBUTE_KEY.to_string(),
-                Some(priority_label(priority).to_string()),
+                Some(priority_label(priority).as_str().to_string()),
             ),
             (
                 SUBMITTED_PRIORITY_KEY.to_string(),
@@ -3114,7 +3228,8 @@ fn parameter_metadata_key(name: &str) -> Result<&str, SchedulerError> {
 
 fn parameter_metadata_value(name: &str, value: &str) -> String {
     if name.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY) {
-        normalize_priority_value(value).unwrap_or_else(|_| value.to_string())
+        QueuePriority::parse(value)
+            .map_or_else(|_| value.to_string(), |level| level.as_str().to_string())
     } else {
         value.to_string()
     }
@@ -3607,36 +3722,21 @@ async fn postqueue(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
         .into_iter()
         .map(|item| {
             let info = post_progress_info(&item, post_started.get(&item.id).copied());
-            let stage = match item.state {
-                QueueItemState::Checking | QueueItemState::Verifying => "VERIFYING_SOURCES",
-                QueueItemState::Repairing => "REPAIRING",
-                QueueItemState::Extracting => "UNPACKING",
-                QueueItemState::Finalizing => "MOVING",
-                QueueItemState::PostProcessing => "EXECUTING_SCRIPT",
-                _ => "QUEUED",
-            };
-            // Per-script live state is no longer persisted: results land on the
-            // job when the pass finishes. The stage already says whether a
-            // script is executing, so report that rather than inventing detail.
-            let script_status = if matches!(item.state, QueueItemState::PostProcessing) {
-                "RUNNING"
-            } else {
-                "QUEUED"
-            };
+            let stage = PostStage::of(item.state);
             json!({
                 "ID": item.id,
                 "NZBID": item.id,
                 "NZBName": item.name,
                 "NZBNicename": item.display_title,
                 "InfoName": item.name,
-                "Stage": stage,
+                "Stage": stage.as_str(),
                 "ProgressLabel": info.text,
                 "FileProgress": (item.progress_percent.clamp(0.0, 100.0) * 10.0) as u64,
                 "StageProgress": info.stage_progress,
                 "TotalTimeSec": info.total_time_sec,
                 "StageTimeSec": info.stage_time_sec,
                 "ScriptName": "",
-                "ScriptStatus": script_status,
+                "ScriptStatus": stage.script_status(),
                 "ScriptProgress": Value::Null,
                 "Log": [],
             })
@@ -3719,7 +3819,7 @@ async fn viewfeed(
                 "MatchRule": 0,
                 "DupeKey": "",
                 "DupeScore": 0,
-                "DupeMode": "SCORE",
+                "DupeMode": DUPE_MODE_SCORE,
                 "Status": if fetched { "FETCHED" } else { "BACKLOG" },
             })
         })
@@ -4286,13 +4386,13 @@ fn response_parameters(client_request_id: Option<&str>, attributes: &[Attribute]
     params
 }
 
-fn priority_label(priority: i64) -> &'static str {
+fn priority_label(priority: i64) -> QueuePriority {
     if priority > 0 {
-        "HIGH"
+        QueuePriority::High
     } else if priority < 0 {
-        "LOW"
+        QueuePriority::Low
     } else {
-        "NORMAL"
+        QueuePriority::Normal
     }
 }
 
@@ -4313,19 +4413,20 @@ fn nzbget_priority(metadata: &[(String, String)]) -> i64 {
         .iter()
         .rev()
         .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-        .map(|(_, value)| value.to_ascii_uppercase())
-        .unwrap_or_else(|| "NORMAL".to_string());
+        .map_or(Some(QueuePriority::Normal), |(_, value)| {
+            QueuePriority::parse(value).ok()
+        });
     let submitted = metadata
         .iter()
         .rev()
         .find(|(key, _)| key == SUBMITTED_PRIORITY_KEY)
         .and_then(|(_, value)| value.parse::<i64>().ok());
     match submitted {
-        Some(priority) if priority_label(priority) == label => priority,
-        _ => match label.as_str() {
-            "HIGH" => 50,
-            "LOW" => -50,
-            _ => 0,
+        Some(priority) if Some(priority_label(priority)) == label => priority,
+        _ => match label {
+            Some(QueuePriority::High) => 50,
+            Some(QueuePriority::Low) => -50,
+            Some(QueuePriority::Normal) | None => 0,
         },
     }
 }
@@ -4408,16 +4509,16 @@ fn nzbget_post_processing_scripts(
 // start. A warning is a failure there, so it is one here too.
 fn nzbget_script_status(
     status: weaver_server_core::post_processing::model::ScriptStatus,
-) -> &'static str {
+) -> StageStatus {
     use weaver_server_core::post_processing::model::ScriptStatus;
     match status {
-        ScriptStatus::Succeeded => "SUCCESS",
-        ScriptStatus::Skipped => "NONE",
+        ScriptStatus::Succeeded => StageStatus::Success,
+        ScriptStatus::Skipped => StageStatus::None,
         ScriptStatus::Warning
         | ScriptStatus::Failed
         | ScriptStatus::TimedOut
         | ScriptStatus::Cancelled
-        | ScriptStatus::Interrupted => "FAILURE",
+        | ScriptStatus::Interrupted => StageStatus::Failure,
     }
 }
 
@@ -4426,15 +4527,15 @@ fn nzbget_script_status(
 // FAILURE, otherwise any SUCCESS makes it a SUCCESS, otherwise NONE.
 fn nzbget_script_rollup(
     scripts: &[weaver_server_core::post_processing::model::ScriptResult],
-) -> &'static str {
-    let mut rollup = "NONE";
+) -> StageStatus {
+    let mut rollup = StageStatus::None;
     for status in
         nzbget_post_processing_scripts(scripts).map(|script| nzbget_script_status(script.status))
     {
         match status {
-            "FAILURE" => return "FAILURE",
-            "SUCCESS" => rollup = "SUCCESS",
-            _ => {}
+            StageStatus::Failure => return StageStatus::Failure,
+            StageStatus::Success => rollup = StageStatus::Success,
+            StageStatus::None => {}
         }
     }
     rollup

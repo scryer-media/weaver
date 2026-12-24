@@ -1038,36 +1038,50 @@ pub fn derive_legacy_job_status(
 // The error a job the operator cancelled carries in history.
 pub const OPERATOR_CANCELLED_ERROR: &str = "cancelled by operator";
 
+impl JobStatus {
+    // The status a stored row names, by the word `persisted_status` writes;
+    // None for any other.
+    pub fn from_persisted(status: &str, error: Option<&str>) -> Option<Self> {
+        match status {
+            "awaiting_queue_scripts" => Some(Self::AwaitingQueueScripts),
+            "queued" => Some(Self::Queued),
+            "downloading" => Some(Self::Downloading),
+            "checking" => Some(Self::Checking),
+            "verifying" => Some(Self::Verifying),
+            "queued_repair" => Some(Self::QueuedRepair),
+            "repairing" => Some(Self::Repairing),
+            "queued_extract" => Some(Self::QueuedExtract),
+            "extracting" => Some(Self::Extracting),
+            "moving" => Some(Self::Moving),
+            "queued_post_processing" => Some(Self::QueuedPostProcessing),
+            "post_processing" => Some(Self::PostProcessing),
+            "sending" => Some(Self::Sending),
+            "complete" => Some(Self::Complete),
+            "partial" => Some(Self::Partial),
+            "failed" => Some(Self::Failed {
+                error: error.unwrap_or("unknown error").to_string(),
+            }),
+            "paused" => Some(Self::Paused),
+            "fetching_metadata" => Some(Self::FetchingMetadata),
+            "checking_files" => Some(Self::CheckingFiles),
+            "seeding" => Some(Self::Seeding),
+            "stalled" => Some(Self::Stalled),
+            _ => None,
+        }
+    }
+}
+
+// The status a stored row shows. A cancelled job's history row, and one
+// with a word no writer uses, show as failed.
 pub fn job_status_from_persisted_str(status: &str, error: Option<&str>) -> JobStatus {
-    match status {
-        "awaiting_queue_scripts" => JobStatus::AwaitingQueueScripts,
-        "queued" => JobStatus::Queued,
-        "downloading" => JobStatus::Downloading,
-        "checking" => JobStatus::Checking,
-        "verifying" => JobStatus::Verifying,
-        "queued_repair" => JobStatus::QueuedRepair,
-        "repairing" => JobStatus::Repairing,
-        "queued_extract" => JobStatus::QueuedExtract,
-        "extracting" => JobStatus::Extracting,
-        "moving" => JobStatus::Moving,
-        "queued_post_processing" => JobStatus::QueuedPostProcessing,
-        "post_processing" => JobStatus::PostProcessing,
-        "sending" => JobStatus::Sending,
-        "complete" => JobStatus::Complete,
-        "partial" => JobStatus::Partial,
-        "failed" => JobStatus::Failed {
-            error: error.unwrap_or("unknown error").to_string(),
-        },
-        "paused" => JobStatus::Paused,
-        "fetching_metadata" => JobStatus::FetchingMetadata,
-        "checking_files" => JobStatus::CheckingFiles,
-        "seeding" => JobStatus::Seeding,
-        "stalled" => JobStatus::Stalled,
-        "cancelled" => JobStatus::Failed {
-            error: error.unwrap_or("cancelled").to_string(),
-        },
-        other => JobStatus::Failed {
-            error: format!("unknown status: {other}"),
+    if let Some(known) = JobStatus::from_persisted(status, error) {
+        return known;
+    }
+    JobStatus::Failed {
+        error: match HistoryStatus::parse(status) {
+            Some(HistoryStatus::Cancelled) => error.unwrap_or("cancelled").to_string(),
+            Some(HistoryStatus::Complete | HistoryStatus::Partial | HistoryStatus::Failed)
+            | None => format!("unknown status: {status}"),
         },
     }
 }

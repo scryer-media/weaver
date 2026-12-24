@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use weaver_posting::MAX_RESUME_BYTES;
+use weaver_posting::{MAX_RESUME_BYTES, PostStage};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, encrypt_value};
 use weaver_server_db::persistence::sql_runtime::{
@@ -26,11 +26,11 @@ use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx
 
 use crate::code::UploadErrorCode;
 use crate::model::{
-    FIRST_SETTLED_CODE, JobFailure, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS,
-    MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
-    MadeTorrent, NewUploadJob, PasswordPlace, RemovedFiles, RunTotals, SavedState, Settle,
-    StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
-    UploadKind, UploadOutline, UploadStatus, UploadTorrentRow,
+    FIRST_SETTLED_CODE, JobFailure, JobFailureReason, JobPassword, LastTry,
+    MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES,
+    MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, PasswordPlace, RemovedFiles, RunTotals,
+    SavedState, Settle, StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts,
+    UploadCounters, UploadJobRow, UploadKind, UploadOutline, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
@@ -63,15 +63,15 @@ const CLEAR_FAILURE: &str = "error_reason = NULL, failed_server = NULL, \
      failed_message_id = NULL, failed_stage = NULL, failed_reply_code = NULL, \
      failed_reply_text = NULL, failed_sends = NULL, failed_message_ids = NULL";
 
-// A failure's fields as written, each cut to `MAX_FAILURE_FIELD_CHARS`.
+// A failure's fields as written, each free text cut to `MAX_FAILURE_FIELD_CHARS`.
 fn failure_args(failure: Option<&JobFailure>) -> [SqlArg; 8] {
     let cut = |text: &str| -> String { text.chars().take(MAX_FAILURE_FIELD_CHARS).collect() };
     let last = failure.and_then(|failure| failure.last_try.as_ref());
     [
-        SqlArg::OptText(failure.map(|failure| cut(&failure.reason))),
+        SqlArg::OptText(failure.map(|failure| failure.reason.code().to_owned())),
         SqlArg::OptText(last.and_then(|last| last.server.as_deref().map(cut))),
         SqlArg::OptText(last.and_then(|last| last.message_id.as_deref().map(cut))),
-        SqlArg::OptText(last.map(|last| cut(&last.stage))),
+        SqlArg::OptText(last.map(|last| last.stage.code().to_owned())),
         SqlArg::OptI64(last.and_then(|last| last.reply_code.map(i64::from))),
         SqlArg::OptText(last.and_then(|last| last.reply_text.as_deref().map(cut))),
         SqlArg::OptI64(last.and_then(|last| last.sends.map(i64::from))),
@@ -83,6 +83,8 @@ fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
     let Some(reason) = row.opt_text("error_reason")? else {
         return Ok(None);
     };
+    let reason =
+        JobFailureReason::from_code(&reason).ok_or_else(|| corrupt("failure reason", &reason))?;
     let small = |column: &str| -> Result<Option<u32>, StateError> {
         row.opt_i64(column)?
             .map(|value| u32::try_from(value).map_err(|_| corrupt(column, value)))
@@ -92,7 +94,7 @@ fn failure_from_row(row: &SqlRow) -> Result<Option<JobFailure>, StateError> {
         Some(stage) => Some(LastTry {
             server: row.opt_text("failed_server")?,
             message_id: row.opt_text("failed_message_id")?,
-            stage,
+            stage: PostStage::from_code(&stage).ok_or_else(|| corrupt("failure stage", &stage))?,
             reply_code: row
                 .opt_i64("failed_reply_code")?
                 .map(|code| u16::try_from(code).map_err(|_| corrupt("reply code", code)))
