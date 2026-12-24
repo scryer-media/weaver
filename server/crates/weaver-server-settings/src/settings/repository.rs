@@ -33,7 +33,7 @@ fn tracker_rule_from_row(
     let seeding = row
         .opt_text("seeding")?
         .map(|json| {
-            weaver_json::from_str(&json).map_err(|error| {
+            serde_json::from_str(&json).map_err(|error| {
                 StateError::Database(format!("tracker rule seeding policy is not valid: {error}"))
             })
         })

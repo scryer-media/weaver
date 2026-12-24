@@ -65,7 +65,7 @@ impl CategoryRecord {
         let seeding = row
             .opt_text("seeding")?
             .map(|json| {
-                weaver_json::from_str(&json).map_err(|error| {
+                serde_json::from_str(&json).map_err(|error| {
                     StateError::Database(format!("category seeding policy is not valid: {error}"))
                 })
             })
