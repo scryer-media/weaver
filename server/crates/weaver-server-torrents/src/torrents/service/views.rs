@@ -62,6 +62,8 @@ pub struct TorrentView {
     pub detail: Option<String>,
     /// The reason the service states itself, when `detail` is its words.
     pub stated: Option<status::Stated>,
+    /// What stopped it, while its state is `Stopped`.
+    pub stop_cause: Option<status::StopCause>,
     /// While its start waits for room: what it needs on its disk, and what
     /// the disk leaves, or the most it ever holds, as a usenet job shows.
     pub disk_need_bytes: Option<u64>,
@@ -221,6 +223,7 @@ impl TorrentView {
             state,
             detail,
             stated,
+            stop_cause,
             disk_need_bytes,
             disk_free_bytes,
             route_reason,
@@ -309,6 +312,7 @@ impl TorrentView {
             state: *state,
             detail: detail.clone(),
             stated: *stated,
+            stop_cause: *stop_cause,
             disk_need_bytes: *disk_need_bytes,
             disk_free_bytes: *disk_free_bytes,
             route_reason: *route_reason,
@@ -999,7 +1003,11 @@ impl TorrentService {
         let mut observed = torrent.observed(reading.engine.clone());
         observed.goal_met =
             status::stopped_goal_met(&policy, counters, have, now, record.wound_down());
-        let (state, why) = status::project(&observed);
+        let status::Projected {
+            state,
+            why,
+            stopped,
+        } = status::project(&observed);
         let status::WhyParts {
             detail,
             stated,
@@ -1046,6 +1054,7 @@ impl TorrentService {
             state,
             detail,
             stated,
+            stop_cause: stopped,
             disk_need_bytes: torrent
                 .start_refused
                 .and_then(|refused| refused.figures().0),
@@ -2023,12 +2032,25 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::NeedsCertificate => JobStatus::Stalled,
         // Held stopped until the operator starts it again.
         TorrentState::FilesMissing => JobStatus::Paused,
-        // A stop with any reason but its met goal is a failure.
-        TorrentState::Stopped => match view.detail.as_deref() {
-            _ if view.stated == Some(status::Stated::GoalMet) => JobStatus::Complete,
-            None if view.completed_at_ms.is_some() => JobStatus::Complete,
-            detail => JobStatus::Failed {
-                error: detail.unwrap_or_default().to_owned(),
+        TorrentState::Stopped => match view.stop_cause {
+            Some(status::StopCause::GoalMet) => JobStatus::Complete,
+            // Once torrents are on it goes on from where it is.
+            Some(status::StopCause::TorrentsOff) if view.completed_at_ms.is_none() => {
+                JobStatus::Queued
+            }
+            Some(status::StopCause::TorrentsOff) => JobStatus::Complete,
+            // Stopped with nothing wrong, once it had completed.
+            Some(status::StopCause::Asked) | None if view.completed_at_ms.is_some() => {
+                JobStatus::Complete
+            }
+            Some(
+                status::StopCause::Asked
+                | status::StopCause::RestoreHeld
+                | status::StopCause::Error
+                | status::StopCause::Linked,
+            )
+            | None => JobStatus::Failed {
+                error: view.detail.clone().unwrap_or_default(),
             },
         },
     }

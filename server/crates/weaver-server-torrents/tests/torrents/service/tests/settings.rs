@@ -30,6 +30,7 @@ async fn torrents_turn_off_and_on_while_running() {
         (view.detail.as_deref(), view.route_reason),
         (None, Some(TorrentRouteReason::TorrentsDisabled))
     );
+    assert_eq!(job_status(&view), JobStatus::Queued);
     assert!(rig.service.inner.sessions.views().await.is_empty());
     assert_eq!(
         rig.service
@@ -49,6 +50,139 @@ async fn torrents_turn_off_and_on_while_running() {
     assert_eq!(view.route_reason, None);
     assert!(view.route.is_some());
     rig.service.stop().await;
+}
+
+// `rig`'s service stopped, and one over what it kept with torrents off, its
+// stored torrents read and nothing run after the load.
+async fn restarted_off(rig: &Rig) -> TorrentService {
+    rig.service.stop().await;
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    let off = turned_off(&again);
+    *again.inner.settings.write().unwrap() = off;
+    again.turn_at_start(false).await;
+    again.open().await.unwrap();
+    assert!(!again.inner.sessions.on());
+    again
+}
+
+// What a torrent shows with torrents off: its state, why, and its row's
+// status.
+async fn shown_off(
+    service: &TorrentService,
+    job_id: JobId,
+) -> (
+    TorrentState,
+    Option<String>,
+    Option<TorrentRouteReason>,
+    JobStatus,
+) {
+    let view = service.torrent(job_id).await.unwrap();
+    let status = job_status(&view);
+    (view.state, view.detail, view.route_reason, status)
+}
+
+// A restart with torrents off restores no job: from the moment it is read a
+// torrent still downloading shows that torrents are off, and its row waits
+// in the queue. It is no check, and no failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let again = restarted_off(&rig).await;
+    let off = (
+        TorrentState::Stopped,
+        None,
+        Some(TorrentRouteReason::TorrentsDisabled),
+        JobStatus::Queued,
+    );
+    assert_eq!(shown_off(&again, job_id).await, off);
+    // The same once the start has run as far as it goes.
+    again.run(again.inner.sessions.on()).await;
+    assert_eq!(shown_off(&again, job_id).await, off);
+    again.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
+    let seeded = seeded().await;
+    let again = restarted_off(&seeded.rig).await;
+    assert_eq!(
+        shown_off(&again, seeded.job_id).await,
+        (
+            TorrentState::Stopped,
+            None,
+            Some(TorrentRouteReason::TorrentsDisabled),
+            JobStatus::Complete,
+        )
+    );
+    again.stop().await;
+    seeded.seeder.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_torrent_restarted_with_torrents_off_reads_as_paused() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.pause(job_id).await.unwrap();
+    let again = restarted_off(&rig).await;
+    assert_eq!(
+        shown_off(&again, job_id).await,
+        (TorrentState::Paused, None, None, JobStatus::Paused)
+    );
+    again.stop().await;
+}
+
+// Torrents turned on after such a restart restore its jobs: each shows that
+// it starts from what was saved until its job is back, and joins its route
+// then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrents_turned_on_after_a_restart_show_their_restore() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let again = restarted_off(&rig).await;
+    let held = Arc::clone(&again.inner.restore_permits)
+        .acquire_many_owned(crate::torrents::service::RESTORES_AT_ONCE as u32)
+        .await
+        .unwrap();
+    let mut settings = again.settings();
+    settings.torrent.enabled = true;
+    let mut ticks = again.ticks();
+    let base = *ticks.borrow_and_update();
+    again.set_settings(settings).await;
+    let view = again.torrent(job_id).await.unwrap();
+    assert_eq!(
+        (view.state, view.route_reason, job_status(&view)),
+        (
+            TorrentState::CheckingResumeData,
+            None,
+            JobStatus::CheckingFiles
+        )
+    );
+
+    ticks.wait_for(|ticks| *ticks > base).await.unwrap();
+    drop(held);
+    again.restored().await;
+    let view = again.torrent(job_id).await.unwrap();
+    assert_ne!(view.state, TorrentState::Stopped);
+    assert_eq!(view.route_reason, None);
+    assert!(again.inner.live.lock().await[&job_id].attached.is_some());
+    again.stop().await;
 }
 
 // The settings with torrents turned off.

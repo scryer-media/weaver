@@ -261,6 +261,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,

@@ -34,8 +34,8 @@ use crate::torrents::metrics::{
 };
 use crate::torrents::service::{PeerKinds, TorrentLeg, TorrentSupport};
 use crate::torrents::sessions::TorrentRouteReason;
-use crate::torrents::status;
-use crate::torrents::{NamedBy, TorrentState, TorrentTracker, TrackerStatus};
+use crate::torrents::status::{self, StopCause};
+use crate::torrents::{NamedBy, TorrentTracker, TrackerStatus};
 use crate::{JobHistoryRow, JobInfo};
 
 // Trackers listed in the text before the rest are left to the JSON.
@@ -499,11 +499,12 @@ impl TorrentJobSection {
         section.why = why(view.stated, view.detail.as_deref());
         section.route_reason = view.route_reason.map(route_reason);
         section.paused_by = view.paused_by.map(HoldOrigin::reason);
-        // A stop with words of its own is the torrent's failure; a met goal
-        // is stated, with none.
-        section.failure = match (view.state, view.detail.as_deref()) {
-            (TorrentState::Stopped, Some(detail)) => Some(FailureVerdict::classify(detail)),
-            _ => None,
+        // A stop for a fault is the torrent's failure.
+        section.failure = match view.stop_cause {
+            Some(StopCause::RestoreHeld | StopCause::Error | StopCause::Linked) => {
+                view.detail.as_deref().map(FailureVerdict::classify)
+            }
+            Some(StopCause::Asked | StopCause::GoalMet | StopCause::TorrentsOff) | None => None,
         };
         section.fetch_phase = held.fetch.map(fetch_phase);
         section.scope = Some(scope(view.scope));

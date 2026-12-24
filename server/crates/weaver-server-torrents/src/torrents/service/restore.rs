@@ -2779,6 +2779,9 @@ impl TorrentService {
                 self.inner
                     .next_queue_position
                     .fetch_max(read.torrent.record.queue_position + 1, Ordering::Relaxed);
+                // Read under the live lock, which `run` takes once the
+                // sessions have turned: a torrent joins as they stand.
+                read.torrent.held = self.inner.sessions.off().map(Held::RouteDown);
                 self.inner.presence.send_if_modified(|presence| {
                     let was = *presence;
                     presence.note(&read.torrent);

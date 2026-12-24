@@ -509,6 +509,7 @@ fn view(state: TorrentState) -> TorrentView {
         state,
         detail: None,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,
@@ -777,6 +778,7 @@ fn every_weaver_state_maps_to_one_client_state() {
             TorrentView {
                 completed_at_ms: done,
                 stated: Some(status::Stated::GoalMet),
+                stop_cause: Some(status::StopCause::GoalMet),
                 ..view(TorrentState::Stopped)
             },
             "stoppedUP",
@@ -784,6 +786,7 @@ fn every_weaver_state_maps_to_one_client_state() {
         (
             TorrentView {
                 detail: Some("disk failed".into()),
+                stop_cause: Some(status::StopCause::Error),
                 ..view(TorrentState::Stopped)
             },
             "error",
@@ -825,11 +828,25 @@ fn every_weaver_state_maps_to_one_client_state() {
         (
             TorrentView {
                 completed_at_ms: done,
+                stop_cause: Some(status::StopCause::TorrentsOff),
                 ..view(TorrentState::Stopped)
             },
             "queuedUP",
         ),
-        (view(TorrentState::Stopped), "queuedDL"),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::TorrentsOff),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::Asked),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
@@ -1235,6 +1252,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let met = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         ..ruled(TorrentState::Stopped, 2.0)
     };
     assert_eq!(row(&met)["state"], "stoppedUP");
@@ -1242,6 +1260,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let own = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         seeding_override: Some(SeedingPolicy {
             ratio_goal: Leaf::Set(1.0),
             ..SeedingPolicy::default()
