@@ -2782,16 +2782,20 @@ pub(super) fn legacy_setup_available(security: &RuntimeSecurityConfig) -> bool {
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
+// What the status answer reads when the instance has it: the setup
+// challenge, the saved appearance and the passkey service.
+type StatusExtras = (
+    Option<Extension<super::setup_code::SetupChallenge>>,
+    Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
+    Option<Extension<Passkeys>>,
+);
+
 pub(super) async fn auth_status_handler(
     Extension(db): Extension<Database>,
     Extension(api_key_cache): Extension<ApiKeyCache>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(security): Extension<RuntimeSecurityConfig>,
-    (challenge, appearance, passkeys): (
-        Option<Extension<super::setup_code::SetupChallenge>>,
-        Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
-        Option<Extension<Passkeys>>,
-    ),
+    (challenge, appearance, passkeys): StatusExtras,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {

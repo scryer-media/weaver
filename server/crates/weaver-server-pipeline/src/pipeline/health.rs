@@ -23,7 +23,7 @@ pub struct PendingGraphFailure {
 pub enum PendingGraphTerminal {
     Failed(PendingGraphFailure),
     Cancelled {
-        cleanup: super::orchestrator::CancelledJobCleanup,
+        cleanup: Box<super::orchestrator::CancelledJobCleanup>,
         keep_files: bool,
     },
 }

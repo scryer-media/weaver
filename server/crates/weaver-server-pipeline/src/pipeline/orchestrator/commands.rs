@@ -340,7 +340,7 @@ impl Pipeline {
                 self.pending_graph_terminals.insert(
                     job_id,
                     super::super::health::PendingGraphTerminal::Cancelled {
-                        cleanup,
+                        cleanup: Box::new(cleanup),
                         keep_files,
                     },
                 );

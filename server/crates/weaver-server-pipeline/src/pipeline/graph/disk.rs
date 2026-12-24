@@ -459,7 +459,7 @@ impl Pipeline {
                 keep_files,
             }) => {
                 drop(graph);
-                self.finish_cancelled_job(cleanup, keep_files);
+                self.finish_cancelled_job(*cleanup, keep_files);
             }
             None => {}
         }

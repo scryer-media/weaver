@@ -663,10 +663,9 @@ async fn the_routes_that_share_one_guard_take_a_paired_device_and_the_facades_do
         )
         .await
     };
-    let caller = resolve(auth::BrowserSessionPolicy::TrustedPeer(Some(phone())))
-        .await
-        .ok()
-        .expect("a paired device");
+    let Ok(caller) = resolve(auth::BrowserSessionPolicy::TrustedPeer(Some(phone()))).await else {
+        panic!("a paired device");
+    };
     assert!(caller.scope.is_admin());
     // Backups.
     assert!(

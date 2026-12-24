@@ -282,6 +282,7 @@ impl TestHarness {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn build(
         spawn_history_delete_worker: bool,
         security: weaver_server_core::security::RuntimeSecurityConfig,

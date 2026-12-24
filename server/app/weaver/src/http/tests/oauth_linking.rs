@@ -1159,7 +1159,7 @@ async fn a_link_past_its_time_is_removed_with_its_rows() {
 
         // The second the first link ends, it is no longer listed.
         server.pass(REFRESH_TOKEN_TTL_SECS - 1);
-        assert_eq!(server.connected(), [live_link.clone()]);
+        assert_eq!(server.connected(), std::slice::from_ref(&live_link));
         let answer = server.graphql("an-admin-key", list).await;
         assert_eq!(
             answer.body["data"]["oauthConnectedApps"],
