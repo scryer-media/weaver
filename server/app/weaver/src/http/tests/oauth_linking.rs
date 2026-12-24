@@ -77,6 +77,17 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) async fn of(response: axum::response::Response) -> Self {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        Self {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
     fn assert_error(&self, code: &str) {
         assert_eq!(self.status, StatusCode::BAD_REQUEST, "{}", self.body);
         assert_eq!(self.body["error"], code, "{}", self.body);
@@ -166,6 +177,14 @@ impl Server {
         let gate_auth = Arc::new(request_auth.clone());
         let base_url = assets::BaseUrl(Arc::new(BASE.to_owned()));
         let gate_base_url = base_url.clone();
+        let other_devices_gate = axum::middleware::from_fn(move |request, next| {
+            super::super::pairing::refuse_other_devices(
+                Arc::clone(&gate_auth),
+                gate_base_url.clone(),
+                request,
+                next,
+            )
+        });
         let inner = Router::new()
             .merge(oauth::routes())
             .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -180,14 +199,7 @@ impl Server {
             .route("/api/auth/csrf", get(auth::csrf_handler))
             .route("/api/auth/status", get(auth::auth_status_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
-            .layer(axum::middleware::from_fn(move |request, next| {
-                super::super::pairing::refuse_other_devices(
-                    Arc::clone(&gate_auth),
-                    gate_base_url.clone(),
-                    request,
-                    next,
-                )
-            }))
+            .layer(other_devices_gate.clone())
             .layer(Extension(RestartController::with_capability_source(
                 RestartCapability::supported,
             )))
@@ -208,7 +220,7 @@ impl Server {
             peer,
             app: Router::new()
                 .nest(BASE, inner)
-                .merge(oauth::metadata_routes(&base_url, request_auth)),
+                .merge(oauth::metadata_routes(&base_url, request_auth).layer(other_devices_gate)),
         }
     }
 
@@ -271,14 +283,7 @@ impl Server {
             .oneshot(request.body(Body::from(body)).unwrap())
             .await
             .unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Answer {
-            status,
-            headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        }
+        Answer::of(response).await
     }
 
     async fn post_json(&self, path: &str, body: &Value) -> Answer {

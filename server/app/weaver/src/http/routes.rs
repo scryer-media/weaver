@@ -200,13 +200,23 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
     };
     let job_torrents = super::jobs::JobTorrents(torrents.clone());
     let torrent_imports = super::torrent_import::TorrentImports::new(torrents.clone());
+    let gate_auth = Arc::new(request_auth.clone());
+    let gate_base_url = base_url_ext.clone();
+    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
+        super::pairing::refuse_other_devices(
+            Arc::clone(&gate_auth),
+            gate_base_url.clone(),
+            req,
+            next,
+        )
+    });
     let metrics_of_metadata = http_metrics.clone();
-    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone()).layer(
-        middleware::from_fn(move |req, next| {
+    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone())
+        .layer(other_devices_gate.clone())
+        .layer(middleware::from_fn(move |req, next| {
             let http_metrics = metrics_of_metadata.clone();
             async move { super::request_metrics::track_requests(http_metrics, req, next).await }
-        }),
-    );
+        }));
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -278,17 +288,6 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             stored_names: Default::default(),
         },
     );
-
-    let gate_auth = Arc::new(request_auth.clone());
-    let gate_base_url = base_url_ext.clone();
-    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
-        super::pairing::refuse_other_devices(
-            Arc::clone(&gate_auth),
-            gate_base_url.clone(),
-            req,
-            next,
-        )
-    });
 
     let inner = Router::new()
         .route("/metrics", get(super::metrics::metrics_handler))

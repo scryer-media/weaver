@@ -5,6 +5,8 @@
 // them receives: the switch, the code, the paired device's cookie and what it
 // allows.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use weaver_server_core::auth::pairing::{PAIRING_CODE_TTL_SECS, PAIRING_PAUSE_SECS};
 use weaver_server_core::auth::{
@@ -39,7 +41,8 @@ fn phone() -> SocketAddr {
     at("192.0.2.7")
 }
 
-fn tv_with(allowed: bool, login: bool, pairing_random: Box<dyn RandomSource>) -> Tv {
+// The settings of a server the app runs, with other devices allowed or not.
+fn app_security(allowed: bool) -> RuntimeSecurityConfig {
     let mut security = RuntimeSecurityConfig::default();
     security.http_bind_address = "127.87.86.1".parse().unwrap();
     security.device_session = DeviceSession::Open {
@@ -48,6 +51,11 @@ fn tv_with(allowed: bool, login: bool, pairing_random: Box<dyn RandomSource>) ->
     security.apply_stored_access_policy_revision(None, None, false);
     security.apply_stored_other_devices(Some(if allowed { "true" } else { "false" }));
     security.listen_for_other_devices();
+    security
+}
+
+fn tv_with(allowed: bool, login: bool, pairing_random: Box<dyn RandomSource>) -> Tv {
+    let security = app_security(allowed);
     Tv {
         server: Server::with(Setting {
             security: security.clone(),
@@ -433,6 +441,130 @@ async fn while_not_allowed_another_device_gets_the_refusal_and_nothing_else() {
     assert_eq!(page.status, StatusCode::OK);
     let refused = tv.app("mutation { openPairing { code } }").await;
     assert_eq!(code_of(&refused), "OTHER_DEVICES_OFF");
+}
+
+// The router the server mounts, under `base_url`, and its request counters.
+fn mounted(
+    base_url: &str,
+    security: RuntimeSecurityConfig,
+    dir: &std::path::Path,
+) -> (Router, HttpMetricsHandle) {
+    let db = Database::open_in_memory().unwrap();
+    let TestQueue { handle, state } = test_scheduler_handle();
+    let config = test_config();
+    let rss = weaver_server_api::RssService::new(handle.clone(), config.clone(), db.clone());
+    let http_metrics = HttpMetricsHandle::new(base_url.to_owned());
+    let nntp_pool = Arc::new(weaver_nntp::NntpPool::new(weaver_nntp::PoolConfig {
+        servers: Vec::new(),
+        max_idle_age: Duration::from_secs(1),
+        health_config: weaver_nntp::HealthConfig::default(),
+        reconnect_delay: Duration::ZERO,
+        stale_check_age: Duration::from_secs(1),
+    }));
+    let transfer_policy = Arc::new(
+        weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry::new(
+            db.clone(),
+            &[],
+        )
+        .unwrap(),
+    );
+    let router = routes::build_router(ServerRuntime {
+        schema: async_graphql::Schema::build(
+            weaver_server_api::QueryRoot::default(),
+            weaver_server_api::MutationRoot::default(),
+            weaver_server_api::SubscriptionRoot::default(),
+        )
+        .finish(),
+        handle: handle.clone(),
+        pipeline_state: state,
+        scheduled_resume: weaver_server_api::ScheduledResumeCoordinator::new(
+            db.clone(),
+            handle.clone(),
+        ),
+        auth_cache: LoginAuthCache::default(),
+        api_key_cache: ApiKeyCache::default(),
+        backup: weaver_server_api::BackupService::new(
+            handle.clone(),
+            config.clone(),
+            db.clone(),
+            rss.clone(),
+            dir.to_owned(),
+        ),
+        rss,
+        watch_folder: weaver_server_core::watch_folder::WatchFolderService::new(
+            db.clone(),
+            handle.clone(),
+            config.clone(),
+        ),
+        metrics_exporter: PrometheusMetricsExporter::new(
+            handle,
+            db.clone(),
+            nntp_pool,
+            transfer_policy,
+            config.clone(),
+        ),
+        db,
+        config,
+        base_url: base_url.to_owned(),
+        security,
+        restart: weaver_server_core::runtime::restart::RestartController::new(),
+        torrents: None,
+        torrent_create: None,
+        torrent_availability: weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE,
+        // The gate stays closed, so no disk is read.
+        disk_space: Arc::new(StorageCapacity::start(
+            dir.join("data"),
+            dir.join("intermediate"),
+            dir.join("complete"),
+            weaver_server_core::runtime::StartupDiskGate::closed(),
+        )),
+        http_metrics: http_metrics.clone(),
+        log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::new(1),
+    });
+    (router, http_metrics)
+}
+
+#[tokio::test]
+async fn the_oauth_metadata_is_refused_to_other_devices_as_registering_is() {
+    let dir = tempfile::tempdir().unwrap();
+    for base_url in ["", "/weaver"] {
+        let security = app_security(false);
+        let (router, http_metrics) = mounted(base_url, security.clone(), dir.path());
+        let ask = async |peer: SocketAddr, method: &str, path: String| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .extension(axum::extract::ConnectInfo(peer))
+                .header(header::HOST, LAN_HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            Answer::of(router.clone().oneshot(request).await.unwrap()).await
+        };
+        let metadata = format!("{}{base_url}", oauth::METADATA_PATH);
+
+        let refused = ask(phone(), "GET", metadata.clone()).await;
+        assert_refused(&refused, StatusCode::FORBIDDEN, "OTHER_DEVICES_OFF");
+        let registering = ask(phone(), "POST", format!("{base_url}/oauth/register")).await;
+        assert_eq!(registering.status, refused.status);
+        assert_eq!(registering.body, refused.body);
+        // A refusal is counted too.
+        assert!(
+            http_metrics
+                .snapshot()
+                .requests
+                .iter()
+                .any(|row| row.route == oauth::METADATA_PATH && row.status == 403)
+        );
+        // The app's own screen is no other device.
+        let own = ask(at("127.0.0.1"), "GET", metadata.clone()).await;
+        assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+
+        security.apply_stored_other_devices(Some("true"));
+        let answered = ask(phone(), "GET", metadata).await;
+        assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+        assert_eq!(answered.body["issuer"], format!("{LAN_ORIGIN}{base_url}"));
+    }
 }
 
 #[tokio::test]
