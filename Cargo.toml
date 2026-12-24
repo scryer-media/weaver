@@ -225,7 +225,7 @@ par2-rs = { version = "0.15.5", default-features = false, features = ["crypto-aw
 # `ReadStrategy` for verification reads, and adds
 # `StreamingVerifier::set_pool_hashing`, which hashes a fed piece of
 # `POOL_HASH_BYTES` or more beside its blocks on the caller's Rayon pool.
-par3-rs = { version = "0.9.3", default-features = false }
+par3-rs = { version = "0.9.4", default-features = false }
 # 0.7 is a contract, not just a floor: `RarVolumeFacts::volume_number` is
 # `Option<u32>` there, and volume-facts registration keys on "the header
 # stated a number" versus "the format states none" — a distinction 0.5.x
@@ -480,11 +480,3 @@ lto = false
 # repository: the e2e harness's Weaver image build refuses such a manifest, and
 # any build without that exact checkout cannot compile the workspace. When a
 # rarpar change is needed, publish it and bump the requirement here instead.
-
-# These four are a local patch to the unpublished `par2-rs` 0.15.5, for a
-# development branch only. The published version replaces it before any release.
-[patch.crates-io]
-par2-rs = { path = "../../../rarpar/.worktrees/par2-source-access/crates/par2-rs" }
-reedsolomon-rs = { path = "../../../rarpar/.worktrees/par2-source-access/crates/reedsolomon-rs" }
-hostmem-scryer-media = { path = "../../../rarpar/.worktrees/par2-source-access/crates/hostmem-scryer-media" }
-blake3-scryer-media = { path = "../../../rarpar/.worktrees/par2-source-access/crates/blake3-scryer-media" }
