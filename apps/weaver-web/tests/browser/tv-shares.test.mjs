@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { insetFaults } from "./tv-inset.mjs";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -329,6 +330,9 @@ test("an address is typed on the same screen, which takes its name from it", asy
     "nas.lan",
   );
   await back(page);
+  await focusOn(page, "confirm-dismiss");
+  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await page.keyboard.press("Enter");
   await focusOn(page, "Enter address");
   assert.deepEqual(errors, []);
   await context.close();
@@ -423,7 +427,8 @@ test("a category is sent to this device or to one share, chosen with the arrows"
   await page.keyboard.press("Enter");
   await page.getByTestId("field-shareFolder").waitFor({ state: "detached" });
   await focusOn(page, "row-shareDest-device");
-  // The category's other settings follow on the same screen.
+  // The category's other settings follow on the same screen, edge to edge.
+  assert.deepEqual(await insetFaults(page), []);
   await walk(page, [
     ["ArrowDown", "row-shareDest-4"],
     ["ArrowDown", "field-destDir"],
@@ -503,6 +508,39 @@ test("any other browser keeps the table, its editor and its pickers", async () =
     await page.getByRole("radiogroup", { name: "Send to" }).count(),
     0,
   );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+test("a full-screen form that was edited is left only after it is asked about", async () => {
+  const { page, context, errors } = await open();
+  await go(page, "/settings/categories");
+  await page.getByTestId("row-categories-7").waitFor();
+  await page.getByTestId("row-categories-7").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-4");
+  const form = page.getByTestId("dialog-category");
+  await walk(page, [["ArrowUp", "row-shareDest-device"]]);
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-shareFolder").waitFor({ state: "detached" });
+  // The remote's Back and the screen's own are the same way out.
+  await back(page);
+  await focusOn(page, "confirm-dismiss");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-device");
+  await form.getByRole("button", { name: "Back", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "confirm-dismiss");
+  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await page.keyboard.press("Enter");
+  await form.waitFor({ state: "detached" });
+  assert.deepEqual(await sent(page, "UpdateCategory"), []);
+  // As it was, one press leaves it.
+  await focusOn(page, "row-categories-7");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "row-shareDest-4");
+  await back(page);
+  await form.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
   await context.close();
 });

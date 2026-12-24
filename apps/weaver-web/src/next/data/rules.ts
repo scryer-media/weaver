@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { DraftFate } from "../../lib/form-edits.ts";
 import type { FailedRequest } from "../../lib/refusal.ts";
 import type {
   BuilderModel,
@@ -920,4 +921,19 @@ export function rulesQuery(place: RulesPlace): Record<string, string> {
       return unhandled;
     }
   }
+}
+
+/**
+ * What is being edited at `from` is kept under another tab of the same rule,
+ * and is saved once a new rule becomes a rule.
+ */
+export function ruleDraftFate(
+  from: URLSearchParams,
+  to: URLSearchParams,
+): DraftFate {
+  const held = rulesPlace(from);
+  const next = rulesPlace(to);
+  if (next.kind !== "rule") return "dropped";
+  if (held.kind === "new") return "saved";
+  return held.kind === "rule" && held.id === next.id ? "kept" : "dropped";
 }

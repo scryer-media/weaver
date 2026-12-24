@@ -3,6 +3,7 @@
 
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -11,17 +12,17 @@ import {
   type RefObject,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { useNavigationType } from "react-router";
-import { useBackDismiss } from "@/lib/android-back";
-import { useRemoteFocusScope } from "@/lib/android-focus";
+import { useLocation } from "react-router";
+import { leaveLayers, useBackDismiss } from "@/lib/android-back";
+import { remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
-import { jobIds, testIds } from "@/next/testids";
+import { jobIds, testIds, tvIds } from "@/next/testids";
 import { formatCount } from "../data/format";
 import type { ContextMenuEntry } from "./ContextMenu";
 import { Icon, type IconName } from "./icons";
 import type { TabDefinition } from "./Tabs";
-import { TV_SCALE, TvScroll } from "./tv";
+import { onTv, TV_SCALE, TvScroll } from "./tv";
 
 /**
  * The parts of a page beside the TV app's rail: header buttons, tabs, lists,
@@ -32,7 +33,7 @@ import { TV_SCALE, TvScroll } from "./tv";
  * edge of the screen, and pads what it holds by the safe area (`STRIP`).
  * Sizes count in `--spacing`, as in tv.tsx.
  */
-export const STRIP = "px-8";
+export const STRIP = "px-[var(--wv-safe-x)]";
 
 const TEXT_ROW = "text-[length:calc(var(--spacing)*4.25)]";
 const TEXT_BUTTON = "text-[length:calc(var(--spacing)*4.5)]";
@@ -40,47 +41,118 @@ const TEXT_SMALL = "text-[length:calc(var(--spacing)*3.75)]";
 const ROUND = "rounded-[calc(var(--spacing)*3)]";
 const ROUND_BUTTON = "rounded-[calc(var(--spacing)*3.5)]";
 
-/** Puts the remote on `target` as a page opens. */
+/** Puts the remote on `target` as a page opens; focus is left alone in any other browser. */
 export function useTvPageFocus(target: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
+    if (!onTv()) return;
     target.current?.focus({ preventScroll: true });
   }, [target]);
 }
 
-let lastRow: string | null = null;
+const LEFT_ROW = "weaverRow";
 
-/** Notes the line a page is left by, for the way back to it. */
-export function leaveFromRow(testId: string) {
-  lastRow = testId;
+/**
+ * Notes the line a page is left by, for the way back to it. It is kept with
+ * the page's place in the history, which outlives the document: the app may
+ * have loaded another by the time the person is back.
+ */
+export function leaveFromRow(testId: string | null) {
+  const { [LEFT_ROW]: _, ...rest } = {
+    ...(window.history.state as Record<string, unknown> | null),
+  };
+  window.history.replaceState(
+    testId === null ? rest : { ...rest, [LEFT_ROW]: testId },
+    "",
+  );
+}
+
+/** Notes the control that opens another page, as the line this one is left by. */
+export function leaveFromFocus() {
+  if (!onTv()) return;
+  const line = document.activeElement?.closest("[data-testid]");
+  leaveFromRow(line?.getAttribute("data-testid") ?? null);
+}
+
+function leftRow(): string | null {
+  const row = (window.history.state as Record<string, unknown> | null)?.[
+    LEFT_ROW
+  ];
+  return typeof row === "string" ? row : null;
 }
 
 /**
  * Puts the remote back on the line its list was left by, once the list has
- * rows: only on the way back to it, and only while no key was pressed since.
+ * rows, and only while no key was pressed since. `instead` is a line to
+ * return to in its place, when the list has it.
  */
-export function useReturnToRow(ready: boolean) {
-  const arrivedBy = useNavigationType();
-  const cameBack = useRef(arrivedBy === "POP");
-  useLayoutEffect(() => {
-    if (lastRow === null) return;
-    if (!cameBack.current) {
-      lastRow = null;
-      return;
-    }
-    if (ready) {
-      const row = document.querySelector<HTMLElement>(
-        `[data-testid="${CSS.escape(lastRow)}"] button`,
+export function useReturnToRow(ready: boolean, instead: string | null = null) {
+  const lineOf = useEffectEvent((row: string) => {
+    const find = (testId: string) =>
+      document.querySelector<HTMLElement>(
+        `[data-testid="${CSS.escape(testId)}"]`,
       );
-      lastRow = null;
-      row?.focus();
+    return (instead === null ? null : find(instead)) ?? find(row);
+  });
+  useLayoutEffect(() => {
+    const row = leftRow();
+    if (row === null) return;
+    if (ready) {
+      leaveFromRow(null);
+      const line = lineOf(row);
+      // The line is a control itself, or holds the one that opens it.
+      (line?.matches("button, [tabindex='0']")
+        ? line
+        : line?.querySelector<HTMLElement>("button")
+      )?.focus();
       return;
     }
-    const moved = () => {
-      lastRow = null;
-    };
+    const moved = () => leaveFromRow(null);
     document.addEventListener("keydown", moved, true);
     return () => document.removeEventListener("keydown", moved, true);
   }, [ready]);
+}
+
+const VIEW = "weaverView";
+
+function keptView(): Record<string, unknown> {
+  const view = (window.history.state as Record<string, unknown> | null)?.[VIEW];
+  return typeof view === "object" && view !== null
+    ? (view as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * State of a page that the TV app still has when the person comes back to it:
+ * the tab that was open, how far into a list it was. It is kept as the line
+ * the page is left by is. In any other browser it is plain state.
+ */
+export function useKeptState<T>(
+  name: string,
+  initial: T,
+  isValue: (kept: unknown) => kept is T,
+) {
+  const state = useState<T>(() => {
+    const kept = onTv() ? keptView()[name] : undefined;
+    return isValue(kept) ? kept : initial;
+  });
+  const [value] = state;
+  const { key } = useLocation();
+  useEffect(() => {
+    if (!onTv()) return;
+    window.history.replaceState(
+      {
+        ...(window.history.state as Record<string, unknown> | null),
+        [VIEW]: { ...keptView(), [name]: value },
+      },
+      "",
+    );
+  }, [key, name, value]);
+  return state;
+}
+
+/** Whether what was kept is the number of a list's page. */
+export function isPageIndex(kept: unknown): kept is number {
+  return Number.isSafeInteger(kept) && (kept as number) >= 0;
 }
 
 /** A button of the header or of a page's row of actions. */
@@ -146,6 +218,7 @@ export function TvTabs<T extends string>({
     <div
       className={cn("flex flex-none items-center gap-1.5 py-3", STRIP)}
       data-tv-strip=""
+      {...remoteTabs}
     >
       {tabs.map((tab) => (
         <button
@@ -153,6 +226,7 @@ export function TvTabs<T extends string>({
           type="button"
           aria-pressed={tab.id === active}
           data-testid={testIds.tab(testId, tab.id)}
+          disabled={tab.disabled}
           onClick={() => onSelect(tab.id)}
           className={cn(
             "flex h-11 flex-none cursor-pointer items-center gap-2 px-4 whitespace-nowrap",
@@ -160,7 +234,7 @@ export function TvTabs<T extends string>({
             ROUND,
             tab.id === active
               ? "bg-wv-button-hover font-semibold text-wv-strong"
-              : "text-wv-muted",
+              : "text-wv-muted disabled:cursor-default disabled:opacity-50",
           )}
         >
           {tab.label}
@@ -258,8 +332,17 @@ export function TvCaption({ children }: { children: ReactNode }) {
   );
 }
 
-/** What stands in for a list's rows: loading, failed or none. */
-export function TvEmpty({ children }: { children: ReactNode }) {
+/**
+ * What stands in for a list's rows: loading, failed or none. Under a caption
+ * it starts where the caption does.
+ */
+export function TvEmpty({
+  captioned = false,
+  children,
+}: {
+  captioned?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div
       role="status"
@@ -269,7 +352,7 @@ export function TvEmpty({ children }: { children: ReactNode }) {
         STRIP,
       )}
     >
-      {children}
+      {captioned ? <span className="pl-4">{children}</span> : children}
     </div>
   );
 }
@@ -286,7 +369,7 @@ export function TvFooter({
     <div
       data-tv-footer=""
       className={cn(
-        "flex flex-none items-center gap-3.5 border-t border-wv-line-strong bg-wv-chrome pt-3 pb-4.5",
+        "flex flex-none items-center gap-3.5 border-t border-wv-line-strong bg-wv-chrome pt-3 pb-[var(--wv-safe-y)]",
         TEXT_SMALL,
         STRIP,
         className,
@@ -462,6 +545,8 @@ export interface TvPanelRequest {
   title: string;
   /** What the row is, in a line over its name. */
   note: string;
+  /** Why the row is in its state. */
+  reason?: string;
   openLabel: string;
   onOpen: () => void;
   entries: readonly ContextMenuEntry[];
@@ -548,7 +633,7 @@ function OpenPanel({
         aria-modal="true"
         aria-label={request.title}
         data-testid={jobIds.contextMenu}
-        className="absolute inset-y-0 right-0 flex w-105 flex-col gap-4 border-l border-wv-line-strong bg-wv-chrome py-4.5 pr-8 pl-7"
+        className="absolute inset-y-0 right-0 flex w-105 flex-col gap-4 border-l border-wv-line-strong bg-wv-chrome py-[var(--wv-safe-y)] pr-[var(--wv-safe-x)] pl-7"
       >
         <div className="flex flex-none flex-col gap-1.5 px-4.5 pt-3">
           <div className={cn("truncate text-wv-muted", TEXT_SMALL)}>
@@ -557,6 +642,17 @@ function OpenPanel({
           <div className="line-clamp-2 text-[length:calc(var(--spacing)*5)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-wv-strong">
             {request.title}
           </div>
+          {request.reason === undefined || options !== null ? null : (
+            <div
+              data-testid={tvIds.reason}
+              className={cn(
+                "line-clamp-3 [overflow-wrap:anywhere] text-wv-fg",
+                TEXT_SMALL,
+              )}
+            >
+              {request.reason}
+            </div>
+          )}
         </div>
         <TvScroll className="gap-1">
           {options !== null ? (
@@ -578,7 +674,9 @@ function OpenPanel({
               <PanelItem
                 icon="go"
                 testId={jobIds.contextMenuItem("open")}
-                onClick={request.onOpen}
+                // The panel's own place in the history goes first: the line is
+                // noted on the page's, which is the one Back returns to.
+                onClick={() => leaveLayers(request.onOpen)}
               >
                 {request.openLabel}
               </PanelItem>
@@ -666,13 +764,23 @@ function PanelItem({
         checked && "bg-wv-button-hover font-semibold",
       )}
     >
-      {icon === undefined ? null : (
+      {icon !== undefined ? (
         <Icon name={icon} size={22} className="flex-none" />
-      )}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
+      ) : role === undefined ? (
+        // Among entries with an icon, the label still lines up.
+        <span className="w-5.5 flex-none" />
+      ) : null}
+      <span
+        className={cn("truncate", value === undefined ? "flex-1" : "flex-none")}
+      >
+        {children}
+      </span>
       {value === undefined ? null : (
         <span
-          className={cn("max-w-32 flex-none truncate text-wv-muted", TEXT_ROW)}
+          className={cn(
+            "min-w-0 flex-1 truncate text-right text-wv-muted",
+            TEXT_ROW,
+          )}
         >
           {value}
         </span>

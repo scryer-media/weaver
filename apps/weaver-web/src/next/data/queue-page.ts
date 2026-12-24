@@ -48,6 +48,33 @@ export function everyJobPaused(
   return counts.all > 0 && counts.paused === counts.all;
 }
 
+/**
+ * What is left of the queue: bytes to fetch, or why there are none.
+ *
+ * The daemon's figure leaves out what a paused or stalled job still lacks, so
+ * no bytes left is not yet a finished queue. "working" is a queue with nothing
+ * more to fetch and jobs still in it, unpacking or seeding.
+ */
+export type QueueLeft =
+  | { kind: "bytes"; bytes: number }
+  | { kind: "clear" }
+  | { kind: "paused" }
+  | { kind: "stalled" }
+  | { kind: "working" };
+
+export function queueLeft(
+  stateCounts: readonly QueueStateCount[],
+  bytes: number,
+): QueueLeft {
+  if (bytes > 0) return { kind: "bytes", bytes };
+  if (tabCounts(stateCounts).all === 0) return { kind: "clear" };
+  if (everyJobPaused(stateCounts)) return { kind: "paused" };
+  const stalled = stateCounts.some(
+    ({ state, count }) => state === "STALLED" && count > 0,
+  );
+  return { kind: stalled ? "stalled" : "working" };
+}
+
 export type QueueSort = "priority" | "name" | "size" | "progress" | "eta";
 
 /** Every state a queued job can be in, as the daemon names it. */

@@ -10,11 +10,13 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
+import { useBackDismiss } from "@/lib/android-back";
 import { androidApp } from "@/lib/android-bridge";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { NumberField, TextField } from "./controls";
+import { useUnsavedQuestion } from "./unsaved-question";
 
 /**
  * The parts of a full screen in the TV app: a title, cards of rows, large
@@ -52,6 +54,7 @@ export function TvScreen({
   onBack,
   initialFocus,
   onKeyDown,
+  form = false,
   children,
 }: {
   title: string;
@@ -62,10 +65,23 @@ export function TvScreen({
   onBack: () => void;
   initialFocus?: RefObject<HTMLElement | null>;
   onKeyDown?: () => void;
+  /**
+   * The screen is a form over another: the remote's Back leaves it as its own
+   * does, and either asks before it drops what was edited.
+   */
+  form?: boolean;
   children: ReactNode;
 }) {
   const t = useTranslate();
   const screen = useRef<HTMLDivElement>(null);
+  const { leave, question } = useUnsavedQuestion({
+    form: form ? "watched" : undefined,
+    open: true,
+    root: screen,
+    name: title,
+    onLeave: onBack,
+  });
+  useBackDismiss(form, leave);
   useRemoteFocusScope(true, screen);
   useLayoutEffect(() => {
     initialFocus?.current?.focus();
@@ -80,7 +96,7 @@ export function TvScreen({
       onKeyDownCapture={onKeyDown}
       style={TV_SCALE}
       className={cn(
-        "fixed inset-0 z-40 flex flex-col gap-6 bg-wv-app px-18 pt-10 pb-11 font-wv-ui leading-[1.3] text-wv-fg",
+        "fixed inset-0 z-40 flex flex-col gap-6 bg-wv-app px-[var(--wv-safe-x)] py-[var(--wv-safe-y)] font-wv-ui leading-[1.3] text-wv-fg",
         TEXT,
       )}
     >
@@ -93,10 +109,11 @@ export function TvScreen({
       {children}
       <div className="mt-auto flex flex-none items-center gap-4">
         {bar}
-        <TvButton className="ml-auto" onClick={onBack}>
+        <TvButton className="ml-auto" onClick={leave}>
           {t("next.firstRun.back")}
         </TvButton>
       </div>
+      {question}
     </div>,
     document.body,
   );
@@ -117,7 +134,7 @@ export function TvScroll({
   return (
     <div
       data-remote-scroll=""
-      style={{ overflowY: "auto", scrollbarWidth: "none" }}
+      style={{ overflowY: "auto" }}
       className={cn("flex min-h-0 flex-1 flex-col gap-6", className)}
     >
       {children}
@@ -231,7 +248,7 @@ export function TvRow({
       onFocus={onFocus}
       className={cn(
         "flex h-17 flex-none cursor-pointer items-center gap-6 border-b border-wv-card-line px-7 text-left last:border-b-0",
-        "focus-visible:rounded-[calc(var(--spacing)*4.5)]",
+        "wv-ring-inside focus-visible:rounded-[calc(var(--spacing)*4.5)]",
         chosen && cn("bg-wv-ok-bg", ROUND_CARD),
       )}
     >

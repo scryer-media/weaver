@@ -22,7 +22,7 @@ import type {
   WebhookTemplateField,
   WebhookTemplateProblem,
 } from "./types";
-import { templateProblemText } from "./words";
+import { eventLabel, templateProblemText } from "./words";
 
 /** A preview, and what it was made from: it shows only while that has not changed. */
 interface Preview {
@@ -232,7 +232,10 @@ export function TemplateField({
             <Select
               label={t("next.webhooks.sampleEvent")}
               value={sample}
-              options={events.map((event) => ({ value: event, label: event }))}
+              options={events.map((event) => ({
+                value: event,
+                label: eventLabel(t, event),
+              }))}
               onChange={(event) => {
                 setChosen(event);
                 void showPreview(event);

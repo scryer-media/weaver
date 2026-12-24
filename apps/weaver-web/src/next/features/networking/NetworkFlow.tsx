@@ -44,6 +44,8 @@ import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
+import { onTv } from "../../components/tv";
+import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {
   metered,
@@ -74,6 +76,12 @@ import {
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
+
+/** When the figures were taken: the TV app tells it as its lists tell a moment. */
+function sampledText(sampledAt: number): string {
+  const epochMs = sampledAt * 1000;
+  return onTv() ? formatWhen(epochMs) : new Date(epochMs).toISOString();
+}
 
 /** The flow's colours: the theme's own tokens, as literal values. The accent stays a variable. */
 const INK = {
@@ -579,7 +587,8 @@ const switchHalf = (words: readonly string[]) =>
 /**
  * An Up/Down switch drawn inside a box, Up until it is turned: Down leaves the
  * box out of the route a speed test measures. A click does not leave a focus
- * ring behind; the keyboard still shows where it is.
+ * ring behind; the keyboard still shows where it is. On a TV the arrows only
+ * pass over it, and OK turns it.
  */
 function UpDownSwitch({
   x,
@@ -600,10 +609,15 @@ function UpDownSwitch({
   onToggle: () => void;
   testId: string;
 }) {
+  const tv = androidApp() === "tv";
   const pick = (wantDown: boolean) => {
     if (wantDown !== down) {
       onToggle();
     }
+  };
+  const turn = (group: Element, wantDown: boolean) => {
+    pick(wantDown);
+    (group.children[wantDown ? 1 : 0] as SVGGElement | undefined)?.focus();
   };
   return (
     <g
@@ -616,18 +630,12 @@ function UpDownSwitch({
           : ["ArrowLeft", "ArrowUp"].includes(event.key)
             ? false
             : null;
-        // On a TV the arrows also move between controls: one that would
-        // change nothing here is left to take focus on to the next.
-        if (wantDown === null || (wantDown === down && androidApp() === "tv")) {
+        if (wantDown === null || tv) {
           return;
         }
         event.preventDefault();
         event.stopPropagation();
-        pick(wantDown);
-        (
-          event.currentTarget.children[wantDown ? 1 : 0] as
-            SVGGElement | undefined
-        )?.focus();
+        turn(event.currentTarget, wantDown);
       }}
     >
       {words.map((word, index) => {
@@ -642,7 +650,7 @@ function UpDownSwitch({
             data-testid={networkIds.switchSide(testId, isDown ? "down" : "up")}
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
-            className="group cursor-pointer outline-none"
+            className="group wv-own-ring cursor-pointer outline-none"
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault();
@@ -653,7 +661,12 @@ function UpDownSwitch({
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 event.stopPropagation();
-                pick(isDown);
+                const group = event.currentTarget.parentElement;
+                if (tv && group !== null) {
+                  turn(group, !down);
+                } else {
+                  pick(isDown);
+                }
               }
             }}
           >
@@ -671,7 +684,8 @@ function UpDownSwitch({
               width={half - 3}
               height="13"
               fill="none"
-              stroke={INK.fg}
+              stroke={tv && checked ? INK.ground : INK.fg}
+              strokeWidth={tv ? 2 : undefined}
               className="opacity-0 group-focus-visible:opacity-100"
             />
             <text
@@ -2167,25 +2181,29 @@ export const NetworkFlow = memo(function NetworkFlow({
       <div
         className={cn(
           "min-w-0 bg-wv-app",
-          // The drawing holds 16px of its own at each side.
-          tv ? "px-[calc(var(--wv-safe-x)-16px)]" : "overflow-x-auto",
+          tv ? "px-[var(--wv-safe-x)]" : "overflow-x-auto",
         )}
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          viewBox={`0 0 ${span} ${drawnHeight}`}
+          // On a TV the screen's own inset is the only margin: the drawing's is cut off.
+          viewBox={
+            tv
+              ? `${LEGS.x} 0 ${span - 2 * LEGS.x} ${drawnHeight}`
+              : `0 0 ${span} ${drawnHeight}`
+          }
           role="group"
           aria-label={t("next.networking.flow.diagram")}
           data-testid={networkIds.flowDiagram}
-          className="block"
+          className={tv ? "block overflow-visible" : "block"}
           style={
             fitWidth
               ? { background: INK.ground, fontFamily: FONT, width: "100%" }
               : {
                   background: INK.ground,
                   fontFamily: FONT,
-                  // A TV has no sideways scroll: the drawing shrinks to fit.
-                  width: `${tv ? Math.min(100, (100 * span) / WIDTH) : (100 * span) / WIDTH}%`,
+                  // A TV has no sideways scroll: the drawing takes the screen's width.
+                  width: tv ? "100%" : `${(100 * span) / WIDTH}%`,
                   minWidth: tv ? undefined : (1160 * span) / WIDTH,
                 }
           }
@@ -3242,7 +3260,7 @@ export const NetworkFlow = memo(function NetworkFlow({
           )}
           {single ? null : (
             <text x="20" y={drawnHeight - 15} fill={INK.faint} fontSize="10">
-              {`Weaver · ${flow.sampledAt ? new Date(flow.sampledAt * 1000).toISOString() : t("next.networking.flow.waiting")}`}
+              {`Weaver · ${flow.sampledAt ? sampledText(flow.sampledAt) : t("next.networking.flow.waiting")}`}
             </text>
           )}
         </svg>

@@ -14,6 +14,7 @@ import {
   share,
   takeUntil,
 } from "wonka";
+import { startAndroidBridge } from "@/lib/android-bridge";
 import { TranslateContext } from "@/lib/context/translate-context";
 import en from "@/lib/i18n/locales/en";
 import {
@@ -30,6 +31,9 @@ import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import "@/next/fonts.css";
 import "@/next/theme.css";
 
+// As the app starts it: it does nothing where the page has no Android app.
+startAndroidBridge();
+
 // The dashboard Monitoring opens on.
 const start =
   new URLSearchParams(location.search).get("dashboard") ?? "integrity";
@@ -45,6 +49,8 @@ const presence: TorrentPresence = {
 // work, two disks on long paths, a queue, 30 days of use and a speed that
 // moves every two seconds.
 const full = new URLSearchParams(location.search).has("full");
+// With `?paused` too, every one of that queue's jobs is paused.
+const paused = new URLSearchParams(location.search).has("paused");
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
 const dayKey = (date: Date) =>
@@ -137,7 +143,7 @@ const provider = (
   consecutiveFailures: 0,
   prematureDeaths: 0,
   serverId: tier === "PRIMARY" ? 1 : 2,
-  stateSinceEpochMs: null,
+  stateSinceEpochMs: Date.UTC(2026, 0, 5, 12),
   pinnedAddress: null,
 });
 const providers = [
@@ -154,12 +160,14 @@ const queuePage = {
   totalCount: 6,
   categoryCounts: [],
   protocolCounts: [],
-  stateCounts: [
-    { state: "DOWNLOADING", count: 2 },
-    { state: "QUEUED", count: 4 },
-  ],
-  remainingBytes: 24 * GB,
-  etaTotalBytes: 31 * GB,
+  stateCounts: paused
+    ? [{ state: "PAUSED", count: 6 }]
+    : [
+        { state: "DOWNLOADING", count: 2 },
+        { state: "QUEUED", count: 4 },
+      ],
+  remainingBytes: paused ? 0 : 24 * GB,
+  etaTotalBytes: paused ? 0 : 31 * GB,
   etaDownloadedBytes: 7 * GB,
   etaThrough: [],
   latestCursor: "0",

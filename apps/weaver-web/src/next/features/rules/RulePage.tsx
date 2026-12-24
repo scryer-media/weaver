@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { EmptyState } from "@/next/components/chrome";
 import { SecondaryButton } from "@/next/components/controls";
-import { Tabs } from "@/next/components/Tabs";
+import { PanelTabs } from "@/next/components/panel-tabs";
 import type {
   RequestFailure,
   RuleDetail,
@@ -57,6 +57,7 @@ export function RulePage({
   tab,
   parts,
   names,
+  justCreated,
   onTab,
 }: {
   api: RulesClient;
@@ -64,6 +65,8 @@ export function RulePage({
   tab: RuleTab;
   parts: RuleFormParts;
   names: JobNames;
+  /** Whether the rule was saved for the first time just before. */
+  justCreated: boolean;
   onTab: (tab: RuleTab) => void;
 }) {
   const t = useTranslate();
@@ -162,7 +165,7 @@ export function RulePage({
   };
   return (
     <>
-      <Tabs
+      <PanelTabs
         tabs={[
           { id: "rule", label: t("next.rules.column.rule") },
           {
@@ -194,6 +197,7 @@ export function RulePage({
           onCreated={stand}
           onRefresh={() => void refresh()}
           onReload={() => void load()}
+          justCreated={justCreated}
         />
       </div>
       {aside()}

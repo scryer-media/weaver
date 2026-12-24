@@ -16,7 +16,6 @@ import media.scryer.weaver.server.StorageOption
 
 /**
  * The first screen of a new install on a TV: where downloads go, and start.
- * The window already keeps clear of the edges a TV may crop.
  */
 object TvFirstRunScreen {
     fun build(kit: Kit, options: List<StorageOption>?, picked: StorageOption?, onPick: (StorageOption) -> Unit, onStart: () -> Unit): View {
@@ -46,7 +45,7 @@ object TvFirstRunScreen {
         return LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(p.app)
-            setPadding(kit.dp(6), kit.dp(3), kit.dp(6), kit.dp(6))
+            setPadding(kit.margin, kit.tvMarginY, kit.margin, kit.tvMarginY)
             addView(header)
             addView(kit.text(c.getString(R.string.first_run_downloads), 12f, p.muted), LinearLayout.LayoutParams(wrap, wrap).apply {
                 topMargin = kit.dp(18)

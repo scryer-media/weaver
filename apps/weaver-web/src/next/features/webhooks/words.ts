@@ -2,8 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import { unknownLabel } from "../../i18n/labels.ts";
 import type {
   WebhookContentType,
+  WebhookEvent,
   WebhookFailure,
   WebhookHeaderProblem,
   WebhookHeaderProblemCode,
@@ -18,6 +20,31 @@ export const CONTENT_TYPE_LABELS: Record<WebhookContentType, string> = {
   JSON: "next.webhooks.contentType.JSON",
   FORM: "next.webhooks.contentType.FORM",
   TEXT: "next.webhooks.contentType.TEXT",
+};
+
+const EVENT_LABELS: Record<WebhookEvent, string> = {
+  JOB_ADDED: "next.webhooks.eventName.JOB_ADDED",
+  JOB_DOWNLOADED: "next.webhooks.eventName.JOB_DOWNLOADED",
+  JOB_FINISHED: "next.webhooks.eventName.JOB_FINISHED",
+  JOB_DELETED: "next.webhooks.eventName.JOB_DELETED",
+  URL_COMPLETED: "next.webhooks.eventName.URL_COMPLETED",
+  FILE_DOWNLOADED: "next.webhooks.eventName.FILE_DOWNLOADED",
+  NZB_ADDED: "next.webhooks.eventName.NZB_ADDED",
+  NZB_NAMED: "next.webhooks.eventName.NZB_NAMED",
+  NZB_DOWNLOADED: "next.webhooks.eventName.NZB_DOWNLOADED",
+  NZB_MARKED: "next.webhooks.eventName.NZB_MARKED",
+  NZB_DELETED: "next.webhooks.eventName.NZB_DELETED",
+  TORRENT_ADDED: "next.webhooks.eventName.TORRENT_ADDED",
+  TORRENT_DOWNLOADED: "next.webhooks.eventName.TORRENT_DOWNLOADED",
+  TORRENT_MARKED: "next.webhooks.eventName.TORRENT_MARKED",
+  TORRENT_DELETED: "next.webhooks.eventName.TORRENT_DELETED",
+  SEEDING_FINISHED: "next.webhooks.eventName.SEEDING_FINISHED",
+  SEEDING_STOPPED: "next.webhooks.eventName.SEEDING_STOPPED",
+  QUOTA_NORMAL: "next.webhooks.eventName.QUOTA_NORMAL",
+  QUOTA_TRICKLE: "next.webhooks.eventName.QUOTA_TRICKLE",
+  QUOTA_STOPPED: "next.webhooks.eventName.QUOTA_STOPPED",
+  ROUTE_UP: "next.webhooks.eventName.ROUTE_UP",
+  ROUTE_DOWN: "next.webhooks.eventName.ROUTE_DOWN",
 };
 
 export const OUTCOME_LABELS: Record<WebhookOutcome, string> = {
@@ -81,6 +108,13 @@ const HEADER_PROBLEM_LABELS: Record<WebhookHeaderProblemCode, string> = {
   TOO_MANY: "next.webhooks.header.TOO_MANY",
   VALUE_MISSING: "next.webhooks.header.VALUE_MISSING",
 };
+
+/** What an event is called; one newer than this page is told as unknown. */
+export function eventLabel(t: Translate, event: WebhookEvent): string {
+  return Object.hasOwn(EVENT_LABELS, event)
+    ? t(EVENT_LABELS[event])
+    : unknownLabel(t, event);
+}
 
 /** Why a delivery failed or waits; an answer with a refusing status names the status. */
 export const failureText = (

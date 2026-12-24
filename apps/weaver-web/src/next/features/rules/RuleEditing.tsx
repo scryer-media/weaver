@@ -4,6 +4,7 @@
 import { useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { StateChip, Tag } from "@/next/components/chrome";
+import { useTvPageFocus } from "@/next/components/tv-page";
 import {
   NumberField,
   SecondaryButton,
@@ -12,6 +13,7 @@ import {
 import { formatCount, formatDate } from "@/next/data/format";
 import {
   NOTHING_REFUSED,
+  ruleDraftFate,
   type Answer,
   type RequestFailure,
   type RuleFormParts,
@@ -66,6 +68,8 @@ export type RuleEditingProps = {
   onRefresh: () => void;
   /** Reads the rule again and drops the edits. */
   onReload: () => void;
+  /** Whether the rule was saved for the first time just before this showed. */
+  justCreated?: boolean;
 };
 
 /** A line in the status bar. */
@@ -89,6 +93,7 @@ export function RuleEditing({
   shown,
   onRefresh,
   onReload,
+  justCreated = false,
 }: RuleEditingProps) {
   const t = useTranslate();
   const [base, setBase] = useState(stored?.base ?? null);
@@ -103,6 +108,12 @@ export function RuleEditing({
   const [outcome, setOutcome] = useState<TryOutcome | null>(null);
   // An answer is about the rule as it was sent, not as it was edited since.
   const edits = useRef(0);
+  // A rule starts on its name. One just created starts where Save was: its page
+  // took the place of the form, and Check is what there is to press there now.
+  const nameField = useRef<HTMLInputElement>(null);
+  const checkButton = useRef<HTMLButtonElement>(null);
+  const [first] = useState(() => (justCreated ? checkButton : nameField));
+  useTvPageFocus(first);
 
   const failed = (failure: RequestFailure) =>
     setNote({ text: failureText(t, failure), failed: true });
@@ -310,6 +321,8 @@ export function RuleEditing({
   const dirty = base === null || draftChanged(base, draft);
   usePanelState({
     dirty,
+    edited: draftChanged(base ?? start, draft),
+    fate: ruleDraftFate,
     busy,
     status: note?.text ?? null,
     failed: note?.failed ?? false,
@@ -351,6 +364,7 @@ export function RuleEditing({
             control: (
               <div className="flex min-w-0 flex-col gap-1">
                 <TextField
+                  ref={nameField}
                   label={t("table.name")}
                   mono={false}
                   value={draft.name}
@@ -549,6 +563,7 @@ export function RuleEditing({
       {shown ? (
         <PanelControls>
           <SecondaryButton
+            ref={checkButton}
             icon="test"
             disabled={busy}
             onClick={() =>

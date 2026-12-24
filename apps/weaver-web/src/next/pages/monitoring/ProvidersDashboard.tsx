@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import { PROVIDERS_USAGE_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import { SectionHeader, Square } from "../../components/chrome";
 import { Chart, type ChartSeries } from "../../components/Chart";
 import { useNow } from "../../data/clock";
@@ -29,7 +30,9 @@ import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import { providerStateLabel } from "../../i18n/labels";
 import { COLS_CLASS, columnStyle } from "../../components/columns";
+import { onTv } from "../../components/tv";
 import { DashboardSlot } from "./shell-slots";
+import { dayText } from "./day-text";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";
 import { useUsageHistory } from "./usage";
 
@@ -56,13 +59,22 @@ const TRACKS = columnStyle({
   lg: COLUMNS,
 });
 
-const cell =
-  "truncate text-left font-wv-mono text-[12.5px] text-wv-secondary lg:text-right wv-touch:text-[13px]";
+/** A TV is wide enough for the table's columns only with some of them cut off. */
+const TV_TRACKS = columnStyle("repeat(5, minmax(0, 1fr))");
+
+const CELL = "truncate text-left font-wv-mono text-wv-secondary";
 
 /** A value's column header, drawn over it only while the row is a card. */
 function CardLabel({ children }: { children: string }) {
   return (
-    <span className="mb-1 block truncate font-wv-title text-[9.5px] uppercase tracking-[0.12em] text-wv-faint lg:hidden wv-touch:text-[11px] wv-touch:font-semibold wv-touch:tracking-[0.1em] wv-touch:text-wv-muted">
+    <span
+      className={cn(
+        "mb-1 block truncate font-wv-title uppercase",
+        onTv()
+          ? "text-[11px] font-semibold tracking-[0.1em] text-wv-muted"
+          : "text-[9.5px] tracking-[0.12em] text-wv-faint lg:hidden wv-touch:text-[11px] wv-touch:font-semibold wv-touch:tracking-[0.1em] wv-touch:text-wv-muted",
+      )}
+    >
       {children}
     </span>
   );
@@ -70,6 +82,13 @@ function CardLabel({ children }: { children: string }) {
 
 export function ProvidersDashboard() {
   const t = useTranslate();
+  // A card for each server at every width, rather than a table from 1024px.
+  const tv = onTv();
+  const tracks = tv ? TV_TRACKS : TRACKS;
+  const cell = cn(
+    CELL,
+    tv ? "text-[14px]" : "text-[12.5px] lg:text-right wv-touch:text-[13px]",
+  );
   const { providers } = useNextData("providers");
   const now = useNow(60_000);
   const today = dayKey(now);
@@ -106,10 +125,10 @@ export function ProvidersDashboard() {
     });
   const chartDays = rows.find((row) => row.usage !== null)?.usage?.days ?? [];
   const xLabels = [
-    chartDays[0]?.day ?? "",
-    chartDays[Math.floor(chartDays.length / 2)]?.day ?? "",
-    chartDays[chartDays.length - 1]?.day ?? "",
-  ];
+    chartDays[0],
+    chartDays[Math.floor(chartDays.length / 2)],
+    chartDays[chartDays.length - 1],
+  ].map((at) => (at === undefined ? "" : dayText(t, at.day)));
 
   return (
     <>
@@ -124,31 +143,39 @@ export function ProvidersDashboard() {
         <section className="flex flex-none flex-col">
           <SectionHeader label={t("next.rail.providers")} sticky={false} />
           <div className="overflow-x-auto">
-            <div className="lg:min-w-[1040px]">
-              <div
-                className={`${COLS_CLASS} hidden items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6 lg:grid`}
-                style={TRACKS}
-              >
-                <span>{t("next.providers.server")}</span>
-                <span className="text-right">
-                  {t("next.usage.period.today")}
-                </span>
-                <span className="text-right">
-                  {t("next.usage.period.week")}
-                </span>
-                <span className="text-right">
-                  {t("next.usage.period.month")}
-                </span>
-                <span className="text-right">{t("next.usage.allTime")}</span>
-                <span className="text-right">{t("next.usage.inRange")}</span>
-                <span className="text-right">{t("next.providers.found")}</span>
-                <span className="text-right">
-                  {t("next.monitoring.roundTrip")}
-                </span>
-                <span className="text-right">{t("next.providers.inUse")}</span>
-                <span className="text-right">{t("next.providers.state")}</span>
-                <span className="text-right">{t("next.providers.down")}</span>
-              </div>
+            <div className={tv ? undefined : "lg:min-w-[1182px]"}>
+              {tv ? null : (
+                <div
+                  className={`${COLS_CLASS} hidden items-center gap-x-4 border-b border-wv-hairline px-4 py-2 text-[10.5px] uppercase tracking-[0.12em] text-wv-faint sm:px-6 lg:grid`}
+                  style={tracks}
+                >
+                  <span>{t("next.providers.server")}</span>
+                  <span className="text-right">
+                    {t("next.usage.period.today")}
+                  </span>
+                  <span className="text-right">
+                    {t("next.usage.period.week")}
+                  </span>
+                  <span className="text-right">
+                    {t("next.usage.period.month")}
+                  </span>
+                  <span className="text-right">{t("next.usage.allTime")}</span>
+                  <span className="text-right">{t("next.usage.inRange")}</span>
+                  <span className="text-right">
+                    {t("next.providers.found")}
+                  </span>
+                  <span className="text-right">
+                    {t("next.monitoring.roundTrip")}
+                  </span>
+                  <span className="text-right">
+                    {t("next.providers.inUse")}
+                  </span>
+                  <span className="text-right">
+                    {t("next.providers.state")}
+                  </span>
+                  <span className="text-right">{t("next.providers.down")}</span>
+                </div>
+              )}
               {rows.map((row) => {
                 const provider = row.provider;
                 const totals = row.usage;
@@ -167,10 +194,12 @@ export function ProvidersDashboard() {
                 return (
                   <div
                     key={row.key}
-                    className={`${COLS_CLASS} grid items-center gap-x-4 gap-y-3 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6 lg:gap-y-0 wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:pt-[13px] wv-touch:pb-[15px] wv-touch:hover:bg-wv-card`}
-                    style={TRACKS}
+                    className={`${COLS_CLASS} grid ${tv ? "items-start" : "items-center"} gap-x-4 gap-y-3 border-b border-wv-hairline px-4 py-3 hover:bg-wv-cell-hover sm:px-6 ${tv ? "" : "lg:gap-y-0"} wv-touch:mx-3 wv-touch:mb-2 wv-touch:rounded-wv-card wv-touch:border wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:pt-[13px] wv-touch:pb-[15px] wv-touch:hover:bg-wv-card`}
+                    style={tracks}
                   >
-                    <span className="col-span-full flex min-w-0 items-center gap-[9px] lg:col-span-1">
+                    <span
+                      className={`col-span-full flex min-w-0 items-center gap-[9px] ${tv ? "" : "lg:col-span-1"}`}
+                    >
                       <Square
                         color={
                           provider === null
@@ -181,7 +210,7 @@ export function ProvidersDashboard() {
                         }
                       />
                       <span
-                        className={`truncate font-wv-mono text-[12.5px] wv-touch:text-[15px] wv-touch:font-medium ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
+                        className={`truncate font-wv-mono ${tv ? "text-[15px] font-medium" : "text-[12.5px] wv-touch:text-[15px] wv-touch:font-medium"} ${provider === null ? "text-wv-muted" : "text-wv-fg"}`}
                       >
                         {providerRowName(row, removed)}
                       </span>

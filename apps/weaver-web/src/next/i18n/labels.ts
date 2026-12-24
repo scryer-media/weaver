@@ -37,6 +37,11 @@ export function aroundSlot(
     : [text.slice(0, at), text.slice(at + marker.length)];
 }
 
+/** How a value of the server's that this page has no label for is told, whatever it is. */
+export function unknownLabel(t: Translate, name: string): string {
+  return `${t("next.networking.state.unknown")}: ${name}`;
+}
+
 /** Server health reports its state as a lowercase word; unknown ones pass through. */
 export function providerStateLabel(t: Translate, state: string): string {
   const key = `next.provider.state.${state.toLowerCase()}`;

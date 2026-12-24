@@ -3,6 +3,7 @@
 
 import type { ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
+import { intoView } from "@/lib/into-view";
 import { Dialog } from "./Dialog";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
 import { SectionHeader } from "./chrome";
@@ -132,6 +133,7 @@ export function RecordEditor({
       width={width}
       overlay={overlay}
       onDismiss={onDismiss}
+      form="watched"
       testId={testId}
       footer={
         <>
@@ -164,6 +166,7 @@ export function RecordEditor({
       {children}
       {error ? (
         <div
+          ref={intoView}
           data-testid={testIds.editorError}
           data-problem={errorCode ?? undefined}
           className="flex-none border-t border-wv-hairline px-4 sm:px-6 py-4 text-[12.5px] leading-[1.5] text-wv-error-text"

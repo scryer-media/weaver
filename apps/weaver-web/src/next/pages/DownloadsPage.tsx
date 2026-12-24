@@ -89,6 +89,7 @@ import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
 import { useScriptsOffered } from "../data/use-scripts-offered";
+import { shareWait } from "../data/wait-reason";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
 import {
   sameElements,
@@ -108,6 +109,7 @@ import {
   queuePageInput,
   queueSelection,
   slowDiskRate,
+  queueLeft,
   tabCounts as tabCountsFrom,
   withoutIds,
   type QueueBatchTarget,
@@ -180,6 +182,7 @@ import {
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { copyMagnetLinks } from "../features/torrents/copy-magnet";
+import { useTorrentReason } from "../features/torrents/use-torrent-reason";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -194,26 +197,35 @@ import { DownloadRow } from "./downloads/DownloadRow";
 import { QueueEtaContext } from "./downloads/queue-eta";
 import { queueRowMenu, queueSelectionMenu } from "./downloads/queue-menu";
 import {
-  FIGURES_WITH_AT_MOST,
   TvDownloadLine,
-  TvFigures,
   TvNoDownloads,
   TvQueueControls,
 } from "./downloads/TvDownloads";
 import { tvRowEntries, tvRowNote } from "./downloads/tv-row";
 import { onTv } from "../components/tv";
 import {
+  isPageIndex,
   leaveFromRow,
   TvEmpty,
   TvList,
   TvPager,
   TvPanel,
   TvTabs,
+  useKeptState,
   useReturnToRow,
 } from "../components/tv-page";
 
 /** All, then the state tabs; All is no state filter. */
 type TabId = "all" | QueueTab;
+const TAB_IDS: Record<TabId, true> = {
+  all: true,
+  downloading: true,
+  seeding: true,
+  queued: true,
+  paused: true,
+};
+const isTabId = (kept: unknown): kept is TabId =>
+  typeof kept === "string" && Object.hasOwn(TAB_IDS, kept);
 type SortId = QueueSort;
 
 /** Each sort and the key of its label. */
@@ -464,12 +476,12 @@ export function DownloadsPage() {
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
   const [tag, setTag] = useState<string | null>(null);
-  const [pickedTab, setTab] = useState<TabId>("all");
+  const [pickedTab, setTab] = useKeptState<TabId>("tab", "all", isTabId);
   // The Seeding tab is torrent-only: while it is hidden the list falls back to All.
   const tab: TabId = !torrentsOn && pickedTab === "seeding" ? "all" : pickedTab;
   const [sort, setSort] = useState<SortId>("priority");
   const [query, setQuery] = useState("");
-  const [pageIndex, setPageIndex] = useState(0);
+  const [pageIndex, setPageIndex] = useKeptState("page", 0, isPageIndex);
   const [pageSize, setPageSize] = useState<number>(50);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [sortOpen, setSortOpen] = useState(false);
@@ -546,9 +558,11 @@ export function DownloadsPage() {
   const [, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
+  const tv = onTv();
+  // The TV shows no disk's room here.
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
-  }>({ query: STORAGE_VOLUMES_QUERY });
+  }>({ query: STORAGE_VOLUMES_QUERY, pause: tv });
 
   const selection = useMemo(
     () =>
@@ -575,7 +589,7 @@ export function DownloadsPage() {
   const clampedPage = settled ? Math.min(pageIndex, pageCount - 1) : pageIndex;
   useEffect(() => {
     if (clampedPage !== pageIndex) setPageIndex(clampedPage);
-  }, [clampedPage, pageIndex]);
+  }, [clampedPage, pageIndex, setPageIndex]);
   const showingStale = page.stale || clampedPage !== pageIndex;
 
   /** A new filter, sort or page size starts again at the first page, with nothing ticked. */
@@ -599,7 +613,7 @@ export function DownloadsPage() {
   const torrents = useTorrentSummaries(torrentIds);
   const seedingColumn =
     torrentsOn &&
-    [...torrents.values()].some((torrent) => showsSeeding(torrent.state));
+    [...torrents.values()].some((torrent) => showsSeeding(torrent));
   // The row handlers read a job's protocol by id, so they keep their identity while the rows move.
   const jobsRef = useRef(jobs);
   const torrentsRef = useRef(torrents);
@@ -1095,7 +1109,6 @@ export function DownloadsPage() {
 
   const contextMenu = useContextMenu();
   // The TV app's panel of one row's actions, and its question before a recheck.
-  const tv = onTv();
   const [panelId, setPanelId] = useState<number | null>(null);
   const closePanel = useCallback(() => setPanelId(null), []);
   const [recheckId, setRecheckId] = useState<number | null>(null);
@@ -1343,17 +1356,27 @@ export function DownloadsPage() {
   const sortLabel = t(
     SORT_OPTIONS.find((option) => option.value === sort)!.label,
   );
-  const leftLine =
-    remainingBytes > 0
-      ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
-      : page.isLoading
-        ? t("next.downloads.fetchingQueue")
-        : tabCounts.all === 0
-          ? t("next.downloads.queueClear")
-          : // With nothing left to fetch, a job may still be unpacking.
-            tabCounts.paused === tabCounts.all
-            ? t("status.paused")
-            : t("next.downloads.leftShort", { size: formatSize(0) });
+  const left = queueLeft(page.stateCounts, remainingBytes);
+  const leftText = (bytesLeft: (size: string) => string) => {
+    if (left.kind !== "bytes" && page.isLoading)
+      return t("next.downloads.fetchingQueue");
+    switch (left.kind) {
+      case "bytes":
+        return bytesLeft(formatSize(left.bytes));
+      case "clear":
+        return t("next.downloads.queueClear");
+      case "paused":
+        return t("status.paused");
+      case "stalled":
+        return t("status.stalled");
+      case "working":
+        return t("next.downloads.leftShort", { size: formatSize(0) });
+    }
+  };
+  const leftLine = leftText(
+    (size) =>
+      `${t("next.downloads.leftShort", { size })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`,
+  );
   const phoneSpeed = splitSpeed(
     (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
   );
@@ -1439,13 +1462,16 @@ export function DownloadsPage() {
   );
 
   const showRow = useCallback((id: number) => setPanelId(id), []);
+  const panelJob = jobs.find((job) => job.id === panelId) ?? null;
+  const panelReason = useTorrentReason(
+    panelJob?.protocol === "TORRENT" ? panelJob.id : null,
+  );
   useReturnToRow(tv && jobs.length > 0);
   if (tv) {
     const listed = DOWNLOAD_GROUP_ORDER.flatMap((group) =>
       sortJobs(grouped.get(group)!, sort, etaSort),
     );
     const empty = queue.summary.totalItems === 0 && jobs.length === 0;
-    const panelJob = jobs.find((job) => job.id === panelId) ?? null;
     return (
       <NextShell
         title={t("next.nav.downloads")}
@@ -1456,25 +1482,12 @@ export function DownloadsPage() {
           />
         }
         beforeContent={
-          <>
-            {!page.isLoading &&
-            queue.summary.totalItems <= FIGURES_WITH_AT_MOST ? (
-              <TvFigures
-                completeIn={
-                  remainingBytes > 0
-                    ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
-                    : null
-                }
-                volumes={volumes}
-              />
-            ) : null}
-            <TvTabs
-              testId="queue"
-              tabs={queueTabs}
-              active={tab}
-              onSelect={(next) => reset(() => setTab(next))}
-            />
-          </>
+          <TvTabs
+            testId="queue"
+            tabs={queueTabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+          />
         }
         afterContent={
           empty ? undefined : (
@@ -1514,9 +1527,9 @@ export function DownloadsPage() {
                       job={job}
                       statusLabel={statusLabel}
                       held={heldValue(job)}
-                      hold={holdValue(job)}
+                      hold={shareWait(t, job) ?? holdValue(job)}
                       seeding={
-                        torrent !== undefined && showsSeeding(torrent.state)
+                        torrent !== undefined && showsSeeding(torrent)
                           ? torrent
                           : null
                       }
@@ -1535,6 +1548,7 @@ export function DownloadsPage() {
               : {
                   title: formatJobReleaseName(panelJob),
                   note: tvRowNote(t, panelJob, torrents.get(panelJob.id)),
+                  reason: panelReason ?? shareWait(t, panelJob) ?? undefined,
                   openLabel: t("next.job.details"),
                   onOpen: () => {
                     leaveFromRow(torrentTestIds.queueRow(panelJob.id));
@@ -1858,15 +1872,9 @@ export function DownloadsPage() {
                   ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
                   : EM_DASH
               }
-              note={
-                remainingBytes > 0
-                  ? t("next.downloads.leftToFetch", {
-                      size: formatSize(remainingBytes),
-                    })
-                  : page.isLoading
-                    ? t("next.downloads.fetchingQueue")
-                    : t("next.downloads.queueClear")
-              }
+              note={leftText((size) =>
+                t("next.downloads.leftToFetch", { size }),
+              )}
             />
             <StorageMounts
               volumes={volumes}
@@ -2409,7 +2417,7 @@ const QueueGroup = memo(function QueueGroup({
 function seedingOf(
   torrent: TorrentSummaryData | undefined,
 ): TorrentSummaryData | null {
-  return torrent && showsSeeding(torrent.state) ? torrent : null;
+  return torrent && showsSeeding(torrent) ? torrent : null;
 }
 
 /** Whether a drag is carrying files from the desktop, not text or a link from the page. */

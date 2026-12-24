@@ -14,6 +14,7 @@ import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { useWebhookApi } from "./data";
 import { groupedEvents, listedEvents } from "./form";
 import { OutcomeMark } from "./OutcomeMark";
+import { eventLabel } from "./words";
 import type {
   WebhookEvent,
   WebhookEventFacts,
@@ -87,7 +88,10 @@ export function WebhookTestDialog({
       control: {
         kind: "select",
         value: event ?? "",
-        options: events.map((entry) => ({ value: entry, label: entry })),
+        options: events.map((entry) => ({
+          value: entry,
+          label: eventLabel(t, entry),
+        })),
         onChange: (next) => {
           request.current += 1;
           setSending(false);

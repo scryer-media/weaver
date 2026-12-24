@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useLayoutEffect, useRef, type Ref } from "react";
-import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   NEW_SMB_SHARE,
@@ -210,7 +209,6 @@ export function TvServerScreen({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  useBackDismiss(true, onClose);
   const editor = useShareEditor({
     saved: null,
     start: server
@@ -259,6 +257,7 @@ export function TvServerScreen({
       testId={testIds.dialog("share")}
       initialFocus={server ? username : host}
       onBack={onClose}
+      form
     >
       <div className="flex min-h-0 flex-1 gap-14">
         <TvScroll>
@@ -340,7 +339,6 @@ export function TvShareScreen({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  useBackDismiss(true, onClose);
   const editor = useShareEditor({
     saved: share,
     onSaved: onChanged,
@@ -355,6 +353,7 @@ export function TvShareScreen({
         crumb={useSharesCrumb()}
         testId={testIds.dialog("share")}
         onBack={onClose}
+        form
         bar={
           <>
             <TvButton

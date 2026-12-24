@@ -34,7 +34,7 @@ import {
 import { useNextData } from "../../data/next-data";
 import { WV } from "../../data/palette";
 import {
-  everyJobPaused,
+  queueLeft,
   nothingDownloading,
   queuePageInput,
   queueSelection,
@@ -158,9 +158,10 @@ export function OverviewDashboard() {
   const finishedCount = finished.complete + finished.partial + finished.failed;
   const up = providersUp(providers, t, now);
   const held = downloadsState(isPaused, downloadBlock);
+  const left = queueLeft(page.stateCounts, remaining);
   // Every job paused by itself holds the queue as a global pause does.
   const block =
-    held.state === "running" && everyJobPaused(page.stateCounts)
+    held.state === "running" && left.kind === "paused"
       ? { ...held, state: "paused" as const }
       : held;
   const days = total?.days ?? [];
@@ -180,11 +181,13 @@ export function OverviewDashboard() {
   const queueValue =
     remaining > 0 ? formatEtaFromRemainingBytes(remaining, etaSpeed) : EM_DASH;
   const queueNote =
-    queue.summary.totalItems > 0
-      ? countLabel(t, "next.overview.jobs", queue.summary.totalItems, {
-          size: formatSize(remaining),
-        })
-      : t("next.overview.queueEmpty");
+    queue.summary.totalItems === 0
+      ? t("next.overview.queueEmpty")
+      : left.kind === "paused" || left.kind === "stalled"
+        ? `${countLabel(t, "next.completed.items", queue.summary.totalItems)} · ${t(`status.${left.kind}`)}`
+        : countLabel(t, "next.overview.jobs", queue.summary.totalItems, {
+            size: formatSize(remaining),
+          });
   const finishedNote = usage ? (
     <Link
       to={`/history?since=${usage.todayStartEpochSec}`}
@@ -295,64 +298,24 @@ export function OverviewDashboard() {
             eyebrow={t("next.overview.speed")}
             value={speedNow.value}
             unit={speedNow.unit}
-            note={[
-              peakSpeed > 0
-                ? t("next.monitoring.peak", {
-                    value: peak.value,
-                    unit: peak.unit,
-                  })
-                : t("next.monitoring.noTraffic"),
-              limit === null
-                ? null
-                : t("next.overview.limit", { rate: formatRate(limit) }),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            note={speedNote}
           />
           <MetricCell
             eyebrow={t("next.overview.queue")}
-            value={
-              remaining > 0
-                ? formatEtaFromRemainingBytes(remaining, etaSpeed)
-                : EM_DASH
-            }
-            note={
-              queue.summary.totalItems > 0
-                ? countLabel(
-                    t,
-                    "next.overview.jobs",
-                    queue.summary.totalItems,
-                    { size: formatSize(remaining) },
-                  )
-                : t("next.overview.queueEmpty")
-            }
+            value={queueValue}
+            note={queueNote}
           />
           <MetricCell
             last
             eyebrow={t("next.overview.finishedToday")}
             value={formatCount(finishedCount)}
-            note={
-              usage ? (
-                <Link
-                  to={`/history?since=${usage.todayStartEpochSec}`}
-                  className="hover:text-wv-accent"
-                >
-                  {t("next.overview.finished", { ...finished })}
-                </Link>
-              ) : (
-                t("next.overview.finished", { ...finished })
-              )
-            }
+            note={finishedNote}
           />
           <MetricCell
             eyebrow={t("next.overview.dataToday")}
             value={today.value}
             unit={today.unit}
-            note={t("next.overview.dataPeriods", {
-              week: formatSize(total?.week.bytes ?? 0),
-              month: formatSize(total?.month.bytes ?? 0),
-              all: formatSize(total?.allTime.bytes ?? 0),
-            })}
+            note={dataNote}
           />
           <MetricCell
             eyebrow={t("next.rail.providers")}
@@ -382,26 +345,9 @@ export function OverviewDashboard() {
           <MetricCell
             last
             eyebrow={t("next.overview.downloads")}
-            value={downloadsWord(
-              t,
-              block.state,
-              downloadBlock.egressName ?? "",
-            )}
-            valueClassName={
-              block.state === "running" ? "text-wv-accent" : "text-wv-warn"
-            }
-            note={
-              block.state === "running" || block.state === "wifi"
-                ? EM_DASH
-                : block.liftsAtEpochMs != null
-                  ? t("next.attention.resumes", {
-                      time:
-                        block.state === "egressQuota"
-                          ? formatDayClock(block.liftsAtEpochMs)
-                          : formatClock(block.liftsAtEpochMs),
-                    })
-                  : t("next.overview.untilResumed")
-            }
+            value={downloadsValue}
+            valueClassName={downloadsClass}
+            note={downloadsNote}
           />
         </div>
 
@@ -411,18 +357,7 @@ export function OverviewDashboard() {
             note={formatSize(last30.bytes)}
             sticky={false}
           />
-          <DailyBars
-            days={days.map((day) => day.day)}
-            series={[
-              {
-                label: t("next.overview.last30"),
-                color: WV.accent,
-                values: days.map((day) => day.bytes),
-              },
-            ]}
-            format={formatSize}
-            label={t("next.overview.last30")}
-          />
+          {dailyBars}
         </section>
 
         <section className="flex flex-none flex-col border-t border-wv-hairline">

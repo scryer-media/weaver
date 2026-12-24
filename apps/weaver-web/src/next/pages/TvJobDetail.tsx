@@ -8,6 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { seedingGoalProgress, type TorrentData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "../components/icons";
+import { PathText } from "../components/PathText";
 import {
   STRIP,
   TvAction,
@@ -66,6 +67,8 @@ export interface TvJobView {
   lead: TvJobLead | null;
   /** Why the job ended as it did, when it did not end well. */
   cause: string | null;
+  /** Why a torrent is in its state, while there is something to say of it. */
+  reason: string | null;
   /** One bar across the page, for a job with one kind of work. */
   bar: { percent: number; color: string } | null;
   work: readonly TvWork[];
@@ -130,7 +133,6 @@ export function TvJobFrame({
       {/* Its own stop for the remote while it scrolls, as it may hold no control. */}
       <div
         data-testid={tvIds.page}
-        style={{ scrollbarWidth: "none" }}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list"
       >
         {children}
@@ -157,7 +159,7 @@ export function TvJobDetail({
   torrent: TorrentData | null;
   files: readonly OutputFile[];
   fileTotal: number;
-  /** Whether the files are on this machine, where another app can open them. */
+  /** Whether the files are whole and on this machine, where another app can open them. */
   openable: boolean;
   /** The files are only a record of what was there. */
   archived: boolean;
@@ -170,10 +172,10 @@ export function TvJobDetail({
   dialogs: ReactNode;
 }) {
   const t = useTranslate();
-  const [swarm, setSwarm] = useState(false);
-  const closeSwarm = () => setSwarm(false);
-  useBackDismiss(swarm, closeSwarm);
-  if (swarm && torrent !== null) {
+  const [swarm, setSwarm] = useState<"unseen" | "open" | "left">("unseen");
+  const closeSwarm = () => setSwarm("left");
+  useBackDismiss(swarm === "open", closeSwarm);
+  if (swarm === "open" && torrent !== null) {
     return (
       <TvSwarm
         torrent={torrent}
@@ -205,7 +207,8 @@ export function TvJobDetail({
         <TvFooter>
           <Actions
             actions={leading}
-            swarm={torrent === null ? null : () => setSwarm(true)}
+            swarm={torrent === null ? null : () => setSwarm("open")}
+            fromSwarm={swarm === "left"}
             onBack={finished ? onBack : null}
           />
           <span className="flex-1" />
@@ -224,6 +227,17 @@ export function TvJobDetail({
           )}
         >
           <span className="min-w-0 [overflow-wrap:anywhere]">{view.cause}</span>
+        </div>
+      )}
+      {view.reason === null ? null : (
+        <div
+          data-testid={tvIds.reason}
+          className={cn(
+            "flex-none border-b border-wv-card-line bg-wv-card py-3 text-[length:calc(var(--spacing)*4.5)] [overflow-wrap:anywhere] text-wv-fg",
+            STRIP,
+          )}
+        >
+          {view.reason}
         </div>
       )}
       {view.lead === null &&
@@ -267,7 +281,7 @@ export function TvJobDetail({
             data-testid={tvIds.location}
             className="text-[length:calc(var(--spacing)*4.5)] [overflow-wrap:anywhere]"
           >
-            {view.location}
+            <PathText path={view.location} />
           </div>
         </div>
       )}
@@ -311,14 +325,19 @@ function ActionButton({
   );
 }
 
-/** The actions at the start of the foot; the page opens on the first. */
+/**
+ * The actions at the start of the foot; the page opens on the first, or on the
+ * way to the swarm when it was just left.
+ */
 function Actions({
   actions,
   swarm,
+  fromSwarm,
   onBack,
 }: {
   actions: readonly TvJobAction[];
   swarm: (() => void) | null;
+  fromSwarm: boolean;
   onBack: (() => void) | null;
 }) {
   const t = useTranslate();
@@ -329,13 +348,13 @@ function Actions({
       {actions.map((action, index) => (
         <ActionButton
           key={action.id}
-          ref={index === 0 ? first : undefined}
+          ref={index === 0 && !fromSwarm ? first : undefined}
           action={action}
         />
       ))}
       {swarm === null ? null : (
         <TvAction
-          ref={actions.length === 0 ? first : undefined}
+          ref={actions.length === 0 || fromSwarm ? first : undefined}
           testId={tvIds.swarm}
           onClick={swarm}
         >
@@ -511,6 +530,7 @@ export function torrentFacts(
   t: ReturnType<typeof useTranslate>,
   torrent: TorrentData,
   added: string,
+  routeName: string | null,
 ): TvFact[] {
   const of = (total: number | null) =>
     total === null
@@ -545,7 +565,7 @@ export function torrentFacts(
   const route: TvFact = {
     id: "route",
     label: t("next.torrent.route"),
-    value: torrent.routeKey || EM_DASH,
+    value: routeName ?? EM_DASH,
   };
   const addedOn: TvFact = {
     id: "added",

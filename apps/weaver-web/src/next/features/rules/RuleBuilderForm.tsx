@@ -49,7 +49,7 @@ import {
   type RowProblem,
   type ScriptJob,
 } from "./builder-model";
-import { choiceLabel, fieldLabel, headLabel } from "./rule-labels";
+import { choiceLabel, fieldLabel, headLabel } from "./rule-names";
 
 export type RuleBuilderFormProps = {
   schema: BuilderSchema;
@@ -461,11 +461,11 @@ function ConditionControls({
         placeholder={
           condition.name === ""
             ? t("next.rules.builder.field")
-            : fieldLabel(t, condition.section, condition.name)
+            : fieldLabel(t, condition.name)
         }
         options={fields.map((entry) => ({
           value: fieldKey(entry),
-          label: fieldLabel(t, entry.section, entry.name),
+          label: fieldLabel(t, entry.name),
           group: groups[entry.section],
         }))}
         onChange={(value) => {
@@ -681,7 +681,7 @@ export function RuleBuilderForm({
             addDisabled={model.conditions.length >= schema.maxConditions}
             onAdd={() => onChange(addCondition(model, schema))}
             onRemove={(row) => onChange(removeCondition(model, row))}
-            gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)]"
+            gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.9fr)_minmax(0,1.2fr)]"
           >
             {(row) => (
               <ConditionControls

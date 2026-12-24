@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { usePasswordManagerIgnore } from "@/lib/password-manager";
 import { menuMargin } from "@/lib/tv-safe-area";
@@ -94,6 +95,7 @@ export function SecondaryButton({
   testId,
   menuOpen,
   expanded,
+  ref,
 }: {
   children: ReactNode;
   /** A leading icon, named by the action. */
@@ -109,10 +111,12 @@ export function SecondaryButton({
   menuOpen?: boolean;
   /** Set when the button slides a part of the page open: whether it is open. */
   expanded?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const triggersMenu = menuOpen !== undefined;
   return (
     <button
+      ref={ref}
       type="button"
       data-testid={testId}
       data-wv-menu-trigger={triggersMenu ? "" : undefined}
@@ -847,6 +851,9 @@ export function TextField({
       id={id}
       data-testid={testId}
       autoComplete={autoComplete}
+      // Hosts, user names and paths are kept as they are typed.
+      autoCapitalize="none"
+      autoCorrect="off"
       {...ignore}
       autoFocus={autoFocus}
       type={type}
@@ -980,7 +987,8 @@ export function NumberField({
     let next = Math.round(parsed * scale) / scale;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
-    onChange(next);
+    // Leaving the field as it was is no edit.
+    if (next !== value) onChange(next);
     setDraft(null);
   };
 
@@ -1078,6 +1086,8 @@ export function TextArea({
     <textarea
       ref={ref}
       {...ignore}
+      autoCapitalize="none"
+      autoCorrect="off"
       data-testid={testId}
       aria-label={label}
       aria-invalid={invalid || undefined}
@@ -1116,6 +1126,8 @@ export function TimeField({
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ type: "time" });
+  if (androidApp() === "tv")
+    return <ClockSelects {...{ value, onChange, label, testId }} />;
   return (
     <input
       {...ignore}
@@ -1130,5 +1142,55 @@ export function TimeField({
         className,
       )}
     />
+  );
+}
+
+const HOURS = clockOptions(24);
+const MINUTES = clockOptions(60);
+
+function clockOptions(count: number) {
+  return Array.from({ length: count }, (_, at) => {
+    const value = String(at).padStart(2, "0");
+    return { value, label: value };
+  });
+}
+
+/** The clock as two lists: the picker a TV has of its own is a dial to touch. */
+function ClockSelects({
+  value,
+  onChange,
+  label,
+  testId,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+  testId?: string;
+}) {
+  const [hour = "", minute = ""] = value.split(":");
+  const names = new Intl.DisplayNames(document.documentElement.lang || "en", {
+    type: "dateTimeField",
+  });
+  const shared = { className: "min-w-0 font-wv-mono", placeholder: "--" };
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-2">
+      <Select
+        {...shared}
+        testId={testId}
+        label={names.of("hour") ?? label}
+        value={hour}
+        options={HOURS}
+        onChange={(next) => onChange(`${next}:${minute || "00"}`)}
+      />
+      <span aria-hidden>:</span>
+      <Select
+        {...shared}
+        testId={testId === undefined ? undefined : testIds.minute(testId)}
+        label={names.of("minute") ?? label}
+        value={minute}
+        options={MINUTES}
+        onChange={(next) => onChange(`${hour || "00"}:${next}`)}
+      />
+    </div>
   );
 }

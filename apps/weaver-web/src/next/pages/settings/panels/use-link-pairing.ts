@@ -7,6 +7,7 @@ import {
   OTHER_DEVICES_QUERY,
   SET_OTHER_DEVICES_MUTATION,
 } from "@/graphql/queries";
+import { useBackDismiss } from "@/lib/android-back";
 import { useRestartAction } from "@/lib/setup-flow";
 import { useDeviceSession } from "@/lib/login-required";
 import type { PairingView } from "@/lib/pairing";
@@ -73,5 +74,7 @@ export function useLinkPairing(shown: boolean): {
     else if (!idle) access = "turningOn";
     else access = refused ? "refused" : "off";
   }
+  // There is nothing to go back to until Weaver answers again.
+  useBackDismiss(access === "turningOn", () => "stays");
   return { view: allowed ? view : null, access, allow, renew };
 }

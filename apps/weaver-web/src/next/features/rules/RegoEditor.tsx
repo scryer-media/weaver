@@ -21,6 +21,7 @@ import {
 } from "@codemirror/view";
 import { useTranslate } from "@/lib/context/translate-context";
 import { regoLanguage } from "./rego-language";
+import { onTv } from "../../components/tv";
 import type { RegoDiagnostic } from "./rules-model";
 
 export type RegoEditorProps = {
@@ -95,6 +96,45 @@ const look = EditorView.theme({
   },
 });
 
+/** The TV's focus ring, around the line numbers too and over what scrolls. */
+const tvLook = EditorView.theme({
+  "&.cm-focused::after": {
+    content: '""',
+    position: "absolute",
+    inset: "0",
+    zIndex: "1",
+    border: "3px solid var(--color-wv-control-focus)",
+    pointerEvents: "none",
+  },
+});
+
+/** Shows more of the text that way; false once there is no more. */
+function readOn({ scrollDOM }: EditorView, way: 1 | -1): boolean {
+  const from = scrollDOM.scrollTop;
+  scrollDOM.scrollTop = from + way * scrollDOM.clientHeight * 0.6;
+  return scrollDOM.scrollTop !== from;
+}
+
+/**
+ * On a TV the arrows of a remote are the only way to go anywhere. Until OK
+ * opens the editor for typing they show the rest of the text and then go on
+ * from it. Once open they move the cursor, and lead out where the text ends.
+ */
+const tvKeys: Record<"held" | "opened", Extension> = {
+  held: keymap.of([
+    { key: "ArrowUp", run: (view) => readOn(view, -1) },
+    { key: "ArrowDown", run: (view) => readOn(view, 1) },
+    ...defaultKeymap.filter(({ key }) => key?.startsWith("Arrow") !== true),
+  ]),
+  opened: keymap.of(
+    defaultKeymap.map((binding) =>
+      binding.key?.startsWith("Arrow") === true
+        ? { ...binding, preventDefault: false }
+        : binding,
+    ),
+  ),
+};
+
 function readOnlyExtensions(readOnly: boolean): Extension {
   // Read-only source still takes the focus, so the keyboard can scroll it.
   return readOnly
@@ -107,6 +147,25 @@ function readOnlyExtensions(readOnly: boolean): Extension {
         }),
       ]
     : [];
+}
+
+/** `opened` is for a TV: whether OK has opened the editor for typing. */
+function settingsFor({
+  label,
+  readOnly,
+  opened,
+}: {
+  label: string;
+  readOnly: boolean;
+  opened: boolean;
+}): Extension {
+  return [
+    onTv() ? tvKeys[opened ? "opened" : "held"] : keymap.of(defaultKeymap),
+    readOnlyExtensions(readOnly || (onTv() && !opened)),
+    // The page's arrows start from what can take the focus.
+    onTv() ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+    EditorView.contentAttributes.of({ "aria-label": label }),
+  ];
 }
 
 /**
@@ -163,6 +222,37 @@ export default function RegoEditor({
   const settings = useRef(new Compartment());
   const report = useEffectEvent((next: string) => onChange(next));
   const initial = useEffectEvent(() => value);
+  const typing = useRef<"held" | "opening" | "opened">("held");
+
+  const configure = (opened: boolean) =>
+    view.current?.dispatch({
+      effects: settings.current.reconfigure(
+        settingsFor({ label, readOnly, opened }),
+      ),
+    });
+  /** The TV's keyboard comes for what is focused once it can be typed in. */
+  const open = () => {
+    typing.current = "opening";
+    configure(true);
+    view.current?.contentDOM.blur();
+    view.current?.focus();
+    typing.current = "opened";
+  };
+
+  // The TV's keyboard takes the lower part of the screen, and may take the
+  // line being typed with it.
+  useEffect(() => {
+    if (!onTv()) return;
+    const follow = () => {
+      const editor = view.current;
+      if (editor === null || typing.current !== "opened") return;
+      editor.dispatch({
+        effects: EditorView.scrollIntoView(editor.state.selection.main.head),
+      });
+    };
+    window.addEventListener("resize", follow);
+    return () => window.removeEventListener("resize", follow);
+  }, []);
 
   useEffect(() => {
     if (host.current === null) {
@@ -181,10 +271,11 @@ export default function RegoEditor({
           bracketMatching(),
           EditorView.lineWrapping,
           // Tab is left to the page, so the keyboard can leave the editor.
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          keymap.of(historyKeymap),
           regoLanguage,
           look,
           settings.current.of([]),
+          onTv() ? tvLook : [],
           EditorView.updateListener.of((update) => {
             if (
               update.docChanged &&
@@ -196,8 +287,10 @@ export default function RegoEditor({
         ],
       }),
     });
+    if (onTv()) editor.contentDOM.classList.add("wv-own-ring");
     view.current = editor;
     return () => {
+      typing.current = "held";
       view.current = null;
       editor.destroy();
     };
@@ -205,10 +298,9 @@ export default function RegoEditor({
 
   useEffect(() => {
     view.current?.dispatch({
-      effects: settings.current.reconfigure([
-        readOnlyExtensions(readOnly),
-        EditorView.contentAttributes.of({ "aria-label": label }),
-      ]),
+      effects: settings.current.reconfigure(
+        settingsFor({ label, readOnly, opened: typing.current !== "held" }),
+      ),
     });
   }, [label, readOnly]);
 
@@ -252,6 +344,28 @@ export default function RegoEditor({
       <div
         ref={host}
         data-testid={testId}
+        onKeyDownCapture={(event) => {
+          if (
+            !onTv() ||
+            readOnly ||
+            event.key !== "Enter" ||
+            typing.current !== "held"
+          )
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          open();
+        }}
+        onFocus={() => {
+          // It also gets the focus of the button that made it, wherever it is.
+          if (onTv() && typing.current === "held")
+            host.current?.scrollIntoView({ block: "nearest" });
+        }}
+        onBlur={() => {
+          if (typing.current !== "opened") return;
+          typing.current = "held";
+          configure(false);
+        }}
         className="min-w-0 border border-wv-control focus-within:border-wv-control-focus"
       />
     </div>
