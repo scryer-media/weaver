@@ -20,6 +20,7 @@ import {
 import { Icon } from "@/next/components/icons";
 import { SectionGroup } from "@/next/components/section-group";
 import { CHIP } from "@/next/components/Tags";
+import { useScriptsOffered } from "@/next/data/use-scripts-offered";
 import { testIds } from "@/next/testids";
 import {
   addCondition,
@@ -514,6 +515,7 @@ function ConditionControls({
 function OutputControls({
   schema,
   scriptJobs,
+  scriptsOffered,
   model,
   row,
   disabled,
@@ -521,6 +523,7 @@ function OutputControls({
 }: {
   schema: BuilderSchema;
   scriptJobs: readonly ScriptJob[];
+  scriptsOffered: boolean;
   model: BuilderModel;
   row: number;
   disabled: boolean;
@@ -609,10 +612,12 @@ function OutputControls({
             ? t("next.rules.builder.action")
             : headLabel(t, output.head)
         }
-        options={availableHeads(model, schema, row).map((entry) => ({
-          value: entry.name,
-          label: headLabel(t, entry.name),
-        }))}
+        options={availableHeads(model, schema, row, scriptsOffered).map(
+          (entry) => ({
+            value: entry.name,
+            label: headLabel(t, entry.name),
+          }),
+        )}
         onChange={(value) => onChange(setOutputHead(model, row, value, schema))}
         disabled={disabled}
         className={
@@ -637,6 +642,7 @@ export function RuleBuilderForm({
   serverProblems,
 }: RuleBuilderFormProps) {
   const t = useTranslate();
+  const scriptsOffered = useScriptsOffered();
   const when = t("next.rules.builder.when");
   const then = t("next.rules.builder.then");
   return (
@@ -702,8 +708,8 @@ export function RuleBuilderForm({
             ]}
             disabled={disabled}
             addLabel={t("next.rules.builder.addAction")}
-            addDisabled={everyHeadChosen(model, schema)}
-            onAdd={() => onChange(addOutput(model, schema))}
+            addDisabled={everyHeadChosen(model, schema, scriptsOffered)}
+            onAdd={() => onChange(addOutput(model, schema, scriptsOffered))}
             onRemove={(row) => onChange(removeOutput(model, row))}
             gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]"
           >
@@ -711,6 +717,7 @@ export function RuleBuilderForm({
               <OutputControls
                 schema={schema}
                 scriptJobs={scriptJobs}
+                scriptsOffered={scriptsOffered}
                 model={model}
                 row={row}
                 disabled={disabled}

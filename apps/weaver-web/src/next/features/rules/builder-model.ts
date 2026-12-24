@@ -283,25 +283,38 @@ export function setJoin(model: BuilderModel, join: RuleJoin): BuilderModel {
 
 /* ------------------------------------------------------------------ outputs */
 
-/** The heads a row may set: those no other row has, in the schema's order. */
+/**
+ * The heads a row may set: those no other row has, in the schema's order.
+ * Where scripts are not offered, only a row that runs one keeps that head.
+ */
 export function availableHeads(
   model: BuilderModel,
   schema: BuilderSchema,
   row: number,
+  scriptsOffered: boolean,
 ): BuilderHead[] {
   const taken = new Set(
     model.outputs.filter((_, at) => at !== row).map((output) => output.head),
   );
-  return schema.heads.filter((head) => !taken.has(head.name));
+  return schema.heads.filter(
+    ({ name }) =>
+      !taken.has(name) &&
+      (scriptsOffered ||
+        name !== RUN_SCRIPT ||
+        model.outputs[row]?.head === RUN_SCRIPT),
+  );
 }
 
-/** Whether every head the schema lists is set by some row. */
+/** Whether some row sets every head that is offered. */
 export function everyHeadChosen(
   model: BuilderModel,
   schema: BuilderSchema,
+  scriptsOffered: boolean,
 ): boolean {
   const chosen = new Set(model.outputs.map((output) => output.head));
-  return schema.heads.every((head) => chosen.has(head.name));
+  return schema.heads.every(
+    ({ name }) => chosen.has(name) || (!scriptsOffered && name === RUN_SCRIPT),
+  );
 }
 
 function changeOutput(
@@ -357,8 +370,9 @@ export function setOutputValues(
 export function addOutput(
   model: BuilderModel,
   schema: BuilderSchema,
+  scriptsOffered: boolean,
 ): BuilderModel {
-  return everyHeadChosen(model, schema)
+  return everyHeadChosen(model, schema, scriptsOffered)
     ? model
     : { ...model, outputs: [...model.outputs, emptyOutput()] };
 }
