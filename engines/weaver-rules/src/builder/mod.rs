@@ -26,10 +26,10 @@ pub const MAX_MODEL_BYTES: usize = 65_536;
 
 /// A form as it was filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Model {
+pub struct Model<H> {
     pub join: Join,
     pub conditions: Vec<Condition>,
-    pub outputs: Vec<Output>,
+    pub outputs: Vec<Output<H>>,
 }
 
 /// One comparison of a field or fact.
@@ -46,8 +46,8 @@ pub struct Condition {
 
 /// One output to set when the conditions hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Output {
-    pub head: String,
+pub struct Output<H> {
+    pub head: H,
     /// The number, as it was typed, or the text. Unused for a flag.
     pub value: String,
     /// The texts of a list.
@@ -64,10 +64,10 @@ pub struct RowProblem {
 
 /// An output of a form, read.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FormOutput<'a> {
+pub struct FormOutput<'a, H> {
     /// Its place among the outputs of the form, counted from 0.
     pub row: usize,
-    pub head: &'static str,
+    pub head: H,
     /// A flag is `Bool(true)`.
     pub value: &'a Scalar,
 }
@@ -142,9 +142,9 @@ pub fn comparisons(field: &Field) -> &'static [(Comparison, OperandKind)] {
 
 /// What a form for one family needs to know.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Schema {
+pub struct Schema<H> {
     pub fields: Vec<SchemaField>,
-    pub heads: Vec<SchemaHead>,
+    pub heads: Vec<SchemaHead<H>>,
     pub max_conditions: usize,
     pub max_set_items: usize,
     pub max_operand_bytes: usize,
@@ -160,13 +160,13 @@ pub struct SchemaField {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SchemaHead {
-    pub name: &'static str,
+pub struct SchemaHead<H> {
+    pub head: H,
     pub kind: HeadKind,
     pub destructive: bool,
 }
 
-pub fn schema<F: Family>() -> Schema {
+pub fn schema<F: Family>() -> Schema<F::Head> {
     let fields = [Section::Subject, Section::Facts]
         .into_iter()
         .flat_map(|section| {
@@ -181,10 +181,10 @@ pub fn schema<F: Family>() -> Schema {
         .collect();
     let heads = F::HEADS
         .iter()
-        .map(|head| SchemaHead {
-            name: head.name,
-            kind: head.kind,
-            destructive: head.destructive,
+        .map(|spec| SchemaHead {
+            head: spec.head,
+            kind: spec.kind,
+            destructive: spec.destructive,
         })
         .collect();
     Schema {

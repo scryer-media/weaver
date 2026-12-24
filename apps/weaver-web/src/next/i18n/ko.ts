@@ -4373,8 +4373,6 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.RULE_FORM_TOO_LARGE": "양식이 너무 큽니다.",
   "next.refusal.RULE_TEXT_TOO_LARGE": "규칙 텍스트가 너무 큽니다.",
   "next.refusal.RULE_FIELD_UNKNOWN": "이 서버에 없는 필드를 읽는 규칙입니다.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "이 서버에 없는 동작을 설정하는 규칙입니다.",
   "next.refusal.RULE_NAME_TAKEN": "같은 이름의 규칙이 있습니다.",
   "next.refusal.RULE_NAME_INVALID": "사용할 수 없는 이름입니다.",
   "next.refusal.RULE_LIMIT_REACHED": "규칙을 더 추가할 수 없습니다.",

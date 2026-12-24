@@ -8,9 +8,9 @@ use std::num::NonZeroU64;
 use weaver_rules::builder::{
     Comparison, Model, Output, Problem, Problems, RowProblem, Section, decode, encode, write,
 };
-use weaver_rules::job::{Hold, Job, JobDecision, RateLimit, Unmeasured, templates};
+use weaver_rules::job::{Hold, Job, JobDecision, JobHead, RateLimit, Unmeasured, templates};
 use weaver_rules::{
-    Failure, Family, Input, Observation, Outcome, OutputProblem, OutputProblemKind, Scalar,
+    Failure, Family, Head, Input, Observation, Outcome, OutputProblem, OutputProblemKind, Scalar,
     ScalarKind,
 };
 
@@ -18,7 +18,7 @@ mod form;
 
 use form::{ID, all, condition, decided, judge, judge_rego, list, output};
 
-fn asked(outputs: Vec<Output>) -> Outcome<Job> {
+fn asked(outputs: Vec<Output<JobHead>>) -> Outcome<Job> {
     judge(&form(outputs), &private())
 }
 
@@ -29,7 +29,7 @@ fn private() -> Input<Job> {
 }
 
 /// A form that sets these outputs on a private job.
-fn form(outputs: Vec<Output>) -> Model {
+fn form(outputs: Vec<Output<JobHead>>) -> Model<JobHead> {
     let private = condition(Section::Subject, "private", Comparison::IsTrue, "");
     all(vec![private], outputs)
 }
@@ -41,7 +41,7 @@ fn written(outputs: &str) -> Outcome<Job> {
 }
 
 #[track_caller]
-fn assert_refused(outputs: &str, head: &'static str) {
+fn assert_refused(outputs: &str, head: JobHead) {
     let expected = OutputProblem {
         head,
         kind: OutputProblemKind::Refused,
@@ -55,13 +55,13 @@ fn assert_refused(outputs: &str, head: &'static str) {
 #[test]
 fn a_rule_asks_for_everything_at_once() {
     let decision = decided(asked(vec![
-        list("add_tags", &["b", " a ", "b"]),
-        list("remove_tags", &["c"]),
-        output("set_upload_limit", "1024"),
-        output("set_download_limit", "0"),
-        output("resume", ""),
-        output("stop_seeding", ""),
-        output("run_script", "notify"),
+        list(JobHead::AddTags, &["b", " a ", "b"]),
+        list(JobHead::RemoveTags, &["c"]),
+        output(JobHead::SetUploadLimit, "1024"),
+        output(JobHead::SetDownloadLimit, "0"),
+        output(JobHead::Resume, ""),
+        output(JobHead::StopSeeding, ""),
+        output(JobHead::RunScript, "notify"),
     ]));
     let expected = JobDecision {
         add_tags: vec!["b".into(), "a".into()],
@@ -87,13 +87,13 @@ fn a_job_told_to_pause_and_resume_pauses() {
 
 #[test]
 fn a_tag_that_is_no_tag_or_goes_both_ways_is_refused() {
-    assert_refused(r#"add_tags := ["ok", "a,b"] if private"#, "add_tags");
-    assert_refused(r#"remove_tags := ["  "] if private"#, "remove_tags");
+    assert_refused(r#"add_tags := ["ok", "a,b"] if private"#, JobHead::AddTags);
+    assert_refused(r#"remove_tags := ["  "] if private"#, JobHead::RemoveTags);
     let both = r#"
 add_tags := ["a", "b"] if private
 remove_tags := ["b "] if private
 "#;
-    assert_refused(both, "remove_tags");
+    assert_refused(both, JobHead::RemoveTags);
 }
 
 #[test]
@@ -101,32 +101,38 @@ fn a_form_reports_what_a_job_would_refuse() {
     use Problem::*;
     let tags = |head, values: &[&str]| list(head, values);
     for (outputs, expected) in [
-        (vec![tags("add_tags", &["ok", " "])], vec![(0, Empty)]),
+        (vec![tags(JobHead::AddTags, &["ok", " "])], vec![(0, Empty)]),
         (
-            vec![tags("remove_tags", &["a,b"])],
+            vec![tags(JobHead::RemoveTags, &["a,b"])],
             vec![(0, Unrepresentable)],
         ),
-        (vec![tags("add_tags", &["a,b", " "])], vec![(0, Empty)]),
         (
-            vec![tags("remove_tags", &["a", "b "]), tags("add_tags", &["b"])],
+            vec![tags(JobHead::AddTags, &["a,b", " "])],
+            vec![(0, Empty)],
+        ),
+        (
+            vec![
+                tags(JobHead::RemoveTags, &["a", "b "]),
+                tags(JobHead::AddTags, &["b"]),
+            ],
             vec![(0, Duplicate)],
         ),
         (
             vec![
-                output("resume", ""),
-                output("stop_seeding", ""),
-                output("pause", ""),
+                output(JobHead::Resume, ""),
+                output(JobHead::StopSeeding, ""),
+                output(JobHead::Pause, ""),
             ],
             vec![(2, Duplicate)],
         ),
         // The form's own finding stands, and hides the row from the job.
         (
             vec![
-                tags("add_tags", &[]),
-                tags("remove_tags", &["a"]),
-                output("pause", ""),
-                output("pause", ""),
-                output("resume", ""),
+                tags(JobHead::AddTags, &[]),
+                tags(JobHead::RemoveTags, &["a"]),
+                output(JobHead::Pause, ""),
+                output(JobHead::Pause, ""),
+                output(JobHead::Resume, ""),
             ],
             vec![(0, Empty), (3, Duplicate), (4, Duplicate)],
         ),
@@ -157,19 +163,29 @@ fn a_form_that_is_written_is_never_refused() {
     let mut forms = Vec::new();
     for add in lists {
         for remove in lists {
-            forms.push(vec![list("add_tags", add), list("remove_tags", remove)]);
+            forms.push(vec![
+                list(JobHead::AddTags, add),
+                list(JobHead::RemoveTags, remove),
+            ]);
         }
     }
-    for flags in [&["pause"][..], &["resume"], &["pause", "resume"]] {
-        forms.push(flags.iter().map(|head| output(head, "")).collect());
+    for flags in [
+        &[JobHead::Pause][..],
+        &[JobHead::Resume],
+        &[JobHead::Pause, JobHead::Resume],
+    ] {
+        forms.push(flags.iter().map(|head| output(*head, "")).collect());
     }
     for rate in ["0", "1", "1099511627776"] {
         forms.push(vec![
-            output("set_upload_limit", rate),
-            output("set_download_limit", rate),
+            output(JobHead::SetUploadLimit, rate),
+            output(JobHead::SetDownloadLimit, rate),
         ]);
     }
-    forms.push(vec![output("run_script", " "), output("stop_seeding", "")]);
+    forms.push(vec![
+        output(JobHead::RunScript, " "),
+        output(JobHead::StopSeeding, ""),
+    ]);
 
     let mut written = 0;
     for outputs in forms {
@@ -188,6 +204,18 @@ fn every_reason_is_read_back_from_its_code() {
         assert_eq!(Unmeasured::parse(reason.as_str()), Some(reason));
     }
     assert_eq!(Unmeasured::parse("other"), None);
+}
+
+#[test]
+fn every_output_is_listed_once_and_read_back_from_its_name() {
+    let listed: Vec<_> = Job::HEADS.iter().map(|spec| spec.head).collect();
+    assert_eq!(listed, JobHead::ALL);
+    for head in JobHead::ALL {
+        assert_eq!(JobHead::from_name(head.name()), Some(head));
+    }
+    for other in ["", "add_tag", "ADD_TAGS"] {
+        assert_eq!(JobHead::from_name(other), None, "{other}");
+    }
 }
 
 #[test]

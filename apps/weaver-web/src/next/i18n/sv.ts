@@ -4441,8 +4441,6 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Regeltexten är för stor.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Regeln läser ett fält som den här servern inte har.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Regeln anger en åtgärd som den här servern inte har.",
   "next.refusal.RULE_NAME_TAKEN": "En annan regel har det här namnet.",
   "next.refusal.RULE_NAME_INVALID": "Namnet kan inte användas.",
   "next.refusal.RULE_LIMIT_REACHED": "Det går inte att lägga till fler regler.",

@@ -4531,8 +4531,6 @@ export const nextEs: LocaleDictionary = {
     "El texto de la regla es demasiado grande.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "La regla lee un campo que este servidor no tiene.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "La regla define una acción que este servidor no tiene.",
   "next.refusal.RULE_NAME_TAKEN": "Otra regla tiene este nombre.",
   "next.refusal.RULE_NAME_INVALID": "No se puede usar ese nombre.",
   "next.refusal.RULE_LIMIT_REACHED": "No se pueden añadir más reglas.",

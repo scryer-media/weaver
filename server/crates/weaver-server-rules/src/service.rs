@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use weaver_rules::builder::{self, DecodeError, EncodeError, Model, Problems, Schema};
-use weaver_rules::job::{Job, Template, Unmeasured};
+use weaver_rules::job::{Job, JobHead, Template, Unmeasured};
 use weaver_rules::{Checked, Diagnostic, Failure, Family, Limits, Refused};
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_rules_store::{
@@ -83,7 +83,7 @@ pub enum Health {
     /// Its last failure, and how many there were since its text or its mode
     /// was last set.
     Failing {
-        failure: Failure,
+        failure: Failure<JobHead>,
         count: u32,
     },
 }
@@ -104,7 +104,7 @@ pub struct RuleView {
 pub enum StoredForm {
     /// It was written as text.
     None,
-    Model(Model),
+    Model(Model<JobHead>),
     Unreadable(DecodeError),
 }
 
@@ -342,7 +342,7 @@ where
     }
 
     /// What a form for a rule offers.
-    pub fn schema(&self) -> Schema {
+    pub fn schema(&self) -> Schema<JobHead> {
         builder::schema::<Job>()
     }
 
@@ -364,7 +364,10 @@ where
     }
 
     /// Writes a form as the text of a rule. The inner result is the form's.
-    pub async fn check_model(&self, model: Model) -> Result<Result<String, Problems>, RulesError> {
+    pub async fn check_model(
+        &self,
+        model: Model<JobHead>,
+    ) -> Result<Result<String, Problems>, RulesError> {
         match self.shared.judge.write(model).await? {
             Ok(rego) => Ok(Ok(rego)),
             Err(Rejected::Form(problems)) => Ok(Err(problems)),

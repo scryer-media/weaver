@@ -4,7 +4,7 @@
 use std::num::NonZeroU32;
 
 use weaver_rules::builder::{Comparison, Condition, Join, Model, Output, Problem, Section};
-use weaver_rules::job::{Job, Unmeasured};
+use weaver_rules::job::{Job, JobHead, Unmeasured};
 use weaver_rules::{DiagnosticCode, Failure, Family, Observation, Scalar};
 use weaver_server_rules_store::{
     ActionFilter, CandidateState, DryRunReason, JobId, Revision, RuleFamily, RuleId, RuleMode,
@@ -22,7 +22,7 @@ const LIMITS: RuleLimits = RuleLimits {
 const BIG: &str = "pause if input.job.size_bytes > 100";
 const REFUSED: &str = "pause if input.job.weight > 100";
 
-fn model(bytes: &str) -> Model {
+fn model(bytes: &str) -> Model<JobHead> {
     Model {
         join: Join::All,
         conditions: vec![Condition {
@@ -33,7 +33,7 @@ fn model(bytes: &str) -> Model {
             values: Vec::new(),
         }],
         outputs: vec![Output {
-            head: "pause".to_owned(),
+            head: JobHead::Pause,
             value: String::new(),
             values: Vec::new(),
         }],

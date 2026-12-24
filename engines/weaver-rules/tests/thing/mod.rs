@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use weaver_rules::{
-    Diagnostic, DiagnosticCode, Engine, Failure, Family, Field, Head, HeadKind, Heads, Input,
-    Judged, Limits, Observation, Outcome, OutputProblem, OutputProblemKind, Revision, RuleId,
-    RuleSource, Scalar, ScalarKind, check,
+    Diagnostic, DiagnosticCode, Engine, Failure, Family, Field, Head, HeadKind, HeadSpec, Heads,
+    Input, Judged, Limits, Observation, Outcome, OutputProblem, OutputProblemKind, Revision,
+    RuleId, RuleSource, Scalar, ScalarKind, check,
 };
 
 #[derive(Debug)]
@@ -19,6 +19,46 @@ pub struct Thing;
 pub enum Reason {
     NotYet,
     Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ThingHead {
+    Keep,
+    Limit,
+    Note,
+    Labels,
+}
+
+impl ThingHead {
+    const ALL: [Self; 4] = [Self::Keep, Self::Limit, Self::Note, Self::Labels];
+}
+
+impl Head for ThingHead {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Limit => "limit",
+            Self::Note => "note",
+            Self::Labels => "labels",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.name() == name)
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Keep => 1,
+            Self::Limit => 2,
+            Self::Note => 3,
+            Self::Labels => 4,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.code() == code)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,9 +93,9 @@ const fn fact(name: &'static str, kind: ScalarKind) -> Field {
     }
 }
 
-const fn head(name: &'static str, kind: HeadKind) -> Head {
-    Head {
-        name,
+const fn head(head: ThingHead, kind: HeadKind) -> HeadSpec<ThingHead> {
+    HeadSpec {
+        head,
         kind,
         destructive: false,
     }
@@ -88,12 +128,13 @@ impl Family for Thing {
         },
         fact("places", ScalarKind::TextList),
     ];
-    const HEADS: &'static [Head] = &[
-        head("keep", HeadKind::Flag),
-        head("limit", HeadKind::Uint { max: MAX_LIMIT }),
-        head("note", HeadKind::Text { max_len: NOTE_LEN }),
+    type Head = ThingHead;
+    const HEADS: &'static [HeadSpec<ThingHead>] = &[
+        head(ThingHead::Keep, HeadKind::Flag),
+        head(ThingHead::Limit, HeadKind::Uint { max: MAX_LIMIT }),
+        head(ThingHead::Note, HeadKind::Text { max_len: NOTE_LEN }),
         head(
-            "labels",
+            ThingHead::Labels,
             HeadKind::TextList {
                 max_items: LABELS,
                 max_len: LABEL_LEN,
@@ -115,20 +156,20 @@ impl Family for Thing {
         }
     }
 
-    fn decide(heads: &Heads<'_>) -> Result<Decision, OutputProblem> {
-        let note = heads.text("note")?;
+    fn decide(heads: &Heads<'_, Self>) -> Result<Decision, OutputProblem<ThingHead>> {
+        let note = heads.text(ThingHead::Note)?;
         if note == Some(REFUSED_NOTE) {
             return Err(OutputProblem {
-                head: "note",
+                head: ThingHead::Note,
                 kind: OutputProblemKind::Refused,
             });
         }
         Ok(Decision {
-            keep: heads.flag("keep")?,
-            limit: heads.uint("limit")?,
+            keep: heads.flag(ThingHead::Keep)?,
+            limit: heads.uint(ThingHead::Limit)?,
             note: note.map(str::to_owned),
             labels: heads
-                .text_list("labels")?
+                .text_list(ThingHead::Labels)?
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -254,7 +295,7 @@ pub enum Seen {
     NoMatch,
     Decided(Decision),
     Held(Vec<(&'static str, Reason)>),
-    Failed(Failure),
+    Failed(Failure<ThingHead>),
 }
 
 pub fn seen(judged: Vec<Judged<Thing>>) -> Vec<(RuleId, Seen)> {

@@ -5,15 +5,16 @@
 //! number is little-endian; a text and a list follow their own length.
 
 use super::{Comparison, Condition, Join, MAX_MODEL_BYTES, Model, Output, Section};
+use crate::family::Head;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 /// Bytes in a length.
 const LENGTH: usize = 2;
 /// The least a condition can take: two codes and three lengths.
 const LEAST_CONDITION: usize = 2 + 3 * LENGTH;
-/// The least an output can take: three lengths.
-const LEAST_OUTPUT: usize = 3 * LENGTH;
+/// The least an output can take: a code and two lengths.
+const LEAST_OUTPUT: usize = 1 + 2 * LENGTH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EncodeError {
@@ -43,6 +44,7 @@ pub enum Coded {
     Join,
     Section,
     Comparison,
+    Head,
 }
 
 impl EncodeError {
@@ -50,7 +52,7 @@ impl EncodeError {
 }
 
 impl DecodeError {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::UnknownVersion,
         Self::Truncated,
         Self::TooLarge,
@@ -61,16 +63,17 @@ impl DecodeError {
         Self::UnknownCode {
             what: Coded::Comparison,
         },
+        Self::UnknownCode { what: Coded::Head },
         Self::NotText,
         Self::Trailing,
     ];
 }
 
 impl Coded {
-    pub const ALL: [Self; 3] = [Self::Join, Self::Section, Self::Comparison];
+    pub const ALL: [Self; 4] = [Self::Join, Self::Section, Self::Comparison, Self::Head];
 }
 
-pub fn encode(model: &Model) -> Result<Vec<u8>, EncodeError> {
+pub fn encode<H: Head>(model: &Model<H>) -> Result<Vec<u8>, EncodeError> {
     let mut out = Writer(vec![VERSION, model.join as u8]);
     out.length(model.conditions.len())?;
     for condition in &model.conditions {
@@ -82,7 +85,7 @@ pub fn encode(model: &Model) -> Result<Vec<u8>, EncodeError> {
     }
     out.length(model.outputs.len())?;
     for output in &model.outputs {
-        out.text(&output.head)?;
+        out.put(&[output.head.code()])?;
         out.text(&output.value)?;
         out.texts(&output.values)?;
     }
@@ -117,7 +120,7 @@ impl Writer {
 }
 
 /// Reads what [`encode`] wrote. Any bytes at all give a form or an error.
-pub fn decode(bytes: &[u8]) -> Result<Model, DecodeError> {
+pub fn decode<H: Head>(bytes: &[u8]) -> Result<Model<H>, DecodeError> {
     if bytes.len() > MAX_MODEL_BYTES {
         return Err(DecodeError::TooLarge);
     }
@@ -138,7 +141,8 @@ pub fn decode(bytes: &[u8]) -> Result<Model, DecodeError> {
         })?,
         outputs: from.list(LEAST_OUTPUT, |from| {
             Ok(Output {
-                head: from.text()?,
+                head: H::from_code(from.byte()?)
+                    .ok_or(DecodeError::UnknownCode { what: Coded::Head })?,
                 value: from.text()?,
                 values: from.list(LENGTH, Reader::text)?,
             })

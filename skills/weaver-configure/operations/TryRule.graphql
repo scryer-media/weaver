@@ -3,7 +3,7 @@
 # Variables: {"jobId": 10001, "source": {"model": {"join": "ALL",
 #   "conditions": [{"section": "SUBJECT", "name": "private",
 #     "comparison": "IS_TRUE"}],
-#   "outputs": [{"name": "add_tags", "values": ["private"]}]}}}
+#   "outputs": [{"name": "ADD_TAGS", "values": ["private"]}]}}}
 mutation TryRule($source: RuleSourceInput!, $jobId: Int!) {
   tryRule(source: $source, jobId: $jobId) {
     outcome

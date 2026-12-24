@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use thing::{
     Decision, FAILS_UNDER_WITH, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, SHAPE,
-    Seen, Thing, decided, engine, judge, judge_all, judge_on, keep, mixed_rules, mixed_subjects,
-    seen, sized, source, thing as a_thing,
+    Seen, Thing, ThingHead, decided, engine, judge, judge_all, judge_on, keep, mixed_rules,
+    mixed_subjects, seen, sized, source, thing as a_thing,
 };
 use weaver_rules::{
     DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
@@ -186,38 +186,46 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
     use OutputProblemKind::*;
     let long = |length: usize| "é".repeat(length / 2);
     let cases = [
-        ("keep := 1".to_owned(), "keep", WrongKind),
-        ("keep := null".to_owned(), "keep", WrongKind),
-        ("limit := \"1\"".to_owned(), "limit", WrongKind),
-        ("note := 1".to_owned(), "note", WrongKind),
-        ("labels := \"a\"".to_owned(), "labels", WrongKind),
-        ("labels := [1]".to_owned(), "labels", WrongKind),
-        ("limit := -1".to_owned(), "limit", Negative),
-        ("limit := 0 - 0.5".to_owned(), "limit", Negative),
-        ("limit := 1.5".to_owned(), "limit", NotWhole),
-        (format!("limit := {}", MAX_LIMIT + 1), "limit", TooLarge),
+        ("keep := 1".to_owned(), ThingHead::Keep, WrongKind),
+        ("keep := null".to_owned(), ThingHead::Keep, WrongKind),
+        ("limit := \"1\"".to_owned(), ThingHead::Limit, WrongKind),
+        ("note := 1".to_owned(), ThingHead::Note, WrongKind),
+        ("labels := \"a\"".to_owned(), ThingHead::Labels, WrongKind),
+        ("labels := [1]".to_owned(), ThingHead::Labels, WrongKind),
+        ("limit := -1".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 0 - 0.5".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 1.5".to_owned(), ThingHead::Limit, NotWhole),
+        (
+            format!("limit := {}", MAX_LIMIT + 1),
+            ThingHead::Limit,
+            TooLarge,
+        ),
         (
             "limit := 18446744073709551616".to_owned(),
-            "limit",
+            ThingHead::Limit,
             TooLarge,
         ),
         (
             format!("note := \"{}\"", long(NOTE_LEN + 2)),
-            "note",
+            ThingHead::Note,
             TooLong,
         ),
         (
             format!("labels := [\"{}\"]", long(LABEL_LEN + 2)),
-            "labels",
+            ThingHead::Labels,
             TooLong,
         ),
         (
             format!("labels := [\"a\"{}]", ", \"a\"".repeat(LABELS)),
-            "labels",
+            ThingHead::Labels,
             TooMany,
         ),
-        ("note := \"refused\"".to_owned(), "note", Refused),
-        ("keep := true\nlimit := -1".to_owned(), "limit", Negative),
+        ("note := \"refused\"".to_owned(), ThingHead::Note, Refused),
+        (
+            "keep := true\nlimit := -1".to_owned(),
+            ThingHead::Limit,
+            Negative,
+        ),
     ];
     for (rego, head, kind) in cases {
         let Outcome::Failed(Failure::Output(problem)) = judge(&rego) else {

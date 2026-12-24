@@ -9,7 +9,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use crate::builder::{FormOutput, Problem, RowProblem};
-use crate::family::{Family, Field, Head, HeadKind};
+use crate::family::{Family, Field, Head, HeadKind, HeadSpec};
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem, OutputProblemKind};
 use crate::value::{Scalar, ScalarKind};
@@ -68,6 +68,69 @@ const STATES: &[&str] = &[
 /// The family of rules about jobs.
 #[derive(Debug)]
 pub struct Job;
+
+/// What a rule about a job may set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JobHead {
+    AddTags,
+    RemoveTags,
+    SetUploadLimit,
+    SetDownloadLimit,
+    Pause,
+    Resume,
+    StopSeeding,
+    RunScript,
+}
+
+impl JobHead {
+    pub const ALL: [Self; 8] = [
+        Self::AddTags,
+        Self::RemoveTags,
+        Self::SetUploadLimit,
+        Self::SetDownloadLimit,
+        Self::Pause,
+        Self::Resume,
+        Self::StopSeeding,
+        Self::RunScript,
+    ];
+}
+
+impl Head for JobHead {
+    fn name(self) -> &'static str {
+        match self {
+            Self::AddTags => "add_tags",
+            Self::RemoveTags => "remove_tags",
+            Self::SetUploadLimit => "set_upload_limit",
+            Self::SetDownloadLimit => "set_download_limit",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::StopSeeding => "stop_seeding",
+            Self::RunScript => "run_script",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.name() == name)
+    }
+
+    // These numbers are stored: never change one, nor use one again.
+    fn code(self) -> u8 {
+        match self {
+            Self::AddTags => 1,
+            Self::RemoveTags => 2,
+            Self::SetUploadLimit => 3,
+            Self::SetDownloadLimit => 4,
+            Self::Pause => 5,
+            Self::Resume => 6,
+            Self::StopSeeding => 7,
+            Self::RunScript => 8,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|known| known.code() == code)
+    }
+}
 
 /// Why a fact about a job is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -144,9 +207,9 @@ const fn fact(name: &'static str, kind: ScalarKind) -> Field {
     }
 }
 
-const fn head(name: &'static str, kind: HeadKind) -> Head {
-    Head {
-        name,
+const fn head(head: JobHead, kind: HeadKind) -> HeadSpec<JobHead> {
+    HeadSpec {
+        head,
         kind,
         destructive: false,
     }
@@ -257,16 +320,17 @@ impl Family for Job {
         fact("profile", ScalarKind::Text),
         fact("error_code", ScalarKind::Text),
     ];
-    const HEADS: &'static [Head] = &[
-        head("add_tags", TAGS),
-        head("remove_tags", TAGS),
-        head("set_upload_limit", RATE),
-        head("set_download_limit", RATE),
-        head("pause", HeadKind::Flag),
-        head("resume", HeadKind::Flag),
-        head("stop_seeding", HeadKind::Flag),
+    type Head = JobHead;
+    const HEADS: &'static [HeadSpec<JobHead>] = &[
+        head(JobHead::AddTags, TAGS),
+        head(JobHead::RemoveTags, TAGS),
+        head(JobHead::SetUploadLimit, RATE),
+        head(JobHead::SetDownloadLimit, RATE),
+        head(JobHead::Pause, HeadKind::Flag),
+        head(JobHead::Resume, HeadKind::Flag),
+        head(JobHead::StopSeeding, HeadKind::Flag),
         head(
-            "run_script",
+            JobHead::RunScript,
             HeadKind::Text {
                 max_len: MAX_SCRIPT_BYTES,
             },
@@ -291,15 +355,15 @@ impl Family for Job {
         }
     }
 
-    fn decide(heads: &Heads<'_>) -> Result<JobDecision, OutputProblem> {
-        let add_tags = tags(heads, "add_tags")?;
-        let remove_tags = tags(heads, "remove_tags")?;
+    fn decide(heads: &Heads<'_, Self>) -> Result<JobDecision, OutputProblem<JobHead>> {
+        let add_tags = tags(heads, JobHead::AddTags)?;
+        let remove_tags = tags(heads, JobHead::RemoveTags)?;
         if remove_tags.iter().any(|tag| add_tags.contains(tag)) {
-            return Err(refused("remove_tags"));
+            return Err(refused(JobHead::RemoveTags));
         }
-        let hold = if heads.flag("pause")? {
+        let hold = if heads.flag(JobHead::Pause)? {
             Some(Hold::Pause)
-        } else if heads.flag("resume")? {
+        } else if heads.flag(JobHead::Resume)? {
             Some(Hold::Resume)
         } else {
             None
@@ -307,19 +371,19 @@ impl Family for Job {
         Ok(JobDecision {
             add_tags,
             remove_tags,
-            upload_limit: heads.uint("set_upload_limit")?.map(RateLimit::new),
-            download_limit: heads.uint("set_download_limit")?.map(RateLimit::new),
+            upload_limit: heads.uint(JobHead::SetUploadLimit)?.map(RateLimit::new),
+            download_limit: heads.uint(JobHead::SetDownloadLimit)?.map(RateLimit::new),
             hold,
-            stop_seeding: heads.flag("stop_seeding")?,
-            run_script: heads.text("run_script")?.map(Arc::from),
+            stop_seeding: heads.flag(JobHead::StopSeeding)?,
+            run_script: heads.text(JobHead::RunScript)?.map(Arc::from),
         })
     }
 
-    fn form_problems(outputs: &[FormOutput<'_>]) -> Vec<RowProblem> {
-        let find = |head| outputs.iter().find(|output| output.head == head);
+    fn form_problems(outputs: &[FormOutput<'_, JobHead>]) -> Vec<RowProblem> {
+        let find = |head: JobHead| outputs.iter().find(|output| output.head == head);
         let mut problems = Vec::new();
         let mut added = Vec::new();
-        for (head, both_ways) in [("add_tags", false), ("remove_tags", true)] {
+        for (head, both_ways) in [(JobHead::AddTags, false), (JobHead::RemoveTags, true)] {
             let Some(output) = find(head) else { continue };
             let Scalar::TextList(items) = output.value else {
                 continue;
@@ -341,7 +405,7 @@ impl Family for Job {
                 });
             }
         }
-        if let (Some(pause), Some(resume)) = (find("pause"), find("resume")) {
+        if let (Some(pause), Some(resume)) = (find(JobHead::Pause), find(JobHead::Resume)) {
             problems.push(RowProblem {
                 row: pause.row.max(resume.row),
                 problem: Problem::Duplicate,
@@ -351,7 +415,7 @@ impl Family for Job {
     }
 }
 
-fn refused(head: &'static str) -> OutputProblem {
+fn refused(head: JobHead) -> OutputProblem<JobHead> {
     OutputProblem {
         head,
         kind: OutputProblemKind::Refused,
@@ -371,7 +435,7 @@ fn read_tag(typed: &str) -> Result<&str, Problem> {
 }
 
 /// The tags of an output, each once.
-fn tags(heads: &Heads<'_>, head: &'static str) -> Result<Vec<Arc<str>>, OutputProblem> {
+fn tags(heads: &Heads<'_, Job>, head: JobHead) -> Result<Vec<Arc<str>>, OutputProblem<JobHead>> {
     let mut tags: Vec<Arc<str>> = Vec::new();
     for tag in heads.text_list(head)? {
         let tag = read_tag(tag).map_err(|_| refused(head))?;

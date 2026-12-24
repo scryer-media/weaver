@@ -17,10 +17,23 @@ pub struct Field {
     pub missing: bool,
 }
 
+/// The outputs of a family, as a closed enum. The name is what a rule's text
+/// calls an output, the code what a stored form keeps.
+pub trait Head: Copy + Eq + Ord + core::fmt::Debug + Send + Sync + 'static {
+    fn name(self) -> &'static str;
+    /// The output of that name, when the family has one.
+    fn from_name(name: &str) -> Option<Self>;
+    /// The number a stored form carries. One that was ever stored is never
+    /// changed, nor given to another output.
+    fn code(self) -> u8;
+    /// The output of that code, when the family has one.
+    fn from_code(code: u8) -> Option<Self>;
+}
+
 /// An output a rule may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Head {
-    pub name: &'static str,
+pub struct HeadSpec<H> {
+    pub head: H,
     pub kind: HeadKind,
     /// Whether what it asks for cannot be undone.
     pub destructive: bool,
@@ -52,8 +65,10 @@ pub trait Family: Sized + 'static {
     const FIELDS: &'static [Field];
     /// Every `input.facts.<name>` a rule may read.
     const FACTS: &'static [Field];
-    /// Every output a rule may set.
-    const HEADS: &'static [Head];
+    /// The outputs a rule may set.
+    type Head: Head;
+    /// Every one of them, with its type and bounds.
+    const HEADS: &'static [HeadSpec<Self::Head>];
     /// Why a fact is unknown.
     type Reason: Copy + Eq + Ord + core::fmt::Debug + Send + Sync + 'static;
     /// What a rule decided.
@@ -62,11 +77,11 @@ pub trait Family: Sized + 'static {
     fn limits() -> Limits;
 
     /// Reads a decision from the outputs of a rule that set at least one.
-    fn decide(heads: &Heads<'_>) -> Result<Self::Decision, OutputProblem>;
+    fn decide(heads: &Heads<'_, Self>) -> Result<Self::Decision, OutputProblem<Self::Head>>;
 
     /// What the family would refuse in the outputs of a form, each of which
     /// keeps to its own bounds.
-    fn form_problems(outputs: &[FormOutput<'_>]) -> Vec<RowProblem> {
+    fn form_problems(outputs: &[FormOutput<'_, Self::Head>]) -> Vec<RowProblem> {
         let _ = outputs;
         Vec::new()
     }

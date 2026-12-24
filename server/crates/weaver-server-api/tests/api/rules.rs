@@ -12,7 +12,7 @@ use crate::common::{TestHarness, assert_no_errors, response_data};
 const TAG_USENET: &str = r#"{ model: {
     join: ALL
     conditions: [{ section: SUBJECT, name: "kind", comparison: EQUALS, value: "usenet" }]
-    outputs: [{ name: "add_tags", values: ["seen"] }]
+    outputs: [{ name: ADD_TAGS, values: ["seen"] }]
 } }"#;
 
 fn extensions(response: &Response) -> Value {
@@ -208,7 +208,7 @@ async fn a_rule_is_read_back_and_changed() {
                 "section": "SUBJECT", "name": "kind", "comparison": "EQUALS",
                 "value": "usenet", "values": [],
             }],
-            "outputs": [{ "name": "add_tags", "value": "", "values": ["seen"] }],
+            "outputs": [{ "name": "ADD_TAGS", "value": "", "values": ["seen"] }],
         } })
     );
     assert_eq!(
@@ -309,7 +309,7 @@ async fn a_refused_rule_says_why() {
     let unfinished = r#"{ model: {
         join: ALL
         conditions: [{ section: SUBJECT, name: "", comparison: EQUALS }]
-        outputs: [{ name: "set_upload_limit", value: "fast" }]
+        outputs: [{ name: SET_UPLOAD_LIMIT, value: "fast" }]
     } }"#;
     let made = create(&harness, "bad", unfinished).await;
     assert_eq!(made["rule"], Value::Null);
@@ -344,19 +344,20 @@ async fn a_refused_rule_says_why() {
         json!({ "fields": ["kind"], "facts": [] })
     );
 
-    for (model, refused) in [
-        (
-            r#"conditions: [{ section: FACTS, name: "kind", comparison: EQUALS }], outputs: []"#,
-            "RULE_FIELD_UNKNOWN",
-        ),
-        (
-            r#"conditions: [], outputs: [{ name: "explode" }]"#,
-            "RULE_OUTPUT_UNKNOWN",
-        ),
-    ] {
-        let source = format!("{{ model: {{ join: ANY, {model} }} }}");
+    let source = r#"{ model: {
+        join: ANY
+        conditions: [{ section: FACTS, name: "kind", comparison: EQUALS }]
+        outputs: []
+    } }"#;
+    let response = harness.execute(&check(source)).await;
+    assert_eq!(code(&response), "RULE_FIELD_UNKNOWN");
+    // An output rules do not have is no value of the schema.
+    for name in ["EXPLODE", r#""add_tags""#] {
+        let source =
+            format!("{{ model: {{ join: ANY, conditions: [], outputs: [{{ name: {name} }}] }} }}");
         let response = harness.execute(&check(&source)).await;
-        assert_eq!(code(&response), refused);
+        assert_eq!(response.errors.len(), 1, "{name}");
+        assert_eq!(response.data, async_graphql::Value::Null, "{name}");
     }
     let none = ask(&harness, "{ rules { id } }").await;
     assert_eq!(none["rules"], json!([]));
@@ -476,12 +477,12 @@ async fn the_form_is_told_what_it_offers() {
     let outputs = data["ruleSchema"]["outputs"].as_array().unwrap();
     let tags = outputs
         .iter()
-        .find(|output| output["name"] == "add_tags")
+        .find(|output| output["name"] == "ADD_TAGS")
         .unwrap();
     assert_eq!(
         *tags,
         json!({
-            "name": "add_tags", "kind": "TEXT_LIST", "destructive": false,
+            "name": "ADD_TAGS", "kind": "TEXT_LIST", "destructive": false,
             "max": null, "maxItems": 16, "maxBytes": 64,
         })
     );

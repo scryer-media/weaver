@@ -29,7 +29,7 @@ mod value;
 
 pub use diagnostic::{Diagnostic, DiagnosticCode};
 pub use engine::{Engine, Evaluator, Failure, Judged, Loaded, Outcome, Refused};
-pub use family::{Family, Field, Head, HeadKind};
+pub use family::{Family, Field, Head, HeadKind, HeadSpec};
 pub use input::{Input, Observation};
 pub use limits::{Limits, MIN_STACK_BYTES};
 pub use output::{Heads, OutputProblem, OutputProblemKind};

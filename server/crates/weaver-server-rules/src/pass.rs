@@ -337,7 +337,7 @@ where
             return Ok(());
         }
 
-        let total =self.shared.sources.iter().map(JobSource::len).sum();
+        let total = self.shared.sources.iter().map(JobSource::len).sum();
         let now_ms = self.shared.clock.now_ms();
         let acts = ledger.settle(set, jobs, total, now_ms, &mut self.writes);
         if !acts.is_empty() {

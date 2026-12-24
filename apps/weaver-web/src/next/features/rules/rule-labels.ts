@@ -3,7 +3,7 @@
 
 import type { Translate } from "@/lib/context/translate-context";
 import { formatSize } from "@/next/data/format";
-import type { ScriptJob } from "./builder-model";
+import type { RuleOutputName, ScriptJob } from "./builder-model";
 import {
   actionValueLabel,
   type FormMissing,
@@ -45,8 +45,24 @@ export function scriptJobName(
 }
 
 /** What a head an output sets is called. */
-export function headLabel(t: Translate, name: string): string {
-  return labelOr(t, `next.rules.head.${name}`, name);
+export function headLabel(t: Translate, name: RuleOutputName): string {
+  switch (name) {
+    case "ADD_TAGS":
+      return t("next.rules.action.ADD_TAG");
+    case "REMOVE_TAGS":
+      return t("next.rules.action.REMOVE_TAG");
+    case "SET_UPLOAD_LIMIT":
+    case "SET_DOWNLOAD_LIMIT":
+    case "PAUSE":
+    case "RESUME":
+    case "STOP_SEEDING":
+    case "RUN_SCRIPT":
+      return t(`next.rules.action.${name}`);
+    default: {
+      const unhandled: never = name;
+      return unhandled;
+    }
+  }
 }
 
 /** What an action was done with, or null for one that takes no value. */

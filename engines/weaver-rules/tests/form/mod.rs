@@ -26,15 +26,15 @@ pub fn among(section: Section, name: &str, comparison: Comparison, values: &[&st
     }
 }
 
-pub fn output(head: &str, value: &str) -> Output {
+pub fn output<H>(head: H, value: &str) -> Output<H> {
     Output {
-        head: head.to_owned(),
+        head,
         value: value.to_owned(),
         values: Vec::new(),
     }
 }
 
-pub fn list(head: &str, values: &[&str]) -> Output {
+pub fn list<H>(head: H, values: &[&str]) -> Output<H> {
     Output {
         values: owned(values),
         ..output(head, "")
@@ -45,7 +45,7 @@ fn owned(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-pub fn all(conditions: Vec<Condition>, outputs: Vec<Output>) -> Model {
+pub fn all<H>(conditions: Vec<Condition>, outputs: Vec<Output<H>>) -> Model<H> {
     Model {
         join: Join::All,
         conditions,
@@ -57,7 +57,7 @@ pub const ID: RuleId = RuleId(3);
 
 /// The source of a form that must be a sound rule.
 #[track_caller]
-pub fn sound<F: Family>(model: &Model) -> String {
+pub fn sound<F: Family>(model: &Model<F::Head>) -> String {
     let rego = write::<F>(ID, model).unwrap_or_else(|problems| panic!("{problems:?}\n{model:?}"));
     if let Err(diagnostics) = check::<F>(ID, &rego) {
         panic!("{diagnostics:?}\n{rego}");
@@ -67,7 +67,7 @@ pub fn sound<F: Family>(model: &Model) -> String {
 
 /// What comes of a form on one input.
 #[track_caller]
-pub fn judge<F: Family>(model: &Model, input: &Input<F>) -> Outcome<F> {
+pub fn judge<F: Family>(model: &Model<F::Head>, input: &Input<F>) -> Outcome<F> {
     judge_rego(&sound::<F>(model), input)
 }
 

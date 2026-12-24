@@ -4559,8 +4559,6 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Текст правила слишком большой.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Правило читает поле, которого нет на этом сервере.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Правило задаёт действие, которого нет на этом сервере.",
   "next.refusal.RULE_NAME_TAKEN": "Это имя уже у другого правила.",
   "next.refusal.RULE_NAME_INVALID": "Это имя нельзя использовать.",
   "next.refusal.RULE_LIMIT_REACHED": "Больше правил добавить нельзя.",

@@ -4490,8 +4490,6 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Text pravidla je příliš velký.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Pravidlo čte pole, které tento server nemá.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Pravidlo nastavuje akci, kterou tento server nemá.",
   "next.refusal.RULE_NAME_TAKEN": "Tento název už má jiné pravidlo.",
   "next.refusal.RULE_NAME_INVALID": "Tento název nelze použít.",
   "next.refusal.RULE_LIMIT_REACHED": "Další pravidla nelze přidat.",

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::time::Duration;
 
-use weaver_rules::job::{Job, RateLimit, Unmeasured};
+use weaver_rules::job::{Job, JobHead, RateLimit, Unmeasured};
 use weaver_rules::{Failure, Family, Limits, Observation, OutputProblemKind, Scalar};
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
 use weaver_server_rules_store::{
@@ -813,7 +813,7 @@ async fn a_failure_is_counted_and_leaves_a_match_as_it_is() {
     };
     assert_eq!(
         (problem.head, problem.kind),
-        ("add_tags", OutputProblemKind::Refused)
+        (JobHead::AddTags, OutputProblemKind::Refused)
     );
 }
 

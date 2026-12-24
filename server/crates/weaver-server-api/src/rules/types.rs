@@ -11,7 +11,7 @@ use weaver_rules::builder::{
     self, Condition, DecodeError, Model, Output, Problems, RowProblem, Schema, SchemaField,
     SchemaHead,
 };
-use weaver_rules::job::{Hold, Job, JobDecision, RateLimit};
+use weaver_rules::job::{Hold, Job, JobDecision, JobHead, RateLimit};
 use weaver_rules::{Checked, Diagnostic, Failure, Family, HeadKind};
 use weaver_server_rules::{
     EnableCounts, Health, NewSource, RuleView, RulesError, StoredForm, TryOutcome,
@@ -253,6 +253,21 @@ pub enum RuleUnknownReasonGql {
     NotRead,
 }
 
+/// An output a rule may set. A Rego text calls it by the same name in lower
+/// case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "RuleOutputName", remote = "weaver_rules::job::JobHead")]
+pub enum RuleOutputNameGql {
+    AddTags,
+    RemoveTags,
+    SetUploadLimit,
+    SetDownloadLimit,
+    Pause,
+    Resume,
+    StopSeeding,
+    RunScript,
+}
+
 /// What is wrong with an output a rule set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "RuleOutputProblem", remote = "weaver_rules::OutputProblemKind")]
@@ -448,14 +463,14 @@ pub enum RuleFailureKindGql {
 #[graphql(name = "RuleFailure")]
 pub struct RuleFailureGql {
     pub kind: RuleFailureKindGql,
-    pub output: Option<String>,
+    pub output: Option<RuleOutputNameGql>,
     pub output_problem: Option<RuleOutputProblemGql>,
     pub size_bytes: Option<u64>,
     pub limit_bytes: Option<u64>,
 }
 
-impl From<Failure> for RuleFailureGql {
-    fn from(failure: Failure) -> Self {
+impl From<Failure<JobHead>> for RuleFailureGql {
+    fn from(failure: Failure<JobHead>) -> Self {
         let plain = |kind| Self {
             kind,
             output: None,
@@ -467,7 +482,7 @@ impl From<Failure> for RuleFailureGql {
             Failure::TimeLimit => plain(RuleFailureKindGql::TimeLimit),
             Failure::Runtime => plain(RuleFailureKindGql::Runtime),
             Failure::Output(problem) => Self {
-                output: Some(problem.head.to_owned()),
+                output: Some(problem.head.into()),
                 output_problem: Some(problem.kind.into()),
                 ..plain(RuleFailureKindGql::Output)
             },
@@ -666,8 +681,7 @@ pub struct RuleConditionGql {
 #[derive(Clone, Debug, SimpleObject, InputObject)]
 #[graphql(name = "RuleOutput", input_name = "RuleOutputInput")]
 pub struct RuleOutputGql {
-    /// An output `ruleSchema` lists. Empty while none is picked.
-    pub name: String,
+    pub name: RuleOutputNameGql,
     /// What a number or a text is set to, as typed.
     #[graphql(default)]
     pub value: String,
@@ -685,8 +699,8 @@ pub struct RuleModelGql {
     pub outputs: Vec<RuleOutputGql>,
 }
 
-impl From<Model> for RuleModelGql {
-    fn from(model: Model) -> Self {
+impl From<Model<JobHead>> for RuleModelGql {
+    fn from(model: Model<JobHead>) -> Self {
         Self {
             join: model.join.into(),
             conditions: model
@@ -704,7 +718,7 @@ impl From<Model> for RuleModelGql {
                 .outputs
                 .into_iter()
                 .map(|output| RuleOutputGql {
-                    name: output.head,
+                    name: output.head.into(),
                     value: output.value,
                     values: output.values,
                 })
@@ -713,13 +727,13 @@ impl From<Model> for RuleModelGql {
     }
 }
 
-// A name picked in a form is one the engine has. None picked yet is for the
+// A field picked in a form is one the engine has. None picked yet is for the
 // check to report.
 fn known(mut names: impl Iterator<Item = &'static str>, name: &str) -> bool {
     name.is_empty() || names.any(|known| known == name)
 }
 
-impl TryFrom<RuleModelGql> for Model {
+impl TryFrom<RuleModelGql> for Model<JobHead> {
     type Error = async_graphql::Error;
 
     fn try_from(model: RuleModelGql) -> Result<Self> {
@@ -750,20 +764,12 @@ impl TryFrom<RuleModelGql> for Model {
         let outputs = model
             .outputs
             .into_iter()
-            .map(|output| {
-                if !known(Job::HEADS.iter().map(|head| head.name), &output.name) {
-                    return Err(graphql_error(
-                        "RULE_OUTPUT_UNKNOWN",
-                        "a form names an output that rules do not have",
-                    ));
-                }
-                Ok(Output {
-                    head: output.name,
-                    value: output.value,
-                    values: output.values,
-                })
+            .map(|output| Output {
+                head: output.name.into(),
+                value: output.value,
+                values: output.values,
             })
-            .collect::<Result<_>>()?;
+            .collect();
         Ok(Self {
             join: model.join.into(),
             conditions,
@@ -978,7 +984,7 @@ pub enum RuleOutputKindGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "RuleOutputSpec")]
 pub struct RuleOutputSpecGql {
-    pub name: String,
+    pub name: RuleOutputNameGql,
     pub kind: RuleOutputKindGql,
     /// Whether what it asks for cannot be undone.
     pub destructive: bool,
@@ -989,8 +995,8 @@ pub struct RuleOutputSpecGql {
     pub max_bytes: Option<u64>,
 }
 
-impl From<SchemaHead> for RuleOutputSpecGql {
-    fn from(head: SchemaHead) -> Self {
+impl From<SchemaHead<JobHead>> for RuleOutputSpecGql {
+    fn from(head: SchemaHead<JobHead>) -> Self {
         let (kind, max, max_items, max_bytes) = match head.kind {
             HeadKind::Flag => (RuleOutputKindGql::Flag, None, None, None),
             HeadKind::Uint { max } => (RuleOutputKindGql::Uint, Some(max), None, None),
@@ -1005,7 +1011,7 @@ impl From<SchemaHead> for RuleOutputSpecGql {
             ),
         };
         Self {
-            name: head.name.to_owned(),
+            name: head.head.into(),
             kind,
             destructive: head.destructive,
             max,
@@ -1034,8 +1040,8 @@ pub struct RuleSchemaGql {
     pub max_page: u32,
 }
 
-impl From<Schema> for RuleSchemaGql {
-    fn from(schema: Schema) -> Self {
+impl From<Schema<JobHead>> for RuleSchemaGql {
+    fn from(schema: Schema<JobHead>) -> Self {
         Self {
             fields: schema.fields.into_iter().map(Into::into).collect(),
             outputs: schema.heads.into_iter().map(Into::into).collect(),

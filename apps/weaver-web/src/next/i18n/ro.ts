@@ -4592,8 +4592,6 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Textul regulii este prea mare.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Regula citește un câmp pe care acest server nu îl are.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Regula stabilește o acțiune pe care acest server nu o are.",
   "next.refusal.RULE_NAME_TAKEN": "Altă regulă are acest nume.",
   "next.refusal.RULE_NAME_INVALID": "Numele nu poate fi folosit.",
   "next.refusal.RULE_LIMIT_REACHED": "Nu se mai pot adăuga reguli.",

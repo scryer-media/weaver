@@ -32,6 +32,16 @@ export type Comparison =
   | "HAS_VALUE"
   | "HAS_NO_VALUE";
 export type OperandKind = "NONE" | "NUMBER" | "TEXT" | "TEXT_SET";
+/** The outputs a rule may set. */
+export type RuleOutputName =
+  | "ADD_TAGS"
+  | "REMOVE_TAGS"
+  | "SET_UPLOAD_LIMIT"
+  | "SET_DOWNLOAD_LIMIT"
+  | "PAUSE"
+  | "RESUME"
+  | "STOP_SEEDING"
+  | "RUN_SCRIPT";
 export type HeadKind = "FLAG" | "UINT" | "TEXT" | "TEXT_LIST";
 export type RuleJoin = "ALL" | "ANY";
 
@@ -44,7 +54,7 @@ export type BuilderField = {
   choices: readonly string[];
 };
 export type BuilderHead = {
-  name: string;
+  name: RuleOutputName;
   kind: HeadKind;
   /** UINT: the largest value, as a decimal string. */
   max: string | null;
@@ -76,7 +86,7 @@ export type BuilderCondition = {
 };
 export type BuilderOutput = {
   /** Empty while the row is unfinished. */
-  head: string;
+  head: RuleOutputName | "";
   /** UINT and TEXT heads, as typed. */
   value: string;
   /** TEXT_LIST head. */
@@ -300,8 +310,8 @@ export function availableHeads(
     ({ name }) =>
       !taken.has(name) &&
       (scriptsOffered ||
-        name !== RUN_SCRIPT ||
-        model.outputs[row]?.head === RUN_SCRIPT),
+        name !== "RUN_SCRIPT" ||
+        model.outputs[row]?.head === "RUN_SCRIPT"),
   );
 }
 
@@ -313,7 +323,8 @@ export function everyHeadChosen(
 ): boolean {
   const chosen = new Set(model.outputs.map((output) => output.head));
   return schema.heads.every(
-    ({ name }) => chosen.has(name) || (!scriptsOffered && name === RUN_SCRIPT),
+    ({ name }) =>
+      chosen.has(name) || (!scriptsOffered && name === "RUN_SCRIPT"),
   );
 }
 
@@ -332,7 +343,7 @@ function changeOutput(
 export function setOutputHead(
   model: BuilderModel,
   row: number,
-  head: string,
+  head: RuleOutputName,
   schema: BuilderSchema,
 ): BuilderModel {
   if (model.outputs.some((output, at) => at !== row && output.head === head)) {
@@ -587,14 +598,6 @@ export function conditionProblems(
   );
 }
 
-/** The heads that bear on each other, by the names the schema gives them. */
-const ADD_TAGS = "add_tags";
-const REMOVE_TAGS = "remove_tags";
-const PAUSE = "pause";
-const RESUME = "resume";
-/** The head whose value is the id of a script job. */
-export const RUN_SCRIPT = "run_script";
-
 /** A tag is kept trimmed, and a comma parts one from the next. */
 function tagsProblem(values: readonly string[]): BuilderProblemCode | null {
   if (values.some((value) => value.trim() === "")) {
@@ -606,29 +609,38 @@ function tagsProblem(values: readonly string[]): BuilderProblemCode | null {
 /** What is wrong with a row that is sound on its own, given the other sound ones. */
 function togetherProblem(
   row: number,
-  sound: ReadonlyMap<string, { row: number; values: readonly string[] }>,
-  head: string,
+  sound: ReadonlyMap<
+    BuilderOutput["head"],
+    { row: number; values: readonly string[] }
+  >,
+  head: BuilderOutput["head"],
 ): BuilderProblemCode | null {
   const values = sound.get(head)?.values ?? [];
   switch (head) {
-    case ADD_TAGS:
+    case "ADD_TAGS":
       return tagsProblem(values);
-    case REMOVE_TAGS: {
+    case "REMOVE_TAGS": {
       const added = new Set(
-        (sound.get(ADD_TAGS)?.values ?? []).map((value) => value.trim()),
+        (sound.get("ADD_TAGS")?.values ?? []).map((value) => value.trim()),
       );
       return (
         tagsProblem(values) ??
         (values.some((value) => added.has(value.trim())) ? "DUPLICATE" : null)
       );
     }
-    case PAUSE:
-    case RESUME: {
-      const other = sound.get(head === PAUSE ? RESUME : PAUSE);
+    case "PAUSE":
+    case "RESUME": {
+      const other = sound.get(head === "PAUSE" ? "RESUME" : "PAUSE");
       return other !== undefined && other.row < row ? "DUPLICATE" : null;
     }
-    default:
+    case "":
+    case "SET_UPLOAD_LIMIT":
+    case "SET_DOWNLOAD_LIMIT":
+    case "STOP_SEEDING":
+    case "RUN_SCRIPT":
       return null;
+    default:
+      return unreachable(head);
   }
 }
 
@@ -660,7 +672,7 @@ export function missingScripts(
   scriptJobs: readonly ScriptJob[],
 ): RowProblem[] {
   return rowProblems(model.outputs, ({ head, value }) =>
-    head === RUN_SCRIPT &&
+    head === "RUN_SCRIPT" &&
     value !== "" &&
     !scriptJobs.some((job) => job.id === value)
       ? "NOT_A_CHOICE"

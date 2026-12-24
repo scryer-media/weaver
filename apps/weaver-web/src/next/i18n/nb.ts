@@ -4437,8 +4437,6 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Regelteksten er for stor.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Regelen leser et felt denne serveren ikke har.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Regelen angir en handling denne serveren ikke har.",
   "next.refusal.RULE_NAME_TAKEN": "En annen regel har dette navnet.",
   "next.refusal.RULE_NAME_INVALID": "Navnet kan ikke brukes.",
   "next.refusal.RULE_LIMIT_REACHED": "Det kan ikke legges til flere regler.",

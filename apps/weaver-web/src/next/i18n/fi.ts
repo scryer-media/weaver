@@ -4502,8 +4502,6 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Säännön teksti on liian suuri.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Sääntö lukee kenttää, jota tällä palvelimella ei ole.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Sääntö asettaa toiminnon, jota tällä palvelimella ei ole.",
   "next.refusal.RULE_NAME_TAKEN": "Toisella säännöllä on tämä nimi.",
   "next.refusal.RULE_NAME_INVALID": "Nimeä ei voi käyttää.",
   "next.refusal.RULE_LIMIT_REACHED": "Sääntöjä ei voi lisätä enempää.",

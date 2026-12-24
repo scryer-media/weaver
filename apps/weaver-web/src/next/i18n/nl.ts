@@ -4514,8 +4514,6 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "De regeltekst is te groot.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "De regel leest een veld dat deze server niet heeft.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "De regel stelt een actie in die deze server niet heeft.",
   "next.refusal.RULE_NAME_TAKEN": "Een andere regel heeft deze naam.",
   "next.refusal.RULE_NAME_INVALID": "De naam kan niet worden gebruikt.",
   "next.refusal.RULE_LIMIT_REACHED":

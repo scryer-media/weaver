@@ -23,6 +23,7 @@ import {
   readMode,
   readOperandKind,
   readOutputKind,
+  readOutputName,
   readOutputProblem,
   readSection,
   readTryOutcome,
@@ -92,6 +93,10 @@ const ENUMS: [(value: string) => string, string][] = [
   ],
   [readOperandKind, "NONE NUMBER TEXT TEXT_SET"],
   [readValueKind, "BOOL INT UINT FLOAT TEXT TEXT_LIST"],
+  [
+    readOutputName,
+    "ADD_TAGS REMOVE_TAGS SET_UPLOAD_LIMIT SET_DOWNLOAD_LIMIT PAUSE RESUME STOP_SEEDING RUN_SCRIPT",
+  ],
   [readOutputKind, "FLAG UINT TEXT TEXT_LIST"],
 ];
 
@@ -158,7 +163,7 @@ const standing: ApiRuleStanding = {
     diagnostics: [],
     failure: {
       kind: "OUTPUT",
-      output: "upload_limit",
+      output: "SET_UPLOAD_LIMIT",
       outputProblem: "TOO_LARGE",
       sizeBytes: null,
       limitBytes: null,
@@ -303,7 +308,7 @@ test("the form is made from what the server lists", () => {
       ],
       outputs: [
         {
-          name: "upload_limit",
+          name: "SET_UPLOAD_LIMIT",
           kind: "UINT",
           destructive: false,
           max: 1.8446744073709552e19,
@@ -311,7 +316,7 @@ test("the form is made from what the server lists", () => {
           maxBytes: null,
         },
         {
-          name: "add_tags",
+          name: "ADD_TAGS",
           kind: "TEXT_LIST",
           destructive: false,
           max: null,
@@ -368,14 +373,14 @@ test("a form is sent whole or not at all", () => {
     value: "",
     values: ["queued"],
   };
-  const outputs = [{ head: "pause", value: "", values: [] }];
+  const outputs = [{ head: "PAUSE" as const, value: "", values: [] }];
   assert.deepEqual(
     modelSource({ join: "ALL", conditions: [condition], outputs }),
     {
       model: {
         join: "ALL",
         conditions: [condition],
-        outputs: [{ name: "pause", value: "", values: [] }],
+        outputs: [{ name: "PAUSE", value: "", values: [] }],
       },
     },
   );
@@ -384,6 +389,14 @@ test("a form is sent whole or not at all", () => {
       join: "ALL",
       conditions: [condition, { ...condition, comparison: "" }],
       outputs,
+    }),
+    null,
+  );
+  assert.equal(
+    modelSource({
+      join: "ALL",
+      conditions: [condition],
+      outputs: [...outputs, { head: "", value: "", values: [] }],
     }),
     null,
   );
@@ -424,7 +437,7 @@ test("a code reads as itself, as gone, or as none", () => {
 
 test("every code of the rules API has a sentence here", () => {
   const codes =
-    "RULE_REVISION_MOVED RULE_MATCHES_MOVED RULE_REFUSED RULE_FORM_REFUSED RULE_FORM_TOO_LARGE RULE_TEXT_TOO_LARGE RULE_FIELD_UNKNOWN RULE_OUTPUT_UNKNOWN RULE_NAME_TAKEN RULE_NAME_INVALID RULE_LIMIT_REACHED RULE_REVISIONS_EXHAUSTED RULE_POSITION_INVALID RULES_UNAVAILABLE".split(
+    "RULE_REVISION_MOVED RULE_MATCHES_MOVED RULE_REFUSED RULE_FORM_REFUSED RULE_FORM_TOO_LARGE RULE_TEXT_TOO_LARGE RULE_FIELD_UNKNOWN RULE_NAME_TAKEN RULE_NAME_INVALID RULE_LIMIT_REACHED RULE_REVISIONS_EXHAUSTED RULE_POSITION_INVALID RULES_UNAVAILABLE".split(
       " ",
     );
   const worded = Object.keys(nextEn)

@@ -35,7 +35,6 @@ import {
   outputProblems,
   removeCondition,
   removeOutput,
-  RUN_SCRIPT,
   setConditionComparison,
   setConditionField,
   setConditionValue,
@@ -559,7 +558,7 @@ function OutputControls({
           />
         );
       case "TEXT":
-        return head.name === RUN_SCRIPT ? (
+        return head.name === "RUN_SCRIPT" ? (
           <Select
             label={valueLabel}
             value={output.value}
@@ -618,7 +617,11 @@ function OutputControls({
             label: headLabel(t, entry.name),
           }),
         )}
-        onChange={(value) => onChange(setOutputHead(model, row, value, schema))}
+        onChange={(value) => {
+          if (value !== "") {
+            onChange(setOutputHead(model, row, value, schema));
+          }
+        }}
         disabled={disabled}
         className={
           head?.destructive && !disabled

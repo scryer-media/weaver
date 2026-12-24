@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { formatRate } from "../../data/format.ts";
+import type { RuleOutputName } from "./builder-model.ts";
 
 /** The rules as the screens show them. Times are epoch milliseconds. */
 
@@ -76,7 +77,7 @@ export type RegoDiagnostic = {
 export type JudgeFailure = {
   kind: FailureKind;
   /** OUTPUT: the head, and what is wrong with what it was given. */
-  output: string | null;
+  output: RuleOutputName | null;
   outputProblem: OutputProblem | null;
   /** INPUT_TOO_LARGE: how large it was, and how large it may be. */
   sizeBytes: number | null;

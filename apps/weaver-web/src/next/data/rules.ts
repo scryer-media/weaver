@@ -11,6 +11,7 @@ import type {
   OperandKind,
   RowProblem,
   RuleJoin,
+  RuleOutputName,
   RuleSection,
   ScalarKind,
   ScriptJob,
@@ -213,6 +214,16 @@ export const readValueKind = reader<ScalarKind>("RuleValueKind", {
   TEXT: true,
   TEXT_LIST: true,
 });
+export const readOutputName = reader<RuleOutputName>("RuleOutputName", {
+  ADD_TAGS: true,
+  REMOVE_TAGS: true,
+  SET_UPLOAD_LIMIT: true,
+  SET_DOWNLOAD_LIMIT: true,
+  PAUSE: true,
+  RESUME: true,
+  STOP_SEEDING: true,
+  RUN_SCRIPT: true,
+});
 export const readOutputKind = reader<HeadKind>("RuleOutputKind", {
   FLAG: true,
   UINT: true,
@@ -401,7 +412,7 @@ function toDiagnostics(diagnostics: readonly ApiDiagnostic[]) {
 export function toFailure(failure: ApiFailure): JudgeFailure {
   return {
     kind: readFailureKind(failure.kind),
-    output: failure.output,
+    output: failure.output === null ? null : readOutputName(failure.output),
     outputProblem:
       failure.outputProblem === null
         ? null
@@ -438,7 +449,7 @@ export function toModel(model: ApiModel): BuilderModel {
       values: condition.values,
     })),
     outputs: model.outputs.map(({ name, value, values }) => ({
-      head: name,
+      head: readOutputName(name),
       value,
       values,
     })),
@@ -544,7 +555,7 @@ export function toSchema(schema: ApiSchema): BuilderSchema {
       })),
     })),
     heads: schema.outputs.map((output) => ({
-      name: output.name,
+      name: readOutputName(output.name),
       kind: readOutputKind(output.kind),
       // A large number written out in full, without an exponent.
       max: output.max === null ? null : BigInt(output.max).toString(),
@@ -687,7 +698,7 @@ export type RuleSourceInput =
           value: string;
           values: string[];
         }[];
-        outputs: { name: string; value: string; values: string[] }[];
+        outputs: { name: RuleOutputName; value: string; values: string[] }[];
       };
     };
 
@@ -699,16 +710,16 @@ export function modelSource(model: BuilderModel): RuleSourceInput | null {
         ? []
         : [{ section, name, comparison, value, values }],
   );
-  return conditions.length === model.conditions.length
+  const outputs = model.outputs.flatMap(({ head, value, values }) =>
+    head === "" ? [] : [{ name: head, value, values }],
+  );
+  return conditions.length === model.conditions.length &&
+    outputs.length === model.outputs.length
     ? {
         model: {
           join: model.join,
           conditions,
-          outputs: model.outputs.map(({ head, value, values }) => ({
-            name: head,
-            value,
-            values,
-          })),
+          outputs,
         },
       }
     : null;
@@ -724,7 +735,6 @@ export type RuleErrorCode =
   | "RULE_FORM_TOO_LARGE"
   | "RULE_TEXT_TOO_LARGE"
   | "RULE_FIELD_UNKNOWN"
-  | "RULE_OUTPUT_UNKNOWN"
   | "RULE_NAME_TAKEN"
   | "RULE_NAME_INVALID"
   | "RULE_LIMIT_REACHED"
@@ -743,7 +753,6 @@ const readErrorCode = reader<RuleErrorCode>("error code", {
   RULE_FORM_TOO_LARGE: true,
   RULE_TEXT_TOO_LARGE: true,
   RULE_FIELD_UNKNOWN: true,
-  RULE_OUTPUT_UNKNOWN: true,
   RULE_NAME_TAKEN: true,
   RULE_NAME_INVALID: true,
   RULE_LIMIT_REACHED: true,

@@ -10,16 +10,16 @@ use weaver_rules::builder::{
     MAX_OPERAND_BYTES, MAX_SET_ITEMS, Model, OperandKind, Problem, Problems, RowProblem, Section,
     comparisons, decode, encode, schema, write,
 };
-use weaver_rules::job::{Job, Unmeasured};
+use weaver_rules::job::{Job, JobHead, Unmeasured};
 use weaver_rules::{
-    Family, Field, HeadKind, Input, Observation, Outcome, Scalar, ScalarKind, check,
+    Family, Field, Head, HeadKind, Input, Observation, Outcome, Scalar, ScalarKind, check,
 };
 
 mod form;
 mod thing;
 
 use form::{ID, all, among, condition, decided, judge, list, output, sound};
-use thing::{Decision, Reason, Thing};
+use thing::{Decision, Reason, Thing, ThingHead};
 
 /// The operand of each case, and values on both sides of it.
 struct Case {
@@ -145,7 +145,7 @@ fn matched<F: Family>(outcome: Outcome<F>) -> bool {
 
 /// Every comparison of every field and fact, on values that satisfy it, that
 /// do not, and that are not there.
-fn every_comparison<F: Family>(flag: &str, unknown: F::Reason) {
+fn every_comparison<F: Family>(flag: F::Head, unknown: F::Reason) {
     for (section, fields) in [(Section::Subject, F::FIELDS), (Section::Facts, F::FACTS)] {
         for field in fields {
             let case = case(field);
@@ -201,12 +201,12 @@ fn every_comparison<F: Family>(flag: &str, unknown: F::Reason) {
 
 #[test]
 fn every_comparison_of_a_thing_means_what_it_says() {
-    every_comparison::<Thing>("keep", Reason::NotYet);
+    every_comparison::<Thing>(ThingHead::Keep, Reason::NotYet);
 }
 
 #[test]
 fn every_comparison_of_a_job_means_what_it_says() {
-    every_comparison::<Job>("pause", Unmeasured::NotRead);
+    every_comparison::<Job>(JobHead::Pause, Unmeasured::NotRead);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn a_form_joins_its_conditions() {
         for (join, expected) in [(Join::All, held == 7), (Join::Any, held != 0)] {
             let model = Model {
                 join,
-                ..all(conditions.clone(), vec![output("keep", "")])
+                ..all(conditions.clone(), vec![output(ThingHead::Keep, "")])
             };
             assert_eq!(matched(judge(&model, &input)), expected, "{join:?} {held}");
         }
@@ -242,10 +242,10 @@ fn a_form_sets_every_type_of_output() {
             "40",
         )],
         vec![
-            output("keep", ""),
-            output("limit", "0250"),
-            output("note", "a note"),
-            list("labels", &["red", "old"]),
+            output(ThingHead::Keep, ""),
+            output(ThingHead::Limit, "0250"),
+            output(ThingHead::Note, "a note"),
+            list(ThingHead::Labels, &["red", "old"]),
         ],
     );
     let decision = decided(judge(&model, &thing::thing()));
@@ -267,7 +267,7 @@ fn a_form_is_written_the_same_each_time() {
                 condition(Section::Facts, "free", Comparison::NotEquals, "007"),
                 among(Section::Subject, "name", Comparison::IsOneOf, &["b", "a"]),
             ],
-            vec![output("keep", ""), output("limit", "5")],
+            vec![output(ThingHead::Keep, ""), output(ThingHead::Limit, "5")],
         )
     };
     let rego = r#"package weaver.thing.rule_3
@@ -304,7 +304,10 @@ fn any_text_a_rule_can_hold_arrives_as_it_was_typed() {
                 &[typed],
             ),
         ],
-        vec![output("run_script", typed), list("add_tags", &[typed])],
+        vec![
+            output(JobHead::RunScript, typed),
+            list(JobHead::AddTags, &[typed]),
+        ],
     );
     let mut input = Input::<Job>::new();
     input.field("name", text(typed));
@@ -323,7 +326,7 @@ fn problem_of(field: &str, value: &str) -> Option<Problem> {
             Comparison::Equals,
             value,
         )],
-        vec![output("keep", "")],
+        vec![output(ThingHead::Keep, "")],
     );
     let problems = write::<Thing>(ID, &model).err()?;
     assert_eq!((problems.outputs.len(), problems.whole), (0, None));
@@ -412,7 +415,7 @@ fn a_set_reports_its_first_problem() {
                 Comparison::ContainsAny,
                 &values,
             )],
-            vec![output("keep", "")],
+            vec![output(ThingHead::Keep, "")],
         );
         let found = write::<Thing>(ID, &model).err();
         let found = found.map(|problems| problems.conditions[0].problem);
@@ -449,7 +452,7 @@ fn status_problem(typed: &[&str]) -> [Option<Problem>; 4] {
             value: typed[0].to_owned(),
             ..among(Section::Facts, "tracker_statuses", comparison, typed)
         };
-        let problems = write::<Job>(ID, &all(vec![row], vec![output("pause", "")])).err()?;
+        let problems = write::<Job>(ID, &all(vec![row], vec![output(JobHead::Pause, "")])).err()?;
         Some(problems.conditions[0].problem)
     })
 }
@@ -458,18 +461,17 @@ fn status_problem(typed: &[&str]) -> [Option<Problem>; 4] {
 fn an_output_keeps_to_its_bounds() {
     use Problem::*;
     for (row, expected) in [
-        (output("nothing", ""), Unfinished),
-        (output("limit", ""), Unfinished),
-        (output("limit", "1001"), TooLarge),
-        (output("note", ""), Empty),
-        (output("note", "nine byte"), TooLong),
-        (list("labels", &[]), Empty),
-        (list("labels", &["a", "b", "c", "d"]), TooMany),
-        (list("labels", &["sevenby"]), TooLong),
+        (output(ThingHead::Limit, ""), Unfinished),
+        (output(ThingHead::Limit, "1001"), TooLarge),
+        (output(ThingHead::Note, ""), Empty),
+        (output(ThingHead::Note, "nine byte"), TooLong),
+        (list(ThingHead::Labels, &[]), Empty),
+        (list(ThingHead::Labels, &["a", "b", "c", "d"]), TooMany),
+        (list(ThingHead::Labels, &["sevenby"]), TooLong),
     ] {
         let model = all(
             vec![condition(Section::Facts, "done", Comparison::IsTrue, "")],
-            vec![output("keep", ""), row],
+            vec![output(ThingHead::Keep, ""), row],
         );
         let problems = write::<Thing>(ID, &model).unwrap_err();
         let expected = Problems {
@@ -497,10 +499,10 @@ fn every_problem_of_a_form_is_reported() {
     let model = all(
         conditions,
         vec![
-            output("keep", ""),
-            output("limit", "x"),
-            output("limit", "1"),
-            output("keep", ""),
+            output(ThingHead::Keep, ""),
+            output(ThingHead::Limit, "x"),
+            output(ThingHead::Limit, "1"),
+            output(ThingHead::Keep, ""),
         ],
     );
     let expected = Problems {
@@ -516,7 +518,7 @@ fn every_problem_of_a_form_is_reported() {
 }
 
 /// Forms that take the most of one bound each.
-fn largest() -> [Model; 3] {
+fn largest() -> [Model<JobHead>; 3] {
     let quotes = "\"".repeat(MAX_OPERAND_BYTES);
     let widest = vec![quotes.as_str(); MAX_SET_ITEMS];
     let short = "\"".repeat(120);
@@ -524,7 +526,7 @@ fn largest() -> [Model; 3] {
     let rows = |section, name, comparison, values: &[&str], count| {
         vec![among(section, name, comparison, values); count]
     };
-    let outputs = vec![output("pause", "")];
+    let outputs = vec![output(JobHead::Pause, "")];
     [
         all(
             rows(Section::Subject, "name", Comparison::IsNotOneOf, &widest, 7),
@@ -565,7 +567,7 @@ fn the_largest_form_that_can_be_stored_is_a_sound_job_rule() {
     }
 }
 
-fn full() -> Model {
+fn full() -> Model<ThingHead> {
     Model {
         join: Join::Any,
         conditions: Comparison::ALL
@@ -576,17 +578,45 @@ fn full() -> Model {
                 ..among(*section, "name", *comparison, &["", "漢", "x"])
             })
             .collect(),
-        outputs: vec![output("limit", "5"), list("labels", &["red", ""])],
+        outputs: vec![
+            output(ThingHead::Limit, "5"),
+            list(ThingHead::Labels, &["red", ""]),
+        ],
     }
 }
 
 #[test]
 fn a_form_is_stored_and_read_back() {
     let empty = all(vec![], vec![]);
-    assert_eq!(encode(&empty).unwrap(), [1, 1, 0, 0, 0, 0]);
+    assert_eq!(encode(&empty).unwrap(), [2, 1, 0, 0, 0, 0]);
     for model in [full(), empty] {
         assert_eq!(decode(&encode(&model).unwrap()), Ok(model));
     }
+}
+
+/// Every output of a family is stored by a code of its own and read back.
+fn every_output_is_stored<F: Family>() {
+    let codes: BTreeSet<_> = F::HEADS.iter().map(|spec| spec.head.code()).collect();
+    assert_eq!(codes.len(), F::HEADS.len());
+    for spec in F::HEADS {
+        let head = spec.head;
+        assert_eq!(F::Head::from_code(head.code()), Some(head));
+        let model = all(vec![], vec![output(head, "")]);
+        let stored = encode(&model).unwrap();
+        assert_eq!(stored, [2, 1, 0, 0, 1, 0, head.code(), 0, 0, 0, 0]);
+        assert_eq!(decode(&stored), Ok(model));
+    }
+    for code in (0..=u8::MAX).filter(|code| !codes.contains(code)) {
+        assert_eq!(F::Head::from_code(code), None, "{code}");
+    }
+}
+
+#[test]
+fn an_output_is_stored_by_its_code() {
+    every_output_is_stored::<Thing>();
+    every_output_is_stored::<Job>();
+    // What rules already stored say.
+    assert_eq!(JobHead::ALL.map(JobHead::code), [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 #[test]
@@ -594,17 +624,20 @@ fn a_form_too_large_to_store_is_refused() {
     let form = |length| {
         all(
             vec![],
-            vec![output("a", &"x".repeat(length)), output("b", "")],
+            vec![
+                output(ThingHead::Note, &"x".repeat(length)),
+                output(ThingHead::Keep, ""),
+            ],
         )
     };
     let rest = encode(&form(0)).unwrap().len();
     let most = encode(&form(MAX_MODEL_BYTES - rest)).unwrap();
     assert_eq!(most.len(), MAX_MODEL_BYTES);
-    assert!(decode(&most).is_ok());
+    assert!(decode::<ThingHead>(&most).is_ok());
     let past = encode(&form(MAX_MODEL_BYTES - rest + 1));
     assert_eq!(past, Err(EncodeError::TooLarge));
     assert_eq!(
-        decode(&vec![1; MAX_MODEL_BYTES + 1]),
+        decode::<ThingHead>(&vec![1; MAX_MODEL_BYTES + 1]),
         Err(DecodeError::TooLarge)
     );
 }
@@ -613,14 +646,18 @@ fn a_form_too_large_to_store_is_refused() {
 fn a_damaged_form_is_an_error() {
     let bytes = encode(&full()).unwrap();
     for end in 0..bytes.len() {
-        assert_eq!(decode(&bytes[..end]), Err(DecodeError::Truncated), "{end}");
+        assert_eq!(
+            decode::<ThingHead>(&bytes[..end]),
+            Err(DecodeError::Truncated),
+            "{end}"
+        );
     }
     // Any byte changed to anything gives a form or an error, never a panic.
     for at in 0..bytes.len() {
         for byte in 0..=u8::MAX {
             let mut damaged = bytes.clone();
             damaged[at] = byte;
-            if let Ok(model) = decode(&damaged) {
+            if let Ok(model) = decode::<ThingHead>(&damaged) {
                 assert_eq!(encode(&model).unwrap(), damaged);
             }
         }
@@ -628,25 +665,32 @@ fn a_damaged_form_is_an_error() {
 
     let unknown = |what| Err(DecodeError::UnknownCode { what });
     let row =
-        |section, comparison| [1, 1, 1, 0, section, comparison, 0, 0, 0, 0, 0, 0, 0, 0].to_vec();
+        |section, comparison| [2, 1, 1, 0, section, comparison, 0, 0, 0, 0, 0, 0, 0, 0].to_vec();
     for (bytes, expected) in [
-        (vec![2, 1, 0, 0, 0, 0], Err(DecodeError::UnknownVersion)),
-        (vec![1, 3, 0, 0, 0, 0], unknown(Coded::Join)),
+        (vec![3, 1, 0, 0, 0, 0], Err(DecodeError::UnknownVersion)),
+        // The first version, which kept an output by its name.
+        (
+            [&[1, 1, 0, 0, 1, 0, 4, 0], &b"keep"[..], &[0, 0, 0, 0]].concat(),
+            Err(DecodeError::UnknownVersion),
+        ),
+        (vec![2, 3, 0, 0, 0, 0], unknown(Coded::Join)),
         (row(3, 1), unknown(Coded::Section)),
         (row(1, 19), unknown(Coded::Comparison)),
-        (vec![1, 1, 0, 0, 0, 0, 0], Err(DecodeError::Trailing)),
+        (vec![2, 1, 0, 0, 0, 0, 0], Err(DecodeError::Trailing)),
+        (vec![2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], unknown(Coded::Head)),
+        (vec![2, 1, 0, 0, 1, 0, 5, 0, 0, 0, 0], unknown(Coded::Head)),
         // More conditions than the bytes hold, then a longer text.
-        (vec![1, 1, 255, 255, 0, 0], Err(DecodeError::Truncated)),
+        (vec![2, 1, 255, 255, 0, 0], Err(DecodeError::Truncated)),
         (
-            vec![1, 1, 0, 0, 1, 0, 255, 255, 0, 0, 0, 0],
+            vec![2, 1, 0, 0, 1, 0, 1, 255, 255, 0, 0],
             Err(DecodeError::Truncated),
         ),
         (
-            vec![1, 1, 0, 0, 1, 0, 1, 0, 0xff, 0, 0, 0, 0],
+            vec![2, 1, 0, 0, 1, 0, 1, 1, 0, 0xff, 0, 0],
             Err(DecodeError::NotText),
         ),
     ] {
-        assert_eq!(decode(&bytes), expected, "{bytes:?}");
+        assert_eq!(decode::<ThingHead>(&bytes), expected, "{bytes:?}");
     }
 }
 
@@ -710,6 +754,7 @@ fn the_schema_lists_the_whole_catalog() {
     assert_eq!(done.unwrap().comparisons, offered);
 
     assert_eq!(schema.heads.len(), Thing::HEADS.len());
+    assert_eq!(schema.heads[1].head, ThingHead::Limit);
     assert_eq!(schema.heads[1].kind, HeadKind::Uint { max: 1000 });
     assert!(!schema.heads[1].destructive);
     assert_eq!(schema.max_conditions, MAX_CONDITIONS);

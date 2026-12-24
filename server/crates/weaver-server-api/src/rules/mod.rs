@@ -124,10 +124,11 @@ mod tests {
 
     #[test]
     fn a_rule_that_does_not_work_says_how() {
+        use weaver_rules::job::JobHead;
         use weaver_rules::{Failure, OutputProblem, OutputProblemKind};
         let failing = types::RuleHealthGql::from(Health::Failing {
             failure: Failure::Output(OutputProblem {
-                head: "add_tags",
+                head: JobHead::AddTags,
                 kind: OutputProblemKind::TooMany,
             }),
             count: 2,
@@ -136,7 +137,7 @@ mod tests {
         assert_eq!(failing.failures, 2);
         let failure = failing.failure.unwrap();
         assert_eq!(failure.kind, types::RuleFailureKindGql::Output);
-        assert_eq!(failure.output.as_deref(), Some("add_tags"));
+        assert_eq!(failure.output, Some(types::RuleOutputNameGql::AddTags));
         assert_eq!(
             failure.output_problem,
             Some(types::RuleOutputProblemGql::TooMany)

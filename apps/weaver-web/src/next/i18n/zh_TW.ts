@@ -4187,7 +4187,6 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.RULE_FORM_TOO_LARGE": "表單過大。",
   "next.refusal.RULE_TEXT_TOO_LARGE": "規則文字過大。",
   "next.refusal.RULE_FIELD_UNKNOWN": "規則讀取了此伺服器沒有的欄位。",
-  "next.refusal.RULE_OUTPUT_UNKNOWN": "規則設定了此伺服器沒有的動作。",
   "next.refusal.RULE_NAME_TAKEN": "已有規則使用此名稱。",
   "next.refusal.RULE_NAME_INVALID": "無法使用此名稱。",
   "next.refusal.RULE_LIMIT_REACHED": "無法再新增規則。",

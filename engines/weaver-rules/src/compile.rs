@@ -3,7 +3,7 @@
 
 //! Loads checked sources into Regorus.
 
-use crate::family::{Family, HeadKind};
+use crate::family::{Family, Head, HeadKind};
 use crate::rule::{PACKAGE_ROOT, RuleId, package_leaf, rule_package};
 use crate::source::LOADED_LENGTHS;
 
@@ -57,13 +57,13 @@ fn wrapper<F: Family>(id: RuleId) -> String {
     let rule = rule_package::<F>(id);
     let heads: Vec<String> = F::HEADS
         .iter()
-        .map(|head| {
-            let default = match head.kind {
+        .map(|spec| {
+            let default = match spec.kind {
                 HeadKind::Flag => "false",
                 HeadKind::Uint { .. } | HeadKind::Text { .. } => "null",
                 HeadKind::TextList { .. } => "[]",
             };
-            let name = head.name;
+            let name = spec.head.name();
             format!("  \"{name}\": object.get(data.{rule}, \"{name}\", {default})")
         })
         .collect();

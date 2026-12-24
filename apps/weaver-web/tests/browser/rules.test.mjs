@@ -76,7 +76,7 @@ test("a rule made from a template is saved in dry run, tried, and enabled once i
     assert.equal(created.maxActionsPerRun, 50);
     assert.equal(created.graceSeconds, 0);
     assert.deepEqual(created.source.model.outputs, [
-      { name: "add_tags", value: "", values: ["private"] },
+      { name: "ADD_TAGS", value: "", values: ["private"] },
     ]);
     assert.equal(
       await mode(page, "Dry run").getAttribute("aria-checked"),

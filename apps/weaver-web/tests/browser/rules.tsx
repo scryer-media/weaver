@@ -64,7 +64,7 @@ const schema: ApiSchema = {
   ],
   outputs: [
     {
-      name: "add_tags",
+      name: "ADD_TAGS",
       kind: "TEXT_LIST",
       destructive: false,
       max: null,
@@ -72,7 +72,7 @@ const schema: ApiSchema = {
       maxBytes: 64,
     },
     {
-      name: "pause",
+      name: "PAUSE",
       kind: "FLAG",
       destructive: false,
       max: null,
@@ -80,7 +80,7 @@ const schema: ApiSchema = {
       maxBytes: null,
     },
     {
-      name: "upload_limit",
+      name: "SET_UPLOAD_LIMIT",
       kind: "UINT",
       destructive: false,
       max: 1_099_511_627_776,
@@ -104,7 +104,7 @@ const tagPrivate: ApiModel = {
       values: [],
     },
   ],
-  outputs: [{ name: "add_tags", value: "", values: ["private"] }],
+  outputs: [{ name: "ADD_TAGS", value: "", values: ["private"] }],
 };
 const pauseStalled: ApiModel = {
   join: "ALL",
@@ -117,13 +117,13 @@ const pauseStalled: ApiModel = {
       values: ["stalled"],
     },
   ],
-  outputs: [{ name: "pause", value: "", values: [] }],
+  outputs: [{ name: "PAUSE", value: "", values: [] }],
 };
 const written = (model: ApiModel) =>
   [
     "package rule",
     "",
-    ...model.outputs.map(({ name }) => `${name} if {`),
+    ...model.outputs.map(({ name }) => `${name.toLowerCase()} if {`),
     ...model.conditions.map(({ name }) => `  input.${name}`),
     "}",
   ].join("\n");
@@ -187,7 +187,7 @@ const rules: Stored[] = [
         diagnostics: [],
         failure: {
           kind: "OUTPUT",
-          output: "upload_limit",
+          output: "SET_UPLOAD_LIMIT",
           outputProblem: "TOO_LARGE",
           sizeBytes: null,
           limitBytes: null,
@@ -275,7 +275,7 @@ function refusalOf({ model, rego }: Source): ApiRefusal | null {
         };
   }
   const second = model?.outputs.findIndex(
-    ({ name }, index) => index > 0 && name === "pause",
+    ({ name }, index) => index > 0 && name === "PAUSE",
   );
   return second === undefined || second === -1
     ? null

@@ -342,7 +342,8 @@ outputs:
 | `run_script` | Starts a script on the job, by the name of its instance. The instance's trigger must be a rule |
 
 1. Write the rule as a `model` (join, conditions, outputs) or as a `rego`
-   text, never both. `CheckRule` until `passed`; `refusal` says what is
+   text, never both. A model names an output as `RuleSchema` lists it
+   (`ADD_TAGS`), a text by its name above (`add_tags`). `CheckRule` until `passed`; `refusal` says what is
    wrong. `TryRule` on a job the operator names shows what it would do there.
 2. `CreateRule`, after a yes. A new rule is in a dry run: `RuleMatches` lists
    what it matches, and nothing is done.
@@ -364,7 +365,7 @@ again as in step 3.
 |---|---|
 | `RULE_REVISION_MOVED` | The rule was saved since. Read it again and show the change |
 | `RULE_MATCHES_MOVED` | It matches another number now, `params.found`. Run `RuleEnableCounts` again and ask again |
-| `RULE_FIELD_UNKNOWN`, `RULE_OUTPUT_UNKNOWN` | The model names what `RuleSchema` does not list in that section |
+| `RULE_FIELD_UNKNOWN` | The model names a field `RuleSchema` does not list in that section |
 | `RULE_NAME_TAKEN`, `RULE_NAME_INVALID` | Ask for another name |
 | `RULE_LIMIT_REACHED` | There are `maxRules` rules. One has to go first |
 

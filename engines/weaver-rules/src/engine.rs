@@ -10,7 +10,7 @@ use regorus::{LimitError, Value};
 
 use crate::compile;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::family::Family;
+use crate::family::{Family, Head};
 use crate::input::Input;
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem};
@@ -81,18 +81,18 @@ pub enum Outcome<F: Family> {
     Decided(F::Decision),
     /// The rule reads these facts, which are unknown. It did not run.
     Held(Vec<(&'static str, F::Reason)>),
-    Failed(Failure),
+    Failed(Failure<F::Head>),
 }
 
 /// Why a rule came to no result on a subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Failure {
+pub enum Failure<H: Head> {
     #[error("the rule ran out of time")]
     TimeLimit,
     #[error("the rule failed while it ran")]
     Runtime,
     #[error(transparent)]
-    Output(OutputProblem),
+    Output(OutputProblem<H>),
     #[error("the input is {size} bytes, over the limit of {limit}")]
     InputTooLarge { size: usize, limit: usize },
 }
@@ -253,13 +253,13 @@ fn run<F: Family>(program: &mut Program, clean: &Program, input: Value) -> Outco
             return Outcome::Failed(failure(error.as_ref()));
         }
     };
-    let heads = Heads::new::<F>(&decision);
-    for head in F::HEADS {
-        if let Err(problem) = heads.check(head) {
+    let heads = Heads::<F>::new(&decision);
+    for spec in F::HEADS {
+        if let Err(problem) = heads.check(spec.head) {
             return Outcome::Failed(Failure::Output(problem));
         }
     }
-    if F::HEADS.iter().all(|head| heads.at_default(head)) {
+    if F::HEADS.iter().all(|spec| heads.at_default(spec.head)) {
         return Outcome::NoMatch;
     }
     match F::decide(&heads) {
@@ -272,7 +272,7 @@ fn run<F: Family>(program: &mut Program, clean: &Program, input: Value) -> Outco
 ///
 /// Regorus returns its typed limit error, except from inside a function,
 /// where only that error's text is left.
-fn failure(error: &(dyn core::error::Error + Send + Sync + 'static)) -> Failure {
+fn failure<H: Head>(error: &(dyn core::error::Error + Send + Sync + 'static)) -> Failure<H> {
     let mut cause: Option<&(dyn core::error::Error + 'static)> = Some(error);
     while let Some(error) = cause {
         match error.downcast_ref::<LimitError>() {

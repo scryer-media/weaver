@@ -4441,8 +4441,6 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Kural metni çok büyük.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Kural bu sunucuda olmayan bir alanı okuyor.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Kural bu sunucuda olmayan bir işlemi ayarlıyor.",
   "next.refusal.RULE_NAME_TAKEN": "Başka bir kural bu ada sahip.",
   "next.refusal.RULE_NAME_INVALID": "Bu ad kullanılamaz.",
   "next.refusal.RULE_LIMIT_REACHED": "Daha fazla kural eklenemez.",
