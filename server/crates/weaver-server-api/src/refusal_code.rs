@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The stable codes an HTTP refusal sends as `code` beside `error`. Machine
+// The stable codes an HTTP refusal sends as `code` beside `error`, and a
+// GraphQL error in `extensions.code`. Machine
 // clients match the code, never the sentence or the HTTP status alone. A
 // released code is API: the sentence may be reworded, but a code is never
 // renamed, reused or repurposed.
@@ -13,7 +14,7 @@ use weaver_server_core::auth::{OneTimeCodeRefusal, PasskeyRefusal};
 macro_rules! refusal_codes {
     ($($(#[$meta:meta])* $name:ident => $code:literal,)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(super) enum RefusalCode {
+        pub enum RefusalCode {
             $($(#[$meta])* $name,)+
             // Refusals that carry codes of their own, under those codes.
             Passkey(PasskeyRefusal),
@@ -25,17 +26,22 @@ macro_rules! refusal_codes {
 
         impl RefusalCode {
             // Every code that is not another type's.
-            #[cfg(test)]
-            pub(super) const OWN: &'static [Self] = &[$(Self::$name,)+];
+            pub const OWN: &'static [Self] = &[$(Self::$name,)+];
 
-            pub(super) fn as_str(self) -> &'static str {
+            pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$name => $code,)+
                     Self::Passkey(refusal) => refusal.code(),
                     Self::OneTimeCode(refusal) => refusal.code(),
                     Self::SignIn(reason) => reason.code(),
-                    Self::Disabled(protocol) => protocol.names().disabled_code,
+                    Self::Disabled(protocol) => protocol.names().disabled_code.as_str(),
                 }
+            }
+        }
+
+        impl From<RefusalCode> for &'static str {
+            fn from(code: RefusalCode) -> Self {
+                code.as_str()
             }
         }
     };
@@ -109,6 +115,18 @@ refusal_codes! {
     EnvPinned => "ENV_PINNED",
     SetupHashFailed => "SETUP_HASH_FAILED",
     SetupSaveFailed => "SETUP_SAVE_FAILED",
+
+    // The MCP tools' errors, as `code` beside a `ToolReason`.
+    //
+    // A result past the tool's byte cap.
+    PayloadTooLarge => "PAYLOAD_TOO_LARGE",
+    // A value the tool cannot use, other than an argument's shape.
+    BadUserInput => "BAD_USER_INPUT",
+    // A GraphQL error that carries no code of its own.
+    McpGraphqlError => "MCP_GRAPHQL_ERROR",
+
+    // A script run's token asked for more than its run may read.
+    NotAllowedForScriptRun => "NOT_ALLOWED_FOR_SCRIPT_RUN",
 
     // As many announces wait as are taken at once.
     AnnouncesFull => "ANNOUNCES_FULL",

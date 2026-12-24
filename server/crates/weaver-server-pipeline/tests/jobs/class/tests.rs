@@ -72,7 +72,7 @@ fn a_seated_class_with_no_intake_refuses_as_taking_no_jobs() {
 fn each_class_owns_its_words_and_keys() {
     let nzb = Protocol::Nzb.names();
     assert_eq!(
-        (nzb.key, nzb.runner, nzb.disabled_code),
+        (nzb.key, nzb.runner, nzb.disabled_code.as_str()),
         ("nzb", "download pipeline", "NZB_DISABLED")
     );
     assert!(nzb.hold.is_none());
@@ -81,7 +81,7 @@ fn each_class_owns_its_words_and_keys() {
 
     let torrent = Protocol::Torrent.names();
     assert_eq!(
-        (torrent.key, torrent.runner, torrent.disabled_code),
+        (torrent.key, torrent.runner, torrent.disabled_code.as_str()),
         ("torrent", "torrent client", "TORRENTS_DISABLED")
     );
     let hold = torrent.hold.expect("torrents hold apart");

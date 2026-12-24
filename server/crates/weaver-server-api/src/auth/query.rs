@@ -5,7 +5,42 @@ use crate::observability::{spawn_blocking_with, state_error};
 
 use super::*;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
+use weaver_server_core::security::AccessMode;
 use weaver_server_core::settings::queries::SettingsQueries;
+
+// What the settings table holds of the access mode.
+enum StoredAccessMode {
+    Known(AccessMode),
+    // Not a mode Weaver writes. Shown as it is stored, and never counted as
+    // a choice the operator made.
+    Unknown(String),
+}
+
+impl StoredAccessMode {
+    fn parse(stored: String) -> Self {
+        match AccessMode::parse_setting_value(&stored) {
+            Some(mode) => Self::Known(mode),
+            None => Self::Unknown(stored),
+        }
+    }
+}
+
+// The browser policy `accessPolicy.mode` names.
+enum ShownAccessMode {
+    Stored(StoredAccessMode),
+    // The environment sets the trusted networks, so no stored mode applies.
+    Environment,
+}
+
+impl ShownAccessMode {
+    fn into_wire(self) -> String {
+        match self {
+            Self::Stored(StoredAccessMode::Known(mode)) => mode.as_setting_value().to_string(),
+            Self::Stored(StoredAccessMode::Unknown(stored)) => stored,
+            Self::Environment => "env".to_string(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct AuthQuery;
@@ -124,7 +159,7 @@ impl AuthQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<crate::auth::types::AccessPolicyStatus> {
-        use weaver_server_core::security::{AccessMode, SETTING_ACCESS_MODE};
+        use weaver_server_core::security::SETTING_ACCESS_MODE;
 
         let security = ctx.data::<weaver_server_core::security::RuntimeSecurityConfig>()?;
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
@@ -134,21 +169,21 @@ impl AuthQuery {
         // version without this setting must be distinguishable from one whose
         // operator chose login-required, or the wizard could never know it has
         // something to ask.
+        let stored_mode = stored_mode.map(StoredAccessMode::parse);
         let configured = security.authenticated_access_mode()
-            || stored_mode
-                .as_deref()
-                .and_then(AccessMode::parse_setting_value)
-                .is_some();
-        let mode = stored_mode.unwrap_or_else(|| "login_required".to_string());
+            || matches!(stored_mode, Some(StoredAccessMode::Known(_)));
+        let mode = if security.authenticated_access_mode() {
+            ShownAccessMode::Stored(StoredAccessMode::Known(AccessMode::LoginRequired))
+        } else if security.trust_env_pinned {
+            ShownAccessMode::Environment
+        } else {
+            ShownAccessMode::Stored(
+                stored_mode.unwrap_or(StoredAccessMode::Known(AccessMode::LoginRequired)),
+            )
+        };
 
         Ok(crate::auth::types::AccessPolicyStatus {
-            mode: if security.authenticated_access_mode() {
-                "login_required".to_string()
-            } else if security.trust_env_pinned {
-                "env".to_string()
-            } else {
-                mode
-            },
+            mode: mode.into_wire(),
             trusted_networks: security
                 .trusted_cidrs()
                 .iter()

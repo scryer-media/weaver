@@ -22,6 +22,7 @@
 
 mod catalog;
 mod confirm;
+pub(super) mod reason;
 mod schema_index;
 mod server;
 mod tools;
@@ -45,9 +46,9 @@ use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 
 use super::diagnostics::DiagnosticsSources;
-use super::refusal_code::RefusalCode;
 use catalog::Catalog;
 use server::WeaverMcpServer;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // MCP requests are small JSON-RPC envelopes.
 pub(crate) const MCP_MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;

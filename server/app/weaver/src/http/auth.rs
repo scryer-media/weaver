@@ -27,7 +27,7 @@ use weaver_server_core::persistence::ApiKeyStoreFault;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 use weaver_server_core::{Database, StateError};
 
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
 pub(super) const SESSION_COOKIE_NAME: &str = "weaver_session";
@@ -1169,9 +1169,9 @@ pub(super) async fn setup_handler(
     Json(body): Json<SetupRequest>,
 ) -> Response {
     use weaver_server_core::security::{
-        AUTHENTICATED_POLICY_REVISION, AccessMode, LOCAL_NETWORK_PRESETS, LOOPBACK_NETWORKS,
-        SETTING_ACCESS_MODE, SETTING_HTTP_BIND_ADDRESS, SETTING_SECURITY_POLICY_REVISION,
-        SETTING_TRUSTED_NETWORKS, ip_is_loopback, resolve_bind_address,
+        AccessMode, LOCAL_NETWORK_PRESETS, LOOPBACK_NETWORKS, PolicyRevision, SETTING_ACCESS_MODE,
+        SETTING_HTTP_BIND_ADDRESS, SETTING_SECURITY_POLICY_REVISION, SETTING_TRUSTED_NETWORKS,
+        ip_is_loopback, resolve_bind_address,
     };
 
     if auth_cache.snapshot().is_some() {
@@ -1292,7 +1292,10 @@ pub(super) async fn setup_handler(
             .trim()
             .to_string();
         let password = body.password.clone().unwrap_or_default();
-        if body.mode != "login_required" || username.is_empty() || password.is_empty() {
+        if AccessMode::parse_setting_value(&body.mode) != Some(AccessMode::LoginRequired)
+            || username.is_empty()
+            || password.is_empty()
+        {
             return failure(
                 StatusCode::BAD_REQUEST,
                 RefusalCode::InvalidSetup,
@@ -1303,7 +1306,7 @@ pub(super) async fn setup_handler(
             return failure(
                 StatusCode::BAD_REQUEST,
                 RefusalCode::InvalidPassword,
-                &error,
+                &error.to_string(),
             );
         }
         let bind_pinned = !security.bind_address_source.is_editable();
@@ -1526,7 +1529,7 @@ pub(super) async fn setup_handler(
                 return super::coded_error_response(
                     StatusCode::BAD_REQUEST,
                     RefusalCode::InvalidPassword,
-                    &error,
+                    &error.to_string(),
                 );
             }
             Some((username, password))
@@ -1612,7 +1615,10 @@ pub(super) async fn setup_handler(
             match hash_result {
                 Ok(Ok(hash)) => Some((username, hash)),
                 Ok(Err(error)) => {
-                    return super::status_error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+                    return super::status_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &error.to_string(),
+                    );
                 }
                 Err(error) => {
                     return super::status_error_response(
@@ -1651,7 +1657,7 @@ pub(super) async fn setup_handler(
         if authenticated_access_mode {
             db_for_write.set_setting(
                 SETTING_SECURITY_POLICY_REVISION,
-                AUTHENTICATED_POLICY_REVISION,
+                PolicyRevision::Authenticated.as_str(),
             )?;
         }
         if store_trusted {

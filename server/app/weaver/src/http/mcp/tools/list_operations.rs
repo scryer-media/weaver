@@ -6,11 +6,11 @@
 use serde_json::{Map, Value, json};
 
 use super::{Arguments, ToolContext, ToolEntry, ToolFuture, coded_error_with, local_read, tool};
-use crate::http::graphql::refusal;
 use crate::http::mcp::catalog::{Operation, OperationKind, one_line};
+use crate::http::mcp::reason::ToolReason;
 use crate::http::mcp::schema_index::{SchemaIndex, schema_index};
 use crate::http::mcp::server::json_result;
-use crate::http::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 pub(super) fn entry() -> ToolEntry {
     ToolEntry {
@@ -36,8 +36,8 @@ fn run(context: ToolContext, arguments: Arguments) -> ToolFuture {
             let mut facts = Map::new();
             facts.insert("skills".into(), json!(skills));
             return Ok(coded_error_with(
-                RefusalCode::InvalidInput.as_str(),
-                refusal::MCP_SKILL_UNKNOWN,
+                RefusalCode::InvalidInput,
+                ToolReason::SkillUnknown,
                 "No served operation is in this skill.",
                 facts,
             ));

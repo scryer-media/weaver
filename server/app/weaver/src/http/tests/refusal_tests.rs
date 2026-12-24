@@ -4,8 +4,8 @@
 // The `/api/*` handlers' refusals before they do any work: each keeps its
 // status and carries the same stable code the GraphQL endpoint uses.
 
-use super::super::refusal_code::RefusalCode;
 use super::*;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const READ_KEY: &str = "fixture-refusal-read-key";
 const ADMIN_KEY: &str = "fixture-refusal-admin-key";

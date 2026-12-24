@@ -10,7 +10,7 @@ use crate::persistence::sql_runtime::Commit;
 use crate::torrents::TorrentInsert;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -67,11 +67,12 @@ mod completion;
 pub mod cross_seed;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub use completion::placing_end;
+pub use completion::{Answer, Landing as StepLanding, answering};
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub use completion::{Answer, Landing as StepLanding, answering};
+pub use completion::{PlaceFault, Unplaced, placing_end};
 pub mod disk_room;
+pub mod fault;
 mod file_work;
 pub mod import;
 pub mod intake;
@@ -97,6 +98,7 @@ pub use batch::TorrentSetting;
 use checkpoints::Landing;
 pub use disk_room::disk_warning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
+pub use fault::{FailCause, StateFault};
 use intake::client_of;
 pub use intake::{AddError, AddRequest, AddSource, Placement};
 use live::{Live, Timed};
@@ -406,7 +408,7 @@ impl TorrentService {
         buffers: Arc<crate::operations::VolumeBuffers>,
         queue: SchedulerHandle,
         crashed: weaver_server_base::runtime::panic_trap::CrashMarks,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StateFault> {
         let routes = NetworkRoutes::new(Arc::clone(proxies), ROUTE_TIMEOUT);
         let mut sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
         sessions.webrtc_plan = Some(pipeline.tuner.profile_tuning().memory_plan.webrtc);
@@ -447,7 +449,7 @@ pub enum ActionError {
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
-    State(String),
+    State(StateFault),
     // The caller may not use that location (`may_place`).
     #[error("{0}")]
     Forbidden(String),
@@ -465,8 +467,8 @@ pub enum ActionError {
     Stopping,
 }
 
-fn state_error(error: StateError) -> String {
-    error.to_string()
+fn state_error(error: StateError) -> StateFault {
+    error.into()
 }
 
 // `trackers` as a torrent lists them: by tier, in the order given within a
@@ -943,7 +945,7 @@ pub struct LoadMarks {
     after: Option<JobId>,
     // Why the last page did not read, while it has not: the tick reads it
     // again, and the torrents read so far run meanwhile.
-    fault: Option<String>,
+    fault: Option<StateFault>,
     // A read of the page that failed runs.
     resuming: bool,
 }
@@ -961,12 +963,12 @@ enum Asked {
 /// Why an answer that needs every torrent was not given: the stored
 /// torrents are still being read at start. With why, when a read of them
 /// failed and is tried again.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum NotReady {
     #[error("the stored torrents are still being read; ask again shortly")]
     Loading,
     #[error("the stored torrents did not load and are being read again: {0}")]
-    Faulted(String),
+    Faulted(StateFault),
 }
 
 /// Why a list of torrents was not given.
@@ -1595,7 +1597,7 @@ impl TorrentService {
     /// Bring back every stored torrent, then keep them: the job mail, the
     /// settling of what jobs did, and, while torrents are on, the tick,
     /// which puts them in their routes' sessions as the routes answer.
-    pub async fn start(&self) -> Result<(), String> {
+    pub async fn start(&self) -> Result<(), StateFault> {
         self.open().await?;
         self.run(self.inner.sessions.on()).await;
         Ok(())
@@ -1607,7 +1609,7 @@ impl TorrentService {
     }
 
     // Why the load's last page did not read, while it has not.
-    fn load_fault(&self) -> Option<String> {
+    fn load_fault(&self) -> Option<StateFault> {
         locked(&self.inner.load_marks).fault.clone()
     }
 
@@ -1667,7 +1669,7 @@ impl TorrentService {
     /// Start as the server starts: the stored torrents are read on a task
     /// of the service's, and this returns at once.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn start_loading(&self) -> Result<(), String> {
+    pub async fn start_loading(&self) -> Result<(), StateFault> {
         self.start_seated().await
     }
 
@@ -1764,7 +1766,7 @@ impl TorrentService {
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || op(&db))
             .await
-            .map_err(|error| StateError::Database(error.to_string()))
+            .map_err(StateError::TaskEnded)
             .and_then(|result| result)
     }
 
@@ -2244,16 +2246,7 @@ impl Seams {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub type OutputMeets = Box<dyn FnMut(&Path) + Send>;
-
-// Why a torrent's unpacked files are not all beside its own, and where
-// they are.
-fn unplaced(work: &Path, error: &impl std::fmt::Display) -> String {
-    format!(
-        "the unpacked files could not be placed beside the torrent's files ({error}); they are kept in {}",
-        work.display()
-    )
-}
+pub type OutputMeets = Box<dyn FnMut(&std::path::Path) + Send>;
 
 // The bytes in hand of the files that go to disk: the progress over the
 // torrent's total, which leaves padding out as the session's own does

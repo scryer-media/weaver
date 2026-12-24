@@ -101,7 +101,7 @@ pub const SETTING_ACCESS_MODE: &str = "access_mode";
 // Marks an install that has completed the authenticated browser-policy
 // migration. Absence means the stored access mode retains legacy semantics.
 pub const SETTING_SECURITY_POLICY_REVISION: &str = "security_policy_revision";
-pub const AUTHENTICATED_POLICY_REVISION: &str = "authenticated-v1";
+pub const AUTHENTICATED_POLICY_REVISION: &str = PolicyRevision::Authenticated.as_str();
 // Settings-table key stamped when a database is created, naming the access
 // model that release introduced. Absent on an install that predates it.
 pub const SETTING_INSTALL_GENERATION: &str = "auth.installation_generation";
@@ -137,6 +137,33 @@ impl StoredSwitch {
     // `enabled` as it is stored.
     pub const fn stored(enabled: bool) -> &'static str {
         if enabled { "true" } else { "false" }
+    }
+}
+
+// What `SETTING_SECURITY_POLICY_REVISION` holds: the browser policy the
+// install last started under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyRevision {
+    Authenticated,
+    Legacy,
+}
+
+impl PolicyRevision {
+    // `None` for a value Weaver does not write. It is neither policy: it
+    // grants no authenticated mode and never reopens first-time setup.
+    pub fn from_stored(stored: &str) -> Option<Self> {
+        match stored {
+            "authenticated-v1" => Some(Self::Authenticated),
+            "legacy-v1" => Some(Self::Legacy),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authenticated => "authenticated-v1",
+            Self::Legacy => "legacy-v1",
+        }
     }
 }
 
@@ -826,11 +853,10 @@ impl RuntimeSecurityConfig {
     // warning: only the switch's own mutation writes it, so anything else is
     // damage, and the endpoint fails closed until the operator saves again.
     pub fn apply_stored_mcp_enabled(&self, stored: Option<&str>) {
-        let enabled = match stored.map(str::trim) {
-            None => true,
-            Some("true") => true,
-            Some("false") => false,
-            Some(_) => {
+        let enabled = match stored.map(StoredSwitch::parse) {
+            None | Some(StoredSwitch::On) => true,
+            Some(StoredSwitch::Off) => false,
+            Some(StoredSwitch::Damaged) => {
                 tracing::warn!(
                     "stored {SETTING_MCP_ENABLED} is not true or false; the MCP endpoint is off"
                 );
@@ -871,7 +897,8 @@ impl RuntimeSecurityConfig {
         }
         self.authenticated_access_mode.store(
             (!existing_install && legacy_access_mode.is_none())
-                || policy_revision == Some(AUTHENTICATED_POLICY_REVISION),
+                || policy_revision.and_then(PolicyRevision::from_stored)
+                    == Some(PolicyRevision::Authenticated),
             Ordering::Relaxed,
         );
     }

@@ -20,7 +20,7 @@ use weaver_server_core::Protocol;
 use weaver_server_core::rss::{AnnounceRefusal, Announced, Announcement};
 
 use super::mcp::{BodyRefusal, read_body};
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // Of a name and two links, each many times as long as any is.
 pub(super) const MAX_ANNOUNCE_BODY_BYTES: usize = 64 * 1024;

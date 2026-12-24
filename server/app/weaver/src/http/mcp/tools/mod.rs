@@ -34,8 +34,8 @@ use super::catalog::Catalog;
 use super::confirm::Confirmations;
 use super::server::json_error;
 use crate::http::diagnostics::DiagnosticsSources;
-use crate::http::graphql::refusal;
-use crate::http::refusal_code::RefusalCode;
+use crate::http::mcp::reason::ToolReason;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // Serialized bytes a `run_query` or `run_mutation` result may hold.
 pub(crate) const RESULT_MAX_BYTES: usize = 32 * 1024;
@@ -116,7 +116,7 @@ impl Arguments {
         if arguments.keys().any(|key| !accepts.contains(&key.as_str())) {
             return Err(ErrorData::invalid_params(
                 "an argument is not one this tool takes",
-                Some(json!({"reason": refusal::MCP_ARGUMENTS_INVALID})),
+                Some(json!({"reason": ToolReason::ArgumentsInvalid.as_str()})),
             ));
         }
         Ok(Self(arguments))
@@ -206,7 +206,7 @@ impl Arguments {
 pub(super) fn invalid_argument(argument: &'static str, problem: &str) -> ErrorData {
     ErrorData::invalid_params(
         format!("argument `{argument}` {problem}"),
-        Some(json!({"reason": refusal::MCP_ARGUMENTS_INVALID, "argument": argument})),
+        Some(json!({"reason": ToolReason::ArgumentsInvalid.as_str(), "argument": argument})),
     )
 }
 
@@ -237,8 +237,8 @@ pub(super) fn capped_result(value: &Value, max_bytes: usize) -> CallToolResult {
     facts.insert("result_bytes".into(), json!(text.len()));
     facts.insert("max_bytes".into(), json!(max_bytes));
     coded_error_with(
-        "PAYLOAD_TOO_LARGE",
-        refusal::MCP_RESULT_TOO_LARGE,
+        RefusalCode::PayloadTooLarge,
+        ToolReason::ResultTooLarge,
         "The result is too large; narrow it.",
         facts,
     )
@@ -249,8 +249,8 @@ pub(super) fn capped_result(value: &Value, max_bytes: usize) -> CallToolResult {
 pub(super) fn admit_diagnostics(context: &ToolContext) -> Option<CallToolResult> {
     (!context.caller.scope.is_admin()).then(|| {
         coded_error(
-            RefusalCode::Forbidden.as_str(),
-            refusal::MCP_ADMIN_REQUIRED,
+            RefusalCode::Forbidden,
+            ToolReason::AdminRequired,
             "Diagnostics need an API key with the ADMIN scope.",
         )
     })
@@ -258,13 +258,13 @@ pub(super) fn admit_diagnostics(context: &ToolContext) -> Option<CallToolResult>
 
 // A tool error built here: a code, a reason, a short message and any facts
 // in their own fields.
-pub(super) fn coded_error(code: &str, reason: &str, message: &str) -> CallToolResult {
+pub(super) fn coded_error(code: RefusalCode, reason: ToolReason, message: &str) -> CallToolResult {
     coded_error_with(code, reason, message, Map::new())
 }
 
 pub(super) fn coded_error_with(
-    code: &str,
-    reason: &str,
+    code: RefusalCode,
+    reason: ToolReason,
     message: &str,
     facts: Map<String, Value>,
 ) -> CallToolResult {
@@ -273,14 +273,14 @@ pub(super) fn coded_error_with(
 
 // One entry of a tool error's `errors` list.
 pub(super) fn error_entry(
-    code: &str,
-    reason: &str,
+    code: RefusalCode,
+    reason: ToolReason,
     message: &str,
     facts: Map<String, Value>,
 ) -> Value {
     let mut error = Map::new();
-    error.insert("code".into(), json!(code));
-    error.insert("reason".into(), json!(reason));
+    error.insert("code".into(), json!(code.as_str()));
+    error.insert("reason".into(), json!(reason.as_str()));
     error.insert("message".into(), json!(message));
     error.extend(facts);
     Value::Object(error)

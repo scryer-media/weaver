@@ -10,13 +10,15 @@ use std::path::PathBuf;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
+use weaver_server_api::posting::SourceRefusal;
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::posting::store::{
     MAX_TORRENT_TASKS, StoreError, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
     UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::torrent_create::{
-    CreateError, TorrentCreateError, TorrentCreateService, TorrentFormat, TorrentRequest, codes,
+    CreateError, TorrentCode, TorrentCreateError, TorrentCreateService, TorrentFormat,
+    TorrentRequest, code_of,
 };
 use weaver_server_core::torrents::{
     redacted_tracker_url, web_seed_without_secrets, without_web_seed_secrets,
@@ -95,10 +97,18 @@ async fn add_task(
         Ok(source) => (source, None),
         // Inside the allowed folders, a missing source is found by the run,
         // as qBittorrent's is.
-        Err(("SOURCE_MISSING", message)) => (PathBuf::from(raw.trim()), Some(message)),
-        Err(("FORBIDDEN", message)) => return text(StatusCode::FORBIDDEN, message),
-        Err(("INTERNAL", message)) => return internal(message),
-        Err((_, message)) => return text(StatusCode::BAD_REQUEST, message),
+        Err(refusal @ SourceRefusal::Missing) => {
+            (PathBuf::from(raw.trim()), Some(refusal.message()))
+        }
+        Err(refusal @ (SourceRefusal::Outside | SourceRefusal::AllowedFolder)) => {
+            return text(StatusCode::FORBIDDEN, refusal.message());
+        }
+        Err(refusal @ SourceRefusal::CheckFailed) => return internal(refusal.message()),
+        Err(
+            refusal @ (SourceRefusal::NotPlain
+            | SourceRefusal::NoFolder
+            | SourceRefusal::MissingOutside),
+        ) => return text(StatusCode::BAD_REQUEST, refusal.message()),
     };
     let mut request = TorrentRequest::new(source);
     request.format = match params.get("format").map(str::to_ascii_lowercase).as_deref() {
@@ -128,17 +138,14 @@ async fn add_task(
         .map(str::to_owned);
     let created = match missing {
         Some(message) => {
-            let error = (
-                codes::TORRENT_SOURCE_UNREADABLE.to_owned(),
-                message.to_owned(),
-            );
+            let error = (TorrentCode::SourceUnreadable, message.to_owned());
             creator.create_failed(request, error).await
         }
         None => match creator.create(request.clone()).await {
             // What qBittorrent's task finds only once it runs is a failed
             // task here too, kept as any failed job is.
             Err(TorrentCreateError::Refused(error)) if found_by_the_run(&error) => {
-                let error = (codes::of(&error).to_owned(), error.to_string());
+                let error = (code_of(&error), error.to_string());
                 creator.create_failed(request, error).await
             }
             created => created,
@@ -167,7 +174,8 @@ fn found_by_the_run(error: &CreateError) -> bool {
 // failed task. Weaver keeps such a job created.
 fn seeding_failed(row: &UploadJobRow) -> bool {
     row.status == UploadStatus::Created
-        && row.error_code.as_deref() == Some(codes::TORRENT_SEED_FAILED)
+        && row.error_code.as_deref().and_then(TorrentCode::from_stored)
+            == Some(TorrentCode::SeedFailed)
 }
 
 fn refused(error: TorrentCreateError) -> Response {

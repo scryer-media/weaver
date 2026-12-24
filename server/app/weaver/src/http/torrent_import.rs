@@ -18,6 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
+use weaver_server_core::Protocol;
 use weaver_server_core::categories::model::resolve_category_config;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::{Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy};
@@ -81,7 +82,7 @@ impl ImportError {
             Self::TooLarge => "TORRENT_IMPORT_TOO_LARGE",
             Self::Invalid(_) => "TORRENT_IMPORT_INVALID",
             Self::BadRequest => "TORRENT_IMPORT_BAD_REQUEST",
-            Self::Disabled => "TORRENTS_DISABLED",
+            Self::Disabled => Protocol::Torrent.names().disabled_code.as_str(),
             Self::Failed => "TORRENT_IMPORT_FAILED",
         }
     }
@@ -202,11 +203,17 @@ impl RefusalCode {
             Self::ExecutableFile => "EXECUTABLE_FILE",
             Self::Unnamed => "UNNAMED",
             Self::FilesLeaving => "FILES_LEAVING",
-            Self::TorrentsDisabled => "TORRENTS_DISABLED",
+            Self::TorrentsDisabled => Protocol::Torrent.names().disabled_code.as_str(),
             Self::InvalidTorrent => "INVALID_TORRENT",
             Self::Stopping => "STOPPING",
             Self::Failed => "FAILED",
         }
+    }
+}
+
+impl Serialize for RefusalCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -280,12 +287,21 @@ struct CategoryAsked {
     save_path: Option<String>,
 }
 
-const fn outcome(mode: Mode, verdict: Verdict) -> Option<&'static str> {
+// What bringing a torrent over did, as `outcome` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Outcome {
+    Added,
+    AlreadyHere,
+    Refused,
+}
+
+const fn outcome(mode: Mode, verdict: Verdict) -> Option<Outcome> {
     match (mode, verdict) {
         (Mode::Preview, _) | (Mode::Apply, Verdict::Clear) => None,
-        (Mode::Apply, Verdict::Added(_)) => Some("ADDED"),
-        (Mode::Apply, Verdict::AlreadyHere(_)) => Some("ALREADY_HERE"),
-        (Mode::Apply, Verdict::Refused(_)) => Some("REFUSED"),
+        (Mode::Apply, Verdict::Added(_)) => Some(Outcome::Added),
+        (Mode::Apply, Verdict::AlreadyHere(_)) => Some(Outcome::AlreadyHere),
+        (Mode::Apply, Verdict::Refused(_)) => Some(Outcome::Refused),
     }
 }
 
@@ -354,8 +370,8 @@ struct ImportAnswer {
     has_metadata: bool,
     already_here: bool,
     goal: Option<GoalAnswer>,
-    outcome: Option<&'static str>,
-    refusal: Option<&'static str>,
+    outcome: Option<Outcome>,
+    refusal: Option<RefusalCode>,
     job_id: Option<u64>,
 }
 
@@ -577,7 +593,7 @@ async fn brought(
             answer.already_here = true;
             answer.job_id = Some(job_id.0);
         }
-        Verdict::Refused(code) => answer.refusal = Some(code.as_str()),
+        Verdict::Refused(code) => answer.refusal = Some(code),
     }
     answer
 }

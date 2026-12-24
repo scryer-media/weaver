@@ -92,10 +92,10 @@ impl Slow {
 }
 
 // Every event a tracker has heard so far.
-fn events_heard(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Vec<String> {
+fn events_heard(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Vec<Told> {
     let mut events = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        events.extend(heard.event);
+        events.extend(heard.event.named());
     }
     events
 }
@@ -144,10 +144,7 @@ async fn a_slow_torrent_takes_no_slot_as_its_trackers_hear_it() {
     let (second_url, mut second) = heard_tracker(&[]).await;
     let a = one.add(1, Some(&first_url), false, false).await;
     let b = one.add(2, Some(&second_url), false, false).await;
-    assert_eq!(
-        next_event(&mut first).await.event.as_deref(),
-        Some("started")
-    );
+    assert_eq!(next_event(&mut first).await.event, Told::Started);
     started_accepted(one.service(), a).await;
     one.running(a).await;
     assert!(one.queued(b).await);
@@ -162,7 +159,7 @@ async fn a_slow_torrent_takes_no_slot_as_its_trackers_hear_it() {
     assert!(!one.queued(a).await, "it runs on");
     assert!(!one.queued(b).await);
     let started = next_event(&mut second).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(one.service(), b).await;
     assert!(
         events_heard(&mut first).is_empty(),
@@ -180,7 +177,7 @@ async fn a_slow_torrent_takes_no_slot_as_its_trackers_hear_it() {
     assert!(one.queued(b).await);
     assert!(!one.queued(a).await);
     let stopped = next_event(&mut second).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     assert!(events_heard(&mut first).is_empty());
 
@@ -190,7 +187,7 @@ async fn a_slow_torrent_takes_no_slot_as_its_trackers_hear_it() {
     one.tick_after(TIMER_MS).await;
     assert!(one.slow(a).await);
     let again = next_event(&mut second).await;
-    assert_eq!(again.event.as_deref(), Some("started"));
+    assert_eq!(again.event, Told::Started);
     assert_eq!((again.downloaded, again.uploaded), (0, 0));
     assert_eq!(again.left, started.left);
     assert_eq!(again.identity(), started.identity());
@@ -210,10 +207,7 @@ async fn a_turn_lost_to_a_recovered_torrent_owes_no_stopped_unanswered() {
     one.tick_after(0).await;
     one.tick_after(TIMER_MS).await;
     assert!(one.slow(a).await);
-    assert_eq!(
-        next_event(&mut second).await.event.as_deref(),
-        Some("started")
-    );
+    assert_eq!(next_event(&mut second).await.event, Told::Started);
 
     one.rate_kib(0).await;
     one.tick_after(0).await;

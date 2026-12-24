@@ -1214,7 +1214,7 @@ async fn a_reannounce_reaches_the_tracker_now() {
 // and the counters it carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Heard {
-    pub(super) event: Option<String>,
+    pub(super) event: Told,
     key: String,
     peer_id: String,
     pub(super) downloaded: u64,
@@ -1232,7 +1232,7 @@ impl Heard {
         };
         let count = |name: &str| field(name).unwrap().parse().unwrap();
         Self {
-            event: field("event"),
+            event: Told::of(field("event").as_deref()),
             key: field("key").unwrap(),
             peer_id: field("peer_id").unwrap(),
             downloaded: count("downloaded"),
@@ -1329,10 +1329,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     let (url, mut announces) = heard_tracker(&[]).await;
     let (rig, job_id, data, _, _) = seeding_beside_a_taken_name().await;
     tracked(&rig.service, job_id, &url).await;
-    assert_eq!(
-        next_event(&mut announces).await.event.as_deref(),
-        Some("started")
-    );
+    assert_eq!(next_event(&mut announces).await.event, Told::Started);
     announces_answered(&rig.service, job_id).await;
 
     let free = rig.dir.path().join("free");
@@ -1353,18 +1350,18 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     // The run that ended and the run that began each tell the tracker on
     // their own, so it may read the two in either order.
     let mut between = [
-        next_event(&mut announces).await.event.unwrap(),
-        next_event(&mut announces).await.event.unwrap(),
+        next_event(&mut announces).await.event,
+        next_event(&mut announces).await.event,
     ];
     between.sort();
-    assert_eq!(between, ["started", "stopped"]);
+    assert_eq!(between, [Told::Started, Told::Stopped]);
     announces_answered(&rig.service, job_id).await;
     rig.service.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
 }
 
 // The next announce heard that carries an event.
@@ -1373,7 +1370,7 @@ pub(super) async fn next_event(
 ) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
-        if heard.event.is_some() {
+        if heard.event != Told::Regular {
             return heard;
         }
     }
@@ -1399,15 +1396,15 @@ async fn a_paused_and_resumed_torrent_keeps_its_key_and_peer_id() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
 
     rig.service.pause(job_id).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     rig.service.resume(job_id).await.unwrap();
     let again = next_event(&mut announces).await;
-    assert_eq!(again.event.as_deref(), Some("started"));
+    assert_eq!(again.event, Told::Started);
 
     assert_eq!(stopped.identity(), started.identity());
     assert_eq!(again.identity(), started.identity());
@@ -1435,7 +1432,7 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert!(started.peer_id.starts_with("-WV"), "{started:?}");
     // No announce waits for its answer, so the stop below owes `stopped`.
     announces_answered(&rig.service, job_id).await;
@@ -1475,10 +1472,10 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     rig.service.follow_routes().await;
 
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     let again = next_event(&mut announces).await;
-    assert_eq!(again.event.as_deref(), Some("started"));
+    assert_eq!(again.event, Told::Started);
     assert!(again.peer_id.starts_with("-qB5300-"), "{again:?}");
     // The torrent's own bytes after the prefix are kept; the two shapes
     // escape them differently, so they are compared unescaped.
@@ -1540,7 +1537,7 @@ async fn a_torrent_with_every_file_unwanted_starts_and_stops_and_never_completes
     let mut published = rig.service.inner.published.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!(
         (started.left, started.downloaded, started.uploaded),
         (160, 0, 0)
@@ -1568,10 +1565,13 @@ async fn a_torrent_with_every_file_unwanted_starts_and_stops_and_never_completes
     }
     let events: Vec<_> = after
         .iter()
-        .filter_map(|heard| heard.event.as_deref())
+        .filter_map(|heard| heard.event.named())
         .collect();
-    assert_eq!(events, ["stopped"], "{after:?}");
-    let stopped = after.iter().find(|heard| heard.event.is_some()).unwrap();
+    assert_eq!(events, [Told::Stopped], "{after:?}");
+    let stopped = after
+        .iter()
+        .find(|heard| heard.event != Told::Regular)
+        .unwrap();
     assert_eq!(
         (stopped.left, stopped.downloaded, stopped.uploaded),
         (160, 0, 0)
@@ -1635,7 +1635,7 @@ async fn finished_by_ignoring() -> FinishedByIgnoring {
     let mut settled = rig.service.inner.settled.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!(
         (started.left, started.downloaded, started.uploaded),
         (data.len() as u64, 0, 0)
@@ -1717,10 +1717,13 @@ async fn a_torrent_whose_missing_files_are_set_ignored_finishes_without_complete
     }
     let events: Vec<_> = after
         .iter()
-        .filter_map(|heard| heard.event.as_deref())
+        .filter_map(|heard| heard.event.named())
         .collect();
-    assert_eq!(events, ["stopped"], "{after:?}");
-    let stopped = after.iter().find(|heard| heard.event.is_some()).unwrap();
+    assert_eq!(events, [Told::Stopped], "{after:?}");
+    let stopped = after
+        .iter()
+        .find(|heard| heard.event != Told::Regular)
+        .unwrap();
     assert_eq!((stopped.left, stopped.downloaded), (half, half));
     assert_eq!(stopped.identity(), started.identity());
 }
@@ -1789,7 +1792,7 @@ async fn an_ignored_file_wanted_again_downloads_and_completes_once() {
     let handle = handle_of(&rig.service, job_id).await;
     handle.wait_until_completed().await.unwrap();
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     assert_eq!(
         (completed.left, completed.downloaded),
         (0, data.len() as u64)
@@ -1819,9 +1822,9 @@ async fn an_ignored_file_wanted_again_downloads_and_completes_once() {
     seeding.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
 }
 
 // A private torrent with nothing in hand, every file then set ignored, has
@@ -1861,7 +1864,7 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
     let mut settled = rig.service.inner.settled.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!((started.left, started.downloaded), (data.len() as u64, 0));
     started_accepted(&rig.service, job_id).await;
 
@@ -1909,7 +1912,7 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
         .await
         .unwrap();
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     assert_eq!(
         (completed.left, completed.downloaded),
         (0, data.len() as u64)
@@ -1934,9 +1937,9 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
     seeding.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
     rig.db.admitted_so_far().await;
     assert_eq!(
         rig.db
@@ -1963,7 +1966,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     tracked(&rig.service, job, &url).await;
     rig.service.resume(job).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     announces_answered(&rig.service, job).await;
 
     let mut settings = rig.service.settings();
@@ -1999,7 +2002,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job).await.unwrap();
     let next = announces.recv().await.unwrap();
-    assert_eq!(next.event, None);
+    assert_eq!(next.event, Told::Regular);
     assert_eq!(next.identity(), started.identity());
     rig.service.stop().await;
 }
@@ -2034,7 +2037,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     let old = handle_of(&rig.service, job_id).await;
     old.wait_until_completed().await.unwrap();
     let before = old.totals();
@@ -2042,7 +2045,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     // The old session's `completed` is answered before the move, so the new
     // session owes none and nothing of the old one's is under way.
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     announces_answered(&rig.service, job_id).await;
 
     rig.routes.route(TorrentScope::Default, 2);
@@ -2055,7 +2058,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     assert!(announces.try_recv().is_err());
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert_eq!(
         (again.downloaded, again.uploaded),
@@ -2089,7 +2092,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     rig.service.stop().await;
     let mut stopped = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        if heard.event.as_deref() == Some("stopped") {
+        if heard.event == Told::Stopped {
             stopped.push(heard);
         }
     }
@@ -2135,13 +2138,13 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     let old = handle_of(&rig.service, job_id).await;
     old.wait_until_completed().await.unwrap();
     let before = old.totals();
     assert_eq!(before.downloaded_bytes, data.len() as u64);
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     announces_answered(&rig.service, job_id).await;
     let first = session_of(&rig.service, job_id).await;
 
@@ -2155,7 +2158,7 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
     assert!(announces.try_recv().is_err());
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert_eq!(
         (again.downloaded, again.uploaded),
@@ -2165,12 +2168,16 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
 
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     assert_eq!(stopped.downloaded, before.downloaded_bytes);
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
 }
 
@@ -2195,7 +2202,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
 
     // A move is not a start: the tracker answered `started`, so the new
@@ -2205,7 +2212,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     started_accepted(&rig.service, job_id).await;
 
@@ -2213,11 +2220,15 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     // remove.
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
 }
 
@@ -2245,7 +2256,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
     let before = session_of(&rig.service, job_id).await;
 
@@ -2253,7 +2264,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert!(!Arc::ptr_eq(
         &session_of(&rig.service, job_id).await,
@@ -2266,11 +2277,15 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     // remove.
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
     network.shutdown().await;
 }
@@ -2295,11 +2310,11 @@ async fn a_torrent_removed_and_added_again_takes_a_new_identity() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let first = next_event(&mut announces).await;
-    assert_eq!(first.event.as_deref(), Some("started"));
+    assert_eq!(first.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
 
     let job_id = rig
         .service
@@ -2312,7 +2327,7 @@ async fn a_torrent_removed_and_added_again_takes_a_new_identity() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let second = next_event(&mut announces).await;
-    assert_eq!(second.event.as_deref(), Some("started"));
+    assert_eq!(second.event, Told::Started);
     assert_ne!(second.key, first.key);
     assert_ne!(second.peer_id, first.peer_id);
     rig.service.stop().await;

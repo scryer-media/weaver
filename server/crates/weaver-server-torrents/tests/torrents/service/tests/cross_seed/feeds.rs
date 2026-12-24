@@ -262,18 +262,16 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     tracked(&service, job_id, &url).await;
     let started = heard_past(&mut heard, 0).await;
     assert_eq!(
-        ["event", "uploaded", "downloaded", "left"].map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0"), Some("0")],
+        (
+            event(&started),
+            ["uploaded", "downloaded", "left"].map(|name| said(&started, name))
+        ),
+        (Told::Started, [Some("0"); 3]),
         "{started}"
     );
     announces_answered(&service, job_id).await;
     service.stop().await;
-    let events: Vec<_> = heard
-        .borrow()
-        .iter()
-        .map(|request| said(request, "event").unwrap_or_default().to_owned())
-        .collect();
-    assert_eq!(events, ["started", "stopped"]);
+    assert_eq!(events(&heard), [Told::Started, Told::Stopped]);
 }
 
 // In the queue and in history an automatic cross-seed is in the category

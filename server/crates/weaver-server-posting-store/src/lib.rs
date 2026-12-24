@@ -5,10 +5,12 @@
 // unsettled job carries, and the saved posting settings (the defaults and
 // named profiles) a new usenet post's settings resolve through.
 
+pub mod code;
 pub mod model;
 pub mod settings;
 pub mod store;
 
+pub use code::{PostingCode, TorrentCode, UPLOADS_UNAVAILABLE, UploadErrorCode};
 pub use model::{
     JobFailure, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES,
     MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob,

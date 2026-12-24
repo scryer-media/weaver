@@ -16,8 +16,9 @@ use crate::auth::{
     AdminGuard, FreshAdminGuard, generate_api_key, graphql_error, hash_api_key, invalid_input,
 };
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::Database;
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, SigningKeys};
+use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, ApiKeyRow, SigningKeys};
 
 #[derive(Default)]
 pub(crate) struct AuthMutation;
@@ -105,7 +106,7 @@ impl AuthMutation {
         let security = ctx.data::<RuntimeSecurityConfig>()?;
         if matches!(security.bind_address_source, BindAddressSource::Environment) {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 "WEAVER_HTTP_BIND_ADDRESS is set in this deployment's environment, \
                  which takes precedence; change it there instead",
             ));
@@ -175,13 +176,13 @@ impl AuthMutation {
         enabled: bool,
     ) -> Result<crate::auth::types::McpServerStatus> {
         use weaver_server_core::security::{
-            ENV_MCP_ENABLED, RuntimeSecurityConfig, SETTING_MCP_ENABLED,
+            ENV_MCP_ENABLED, RuntimeSecurityConfig, SETTING_MCP_ENABLED, StoredSwitch,
         };
 
         let security = ctx.data::<RuntimeSecurityConfig>()?;
         if security.mcp_enabled_env.is_some() {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 format!(
                     "{ENV_MCP_ENABLED} is set in this deployment's environment, which takes \
                  precedence; change it there instead"
@@ -196,7 +197,7 @@ impl AuthMutation {
         spawn_blocking_with(
             move || {
                 saving.save_stored_mcp_enabled(enabled, || {
-                    db.set_setting(SETTING_MCP_ENABLED, if enabled { "true" } else { "false" })
+                    db.set_setting(SETTING_MCP_ENABLED, StoredSwitch::stored(enabled))
                 })
             },
             state_error,
@@ -323,7 +324,7 @@ impl AuthMutation {
         }
         if security.trust_env_pinned {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 "WEAVER_TRUSTED_CIDRS is set in this deployment's environment, which takes \
                  precedence; change it there instead",
             ));
@@ -429,7 +430,8 @@ impl AuthMutation {
         if username.is_empty() || password.is_empty() {
             return Err(invalid_input("username and password must not be empty"));
         }
-        crate::auth::check_password_length(&password).map_err(invalid_input)?;
+        crate::auth::check_password_length(&password)
+            .map_err(|error| invalid_input(error.to_string()))?;
         let permit = weaver_server_core::auth::service::password_work_permit()
             .map_err(|message| crate::auth::guards::graphql_error("AUTH_BUSY", message))?;
         // Hashing fails only inside Weaver: a salt or argon2 fault.
@@ -438,7 +440,7 @@ impl AuthMutation {
                 let _permit = permit;
                 crate::auth::hash_password(&password)
             },
-            |message| graphql_error("INTERNAL", message),
+            |error| graphql_error("INTERNAL", error.to_string()),
         )
         .await?;
         let db = ctx.data::<Database>()?.clone();
@@ -488,7 +490,8 @@ impl AuthMutation {
         current_password: String,
         new_password: String,
     ) -> Result<bool> {
-        crate::auth::check_password_length(&new_password).map_err(invalid_input)?;
+        crate::auth::check_password_length(&new_password)
+            .map_err(|error| invalid_input(error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         let auth_cache = ctx.data::<crate::auth::LoginAuthCache>()?.clone();
         let db2 = db.clone();
@@ -511,7 +514,7 @@ impl AuthMutation {
                     ));
                 }
                 crate::auth::hash_password(&new_password)
-                    .map_err(|message| graphql_error("INTERNAL", message))
+                    .map_err(|error| graphql_error("INTERNAL", error.to_string()))
             },
             |error| error,
         )

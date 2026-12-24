@@ -1152,7 +1152,7 @@ impl TorrentService {
             }
             self.queue_taken(&mut live, &mut gathered);
             if let Err(error) = self.write_stops(&mut gathered).await {
-                outcome = failed(outcome, &stopped, &error);
+                outcome = failed(outcome, &stopped, error);
             }
         }
         self.land(gathered).await;

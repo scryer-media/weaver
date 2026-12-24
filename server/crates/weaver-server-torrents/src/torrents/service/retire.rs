@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::checkpoints::LaneSave;
+use super::fault::Shared;
 use super::intake::Resolving;
 use super::live::Live;
 use super::scripts::{Ending, StoppedSeeding};
 use super::{
-    ActionError, Leaving, MemoryRelease, TorrentService, hashes_of, report, unpacking_dir,
+    ActionError, FailCause, Leaving, MemoryRelease, StateFault, TorrentService, hashes_of, report,
+    unpacking_dir,
 };
 use crate::StateError;
 use crate::jobs::JobId;
@@ -62,7 +65,7 @@ impl TorrentService {
     }
 
     // The torrent cannot go on: it leaves as a failed job and its data stays.
-    pub async fn fail(&self, job_id: JobId, error: String) {
+    pub async fn fail(&self, job_id: JobId, cause: FailCause) {
         let torrent = {
             let mut live = self.live_for_edit(&[job_id]).await;
             // One whose removal has begun is the removal's to retire: a
@@ -73,8 +76,8 @@ impl TorrentService {
             if let Some(torrent) = live.get_mut(&job_id)
                 && torrent.removing
             {
-                tracing::debug!(job_id = job_id.0, error = %error, "a torrent being removed failed; its removal retires it");
-                torrent.failed_removing.get_or_insert(error);
+                tracing::debug!(job_id = job_id.0, error = %cause, "a torrent being removed failed; its removal retires it");
+                torrent.failed_removing.get_or_insert(cause);
                 return;
             }
             self.unlive(&mut live, job_id)
@@ -83,6 +86,8 @@ impl TorrentService {
             return;
         };
         self.fail_hold().await;
+        // The words its history and its scripts keep.
+        let error = cause.to_string();
         // What its start promised and did not land goes back.
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
@@ -151,7 +156,7 @@ impl TorrentService {
         tee.stop().await;
         tee.stop_checkpoints();
         drop(
-            self.queue_save(job_id, "torrent_checkpoint_let_go", move |db| {
+            self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
                 db.forget_checkpoint_failure(job_id);
                 Ok(())
             }),
@@ -570,7 +575,7 @@ impl TorrentService {
                 .await
         })
         .await
-        .map_err(|error| ActionError::State(format!("the removal did not finish: {error}")))?
+        .map_err(|error| ActionError::State(StateFault::RemovalEnded(error.into())))?
     }
 
     // `remove_as` once its gate is held, on a task of its own.
@@ -600,7 +605,7 @@ impl TorrentService {
             Err(StateError::OutOfSpace(error)) => {
                 tracing::warn!(job_id = job_id.0, error = %error, "no room to mark a torrent's removal; it goes on unmarked");
             }
-            Err(error) => return Err(self.mark_refused(job_id, &error).await),
+            Err(error) => return Err(self.mark_refused(job_id, error.into()).await),
         }
         self.remove_marked(job_id, delete_files, ending, Shown::Now, None)
             .await
@@ -638,7 +643,11 @@ impl TorrentService {
     // A removal whose mark was refused ends: the torrent is live again, and
     // a failure that came while it was being removed, the removal's to
     // retire, fails it now.
-    pub(super) async fn mark_refused(&self, job_id: JobId, error: &StateError) -> ActionError {
+    pub(super) async fn mark_refused(
+        &self,
+        job_id: JobId,
+        error: Shared<StateError>,
+    ) -> ActionError {
         let failed = self
             .inner
             .live
@@ -652,9 +661,7 @@ impl TorrentService {
         if let Some(failed) = failed {
             self.fail(job_id, failed).await;
         }
-        ActionError::State(format!(
-            "the torrent was not removed: its removal could not be recorded ({error})"
-        ))
+        ActionError::State(StateFault::RemovalUnmarked(error))
     }
 
     // The rest of a removal once its mark is written: out of the live
@@ -896,7 +903,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         to: (Option<String>, Option<String>),
-    ) -> Result<(), StateError> {
+    ) -> Result<(), StateFault> {
         #[cfg(any(test, feature = "test-support"))]
         self.inner.holds.moving.wait().await;
         self.write_held(job_id, Some(to)).await
@@ -907,7 +914,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         to: Option<(Option<String>, Option<String>)>,
-    ) -> Result<(), StateError> {
+    ) -> Result<(), StateFault> {
         let (storage, files, layout, renamed) = self
             .with_torrent(job_id, |torrent| {
                 Ok((
@@ -918,7 +925,7 @@ impl TorrentService {
                 ))
             })
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateFault::HeldUnread(Box::new(error)))?;
         let adding = to.is_some();
         let (storage, files) = to.unwrap_or((storage, files));
         let db = self.inner.db.clone();
@@ -954,7 +961,9 @@ impl TorrentService {
             db.set_torrent_held(job_id, held)
         })
         .await
-        .map_err(|error| StateError::Database(error.to_string()))?
+        .map_err(StateError::TaskEnded)
+        .and_then(|written| written)
+        .map_err(StateFault::from)
     }
 }
 

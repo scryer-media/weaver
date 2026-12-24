@@ -2263,7 +2263,7 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .wait_for(|events| {
             events
                 .iter()
-                .filter(|(event, _)| event == "started")
+                .filter(|(event, _)| *event == Told::Started)
                 .count()
                 == 2
         })
@@ -2309,9 +2309,9 @@ async fn a_torrent_removed_under_a_read_of_it_is_not_brought_back() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     let taken: usize = again
         .inner
         .sessions
@@ -2634,7 +2634,7 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .unwrap();
     tracked(&rig.service, job_id, &url).await;
     answered
-        .wait_for(|events| events.iter().any(|(event, _)| event == "started"))
+        .wait_for(|events| events.iter().any(|(event, _)| *event == Told::Started))
         .await
         .unwrap();
     rig.service.stop().await;
@@ -2686,9 +2686,9 @@ async fn a_restored_torrent_joins_one_session_though_its_route_changed() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     // Each session numbers the torrents it takes from 0: the one that took
     // the torrent gives the next 1, and the other, which never took it, 0.
     assert_eq!(running.len(), 2);
@@ -2992,7 +2992,7 @@ async fn a_crash_after_completing_restores_every_piece() {
     // all kept by the settle that completed it.
     assert_eq!(kept_pieces(&rig.db, job_id), 4);
     answered
-        .wait_for(|events| events.iter().any(|(event, _)| event == "completed"))
+        .wait_for(|events| events.iter().any(|(event, _)| *event == Told::Completed))
         .await
         .unwrap();
     // The process ends here: its sessions go with it, and nothing else is
@@ -3022,9 +3022,9 @@ async fn a_crash_after_completing_restores_every_piece() {
         .await
         .unwrap()[before..]
         .iter()
-        .map(|(event, _)| event.clone())
+        .map(|(event, _)| *event)
         .collect::<Vec<_>>();
-    assert_eq!(heard, ["started", "stopped"]);
+    assert_eq!(heard, [Told::Started, Told::Stopped]);
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(view.run_downloaded_bytes, 0);
     assert!(view.completed_at_ms.is_some());

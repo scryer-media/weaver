@@ -22,7 +22,7 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
 
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 struct BackupDownload {
     file: tokio::fs::File,

@@ -4,9 +4,9 @@
 // The GraphQL endpoint's refusals before the schema runs: each keeps its
 // status and carries a stable code a machine client can match.
 
-use super::super::graphql::refusal;
-use super::super::refusal_code::RefusalCode;
+use super::super::mcp::reason::ToolReason;
 use super::*;
+use weaver_server_api::refusal_code::RefusalCode;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::security::RuntimeSecurityConfig;
@@ -75,7 +75,8 @@ async fn send(app: Router, request: Request<Body>) -> (StatusCode, serde_json::V
 fn refusal_codes_are_distinct_screaming_snake() {
     let mut seen = std::collections::BTreeSet::new();
     let own = RefusalCode::OWN.iter().map(|code| code.as_str());
-    for code in own.chain(refusal::ALL.iter().copied()) {
+    let reasons = ToolReason::ALL.iter().map(|reason| reason.as_str());
+    for code in own.chain(reasons) {
         assert!(seen.insert(code), "duplicate code {code}");
         assert!(
             !code.is_empty()

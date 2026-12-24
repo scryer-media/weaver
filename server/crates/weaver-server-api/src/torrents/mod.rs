@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use async_graphql::{Context, Lookahead, Result};
+use weaver_server_core::Protocol;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::snapshot::TorrentRow;
@@ -24,13 +25,18 @@ use weaver_server_core::torrents::service::{ListError, NotReady, TorrentService,
 
 use crate::auth::{graphql_error, invalid_input, not_found};
 use crate::observability::state_error;
+use crate::refusal_code::RefusalCode;
 use types::TorrentGql;
 
 // The torrent client. It starts with the server; the settings turn it on
 // and off while it runs.
 fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
-    ctx.data_opt::<TorrentService>()
-        .ok_or_else(|| graphql_error("TORRENTS_DISABLED", "the torrent client is not running"))
+    ctx.data_opt::<TorrentService>().ok_or_else(|| {
+        graphql_error(
+            RefusalCode::Disabled(Protocol::Torrent),
+            "the torrent client is not running",
+        )
+    })
 }
 
 // What one torrent's selection `field` shows beside its own fields. Its
@@ -305,7 +311,7 @@ pub(crate) async fn reload_tracker_rules(ctx: &Context<'_>) -> Result<()> {
         torrents
             .reload_tracker_rules()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
     }
     Ok(())
 }

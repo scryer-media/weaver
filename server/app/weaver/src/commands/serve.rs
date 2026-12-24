@@ -131,13 +131,13 @@ pub(crate) async fn run(
             )?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-                weaver_server_core::security::AUTHENTICATED_POLICY_REVISION,
+                weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
             )?;
         }
     } else {
         db.set_setting(
             weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
-            "legacy-v1",
+            weaver_server_core::security::PolicyRevision::Legacy.as_str(),
         )?;
         security.mark_security_configured();
     }
@@ -1250,12 +1250,14 @@ fn prepare_credentialless_legacy_migration(
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
     use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
-    use weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION;
+    use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
         && matches!(
-            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?.as_deref(),
-            None | Some("legacy-v1")
+            db.get_setting(SETTING_SECURITY_POLICY_REVISION)?
+                .as_deref()
+                .map(PolicyRevision::from_stored),
+            None | Some(Some(PolicyRevision::Legacy))
         )
         && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
         && db.get_auth_credentials()?.is_none()

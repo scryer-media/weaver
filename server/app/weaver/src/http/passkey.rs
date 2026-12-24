@@ -25,7 +25,7 @@ use super::auth::{
     LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, login_client_id,
     open_browser_session, signed_in_answer,
 };
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // An assertion is a few kilobytes at most.
 const BODY_LIMIT_BYTES: usize = 64 * 1024;

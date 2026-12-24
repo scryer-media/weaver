@@ -178,7 +178,7 @@ impl AuthRepositoryQueries for Database {
                 Box::pin(async move {
                     for (key, value) in [
                         (SETUP_PENDING_SETTING_KEY, SetupPending::Pending.as_str()),
-                        (weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION, weaver_server_base::security::AUTHENTICATED_POLICY_REVISION),
+                        (weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION, weaver_server_base::security::PolicyRevision::Authenticated.as_str()),
                     ] {
                         tx.execute(
                             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -245,11 +245,11 @@ impl AuthRepositoryQueries for Database {
                     }
                     tx.execute(
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        &[SqlArg::Text(weaver_server_base::security::SETTING_ACCESS_MODE.to_string()), SqlArg::Text("login_required".to_string())],
+                        &[SqlArg::Text(weaver_server_base::security::SETTING_ACCESS_MODE.to_string()), SqlArg::Text(weaver_server_base::security::AccessMode::LoginRequired.as_setting_value().to_string())],
                     ).await?;
                     tx.execute(
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        &[SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()), SqlArg::Text(weaver_server_base::security::AUTHENTICATED_POLICY_REVISION.to_string())],
+                        &[SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()), SqlArg::Text(weaver_server_base::security::PolicyRevision::Authenticated.as_str().to_string())],
                     ).await?;
                     let session = setup.browser_session;
                     tx.execute(

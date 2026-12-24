@@ -17,7 +17,6 @@ mod oauth;
 mod oidc;
 mod pairing;
 mod passkey;
-mod refusal_code;
 mod request_metrics;
 mod routes;
 mod sabnzbd;
@@ -40,6 +39,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::decompression::RequestDecompressionLayer;
 use tracing::info;
 
+use weaver_server_api::refusal_code::RefusalCode;
 use weaver_server_api::{BackupService, RssService, WeaverSchema};
 use weaver_server_core::Database;
 use weaver_server_core::SchedulerHandle;
@@ -53,8 +53,6 @@ pub(crate) use self::auth::hash_to_hex;
 pub(crate) use self::metrics::PrometheusMetricsExporter;
 pub(crate) use self::request_metrics::HttpMetricsHandle;
 pub(crate) use self::upgrade_splash::UpgradeSplash;
-
-use self::refusal_code::RefusalCode;
 
 #[derive(Clone)]
 struct SessionToken(Arc<String>);

@@ -14,11 +14,11 @@ use serde_json::{Map, Value, json};
 use super::{
     Arguments, ToolContext, ToolEntry, ToolFuture, coded_error, coded_error_with, local_read, tool,
 };
-use crate::http::graphql::refusal;
 use crate::http::mcp::catalog::{Catalog, Operation, Resolution, cut_line};
+use crate::http::mcp::reason::ToolReason;
 use crate::http::mcp::schema_index::{NamedType, SchemaIndex, base_name, schema_index};
 use crate::http::mcp::server::json_result;
-use crate::http::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // Input-object levels expanded below the variables.
 const MAX_TYPE_DEPTH: usize = 4;
@@ -77,8 +77,8 @@ pub(super) fn find_operation<'a>(
                 facts.insert("skills".into(), json!(skills));
             }
             Err(coded_error_with(
-                RefusalCode::InvalidInput.as_str(),
-                refusal::MCP_OPERATION_UNKNOWN,
+                RefusalCode::InvalidInput,
+                ToolReason::OperationUnknown,
                 "No catalog operation has this name here; see list_operations.",
                 facts,
             ))
@@ -87,8 +87,8 @@ pub(super) fn find_operation<'a>(
             let mut facts = Map::new();
             facts.insert("skills".into(), json!(skills));
             Err(coded_error_with(
-                RefusalCode::InvalidInput.as_str(),
-                refusal::MCP_OPERATION_AMBIGUOUS,
+                RefusalCode::InvalidInput,
+                ToolReason::OperationAmbiguous,
                 "This operation differs between skills; name one with skill.",
                 facts,
             ))
@@ -106,8 +106,8 @@ fn run(context: ToolContext, arguments: Arguments) -> ToolFuture {
         };
         let Some(index) = schema_index(&context.schema).await else {
             return Ok(coded_error(
-                RefusalCode::Internal.as_str(),
-                refusal::MCP_SCHEMA_UNREADABLE,
+                RefusalCode::Internal,
+                ToolReason::SchemaUnreadable,
                 "The schema could not be read.",
             ));
         };

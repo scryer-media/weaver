@@ -585,6 +585,7 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::Network(_)
         | StateError::Torrent(_)
         | StateError::ApiKey(_)
+        | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => ActionResult::Failed,
     }
 }

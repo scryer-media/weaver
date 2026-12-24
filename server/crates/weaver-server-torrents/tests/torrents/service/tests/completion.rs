@@ -1400,9 +1400,10 @@ async fn a_removal_whose_mark_is_refused_removes_nothing() {
     rig.service.open().await.unwrap();
     let (job_id, dir) = with_every_piece(&rig).await;
     let files = files_under(&dir);
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = rig.service.remove(job_id, true).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     let error = removed.expect_err("the removal fails");
     assert!(
         error.to_string().contains("could not be recorded"),
@@ -1441,9 +1442,10 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
         .push_back(crate::StateError::OutOfSpace(
             "database or disk is full".into(),
         ));
-    crate::torrents::persistence::MARK_REFUSED.store(1, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::NoRoom);
     let removed = rig.service.remove(job_id, true).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
     assert!(rig.service.torrent(job_id).await.is_none(), "not live");
@@ -2198,9 +2200,7 @@ async fn a_failure_while_a_removal_writes_its_mark_leaves_it_to_the_removal() {
     let mut retired = rig.service.retired();
     let (removing, release) = hold_the_mark(&rig, job_id, true).await;
 
-    rig.service
-        .fail(job_id, "the disk went away".to_owned())
-        .await;
+    rig.service.fail(job_id, "the disk went away".into()).await;
     assert!(
         rig.service.inner.live.lock().await.contains_key(&job_id),
         "the failure does not take it"
@@ -2405,14 +2405,13 @@ async fn a_failure_held_by_a_removal_whose_mark_is_refused_fails_the_torrent() {
     let (job_id, dir) = with_every_piece(&rig).await;
     let files = files_under(&dir);
     let mut retired = rig.service.retired();
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let (removing, release) = hold_the_mark(&rig, job_id, true).await;
-    rig.service
-        .fail(job_id, "the disk went away".to_owned())
-        .await;
+    rig.service.fail(job_id, "the disk went away".into()).await;
     release.send(()).unwrap();
     let removed = removing.await.unwrap();
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     assert!(matches!(removed, Err(ActionError::State(_))), "{removed:?}");
 
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
@@ -2655,29 +2654,6 @@ async fn a_torrent_seeds_once_its_session_counts_its_last_piece() {
     stored_complete(&rig, job_id).await;
     rig.service.stop().await;
     seeding.stop().await;
-}
-
-// What an announce tells its tracker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
-    Started,
-    Completed,
-    Stopped,
-    // One made because it was due: it names no event.
-    Regular,
-}
-
-impl Told {
-    // The announce's `event`, none when it has none.
-    fn of(event: Option<&str>) -> Self {
-        match event {
-            Some("started") => Self::Started,
-            Some("completed") => Self::Completed,
-            Some("stopped") => Self::Stopped,
-            None | Some("") => Self::Regular,
-            Some(other) => panic!("an announce of an unknown event: {other}"),
-        }
-    }
 }
 
 // `answering_tracker` telling the query of each announce it answered, in

@@ -809,7 +809,10 @@ pub(crate) const UPLOAD: Table<UploadJob> = Table {
             text_or(job.outline().profile_name.as_deref(), ABSENT)
         }),
         ("error_code", |job, _| {
-            text_or(job.outline().error_code.as_deref(), ABSENT)
+            text_or(
+                job.outline().error_code.as_ref().map(|code| code.as_str()),
+                ABSENT,
+            )
         }),
     ],
 };

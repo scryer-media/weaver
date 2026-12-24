@@ -45,9 +45,9 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
         // as the queue refuses it.
         ActionError::UnmetGoal(_) => "CONFLICT",
         ActionError::Invalid(_) | ActionError::Moving => "INVALID_INPUT",
-        ActionError::State(message) => {
-            tracing::error!(error = %message, "torrent action failed on its state");
-            let error = StateError::Database(message.clone());
+        ActionError::State(fault) => {
+            tracing::error!(error = %fault, "torrent action failed on its state");
+            let error = StateError::Database(fault.to_string());
             return (crate::observability::state_code(&error), error.to_string());
         }
         ActionError::Stopping => "INTERNAL",
@@ -807,7 +807,7 @@ mod tests {
             ActionError::NotFound(JobId(1)),
             ActionError::UnmetGoal("ratio 0.5 of 1".into()),
             ActionError::Invalid("no such priority".into()),
-            ActionError::State("disk I/O error".into()),
+            ActionError::State(StateError::Database("disk I/O error".into()).into()),
             ActionError::Forbidden("outside the save folders".into()),
         ];
         let ids: Vec<JobId> = (1..=6).map(JobId).collect();

@@ -359,7 +359,12 @@ async fn an_unwanted_unpacked_file_is_deleted_under_the_delete_action_and_said_o
 // it. A delivery in part or a file not placed wins over either.
 #[tokio::test]
 async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
-    use crate::torrents::service::placing_end;
+    use crate::torrents::service::{PlaceFault, Unplaced, placing_end};
+    use crate::torrents::tee::NotRemoved;
+    let kept = || NotRemoved {
+        name: "small.txt".into(),
+        source: std::io::Error::other("busy"),
+    };
     let removed = placing_end(true, None, None, Ok(vec!["small.txt".to_owned()]));
     assert_eq!(
         removed,
@@ -369,13 +374,13 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
             "removed for an unwanted extension: small.txt".into()
         )
     );
-    let not_removed = placing_end(true, None, None, Err("could not remove small.txt".into()));
+    let not_removed = placing_end(true, None, None, Err(kept()));
     assert_eq!(
         not_removed,
         UnpackEnd::short(
             true,
             UnpackCause::UnwantedNotRemoved,
-            "could not remove small.txt".into()
+            "could not remove small.txt, which has an unwanted extension: busy".into()
         )
     );
     assert_eq!(
@@ -387,7 +392,16 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
         Some(UnpackCause::DeliveredInPart)
     );
     assert_eq!(
-        placing_end(true, Some("not moved".into()), None, Err("x".into())).cause,
+        placing_end(
+            true,
+            Some(Unplaced {
+                work: PathBuf::from("work"),
+                fault: PlaceFault::RowUnanswered,
+            }),
+            None,
+            Err(kept())
+        )
+        .cause,
         Some(UnpackCause::NotPlaced)
     );
 

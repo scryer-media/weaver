@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::runtime::restart::RestartController;
 
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // How long the accepted response is given to reach the browser before the
 // process starts tearing itself down. The page polls for the server coming

@@ -692,7 +692,7 @@ impl TorrentService {
                     db.set_torrent_pending_web_seeds(job_id, &written)
                 })
                 .await
-                .map_err(|error| ActionError::State(error.to_string()))?
+                .map_err(|error| ActionError::State(error.into()))?
                 .map_err(|error| ActionError::State(state_error(error)))?;
                 if !stored {
                     return Err(ActionError::NotFound(job_id));
@@ -753,7 +753,7 @@ impl TorrentService {
                 Ok(Edited::Written(edited, operator, seeds))
             })
             .await
-            .map_err(|error| ActionError::State(error.to_string()))?
+            .map_err(|error| ActionError::State(error.into()))?
             .map_err(|error| ActionError::State(state_error(error)))?;
             let (edited, operator, (was, now)) = match edited {
                 Edited::Unchanged => return Ok(()),
@@ -1131,7 +1131,7 @@ impl TorrentService {
             Ok::<_, crate::StateError>(written)
         })
         .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(error.into()))?
         .map_err(|error| ActionError::State(state_error(error)))
     }
 

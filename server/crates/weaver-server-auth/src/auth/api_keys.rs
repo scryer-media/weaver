@@ -70,7 +70,7 @@ impl AuthApiKeysQueries for Database {
                 ],
             )
             .await?
-            .ok_or_else(|| StateError::Database("api key insert returned no id".to_string()))?;
+            .ok_or(ApiKeyStoreFault::NoId)?;
             row.i64("id")
         })
     }
@@ -120,12 +120,11 @@ impl AuthApiKeysQueries for Database {
             )
             .await?;
             known_scopes(rows, |row| {
-                let key_hash_bytes = row.opt_bytes("key_hash")?.ok_or_else(|| {
-                    StateError::Database("api key hash cannot be NULL".to_string())
-                })?;
-                let key_hash = <[u8; 32]>::try_from(key_hash_bytes.as_slice()).map_err(|_| {
-                    StateError::Database("api key hash must be 32 bytes".to_string())
-                })?;
+                let key_hash_bytes = row
+                    .opt_bytes("key_hash")?
+                    .ok_or(ApiKeyStoreFault::HashMissing)?;
+                let key_hash = <[u8; 32]>::try_from(key_hash_bytes.as_slice())
+                    .map_err(|_| ApiKeyStoreFault::HashLength)?;
                 Ok(ApiKeyAuthRow {
                     key_hash,
                     id: row.i64("id")?,

@@ -30,7 +30,7 @@ use super::auth::{
     LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, extract_cookie,
     hash_to_hex, login_client_id, open_browser_session, require_fresh_admin, same_origin_request,
 };
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const FLOW_COOKIE_NAME: &str = "weaver_oidc";
 const FLOW_PATH: &str = "/auth/oidc";

@@ -3424,7 +3424,7 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
                 // refused is the first tried: nothing was added.
                 Err(AddError::Forbidden(_)) => return forbidden(),
                 added => added.map_err(|error| match error {
-                    AddError::State(error) => Err(error),
+                    AddError::State(error) => Err(error.to_string()),
                     refused => Ok(refused.to_string()),
                 }),
             },

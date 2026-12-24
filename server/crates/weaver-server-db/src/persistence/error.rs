@@ -19,6 +19,10 @@ pub enum StateError {
     #[error("database error: {0}")]
     Database(String),
 
+    // The task that ran the call did not finish.
+    #[error("database error: {0}")]
+    TaskEnded(tokio::task::JoinError),
+
     // The database's disk, or the quota on it, had no room for the write:
     // nothing is wrong with the statement or the rows.
     #[error("database error: {0}")]
@@ -45,7 +49,7 @@ pub enum StateError {
     #[error("{0}")]
     Torrent(TorrentStoreFault),
 
-    // An API key's row whose scope cannot be read or written.
+    // An API key's row that cannot be read or written.
     #[error("{0}")]
     ApiKey(ApiKeyStoreFault),
 
@@ -68,13 +72,19 @@ impl From<TorrentStoreFault> for StateError {
     }
 }
 
-// Why an API key's scope cannot be read or written, by cause.
+// Why an API key's row cannot be read or written, by cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ApiKeyStoreFault {
     #[error("a stored API key's scope is not a known one")]
     UnknownScope,
     #[error("an API key cannot be given this scope")]
     ScopeNotForKeys,
+    #[error("database error: api key insert returned no id")]
+    NoId,
+    #[error("database error: api key hash cannot be NULL")]
+    HashMissing,
+    #[error("database error: api key hash must be 32 bytes")]
+    HashLength,
 }
 
 impl From<ApiKeyStoreFault> for StateError {
@@ -135,6 +145,7 @@ impl StateError {
             | Self::Network(_)
             | Self::Torrent(_)
             | Self::ApiKey(_)
+            | Self::TaskEnded(_)
             | Self::NoRandomBytes(_) => None,
         }
     }
@@ -172,6 +183,7 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Network(_)
                 | StateError::Torrent(_)
                 | StateError::ApiKey(_)
+                | StateError::TaskEnded(_)
                 | StateError::NoRandomBytes(_) => false,
             },
         }

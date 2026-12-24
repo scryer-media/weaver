@@ -12,8 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use weaver_server_composition::settings::UPLOADS_AVAILABLE;
 
-// The code every upload refused by a server that has none carries.
-pub const UPLOADS_UNAVAILABLE: &str = "UPLOADS_UNAVAILABLE";
+pub use weaver_server_posting_store::UPLOADS_UNAVAILABLE;
 
 /// Counts of the upload jobs, shared between the services that move them
 /// and the readers of upload presence.

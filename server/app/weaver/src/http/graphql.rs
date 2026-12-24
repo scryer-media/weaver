@@ -16,7 +16,7 @@ use weaver_server_core::security::HttpAuthority;
 use weaver_server_api::WeaverSchema;
 use weaver_server_core::auth::CallerScope;
 
-use super::refusal_code::RefusalCode;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -324,57 +324,6 @@ fn connection_init_api_key(
         (Some(key), _) | (_, Some(key)) => Ok(Some(key)),
         (None, None) => Ok(None),
     }
-}
-
-// Stable codes of the MCP endpoint's tool errors. A released code is API: the
-// sentence beside it may be reworded, but a code is never renamed, reused or
-// repurposed. An HTTP refusal's codes are `RefusalCode`.
-pub(super) mod refusal {
-    // Each is a tool error's `reason`, or a JSON-RPC error's
-    // `data.reason`. A tool name that is not served.
-    pub(in crate::http) const MCP_TOOL_UNKNOWN: &str = "MCP_TOOL_UNKNOWN";
-    // A tool argument that is missing, the wrong type or not taken.
-    pub(in crate::http) const MCP_ARGUMENTS_INVALID: &str = "MCP_ARGUMENTS_INVALID";
-    // A GraphQL error that carries no code of its own.
-    pub(in crate::http) const MCP_GRAPHQL_ERROR: &str = "MCP_GRAPHQL_ERROR";
-    // A run tool's result past its byte cap.
-    pub(in crate::http) const MCP_RESULT_TOO_LARGE: &str = "MCP_RESULT_TOO_LARGE";
-    // A confirmation token presented for a call other than its own.
-    pub(in crate::http) const MCP_CONFIRMATION_MISMATCH: &str = "MCP_CONFIRMATION_MISMATCH";
-    // A confirmation token that is unknown, expired or spent.
-    pub(in crate::http) const MCP_CONFIRMATION_UNKNOWN: &str = "MCP_CONFIRMATION_UNKNOWN";
-    // A query sent to the mutation tool, or the reverse.
-    pub(in crate::http) const MCP_OPERATION_KIND_MISMATCH: &str = "MCP_OPERATION_KIND_MISMATCH";
-    // No catalog operation has the name, or none in the named skill.
-    pub(in crate::http) const MCP_OPERATION_UNKNOWN: &str = "MCP_OPERATION_UNKNOWN";
-    // The name has differing texts in several skills and none was named.
-    pub(in crate::http) const MCP_OPERATION_AMBIGUOUS: &str = "MCP_OPERATION_AMBIGUOUS";
-    // No served operation is in the named skill.
-    pub(in crate::http) const MCP_SKILL_UNKNOWN: &str = "MCP_SKILL_UNKNOWN";
-    // The served schema could not be read.
-    pub(in crate::http) const MCP_SCHEMA_UNREADABLE: &str = "MCP_SCHEMA_UNREADABLE";
-    // A diagnostics tool called with a scope below ADMIN.
-    pub(in crate::http) const MCP_ADMIN_REQUIRED: &str = "MCP_ADMIN_REQUIRED";
-    // A log search pattern that is too long, not a regular expression, or
-    // too large once compiled.
-    pub(in crate::http) const MCP_LOG_PATTERN_INVALID: &str = "MCP_LOG_PATTERN_INVALID";
-
-    #[cfg(test)]
-    pub(in crate::http) const ALL: &[&str] = &[
-        MCP_TOOL_UNKNOWN,
-        MCP_ARGUMENTS_INVALID,
-        MCP_GRAPHQL_ERROR,
-        MCP_RESULT_TOO_LARGE,
-        MCP_CONFIRMATION_MISMATCH,
-        MCP_CONFIRMATION_UNKNOWN,
-        MCP_OPERATION_KIND_MISMATCH,
-        MCP_OPERATION_UNKNOWN,
-        MCP_OPERATION_AMBIGUOUS,
-        MCP_SKILL_UNKNOWN,
-        MCP_SCHEMA_UNREADABLE,
-        MCP_ADMIN_REQUIRED,
-        MCP_LOG_PATTERN_INVALID,
-    ];
 }
 
 // Room in a request body for the JSON or multipart framing around its largest

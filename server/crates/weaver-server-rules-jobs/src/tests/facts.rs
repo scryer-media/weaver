@@ -425,7 +425,9 @@ fn upload(kind: UploadKind, status: UploadStatus) -> UploadJob {
                     reposts: 3,
                     elapsed_ms: 2 * HOUR_MS as u64,
                 },
-                error_code: Some("a_code".to_owned()),
+                error_code: Some(weaver_server_posting_store::UploadErrorCode::from_stored(
+                    "a_code".to_owned(),
+                )),
                 has_password: true,
                 private: kind == UploadKind::Torrent,
                 total_pieces: (kind == UploadKind::Torrent).then_some(200),
