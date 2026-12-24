@@ -30,6 +30,8 @@ use weaver_tunnel::pipe::{Dialer, NamesSlot};
 use weaver_tunnel::send_buffer::{PeerSends, set_torrent_send_bytes};
 
 use crate::torrents::i2p_dht_nodes::{self, SqlI2pDhtNodes};
+use crate::torrents::leg_fault::{BlocklistFetchFault, LegFault};
+use crate::torrents::service::fault::StateFault;
 use weaver_torrent::I2pDhtNodeStore;
 
 use crate::StateError;
@@ -46,7 +48,7 @@ use crate::proxies::{EgressBinding, LegPath, SYSTEM_EGRESS_ID};
 use crate::settings::TorrentLimit;
 use crate::settings::{BlocklistSource, TorrentConfig, TorrentEncryption};
 use crate::torrents::identity::IDENTITY;
-use crate::torrents::naming::{LegNaming, ScopeNaming, TorrentNames};
+use crate::torrents::naming::{LegNaming, NoNaming, ScopeNaming, TorrentNames};
 use crate::torrents::net::{
     Exposure, LegKind, LegNames, LegSockets, PeerTunnels, Shape, tracker_client,
 };
@@ -307,10 +309,10 @@ impl OpenLeg {
         dialer: Arc<dyn Dialer>,
         bridge: Option<crate::proxies::PathBridge>,
         leg: Option<Arc<TorrentLeg>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LegFault> {
         let (factory, tunnels, sends): (Arc<dyn SocketFactory>, _, _) = if kind.own_sockets() {
-            let kernel =
-                KernelSockets::new(kind.bind_device()).map_err(|error| format!("{error:#}"))?;
+            let kernel = KernelSockets::new(kind.bind_device())
+                .map_err(|error| LegFault::Kernel(error.into()))?;
             let sends = Arc::<PeerSends>::default();
             (Arc::new(kernel.counting(Arc::clone(&sends))), None, sends)
         } else {
@@ -328,8 +330,9 @@ impl OpenLeg {
             let leg = Arc::downgrade(leg);
             Arc::new(move || {
                 leg.upgrade()
-                    .ok_or_else(|| "leg revoked".to_owned())?
+                    .ok_or(LegFault::Revoked)?
                     .seed_bridge()
+                    .map_err(LegFault::Route)
             }) as crate::torrents::net::SeedBridge
         });
         let http = tracker_client(&kind, Arc::clone(&dialer), bridge, seeds)?;
@@ -364,7 +367,7 @@ pub trait Routes: Send + Sync {
     /// is down, gone, or out of quota. A route plans down for the same.
     fn leg_down(&self, plan: &RoutePlan) -> Option<RouteFailure>;
     /// Open `plan`'s leg for a session of at most `peers` peers.
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String>;
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault>;
     /// `plan`'s scope runs on a member session another scope opened: start
     /// the scope's own route, so the session lives on in its pool after the
     /// opener's route leaves the member.
@@ -381,7 +384,7 @@ pub trait Routes: Send + Sync {
         None
     }
     /// The blocklist at `url`, which every route's session shares.
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String>;
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault>;
     /// What egress `egress_id` lets its sessions move at now: its own caps
     /// under its quota state. No limit by default.
     fn egress_rates(&self, _egress_id: u32) -> ClassRates {
@@ -557,13 +560,12 @@ impl Routes for NetworkRoutes {
         leg_unavailable(self.network(), plan.egress_id)
     }
 
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String> {
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault> {
         if plan.kind.own_sockets() {
-            let egress = self.network().egress_dialer(
-                Consumer::Torrent(plan.scope),
-                plan.egress_id,
-                self.timeout,
-            )?;
+            let egress = self
+                .network()
+                .egress_dialer(Consumer::Torrent(plan.scope), plan.egress_id, self.timeout)
+                .map_err(LegFault::Route)?;
             return OpenLeg::on(plan.kind.clone(), egress, None, None);
         }
         let peers = u16::try_from(peers).unwrap_or(u16::MAX);
@@ -574,15 +576,16 @@ impl Routes for NetworkRoutes {
                 member,
                 peers,
                 self.timeout,
-            )?,
+            ),
             None => self
                 .network()
-                .torrent_leg(plan.scope, plan.exit, peers, self.timeout)?,
-        };
+                .torrent_leg(plan.scope, plan.exit, peers, self.timeout),
+        }
+        .map_err(LegFault::Route)?;
         // A leg that reaches I2P carries its HTTP on its I2P, so it starts
         // no bridge.
         let bridge = match plan.kind {
-            LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge()?),
+            LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge().map_err(LegFault::Route)?),
             _ => None,
         };
         OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg))
@@ -633,7 +636,7 @@ impl Routes for NetworkRoutes {
     // Fetched once for every route, so on Default outbound, which carries
     // what Weaver fetches that no one consumer does; bounded like a fetched
     // torrent. No torrent's traffic, so Weaver names itself.
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String> {
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
         let options = FetchOptions {
             label: "blocklist",
             timeout: Duration::from_secs(60),
@@ -649,17 +652,20 @@ impl Routes for NetworkRoutes {
             &options,
             |request, _, _| request,
         )
-        .await?;
+        .await
+        .map_err(BlocklistFetchFault::Fetch)?;
         if !response.status().is_success() {
-            return Err(format!("HTTP {}", response.status()));
+            return Err(BlocklistFetchFault::Status(response.status()));
         }
         let limit =
             weaver_server_base::security::RuntimeSecurityConfig::from_env_or_default_for_tests()
                 .nzb_decompressed_limit_bytes;
-        let body = crate::proxies::read_body(response, limit).await?;
+        let body = crate::proxies::read_bounded_body(response, limit)
+            .await
+            .map_err(BlocklistFetchFault::Body)?;
         IpRanges::create_from_stream(&mut std::io::Cursor::new(body))
             .await
-            .map_err(|error| format!("{error:#}"))
+            .map_err(|error| BlocklistFetchFault::List(error.into()))
     }
 }
 
@@ -1351,17 +1357,20 @@ impl Sessions {
     // The IP filter `torrent` asks for, its blocklist loaded when it names
     // another than the one loaded; a list that does not load fails the
     // session.
-    pub(crate) async fn ip_filter(&self, torrent: &TorrentConfig) -> Result<IpFilter, String> {
+    pub(crate) async fn ip_filter(
+        &self,
+        torrent: &TorrentConfig,
+    ) -> Result<IpFilter, BlocklistFault> {
         let _loading = self.loading.lock().await;
         load_blocklist(&*self.routes, &self.config, torrent).await?;
         lock(&self.config)
             .filter_of(torrent)
-            .ok_or_else(|| "the blocklist did not load".to_owned())
+            .ok_or(BlocklistFault::NotLoaded)
     }
 
     // The first route's SSL port, the settings' or the one chosen for them,
     // read or chosen off the async threads.
-    async fn ssl_base_port(&self, configured: Option<u16>) -> Result<u16, String> {
+    async fn ssl_base_port(&self, configured: Option<u16>) -> Result<u16, StateFault> {
         if let Some(port) = configured {
             return Ok(port);
         }
@@ -1370,21 +1379,19 @@ impl Sessions {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
             chosen_ssl_port(&db)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .await?
+        .map_err(StateFault::from)
     }
 
     // The route's port slot, read or taken off the async threads.
-    async fn port_slot(&self, key: &RouteKey) -> Result<u16, String> {
+    async fn port_slot(&self, key: &RouteKey) -> Result<u16, StateFault> {
         let (db, key, table) = (self.db.clone(), key.clone(), Arc::clone(&self.port_slots));
         tokio::task::spawn_blocking(move || {
             let _table = table.lock().unwrap_or_else(PoisonError::into_inner);
             port_slot(&db, &key)
         })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .await?
+        .map_err(StateFault::from)
     }
 
     /// Give back the port slot of every route not in `existing`: a route
@@ -1553,13 +1560,13 @@ impl Sessions {
                 naming,
                 ..
             }) if Arc::ptr_eq(open, session) => Arc::clone(naming),
-            _ => return ScopeNaming::refused("the torrent's session is gone"),
+            _ => return ScopeNaming::refused(NoNaming::SessionGone),
         };
         naming
             .of(plan.scope, self.routes.scope_names(plan))
             .unwrap_or_else(|error| {
                 tracing::warn!(route = plan.key.as_str(), %error, "a torrent route's naming could not be built");
-                ScopeNaming::refused("the torrent route's naming could not be built")
+                ScopeNaming::refused(NoNaming::NotBuilt)
             })
     }
 
@@ -1818,16 +1825,19 @@ impl Sessions {
         // A session closing because its route's path changed lets its leg
         // go before this one's leg dials.
         self.closing.moved_released(plan).await;
-        let leg = self.routes.open(plan, peers).await.map_err(|detail| {
-            RouteFailure::with_detail(TorrentRouteReason::LegOpenFailed, detail)
+        let leg = self.routes.open(plan, peers).await.map_err(|fault| {
+            RouteFailure::with_detail(TorrentRouteReason::LegOpenFailed, fault.to_string())
         })?;
         // Only a session that binds ports of the host takes a port slot. One
         // whose sockets are all a tunnel's binds its ports there, on the
         // first slot's, and leaves the host's to the routes that bind them.
         let on_host = leg.kind.binds_host_ports();
         let slot = if on_host {
-            self.port_slot(&plan.key).await.map_err(|detail| {
-                RouteFailure::with_detail(TorrentRouteReason::SessionStateUnreadable, detail)
+            self.port_slot(&plan.key).await.map_err(|fault| {
+                RouteFailure::with_detail(
+                    TorrentRouteReason::SessionStateUnreadable,
+                    fault.to_string(),
+                )
             })?
         } else {
             0
@@ -1839,15 +1849,18 @@ impl Sessions {
         if !opening.tcp && !opening.utp {
             return Err(TorrentRouteReason::UtpUnavailable.into());
         }
-        let ip_filter = self.ip_filter(&torrent).await.map_err(|detail| {
-            RouteFailure::with_detail(TorrentRouteReason::BlocklistFailed, detail)
+        let ip_filter = self.ip_filter(&torrent).await.map_err(|fault| {
+            RouteFailure::with_detail(TorrentRouteReason::BlocklistFailed, fault.to_string())
         })?;
         let ssl_port = if torrent.ssl_enabled {
             let base = self
                 .ssl_base_port(torrent.ssl_port)
                 .await
-                .map_err(|detail| {
-                    RouteFailure::with_detail(TorrentRouteReason::SessionStateUnreadable, detail)
+                .map_err(|fault| {
+                    RouteFailure::with_detail(
+                        TorrentRouteReason::SessionStateUnreadable,
+                        fault.to_string(),
+                    )
                 })?;
             let port = base
                 .checked_add(slot)
@@ -2338,13 +2351,30 @@ pub fn unlisted_filter(torrent: &TorrentConfig) -> Option<IpFilter> {
         .then(|| filter_over(torrent, blocked_by(torrent, None)))
 }
 
+/// Why the blocklist the settings name is not in force.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum BlocklistFault {
+    /// Its URL gave none, as the route's fetch says it.
+    #[error("the blocklist did not load: {0}")]
+    Fetch(BlocklistFetchFault),
+    /// Its file does not read.
+    #[error("the blocklist did not load: {0:#}")]
+    File(super::service::fault::Shared<anyhow::Error>),
+    /// The settings name another than the one loaded.
+    #[error("the blocklist did not load")]
+    NotLoaded,
+    /// No torrent client runs to load it.
+    #[error("the blocklist did not load: the torrent client is not running")]
+    NoClient,
+}
+
 // Load the blocklist `torrent` names into `config`, unless it is the one
 // loaded. Called under the loading lock.
 async fn load_blocklist(
     routes: &dyn Routes,
     config: &Mutex<Configured>,
     torrent: &TorrentConfig,
-) -> Result<(), String> {
+) -> Result<(), BlocklistFault> {
     let Some(source) = torrent.blocklist_source() else {
         return Ok(());
     };
@@ -2356,12 +2386,14 @@ async fn load_blocklist(
         return Ok(());
     }
     let list = match &source {
-        BlocklistSource::Http(url) => routes.fetch_blocklist(url).await,
+        BlocklistSource::Http(url) => routes
+            .fetch_blocklist(url)
+            .await
+            .map_err(BlocklistFault::Fetch),
         BlocklistSource::File(path) => IpRanges::load_from_file(path)
             .await
-            .map_err(|error| format!("{error:#}")),
-    }
-    .map_err(|error| format!("the blocklist did not load: {error}"))?;
+            .map_err(|error| BlocklistFault::File(error.into())),
+    }?;
     lock(config).loaded = Some((source, Arc::new(list)));
     Ok(())
 }
@@ -2388,7 +2420,7 @@ async fn refilter(
         Ok(()) => {
             lock(&config).lay_over();
         }
-        Err(reason) if lock(&config).given == given => {
+        Err(fault) if lock(&config).given == given => {
             let mut slots = slots.lock().await;
             let open: Vec<RouteKey> = slots
                 .iter()
@@ -2407,7 +2439,7 @@ async fn refilter(
                     closing.close(&key, session, leg, maps);
                     let reason = RouteFailure::with_detail(
                         TorrentRouteReason::BlocklistFailed,
-                        reason.clone(),
+                        fault.to_string(),
                     );
                     slots.insert(
                         key,

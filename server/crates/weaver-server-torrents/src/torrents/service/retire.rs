@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::InvalidCause;
 use super::checkpoints::LaneSave;
 use super::fault::Shared;
 use super::intake::Resolving;
@@ -632,9 +633,7 @@ impl TorrentService {
         // A move of its files and its removal never overlap: one under way
         // refuses the other, each seen under the live lock.
         if torrent.moving.is_some() {
-            return Err(ActionError::Invalid(
-                "the torrent's files are moving; remove it once the move ends".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::MovingItsFiles));
         }
         torrent.removing = true;
         Ok(())

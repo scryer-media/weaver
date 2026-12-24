@@ -12,6 +12,7 @@ pub(crate) use weaver_server_torrent_store::torrents::{
     files, intake, layout, relocate, side, writes,
 };
 pub mod i2p_dht_nodes;
+pub mod leg_fault;
 pub mod naming;
 pub mod neighbours;
 pub mod net;

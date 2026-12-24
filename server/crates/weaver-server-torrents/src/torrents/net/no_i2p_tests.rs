@@ -60,7 +60,12 @@ impl reqwest::dns::Resolve for Names {
 fn leg(
     route: &Arc<Counted>,
     names: &Arc<AtomicUsize>,
-) -> LegClients<impl Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static> {
+) -> LegClients<
+    impl Fn() -> Result<reqwest::ClientBuilder, crate::torrents::leg_fault::LegFault>
+    + Send
+    + Sync
+    + 'static,
+> {
     let names = Arc::clone(names);
     LegClients::new(
         move || {

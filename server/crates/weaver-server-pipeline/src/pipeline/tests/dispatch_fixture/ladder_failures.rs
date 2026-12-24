@@ -179,7 +179,7 @@ impl DispatchFixture {
         !self.0.segment_terminal_states.is_empty()
     }
     pub fn login_refusal_words(&self, id: JobId) -> Option<String> {
-        self.0.login_refusal_words(id)
+        self.0.login_refusal(id).map(|refused| refused.to_string())
     }
     pub fn note_login_refusals(&mut self, id: JobId, servers: weaver_nntp::ServerSet) {
         self.0.note_login_refusals(id, servers);

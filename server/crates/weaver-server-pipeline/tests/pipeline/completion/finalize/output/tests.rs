@@ -563,7 +563,10 @@ fn prepublication_scan_checks_both_delivery_roots() {
     let error = validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new())
         .unwrap_err();
 
-    assert_eq!(error, "unwanted extension '.exe' in 'extras/Payload.EXE'");
+    assert_eq!(
+        error.to_string(),
+        "unwanted extension '.exe' in 'extras/Payload.EXE'"
+    );
     assert!(working.join("safe.mkv").exists());
     assert!(staging.join("extras/Payload.EXE").exists());
 }
@@ -722,7 +725,7 @@ fn prepublication_scan_refuses_symlinked_directories() {
     };
 
     let error = validate_delivery_sources(&working, None, &settings, &HashSet::new()).unwrap_err();
-    assert!(error.contains("link or reparse point"));
+    assert!(matches!(error, DeliverySourceFault::Link { .. }));
 }
 
 #[test]

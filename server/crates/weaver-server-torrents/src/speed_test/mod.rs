@@ -7,6 +7,7 @@
 
 use weaver_server_speedtest::speed_test::adaptive;
 mod bandwidth;
+mod cause;
 pub use weaver_server_composition::speed_test::failure;
 #[cfg(any(test, feature = "test-support"))]
 pub use weaver_server_composition::speed_test::fixture;
@@ -28,6 +29,7 @@ mod usenet;
 #[cfg(test)]
 mod tests;
 
+pub use cause::{RunInvalid, ServerListFault};
 pub use failure::SpeedTestFailure;
 pub use model::*;
 pub use overrides::{TestedLeg, TestedRoute};

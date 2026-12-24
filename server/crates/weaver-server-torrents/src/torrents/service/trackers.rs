@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{ConflictCause, InvalidCause, RestoreHeld, Sealed, WebSeedUrlRefusal};
+use super::fault::StateFault;
 use super::{
     ActionError, PeerTerms, TorrentService, in_table_order, state_error, tidy_trackers,
     tracker_tiers,
@@ -21,12 +23,10 @@ use weaver_server_torrent_store::torrents::metainfo::{
 use weaver_server_torrent_store::torrents::model::{
     MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed, TrackerEdit,
 };
-use weaver_torrent::core::torrent_metainfo::{MAX_TORRENT_FILE_BYTES, MAX_TORRENT_TOKENS};
-use weaver_torrent::tracker::redacted_tracker_url;
 use weaver_torrent::{WebSeed, WebSeedKind};
 
 type TrackerWrite = tokio::sync::OwnedMutexGuard<std::collections::BTreeMap<JobId, super::Live>>;
-const UNKNOWN_TRACKERS: &str =
+pub(super) const UNKNOWN_TRACKERS: &str =
     "The I2P tracker change could not be confirmed. Restore database access and restart Weaver.";
 
 // How a web seed edit of a stored metainfo came out.
@@ -64,7 +64,7 @@ pub const WEB_SEED_SCHEMES: [&str; 3] = ["http", "https", "ftp"];
 /// as parsed, or the refusal,
 /// in qBittorrent's words; the refusal names the URL without its user
 /// name, password, query and fragment.
-pub fn web_seed_url(url: &str) -> Result<String, String> {
+pub fn web_seed_url(url: &str) -> Result<String, WebSeedUrlRefusal> {
     let decoded = percent_decoded(url);
     let strict = !decoded
         .chars()
@@ -83,13 +83,10 @@ pub fn web_seed_url(url: &str) -> Result<String, String> {
                 .unwrap_or_default()
                 .to_owned()
         });
-        return Err(format!("\"{shown}\" is not a valid URL"));
+        return Err(WebSeedUrlRefusal::NotAUrl(shown));
     };
     if !WEB_SEED_SCHEMES.contains(&parsed.scheme()) {
-        return Err(format!(
-            "URL scheme must be one of [{}]",
-            WEB_SEED_SCHEMES.join(", ")
-        ));
+        return Err(WebSeedUrlRefusal::Scheme);
     }
     Ok(parsed.into())
 }
@@ -127,9 +124,9 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
         .map(|tracker| tracker.url.trim())
         .filter(|url| !url.is_empty())
         .try_for_each(|url| {
-            weaver_torrent::tracker_url(url).map(drop).map_err(|error| {
-                ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
-            })
+            weaver_torrent::tracker_url(url)
+                .map(drop)
+                .map_err(|error| ActionError::Invalid(InvalidCause::tracker(url, error)))
         })
 }
 
@@ -221,7 +218,7 @@ fn room(torrent: &super::Live, ips: &[IpAddr]) -> Result<(), ActionError> {
 }
 
 fn refused(error: weaver_torrent::TooManyBans) -> ActionError {
-    ActionError::Invalid(error.to_string())
+    ActionError::Invalid(InvalidCause::TooManyBans(error))
 }
 
 // The trackers `edit` makes of the torrent's list, as they are kept, or why
@@ -235,8 +232,8 @@ fn edited(
     edit: impl FnOnce(Vec<TrackerEntry>) -> Result<Vec<TrackerEntry>, ActionError>,
 ) -> Result<TrackerEdit, ActionError> {
     if let Some(why) = &torrent.sealed {
-        return Err(ActionError::Invalid(format!(
-            "the torrent's trackers are not changed while it is held: {why}"
+        return Err(ActionError::Invalid(InvalidCause::TrackersHeld(
+            why.clone(),
         )));
     }
     let listed = &torrent.trackers;
@@ -286,9 +283,7 @@ fn pending_edited(
         .iter()
         .any(|url| url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
     {
-        return Err(ActionError::Invalid(format!(
-            "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
-        )));
+        return Err(ActionError::Invalid(InvalidCause::WebSeedTooLong));
     }
     let same = |url: &str, named: &str| url == named || same_web_seed_url(url, named);
     let mut next: Vec<PendingWebSeed> = pending
@@ -302,9 +297,7 @@ fn pending_edited(
         }
     }
     if next.len() > MAX_ADDED_WEB_SEEDS {
-        return Err(ActionError::Invalid(format!(
-            "a torrent holds at most {MAX_ADDED_WEB_SEEDS} web seeds before its metadata is in"
-        )));
+        return Err(ActionError::Invalid(InvalidCause::TooManyPendingWebSeeds));
     }
     Ok((next != pending).then_some(next))
 }
@@ -465,7 +458,7 @@ impl TorrentService {
         let live = self.inner.live.lock().await;
         let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
         if torrent.record.private {
-            return Err(ActionError::Invalid(PRIVATE_TAKES_NO_PEERS.to_owned()));
+            return Err(ActionError::Invalid(InvalidCause::PrivateTakesNoPeers));
         }
         Ok(torrent
             .attached
@@ -625,9 +618,8 @@ impl TorrentService {
                 .iter()
                 .any(|url| std::str::from_utf8(url).is_ok_and(|url| same_web_seed_url(url, &orig)))
             {
-                return Err(ActionError::Conflict(format!(
-                    "\"{}\" is not an existing URL",
-                    web_seed_without_secrets(&orig).unwrap_or_default()
+                return Err(ActionError::Conflict(ConflictCause::NoSuchWebSeed(
+                    web_seed_without_secrets(&orig).unwrap_or_default(),
                 )));
             }
             Ok((vec![orig], vec![new]))
@@ -669,8 +661,8 @@ impl TorrentService {
                 // metainfo it could not open: nothing is taken for it until
                 // the key is back.
                 if let Some(why) = &torrent.sealed {
-                    return Err(ActionError::Invalid(format!(
-                        "the torrent's web seeds are not changed while it is held: {why}"
+                    return Err(ActionError::Invalid(InvalidCause::WebSeedsHeld(
+                        why.clone(),
                     )));
                 }
                 let (removed, added) = {
@@ -719,9 +711,7 @@ impl TorrentService {
                 .iter()
                 .any(|seed| seed.url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
             {
-                return Err(ActionError::Invalid(format!(
-                    "a web seed URL is at most {MAX_ADDED_WEB_SEED_URL_BYTES} bytes"
-                )));
+                return Err(ActionError::Invalid(InvalidCause::WebSeedTooLong));
             }
             // The rewrite, its write and the reads of the seeds before and
             // after it run off the runtime: a metainfo may be large. A seed
@@ -758,18 +748,12 @@ impl TorrentService {
             let (edited, operator, (was, now)) = match edited {
                 Edited::Unchanged => return Ok(()),
                 Edited::TooMany => {
-                    return Err(ActionError::Invalid(format!(
-                        "a torrent may list at most {MAX_ADDED_WEB_SEEDS} web seeds the \
-                         operator named"
-                    )));
+                    return Err(ActionError::Invalid(InvalidCause::TooManyWebSeeds));
                 }
                 // A rewrite the metainfo would not hold changes nothing,
                 // and is told, not answered as done.
                 Edited::WouldNotHold => {
-                    return Err(ActionError::Invalid(format!(
-                        "the torrent's metainfo would pass {MAX_TORRENT_FILE_BYTES} bytes or \
-                         {MAX_TORRENT_TOKENS} tokens with these web seeds"
-                    )));
+                    return Err(ActionError::Invalid(InvalidCause::MetainfoTooLarge));
                 }
                 Edited::Gone => return Err(ActionError::NotFound(job_id)),
                 Edited::Written(edited, operator, seeds) => (edited, operator, seeds),
@@ -1103,9 +1087,9 @@ impl TorrentService {
                     drop(live);
                     if held {
                         service.publish().await;
-                        return Err(crate::StateError::Database(UNKNOWN_TRACKERS.into()));
+                        return Err(StateFault::TrackersUnknown);
                     }
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
             #[cfg(any(test, feature = "test-support"))]
@@ -1128,11 +1112,11 @@ impl TorrentService {
                 service.apply_queue().await;
                 service.publish().await;
             }
-            Ok::<_, crate::StateError>(written)
+            Ok::<_, StateFault>(written)
         })
         .await
         .map_err(|error| ActionError::State(error.into()))?
-        .map_err(|error| ActionError::State(state_error(error)))
+        .map_err(ActionError::State)
     }
 
     // Never use either set of trackers until their stored authority is
@@ -1143,8 +1127,8 @@ impl TorrentService {
             self.inner.counters.fetch(FetchOutcome::Cancelled);
         }
         torrent.fetching = None;
-        torrent.sealed = Some(UNKNOWN_TRACKERS.into());
-        torrent.restore_held = Some(UNKNOWN_TRACKERS.into());
+        torrent.sealed = Some(Sealed::UnknownTrackers);
+        torrent.restore_held = Some(RestoreHeld::Sealed(Sealed::UnknownTrackers));
         self.leave_for_tracker_edit(torrent, false).await;
     }
 
@@ -1190,14 +1174,10 @@ impl TorrentService {
             .get(&job_id)
             .is_some_and(|torrent| torrent.trackers.iter().any(|tracker| tracker.url == url));
         if !listed {
-            return Err(ActionError::Invalid(format!(
-                "no tracker {}",
-                redacted_tracker_url(url)
-            )));
+            return Err(ActionError::Invalid(InvalidCause::no_tracker(url)));
         }
-        let url = weaver_torrent::tracker_url(url).map_err(|error| {
-            ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
-        })?;
+        let url = weaver_torrent::tracker_url(url)
+            .map_err(|error| ActionError::Invalid(InvalidCause::tracker(url, error)))?;
         if let Some(handle) = handle {
             handle.force_reannounce(Duration::ZERO, Some(&url), true);
         }
@@ -1223,19 +1203,13 @@ impl TorrentService {
             for url in urls {
                 let url = url.trim();
                 if !listed.contains(url) {
-                    refused = Err(ActionError::Invalid(format!(
-                        "no tracker {}",
-                        redacted_tracker_url(url)
-                    )));
+                    refused = Err(ActionError::Invalid(InvalidCause::no_tracker(url)));
                     break;
                 }
                 match weaver_torrent::tracker_url(url) {
                     Ok(url) => parsed.push(url),
                     Err(error) => {
-                        refused = Err(ActionError::Invalid(format!(
-                            "tracker {}: {error}",
-                            redacted_tracker_url(url)
-                        )));
+                        refused = Err(ActionError::Invalid(InvalidCause::tracker(url, error)));
                         break;
                     }
                 }

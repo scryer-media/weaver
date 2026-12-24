@@ -7,15 +7,16 @@
 
 use std::time::Instant;
 
+use super::cause::RunInvalid;
 use super::http::{HttpLeg, HttpOptions, RoutedClient};
 use super::model::{DEFAULT_UPLOAD_BYTES, HttpUpload, MAX_UPLOAD_BYTES, UploadRequest};
 
 // Why an upload request cannot be run, if it cannot.
-pub(crate) fn validate(upload: &UploadRequest) -> Result<(), String> {
+pub(crate) fn validate(upload: &UploadRequest) -> Result<(), RunInvalid> {
     if let Some(bytes) = upload.bytes
         && (bytes == 0 || bytes > MAX_UPLOAD_BYTES)
     {
-        return Err(format!("an upload sends 1 to {MAX_UPLOAD_BYTES} bytes"));
+        return Err(RunInvalid::UploadSize);
     }
     Ok(())
 }

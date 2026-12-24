@@ -33,7 +33,7 @@ use crate::torrents::metrics::TorrentEvent;
 use crate::torrents::model::Renamed;
 use crate::torrents::protected::Protected;
 use crate::torrents::queries::TorrentsInternalQueries;
-use crate::torrents::rename::RenameCode;
+use crate::torrents::rename::{RenameCode, RenameRefusal};
 use crate::torrents::shared::{Shared, shared_paths};
 use crate::torrents::{
     ContentLayout, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TorrentSource,
@@ -455,6 +455,17 @@ const fn rename_refused(code: RenameCode) -> ImportRefusal {
     }
 }
 
+// Why the files `clean` renamed keep the names it gave them.
+#[derive(Debug, thiserror::Error)]
+enum NamesKept {
+    #[error("{0}")]
+    Unlisted(std::io::Error),
+    #[error("{0}")]
+    Refused(RenameRefusal),
+    #[error("{0}")]
+    Ended(tokio::task::JoinError),
+}
+
 // The files `clean` renamed get back the names they had.
 async fn give_names_back(job_id: JobId, dir: &Path, layout: &Arc<PieceLayout>, cleaned: Cleaned) {
     let Cleaned { renamed, back } = cleaned;
@@ -464,7 +475,7 @@ async fn give_names_back(job_id: JobId, dir: &Path, layout: &Arc<PieceLayout>, c
     let (dir, layout) = (dir.to_path_buf(), Arc::clone(layout));
     let given = tokio::task::spawn_blocking(move || {
         Files::new(&layout, &renamed, dir)
-            .map_err(|error| error.to_string())?
+            .map_err(NamesKept::Unlisted)?
             .rename(
                 &back,
                 &[],
@@ -473,14 +484,14 @@ async fn give_names_back(job_id: JobId, dir: &Path, layout: &Arc<PieceLayout>, c
                 || {},
                 |_| Ok(()),
             )
-            .map_err(|refused| refused.to_string())
+            .map_err(NamesKept::Refused)
     })
     .await
-    .unwrap_or_else(|error| Err(error.to_string()));
+    .unwrap_or_else(|error| Err(NamesKept::Ended(error)));
     if let Err(error) = given {
         tracing::warn!(
             job_id = job_id.0,
-            error,
+            error = %error,
             "the files of a torrent that was not added keep their clean names"
         );
     }

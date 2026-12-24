@@ -11,6 +11,7 @@ use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{EngineFault, RestoreHeld};
 
 // A restart brings back what the operator asked, not the state last shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1500,7 +1501,7 @@ async fn a_checkpoint_the_database_fails_to_read_holds_the_restore_until_it_read
         assert!(
             matches!(
                 &torrent.observed(Engine::Absent).engine,
-                Engine::Error(why) if why.starts_with("its restore is held: ")
+                Engine::Error(EngineFault::RestoreHeld(RestoreHeld::Waits(_)))
             ),
             "{:?}",
             torrent.observed(Engine::Absent).engine

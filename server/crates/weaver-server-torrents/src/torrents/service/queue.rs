@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::InvalidCause;
 use super::cross_seed::{CrossSeedOutcome, CrossSeedRefusal, MatchRefusal, PlaceRefusal};
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
@@ -304,7 +305,7 @@ impl TorrentService {
                 db.set_torrent_queue_positions(&moved).map(|()| moved)
             })
             .await
-            .map_err(|error| crate::StateError::Database(error.to_string()))
+            .map_err(crate::StateError::TaskEnded)
             .and_then(|result| result)
             .map_err(|error| ActionError::State(state_error(error)))?;
             for (job_id, place) in moved {
@@ -318,9 +319,7 @@ impl TorrentService {
 
     async fn update(&self, job_id: JobId, update: JobUpdate) -> Result<(), ActionError> {
         if update.name.is_some() || !matches!(update.password, FieldUpdate::Unchanged) {
-            return Err(ActionError::Invalid(
-                "a torrent keeps its name and has no password".into(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::KeepsItsName));
         }
         let forced = match &update.metadata {
             FieldUpdate::Unchanged => None,
@@ -691,22 +690,21 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
     match error {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
         ActionError::UnmetGoal(_) => SchedulerError::Conflict(error.to_string()),
-        ActionError::Conflict(reason) => SchedulerError::Conflict(reason),
-        ActionError::Invalid(reason) | ActionError::Forbidden(reason) => {
-            SchedulerError::InvalidInput(reason)
-        }
+        ActionError::Conflict(cause) => SchedulerError::Conflict(cause.to_string()),
+        ActionError::Invalid(cause) => SchedulerError::InvalidInput(cause.to_string()),
+        ActionError::Forbidden(cause) => SchedulerError::InvalidInput(cause.to_string()),
         ActionError::Moving => SchedulerError::InvalidInput(error.to_string()),
         ActionError::State(fault) => SchedulerError::Internal(fault.to_string()),
         ActionError::Stopping => SchedulerError::Internal(error.to_string()),
         ActionError::Rename(refusal) => match refusal.code {
             RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {
-                SchedulerError::Conflict(refusal.message)
+                SchedulerError::Conflict(refusal.to_string())
             }
             RenameCode::InvalidName
             | RenameCode::NoSuchPath
             | RenameCode::PaddingFile
             | RenameCode::LinkedPath
-            | RenameCode::NoRootFolder => SchedulerError::InvalidInput(refusal.message),
+            | RenameCode::NoRootFolder => SchedulerError::InvalidInput(refusal.to_string()),
         },
     }
 }

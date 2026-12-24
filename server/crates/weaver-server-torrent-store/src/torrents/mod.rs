@@ -5,6 +5,7 @@ pub mod admission;
 pub mod availability;
 pub mod cross_place;
 pub mod cross_seed;
+pub mod fault;
 pub mod file_index;
 pub mod file_paths;
 pub mod files;

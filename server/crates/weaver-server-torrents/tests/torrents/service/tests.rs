@@ -340,7 +340,7 @@ impl Routes for Counted {
         &self,
         plan: &crate::torrents::sessions::RoutePlan,
         peers: usize,
-    ) -> Result<crate::torrents::sessions::OpenLeg, String> {
+    ) -> Result<crate::torrents::sessions::OpenLeg, crate::torrents::leg_fault::LegFault> {
         self.routes.open(plan, peers).await
     }
 
@@ -351,7 +351,8 @@ impl Routes for Counted {
     async fn fetch_blocklist(
         &self,
         url: &reqwest::Url,
-    ) -> Result<crate::torrents::sessions::IpRanges, String> {
+    ) -> Result<crate::torrents::sessions::IpRanges, crate::torrents::leg_fault::BlocklistFetchFault>
+    {
         self.routes.fetch_blocklist(url).await
     }
 }

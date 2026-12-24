@@ -314,6 +314,7 @@ mod pipeline {
                 use weaver_server_pipeline::jobs::PhaseCounters;
                 use weaver_server_pipeline::pipeline::*;
 
+                use weaver_server_pipeline::pipeline::completion::finalize::fault::*;
                 use weaver_server_pipeline::pipeline::completion::finalize::output::*;
 
                 mod category_destination_tests;

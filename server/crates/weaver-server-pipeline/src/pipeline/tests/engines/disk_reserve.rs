@@ -721,7 +721,7 @@ pub fn refuse_spool_write(pipeline: &mut Pipeline, kind: std::io::ErrorKind, byt
     };
     pipeline.fail_job_for_disk_write(
         SegmentWriteError::new(file_id, std::io::Error::from(kind)).of_bytes(bytes),
-        "spooling a part",
+        crate::pipeline::decode::SpoolStep::HeldPartWrite,
     );
 }
 

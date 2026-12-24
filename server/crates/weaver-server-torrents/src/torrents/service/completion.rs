@@ -15,7 +15,7 @@ use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::model::JobStatus;
 use crate::persistence::Database;
-use crate::pipeline::graph::status::{Delivery, Failure, shortfall_message};
+use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::TorrentEvent;
@@ -154,10 +154,13 @@ impl TorrentService {
             // that nothing it made was whole: the torrent's own files may
             // be (`short_status`).
             JobStatus::Failed { error } => (
-                Some(shortfall_message(&delivery, failure.as_ref()).unwrap_or(error)),
+                Some(
+                    Shortfall::of(&delivery, failure.as_ref())
+                        .map_or(NothingDelivered::NoneWhole(error), NothingDelivered::Short),
+                ),
                 None,
             ),
-            _ => (None, shortfall_message(&delivery, failure.as_ref())),
+            _ => (None, Shortfall::of(&delivery, failure.as_ref())),
         };
         let claimed = self
             .with_torrent(job_id, |torrent| {
@@ -180,7 +183,7 @@ impl TorrentService {
             Ok(Err(why)) => {
                 tracing::warn!(
                     job_id = job_id.0,
-                    why,
+                    why = %why,
                     "a torrent's unpacked files wait on its job"
                 );
                 self.unclaim_outputs(job_id).await;
@@ -409,7 +412,7 @@ impl TorrentService {
         job_id: JobId,
         (store, tee): (&Arc<TorrentStore>, &Arc<Tee>),
         spent: Vec<PathBuf>,
-        why: String,
+        why: NothingDelivered<'_>,
         complete: bool,
         to: &Landings,
     ) -> Placing {
@@ -427,7 +430,7 @@ impl TorrentService {
                 tracing::warn!(job_id = job_id.0, error = %error, "a torrent's unwanted unpacked files were not all removed");
             }
         }
-        let end = UnpackEnd::short(false, UnpackCause::NothingDelivered, why);
+        let end = UnpackEnd::short(false, UnpackCause::NothingDelivered, why.to_string());
         let ending = end.clone();
         self.queue_step(job_id, LaneSave::FinishUnpack, to, move |db| {
             db.finish_torrent_unpack(job_id, &[], &[], &[], &ending)
@@ -968,13 +971,13 @@ impl TorrentService {
     async fn over_recorded(&self, job_id: JobId, marked: Recorded, complete: bool) {
         let failed = match marked {
             Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(_) => Some("its write was dropped".to_owned()),
+            Ok(Err(error)) => Some(OverUnrecorded::Store(error)),
+            Err(_) => Some(OverUnrecorded::Dropped),
         };
         if let Some(error) = failed {
             tracing::warn!(
                 job_id = job_id.0,
-                error,
+                error = %error,
                 "could not record that a torrent's unpacking is over"
             );
             let _ = self
@@ -990,6 +993,15 @@ impl TorrentService {
             self.completed(job_id).await;
         }
     }
+}
+
+// Why the mark that a torrent's unpacking is over is not written.
+#[derive(Debug, thiserror::Error)]
+enum OverUnrecorded {
+    #[error("{0}")]
+    Store(StateError),
+    #[error("its write was dropped")]
+    Dropped,
 }
 
 // A complete torrent's landing that waits for the end of another move of its
@@ -1164,6 +1176,16 @@ pub enum PlaceFault {
     RowUnanswered,
 }
 
+// Why unpacking delivered no usable file whole.
+#[derive(Debug, thiserror::Error)]
+enum NothingDelivered<'a> {
+    #[error("{0}")]
+    Short(Shortfall<'a>),
+    // Nothing says why: the delivery's own words that nothing was whole.
+    #[error("{0}")]
+    NoneWhole(String),
+}
+
 // Why a torrent's unpacked files are not all beside its own, and where
 // they are.
 #[derive(Debug, thiserror::Error)]
@@ -1184,7 +1206,7 @@ pub struct Unplaced {
 pub fn placing_end(
     placed_any: bool,
     unplaced: Option<Unplaced>,
-    part: Option<String>,
+    part: Option<Shortfall<'_>>,
     removed: Result<Vec<String>, NotRemoved>,
 ) -> UnpackEnd {
     let removed = match removed {
@@ -1202,7 +1224,7 @@ pub fn placing_end(
             },
         ),
         None => match part
-            .map(|why| (UnpackCause::DeliveredInPart, why))
+            .map(|why| (UnpackCause::DeliveredInPart, why.to_string()))
             .or(removed)
         {
             Some((cause, why)) => UnpackEnd::short(placed_any, cause, why),

@@ -19,6 +19,7 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::InvalidCause;
 use weaver_server_torrent_store::torrents::relocate::Carried;
 
 // A torrent removed while the database's disk has no room for its history
@@ -2131,12 +2132,7 @@ async fn a_move_asked_while_a_removal_writes_its_mark_is_refused() {
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    assert_eq!(
-        moved,
-        Err(ActionError::Invalid(
-            "the torrent is being removed".to_owned()
-        ))
-    );
+    assert_eq!(moved, Err(ActionError::Invalid(InvalidCause::BeingRemoved)));
     release.send(()).unwrap();
     removing.await.unwrap().unwrap();
     assert!(files_under(&dir).is_empty(), "its files went");
@@ -2166,7 +2162,10 @@ async fn a_removal_asked_while_the_files_move_is_refused() {
 
         let removed = rig.service.remove(job_id, true).await;
         assert!(
-            matches!(&removed, Err(ActionError::Invalid(why)) if why.contains("moving")),
+            matches!(
+                &removed,
+                Err(ActionError::Invalid(InvalidCause::MovingItsFiles))
+            ),
             "{removed:?}"
         );
         assert_eq!(

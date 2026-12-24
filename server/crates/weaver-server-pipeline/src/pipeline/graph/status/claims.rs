@@ -15,6 +15,60 @@ use crate::post_processing::model::PipelineFailureStage;
 
 use super::Failure;
 
+// Why a job delivers nothing: what its delivery holds, told apart by what
+// left it without a usable file.
+struct Undeliverable<'a> {
+    delivery: &'a Delivery,
+    why: NothingUsable<'a>,
+}
+
+enum NothingUsable<'a> {
+    // The job had failed.
+    Failed(&'a Failure),
+    // Its objects refused what was withheld.
+    Withheld,
+    NoneWhole,
+    // Files came whole, and none of a type people open.
+    NoneKnown,
+}
+
+impl std::fmt::Display for Undeliverable<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let delivery = self.delivery;
+        let nothing = match self.why {
+            NothingUsable::Failed(failure) => {
+                failure.fmt(formatter)?;
+                None
+            }
+            NothingUsable::Withheld => {
+                formatter.write_str(&delivery.withheld_error().unwrap_or_default())?;
+                None
+            }
+            NothingUsable::NoneWhole => Some("no file was delivered whole"),
+            NothingUsable::NoneKnown => Some("no usable file was delivered whole"),
+        };
+        if let Some(nothing) = nothing {
+            formatter.write_str(nothing)?;
+            let short: Vec<&str> = delivery
+                .damaged
+                .iter()
+                .chain(&delivery.unrepaired)
+                .chain(&delivery.unnamed)
+                .chain(&delivery.unchecked)
+                .map(String::as_str)
+                .collect();
+            if !short.is_empty() {
+                write!(formatter, "; {} short: {}", short.len(), short.join(", "))?;
+            }
+        }
+        // What the policy left out is said beside why nothing usable is left.
+        match delivery.removed_error() {
+            Some(removed) => write!(formatter, "; {removed}"),
+            None => Ok(()),
+        }
+    }
+}
+
 // Below this share of its length, a member has produced no delivery
 // evidence: what is on disk for it is a rounding error, not a short
 // delivery.
@@ -316,42 +370,23 @@ impl Delivery {
             && self.withheld.is_empty()
             && self.removed.is_empty()
             && (self.unnamed.is_empty() || self.extracted()));
-        if !self.whole.is_empty() && !short && failure.is_none_or(|failure| failure.from_feed) {
+        if !self.whole.is_empty() && !short && failure.is_none_or(Failure::from_feed) {
             return JobStatus::Complete;
         }
         if self.whole.iter().any(|name| known_type(name)) {
             return JobStatus::Partial;
         }
-        let nothing = if self.whole.is_empty() {
-            "no file was delivered whole"
-        } else {
-            "no usable file was delivered whole"
+        let why = match failure {
+            Some(failure) => NothingUsable::Failed(failure),
+            None if !self.withheld.is_empty() => NothingUsable::Withheld,
+            None if self.whole.is_empty() => NothingUsable::NoneWhole,
+            None => NothingUsable::NoneKnown,
         };
-        let error = match failure
-            .map(|failure| failure.message.clone())
-            .or_else(|| self.withheld_error())
-        {
-            Some(error) => error,
-            None => {
-                let short: Vec<&str> = self
-                    .damaged
-                    .iter()
-                    .chain(&self.unrepaired)
-                    .chain(&self.unnamed)
-                    .chain(&self.unchecked)
-                    .map(String::as_str)
-                    .collect();
-                match short.len() {
-                    0 => nothing.to_owned(),
-                    count => format!("{nothing}; {count} short: {}", short.join(", ")),
-                }
-            }
-        };
-        // What the policy left out is said beside why nothing usable is left.
-        let error = match self.removed_error() {
-            Some(removed) => format!("{error}; {removed}"),
-            None => error,
-        };
+        let error = Undeliverable {
+            delivery: self,
+            why,
+        }
+        .to_string();
         JobStatus::Failed { error }
     }
 

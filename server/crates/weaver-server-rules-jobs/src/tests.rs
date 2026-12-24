@@ -7,7 +7,7 @@ use weaver_rules::job::{JobFact, JobField, Unmeasured};
 use weaver_rules::{Observation, Reads, Scalar};
 use weaver_server_composition::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_composition::proxies::{
-    EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
+    BodyError, EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_composition::{Database, JobHistoryRow, PipelineMetrics};
 use weaver_server_jobs::jobs::JobId;
@@ -21,6 +21,7 @@ use weaver_server_posting_store::{
 use weaver_server_rules::{Changed, FactMask, JobFacts};
 use weaver_server_settings::settings::model::TorrentConfig;
 use weaver_server_torrent_create::{TorrentCreateEnv, TorrentCreateService};
+use weaver_server_torrents::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_torrents::torrents::net::LegKind;
 use weaver_server_torrents::torrents::service::intake::{AddRequest, AddSource};
 use weaver_server_torrents::torrents::service::{JobEnv, TorrentService, TorrentSettings};
@@ -76,12 +77,12 @@ impl Routes for Offline {
         Some(offline())
     }
 
-    async fn open(&self, _: &RoutePlan, _: usize) -> Result<OpenLeg, String> {
-        Err("offline".to_owned())
+    async fn open(&self, _: &RoutePlan, _: usize) -> Result<OpenLeg, LegFault> {
+        Err(LegFault::Route("offline".to_owned()))
     }
 
-    async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, String> {
-        Err("offline".to_owned())
+    async fn fetch_blocklist(&self, _: &url::Url) -> Result<IpRanges, BlocklistFetchFault> {
+        Err(BlocklistFetchFault::Body(BodyError::Broken))
     }
 }
 

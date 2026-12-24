@@ -1209,7 +1209,7 @@ impl Pipeline {
                     .bytes_downloaded
                     .fetch_add(raw_size, Ordering::Relaxed);
                 self.note_job_wire_bytes(result.segment_id, raw_size, attributed_server_idx);
-                self.fail_job(job_id, error);
+                self.fail_job(job_id, error.to_string());
             }
             Err(DownloadError::Fetch(failure)) => {
                 if matches!(

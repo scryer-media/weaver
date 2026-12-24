@@ -13,12 +13,14 @@ use weaver_graph::{MemberId, NodeId, Why};
 
 use super::claims::{self, Claim, ClaimedMember, Described};
 use super::{
-    Delivery, Failure, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive, failure,
+    Delivery, Failure, FailureCause, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive, failure,
     metrics, shown_status,
 };
 use crate::jobs::JobPhase;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::completion::finalize::check::par2_damage_ignorable;
+use crate::jobs::hold::JobFault;
+use crate::pipeline::completion::finalize::fault::Undelivered;
 use crate::pipeline::extraction::ExtractionError;
 use crate::pipeline::graph::job::{GraphJob, Note};
 use crate::pipeline::graph::root::phase::RootPhase;
@@ -107,7 +109,7 @@ pub async fn advance(pipeline: &mut Pipeline, job_id: JobId) {
     if let (Step::Deliver, Err(error)) = (&step, unread) {
         pipeline.hold_graph_job_on_host_error(
             job_id,
-            format!("{error}. Resolve the database error and resume to retry; files are retained."),
+            JobFault::PolicyUnread(error),
         );
         return;
     }
@@ -202,7 +204,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
                 .is_some_and(|summary| summary.repaired())
                 .then_some(weaver_server_base::e2e_failpoint::DIRECT_STORE_POST_REPAIR_VERIFY);
             if let Err(error) = pipeline.start_move_to_complete_held(job_id, hold).await {
-                pipeline.fail_job(job_id, error);
+                pipeline.fail_job(job_id, error.to_string());
             }
         }
     }
@@ -444,7 +446,7 @@ pub struct ArrivedCost {
 // Whether a delivery with this failure failed for its post.
 fn failure_is_health(delivery: &Delivery, failure: Option<&Failure>) -> bool {
     match failure {
-        Some(failure) => failure.rejection.is_none(),
+        Some(failure) => failure.refusal().is_none(),
         None => delivery.withheld.is_empty(),
     }
 }
@@ -716,21 +718,43 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
     }
 }
 
-// Why a delivery is short of whole, as every job class words it. A partial
-// delivery says what it lacks, from its lists; any other says why, and what
-// the policy left out beside it.
-pub fn shortfall_message(delivery: &Delivery, failure: Option<&Failure>) -> Option<String> {
-    if delivery.status(failure) == JobStatus::Partial {
-        return Some(delivery.partial_error());
+// Why a delivery is short of whole, by cause, as every job class words it.
+#[derive(Debug, Clone, Copy)]
+pub enum Shortfall<'a> {
+    // Delivered in part: it says what it lacks, from its lists.
+    InPart(&'a Delivery),
+    // Its failure, and what the policy left out beside it.
+    Failed(&'a Failure, &'a Delivery),
+    // What was withheld, and what the policy left out beside it.
+    Withheld(&'a Delivery),
+    // Only what the policy left out.
+    Removed(&'a Delivery),
+}
+
+impl<'a> Shortfall<'a> {
+    pub fn of(delivery: &'a Delivery, failure: Option<&'a Failure>) -> Option<Self> {
+        if delivery.status(failure) == JobStatus::Partial {
+            return Some(Self::InPart(delivery));
+        }
+        match failure {
+            Some(failure) => Some(Self::Failed(failure, delivery)),
+            None if !delivery.withheld.is_empty() => Some(Self::Withheld(delivery)),
+            None if !delivery.removed.is_empty() => Some(Self::Removed(delivery)),
+            None => None,
+        }
     }
-    match (
-        failure
-            .map(|failure| failure.message.clone())
-            .or_else(|| delivery.withheld_error()),
-        delivery.removed_error(),
-    ) {
-        (Some(why), Some(removed)) => Some(format!("{why}; {removed}")),
-        (why, removed) => why.or(removed),
+}
+
+impl std::fmt::Display for Shortfall<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (why, delivery) = match self {
+            Self::InPart(delivery) => return formatter.write_str(&delivery.partial_error()),
+            Self::Failed(failure, delivery) => (Some(failure.to_string()), delivery),
+            Self::Withheld(delivery) => (delivery.withheld_error(), delivery),
+            Self::Removed(delivery) => (None, delivery),
+        };
+        let words: Vec<String> = why.into_iter().chain(delivery.removed_error()).collect();
+        formatter.write_str(&words.join("; "))
     }
 }
 
@@ -753,7 +777,7 @@ impl Pipeline {
         let Some((
             _,
             Some(Failure {
-                rejection: Some(rejection),
+                cause: FailureCause::Refused(rejection),
                 ..
             }),
         )) = self.graph_ruling(job_id)
@@ -764,7 +788,7 @@ impl Pipeline {
         self.metrics
             .note_extraction_rejection(rejection.reason().as_str());
         self.transition_postprocessing_status(job_id, JobStatus::Extracting, None);
-        self.fail_job_on_extraction_error(job_id, ExtractionError::rejected(rejection));
+        self.fail_job_on_extraction_error(job_id, ExtractionError::Refused(rejection));
         true
     }
 
@@ -779,7 +803,7 @@ impl Pipeline {
             return false;
         };
         self.enter_short_stage(job_id, Some(PipelineFailureStage::Repair));
-        self.fail_job(job_id, failure.message);
+        self.fail_job(job_id, failure.to_string());
         true
     }
 
@@ -835,8 +859,8 @@ impl Pipeline {
 
     // The terminal record of the job's delivery, from the census of its
     // root namespace at the last gate before the payload leaves. Returns the
-    // operator-facing failure message when the census refuses the delivery.
-    pub fn reconcile_terminal_delivery(&mut self, job_id: JobId) -> Result<(), String> {
+    // files the census refuses the delivery for.
+    pub fn reconcile_terminal_delivery(&mut self, job_id: JobId) -> Result<(), Undelivered> {
         let (Some(job), Some(state)) = (self.graph_jobs.get(&job_id), self.jobs.get(&job_id))
         else {
             return Ok(());
@@ -901,22 +925,15 @@ impl Pipeline {
         let delivery = self.graph_delivery(job_id).unwrap_or_default();
         let refused = claims::refused(&census, &delivery);
         if !refused.is_empty() {
-            let missing_bytes: u64 = refused.iter().map(|row| row.declared_bytes).sum();
-            let names = refused
-                .iter()
-                .map(|row| row.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = format!(
-                "{} payload file(s) were never delivered and no verification, repair or discard \
-                 accounts for them ({missing_bytes} declared bytes): {names}",
-                refused.len()
-            );
+            let undelivered = Undelivered {
+                names: refused.iter().map(|row| row.name.clone()).collect(),
+                declared_bytes: refused.iter().map(|row| row.declared_bytes).sum(),
+            };
             self.semantic_terminal_causes.insert(
                 job_id,
                 crate::jobs::SemanticTerminalCause::MissingArticlesOrLowHealth,
             );
-            return Err(message);
+            return Err(undelivered);
         }
 
         // An unnamed file that never arrived beside a set extracted whole,
@@ -1120,7 +1137,7 @@ impl Pipeline {
     fn graph_failure_from_feed(&self, job_id: JobId) -> bool {
         self.graph_ruling(job_id)
             .and_then(|(_, failure)| failure)
-            .is_some_and(|failure| failure.from_feed)
+            .is_some_and(|failure| failure.from_feed())
     }
 
     pub fn graph_delivery(&self, job_id: JobId) -> Option<Delivery> {
@@ -1147,7 +1164,8 @@ impl Pipeline {
         Some(crate::post_processing::model::DeliveredVerdict {
             partial,
             shortfall_stage: delivery.shortfall_stage(failure.as_ref()),
-            shortfall_message: shortfall_message(&delivery, failure.as_ref()),
+            shortfall_message: Shortfall::of(&delivery, failure.as_ref())
+                .map(|why| why.to_string()),
             recovery_verified: self.graph_recovery_verified(job_id),
             unpacked: self.graph_unpacked(job_id),
         })

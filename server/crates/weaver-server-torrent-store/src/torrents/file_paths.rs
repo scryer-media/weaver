@@ -113,6 +113,22 @@ pub struct NamedFile {
     pub placed: bool,
 }
 
+// Why a stored torrent's files do not read.
+#[derive(Debug, thiserror::Error)]
+pub enum FilesUnread {
+    #[error("it has no metainfo")]
+    NoMetainfo,
+    #[error("it has no folder")]
+    NoFolder,
+    #[error("{0}")]
+    Unopened(#[from] super::sealed::Unopened),
+    #[error("{0}")]
+    Metainfo(#[from] metainfo::MetainfoFault),
+    // A name of one is no path under its folder.
+    #[error("{0}")]
+    Names(#[from] std::io::Error),
+}
+
 // Where each of a torrent's files is, by its index in the metainfo's
 // listing: `base` as the filesystem spells it, then the file's name now.
 // Padding has none. Or why the metainfo or a name does not read. Reads the
@@ -121,11 +137,10 @@ pub fn file_paths(
     metainfo: &[u8],
     renamed: &Renamed,
     base: &Path,
-) -> Result<Vec<(u32, PathBuf)>, String> {
+) -> Result<Vec<(u32, PathBuf)>, FilesUnread> {
     let parsed = metainfo::parse(metainfo)?;
     let base = resolved(base);
-    let files =
-        Files::new(&parsed.layout, renamed, base.clone()).map_err(|error| error.to_string())?;
+    let files = Files::new(&parsed.layout, renamed, base.clone())?;
     Ok((0u32..)
         .zip(files.names().iter())
         .filter_map(|(file, name)| Some((file, base.join(name.as_ref()?))))
@@ -175,7 +190,7 @@ impl PathOf {
 pub struct PathRows(Vec<(PathOf, PathHash)>);
 
 impl PathRows {
-    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Path) -> Result<Self, String> {
+    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Path) -> Result<Self, FilesUnread> {
         Ok(Self(
             file_paths(metainfo, renamed, base)?
                 .into_iter()

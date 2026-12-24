@@ -11,6 +11,7 @@ pub const MAX_GRAPH_NESTING_DEPTH: u32 = 16;
 pub mod check;
 pub(crate) mod claims;
 pub mod deobfuscate;
+pub mod fault;
 pub mod output;
 pub use output::claim_complete_destination_path;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]

@@ -60,6 +60,35 @@ impl std::error::Error for SegmentWriteError {
     }
 }
 
+// What a decoded part was doing with the disk when it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::pipeline) enum SpoolStep {
+    UuRead,
+    UuWrite,
+    HeldPartWrite,
+    HeldArticleRead,
+}
+
+impl SpoolStep {
+    fn words(self) -> &'static str {
+        match self {
+            Self::UuRead => "UU spool read failed",
+            Self::UuWrite => "UU spool write failed",
+            Self::HeldPartWrite => "held part spool write failed",
+            Self::HeldArticleRead => "held article spool read failed",
+        }
+    }
+}
+
+// The disk failed a job's part: the job fails for it.
+#[derive(Debug, thiserror::Error)]
+#[error("{} for {}: {}", step.words(), error.file_id, error.source)]
+struct SpoolFault {
+    step: SpoolStep,
+    // Not its source: the words name its parts.
+    error: SegmentWriteError,
+}
+
 impl Pipeline {
     // Whether a download or decode result for the job is still taken: the job
     // still downloads, and is not held for a full disk. A held job has no
@@ -510,7 +539,7 @@ impl Pipeline {
             let next = match self.take_next_ready_uu_segment(file_id).await {
                 Ok(next) => next,
                 Err(error) => {
-                    self.fail_job_for_disk_write(error, "UU spool read failed");
+                    self.fail_job_for_disk_write(error, SpoolStep::UuRead);
                     return;
                 }
             };
@@ -604,8 +633,7 @@ impl Pipeline {
             let expected_layout = match expected_layout {
                 Ok(layout) => layout,
                 Err(error) => {
-                    let error = format_authoritative_layout_error(error);
-                    self.fail_job(job_id, error);
+                    self.fail_job(job_id, error.to_string());
                     return;
                 }
             };
@@ -662,7 +690,7 @@ impl Pipeline {
                         {
                             Ok(displaced) => displaced,
                             Err(error) => {
-                                self.fail_job_for_disk_write(error, "UU spool write failed");
+                                self.fail_job_for_disk_write(error, SpoolStep::UuWrite);
                                 return;
                             }
                         };
@@ -1160,7 +1188,7 @@ impl Pipeline {
                     );
                     self.park_spilled_job(job_id);
                 }
-                Err(error) => self.fail_job_for_disk_write(error, "held part spool write failed"),
+                Err(error) => self.fail_job_for_disk_write(error, SpoolStep::HeldPartWrite),
             }
         }
     }
@@ -1507,7 +1535,7 @@ impl Pipeline {
                 Some((result, source))
             }
             Err(error) => {
-                self.fail_job_for_disk_write(error, "held article spool read failed");
+                self.fail_job_for_disk_write(error, SpoolStep::HeldArticleRead);
                 None
             }
         }
@@ -1772,8 +1800,9 @@ impl Pipeline {
     pub(in crate::pipeline) fn fail_job_for_disk_write(
         &mut self,
         error: SegmentWriteError,
-        context: &'static str,
+        step: SpoolStep,
     ) {
+        let context = step.words();
         let job_id = error.file_id.job_id;
         let out_of_space = crate::operations::is_out_of_space(&error.source);
         // A write that found no room holds the job until the disk has room:
@@ -1816,7 +1845,6 @@ impl Pipeline {
             );
             return;
         }
-        let message = format!("{context} for {}: {}", error.file_id, error.source);
         error!(
             job_id = job_id.0,
             file_id = %error.file_id,
@@ -1824,6 +1852,6 @@ impl Pipeline {
             context,
             "disk write failed; failing job"
         );
-        self.fail_job(job_id, message);
+        self.fail_job(job_id, SpoolFault { step, error }.to_string());
     }
 }

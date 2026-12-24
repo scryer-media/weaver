@@ -596,7 +596,7 @@ fn a_source_that_changed_since_the_job_was_made_is_refused() {
     let kept = snapshot::decode(state.plan_format, &state.plan).unwrap();
     let texts = TorrentTexts::default();
     let error = make(&options, &texts, Some(kept), &live, None, 1, 0).unwrap_err();
-    assert_eq!(error.code(), "SOURCE_CHANGED");
+    assert_eq!(error.code(), create::CreateErrorCode::SourceChanged);
 }
 
 #[tokio::test]

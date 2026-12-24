@@ -35,7 +35,9 @@ use weaver_server_jobs::jobs::working_dir::{
 };
 
 use super::file_index::{IndexedFile, backfill_place};
-use super::file_paths::{BACKFILL_KEY, PathHash, PathOf, StoredLayout, path_hash, stored_layouts};
+use super::file_paths::{
+    BACKFILL_KEY, FilesUnread, PathHash, PathOf, StoredLayout, path_hash, stored_layouts,
+};
 use super::files::Files;
 use super::history_persistence::HistoryFile;
 use super::metainfo;
@@ -512,14 +514,13 @@ async fn listed(
     Ok(Ok(hits))
 }
 
-fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, String> {
-    let sealed = layout.metainfo.take().ok_or("it has no metainfo")?;
-    let dir = layout.base().ok_or("it has no folder")?.to_path_buf();
+fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer, FilesUnread> {
+    let sealed = layout.metainfo.take().ok_or(FilesUnread::NoMetainfo)?;
+    let dir = layout.base().ok_or(FilesUnread::NoFolder)?.to_path_buf();
     let metainfo = super::sealed::open_metainfo(db.borrow().encryption_key(), sealed)?;
     let parsed = metainfo::parse(&metainfo)?;
     let base = resolved(&dir);
-    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())
-        .map_err(|error| error.to_string())?;
+    let files = Files::new(&parsed.layout, &layout.renamed, base.clone())?;
     Ok(Sharer {
         dir,
         base,

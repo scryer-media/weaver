@@ -774,7 +774,7 @@ impl Pipeline {
                 Stage::Moving(dest, again) => self.resume_held_move(job_id, dest, again).await,
                 Stage::Claim(left_behind) => {
                     if let Err(error) = self.launch_move(job_id, None, left_behind).await {
-                        self.fail_job(job_id, error);
+                        self.fail_job(job_id, error.to_string());
                     }
                 }
                 Stage::Restored => self.resume_restored_move(job_id).await,

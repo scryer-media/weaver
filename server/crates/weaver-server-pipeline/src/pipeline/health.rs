@@ -78,8 +78,8 @@ impl Pipeline {
         // server that might have them refuses the login, so it stays a
         // missing-article failure and the job's next duplicate is tried.
         // Every other way a job fails keeps its own reason.
-        let error = match self.login_refusal_words(job_id) {
-            Some(words) => format!("{error}; {words}"),
+        let error = match self.login_refusal(job_id) {
+            Some(refused) => format!("{error}; {refused}"),
             None => error,
         };
         self.fail_job(job_id, error);

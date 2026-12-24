@@ -5,6 +5,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -387,8 +388,13 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
         placing_end(true, None, None, Ok(Vec::new())),
         UnpackEnd::whole()
     );
+    let (failure, delivery) = (
+        Failure::post_given_up("in part".into()),
+        Delivery::default(),
+    );
+    let part = Shortfall::Failed(&failure, &delivery);
     assert_eq!(
-        placing_end(true, None, Some("in part".into()), Ok(vec!["a.txt".into()])).cause,
+        placing_end(true, None, Some(part), Ok(vec!["a.txt".into()])).cause,
         Some(UnpackCause::DeliveredInPart)
     );
     assert_eq!(
