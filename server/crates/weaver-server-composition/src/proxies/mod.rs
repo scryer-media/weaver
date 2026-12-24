@@ -12,4 +12,6 @@ pub mod routed_http;
 pub mod runtime;
 pub mod socket_ledger;
 #[cfg(any(test, feature = "test-support"))]
-pub use routed_http::{direct_runtime, only_through, outbound_only_through};
+pub use routed_http::{
+    direct_runtime, only_through, outbound_only_through, save_outbound_only_through,
+};

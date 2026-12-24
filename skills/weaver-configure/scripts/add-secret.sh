@@ -1,12 +1,12 @@
 #!/bin/sh
-# Set a news server's username or password, or an indexer's API key (apiKey),
-# in a variables file
+# Set a news server's username or password, an indexer's API key (apiKey), or a
+# webhook's address, password, signingSecret or header:<Name>, in a variables file
 # ({"input": {...}}) without the value passing through the command line or
 # stdout.
 #
 # Usage:
-#   add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --file <path>
-#   add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --env <VARIABLE>
+#   add-secret.sh <vars-in.json> <field> <vars-out.json> --file <path>
+#   add-secret.sh <vars-in.json> <field> <vars-out.json> --env <VARIABLE>
 #
 #   --file reads the value from a file the operator wrote (one trailing
 #          newline is removed).
@@ -18,19 +18,30 @@
 # output path.
 set -eu
 
-in=${1:?usage: add-secret.sh <vars-in.json> <username|password|apiKey> <vars-out.json> --file <path> | --env <VARIABLE>}
+in=${1:?usage: add-secret.sh <vars-in.json> <field> <vars-out.json> --file <path> | --env <VARIABLE>}
 field=${2:?missing field}
 out=${3:?missing output path}
 mode=${4:?missing --file or --env}
 src=${5:?missing secret source}
 
 case "$field" in
-  username | password | apiKey) ;;
+  username | password | apiKey | address | signingSecret | header:?*) ;;
   *)
-    echo "field must be username, password or apiKey" >&2
+    echo "field must be username, password, apiKey, address, signingSecret or header:<Name>" >&2
     exit 2
     ;;
 esac
+
+# A header's value goes in the entry of that name, added when there is none.
+put='def put($v):
+  if $f | startswith("header:") then ($f | ltrimstr("header:")) as $h
+    | .input.headers |= ((. // []) as $all
+      | if any($all[]; (.name | ascii_downcase) == ($h | ascii_downcase))
+        then [$all[] | if (.name | ascii_downcase) == ($h | ascii_downcase)
+          then .value = $v else . end]
+        else $all + [{name: $h, value: $v}] end)
+  else .input[$f] = $v end;
+'
 
 umask 077
 # Written to a new private file and renamed into place, so an existing output
@@ -41,16 +52,16 @@ case "$mode" in
   --file)
     [ -s "$src" ] || { echo "secret file is missing or empty" >&2; exit 2; }
     jq --arg f "$field" --rawfile s "$src" \
-      'if (.input | type) != "object" then error("no input object") else . end
-       | .input[$f] = ($s | sub("\r?\n$"; ""))' \
+      "$put"'if (.input | type) != "object" then error("no input object") else . end
+       | put($s | sub("\r?\n$"; ""))' \
       "$in" > "$tmp"
     ;;
   --env)
     printenv "$src" >/dev/null 2>&1 || { echo "environment variable $src is not set" >&2; exit 2; }
     jq --arg f "$field" --arg n "$src" \
-      'if ($ENV[$n] // "") == "" then error("environment variable is empty") else . end
+      "$put"'if ($ENV[$n] // "") == "" then error("environment variable is empty") else . end
        | if (.input | type) != "object" then error("no input object") else . end
-       | .input[$f] = $ENV[$n]' \
+       | put($ENV[$n])' \
       "$in" > "$tmp"
     ;;
   *)

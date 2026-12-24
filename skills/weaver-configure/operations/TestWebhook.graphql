@@ -1,0 +1,12 @@
+# Sends a saved webhook a sample of an event, once, on its own route.
+# Whether or not it is on; its deliveries do not list it. Needs the
+# operator's yes naming the host. Scope: ADMIN.
+# Variables: {"id": 1, "event": "JOB_FINISHED"}
+mutation TestWebhook($id: Int!, $event: ScriptQueueEvent!) {
+  testWebhook(id: $id, event: $event) {
+    outcome
+    cause
+    httpStatus
+    durationMs
+  }
+}

@@ -69,7 +69,7 @@ impl Pipeline {
         self.raise_queue_script_event(
             job_id,
             crate::post_processing::model::QueueEvent::NzbDeleted,
-            Some("HEALTH"),
+            Some(crate::post_processing::facts::DeletionReason::Health),
         );
         // Only here, where the job fails for want of articles: when a server
         // refusing the login left articles of it unasked for, the reason

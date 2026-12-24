@@ -1,0 +1,13 @@
+# Write. Turns a webhook on or off.
+# Off, what it was still owed is dropped. Needs the operator's yes naming the
+# webhook. Scope: ADMIN.
+# Variables: {"id": 1, "enabled": false}
+mutation SetWebhookEnabled($id: Int!, $enabled: Boolean!) {
+  setWebhookEnabled(id: $id, enabled: $enabled) {
+    id
+    name
+    enabled
+    destination
+    events
+  }
+}

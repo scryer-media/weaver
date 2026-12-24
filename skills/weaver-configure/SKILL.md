@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, lists or revokes the apps linked with OAuth, adds a .torrent as a cross-seed of one held there, sets up the indexers searched for cross-seeds, writes, tries, enables or deletes the rules that act on jobs, and installs, updates or removes the Python and Go toolchains scripts run on - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, or install or update Python or Go for scripts.
+description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, port, TLS, connections, priority, backfill, retention, speed cap, quota, posting), tests a server's connection, switches Usenet posting, adds or edits categories, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed of one held there, sets up indexers searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, adds, edits, tests or removes webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install or update Python or Go for scripts.
 ---
 
-# Configure news servers, categories and script toolchains, add cross-seeds, write rules
+# Configure news servers, categories, webhooks and script toolchains, add cross-seeds, write rules
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -62,6 +62,16 @@ is shown to the operator first and waits for a yes.
 | `SetScriptRuntimeAutoUpdate` | `setScriptRuntimeAutoUpdate` | ADMIN |
 | `CheckScriptRuntimes` | `checkScriptRuntimes` | ADMIN |
 | `RemoveScriptRuntime` | `removeScriptRuntime` | ADMIN |
+| `Webhooks` | `webhooks` | ADMIN |
+| `WebhookSettings` | `webhook` | ADMIN |
+| `WebhookOptions` | `webhookEventFacts`, `webhookRoutes` | ADMIN |
+| `WebhookDeliveries` | `webhookDeliveries` | ADMIN |
+| `PreviewWebhookTemplate` | `previewWebhookTemplate` | ADMIN |
+| `AddWebhook` | `addWebhook` | ADMIN |
+| `UpdateWebhook` | `updateWebhook` | ADMIN |
+| `SetWebhookEnabled` | `setWebhookEnabled` | ADMIN |
+| `RemoveWebhook` | `removeWebhook` | ADMIN |
+| `TestWebhook` | `testWebhook` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -87,8 +97,8 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing"). An indexer or a rule is removed only when the operator
-  asks for that one.
+  (references, "Removing"). An indexer, a rule or a webhook is removed only when
+  the operator asks for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -100,6 +110,7 @@ Each file's leading comment gives its purpose and a variables example.
      allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
    - apps linked with OAuth: "Connected apps" below
+   - webhooks: `references/webhooks.md`, in place of steps 2 to 8
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or

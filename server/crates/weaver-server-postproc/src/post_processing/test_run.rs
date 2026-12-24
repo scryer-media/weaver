@@ -639,6 +639,13 @@ fn simulated_queue_event(job: &JobExecutionContext, event: QueueEvent) -> EventC
             (vars::ROUTE_KIND, "wireguard"),
             (vars::ROUTE_NAME, "WireGuard"),
         ],
+        QueueEvent::JobFinished => &[
+            (vars::JOB_STATUS, "complete"),
+            (vars::JOB_STAGE, ""),
+            (vars::JOB_MESSAGE, ""),
+            (vars::JOB_SIZE, "0"),
+            (vars::JOB_DURATION, "60"),
+        ],
     };
     for (name, value) in reported {
         context.env.insert((*name).into(), (*value).into());
