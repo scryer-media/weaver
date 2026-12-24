@@ -5677,16 +5677,19 @@ mod tests {
                     || hex(output) || '|' || stored_bytes || '|' || result_json || '|'
                     || status || '|' || created_at || '|' || COALESCE(instance_id, 'none')
              FROM script_outputs ORDER BY rowid";
+        // Without the index migration 191 adds to the outputs.
         const INDEXES: &str = "SELECT name || '|' || tbl_name || '|' || COALESCE(sql, 'key')
              FROM sqlite_master
              WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'
+               AND name <> 'script_outputs_target_seq'
                AND tbl_name IN ('script_instances', 'script_instance_inputs',
                                 'script_instance_categories', 'feed_scripts', 'script_outputs')
              ORDER BY name";
+        // Without the webhooks migration 192 adds.
         const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
                     || f.\"to\" || '|' || f.on_delete
              FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
-             WHERE m.type = 'table' ORDER BY 1";
+             WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%' ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];
