@@ -418,10 +418,9 @@ pub struct ManagedTorrentShared {
     /// `stopped` tracker announce made after it ended reports it.
     pub(crate) last_run: parking_lot::Mutex<Option<RunCounters>>,
 
-    /// The tasks of the most recent live run to end, named as it ends: a
-    /// `stopped` announce of that run waits for them, so what its closing
-    /// connections dropped is in the counters it reports.
-    pub(crate) ending_run: parking_lot::Mutex<Option<tokio_util::task::TaskTracker>>,
+    /// The most recent live run to end, named as it begins to: what a
+    /// `stopped` announce of that run waits for.
+    pub(crate) ending_run: parking_lot::Mutex<Option<EndingRun>>,
 
     /// What the torrent moved before its running run: the totals it was
     /// added with, and every run of it that ended since.
@@ -483,6 +482,19 @@ pub(crate) struct RunCounters {
     /// What the whole torrent still lacked as the run ended
     /// (`ChunkTracker::bytes_left`).
     pub left_bytes: u64,
+}
+
+/// A live run that is ending, or has ended, as its own `stopped` announce
+/// reads it, whatever run of the torrent ends after it.
+#[derive(Clone)]
+pub(crate) struct EndingRun {
+    /// The run's tasks: once they have ended, what its closing connections
+    /// dropped is in the counters.
+    pub tasks: tokio_util::task::TaskTracker,
+    /// What the whole torrent lacked as the run was paused
+    /// (`ChunkTracker::bytes_left`); None until the pause has counted it,
+    /// and for good when the pause failed.
+    pub left_bytes: tokio::sync::watch::Receiver<Option<u64>>,
 }
 
 impl ManagedTorrentShared {

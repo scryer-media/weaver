@@ -151,7 +151,7 @@ impl Gap {
         let stored = hand_piece_0(&h, "127.0.0.1:6881", &mut handed).await;
         let handle = h.handle();
         h._session.pause(&handle).await.unwrap();
-        let ended = h.live.shared.ending_run.lock().clone().unwrap();
+        let ended = h.live.shared.ending_run.lock().clone().unwrap().tasks;
         let gap = Self {
             h,
             handle,
@@ -325,4 +325,133 @@ async fn a_write_that_lands_after_a_check_or_a_removal_changes_nothing() {
     gap.end(Write::Landed).await;
     assert_eq!(gap.handle.totals().downloaded_bytes, 0);
     assert!(gap.storage.inner.log.completed_files().is_empty());
+}
+
+const ANSWER: &str = "d8:intervali1800e5:peers0:e";
+
+/// A torrent that announces to a tracker of the test's, piece 1 had and
+/// piece 0 to be fetched into a storage whose writes the test ends.
+struct Announcing {
+    h: Harness,
+    handle: crate::torrent_state::ManagedTorrentHandle,
+    tracker: tokio::net::TcpListener,
+    handed: tokio::sync::mpsc::UnboundedReceiver<StoredPiece>,
+}
+
+impl Announcing {
+    /// Live, its `started` answered.
+    async fn started(name: &str) -> Self {
+        let tracker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/announce", tracker.local_addr().unwrap());
+        let (tx, handed) = tokio::sync::mpsc::unbounded_channel();
+        let storage = HandedStorageFactory {
+            inner: MemoryStorageFactory::default(),
+            handed: tx,
+            lost: Arc::default(),
+        };
+        let add = AddTorrentOptions {
+            storage_factory: Some(storage.clone_box()),
+            trackers: Some(vec![url]),
+            ..Default::default()
+        };
+        let opts = crate::tests::e2e_tracker_announces::tracker_session_opts().unwrap();
+        let h = Harness::build_added(name, PIECES, 0x40, opts, add).await;
+        let handle = h.handle();
+        let run = Self {
+            h,
+            handle,
+            tracker,
+            handed,
+        };
+        run.hears("started", PIECE_LENGTH).await;
+        run
+    }
+
+    /// The tracker hears `event` with `left` next, and its answer is taken.
+    async fn hears(&self, event: &str, left: u32) {
+        use crate::tests::e2e_tracker_announces::{param, read_announce_query, respond};
+        let (conn, query) = read_announce_query(&self.tracker).await.unwrap();
+        assert_eq!(param(&query, "event"), Some(event));
+        let left = left.to_string();
+        assert_eq!(param(&query, "left"), Some(left.as_str()), "{event}");
+        respond(conn, ANSWER).await.unwrap();
+        self.handle
+            .tracker_status()
+            .unwrap()
+            .subscribe()
+            .wait_for(|rows| !rows[0].in_flight && rows[0].last.is_some())
+            .await
+            .unwrap();
+    }
+
+    /// Paused, its announcing stopped by the drop of its peer stream before
+    /// the pause has counted what the torrent lacks: the pause waits for a
+    /// storage turn between the two. `writes` of its pieces are with their
+    /// storage meanwhile.
+    async fn paused_behind_its_peer_stream(&self, writes: usize) {
+        let live = &self.h.live;
+        let turn = live.storage_turn().unwrap();
+        let paused = tokio::task::spawn_blocking({
+            let (session, handle) = (self.h._session.clone(), self.handle.clone());
+            move || tokio::runtime::Handle::current().block_on(session.pause(&handle))
+        });
+        // A task leaves the tracker once its future is dropped, the peer
+        // stream with it: then only the writes are left.
+        while !(live.ended() && live.tasks.len() == writes) {
+            tokio::task::yield_now().await;
+        }
+        let ending = live.shared.ending_run.lock().clone().unwrap();
+        assert_eq!(*ending.left_bytes.borrow(), None);
+        drop(turn);
+        paused.await.unwrap().unwrap();
+    }
+}
+
+// The drop of the run's peer stream stops its announcing before the pause
+// has counted what the torrent lacks, and its last piece's write lands
+// before `stopped` goes out: `stopped` says what it lacked as it was paused
+// (libtorrent `torrent::do_pause` builds it, in `stop_announcing`, there and
+// then).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_begun_by_the_dropped_peer_stream_says_what_it_lacked_at_the_pause() {
+    let mut run = Announcing::started("stopped_by_drop").await;
+    let stored = hand_piece_0(&run.h, "127.0.0.1:6881", &mut run.handed).await;
+    run.paused_behind_its_peer_stream(1).await;
+    stored.stored(Ok(()));
+    run.hears("stopped", PIECE_LENGTH).await;
+    assert!(run.handle.stats().finished);
+}
+
+// A torrent paused short of a piece, resumed, completed and paused again in
+// the same order: the second `stopped` says what the second run lacked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_of_a_later_run_says_what_that_run_lacked() {
+    let mut run = Announcing::started("stopped_later_run").await;
+    run.h._session.pause(&run.handle).await.unwrap();
+    run.hears("stopped", PIECE_LENGTH).await;
+
+    run.h._session.unpause(&run.handle).await.unwrap();
+    run.h.live = run.handle.live().unwrap();
+    run.hears("started", PIECE_LENGTH).await;
+    let stored = hand_piece_0(&run.h, "127.0.0.1:6881", &mut run.handed).await;
+    stored.stored(Ok(()));
+    run.hears("completed", 0).await;
+    run.paused_behind_its_peer_stream(0).await;
+    run.hears("stopped", 0).await;
+}
+
+// A run whose tasks outlast the bound on their end reports the counters as
+// they are then, and what it lacked as it was paused, though the piece is
+// had since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_outlasts_its_bound_says_what_it_lacked_at_the_pause() {
+    let mut gap = Gap::paused("outlasts_bound").await;
+    let stats = crate::session::announce_stats(&gap.h._session, &gap.handle);
+    // One task of the run never ends, and the bound is past already.
+    let _outlasts = gap.ended.token();
+    let ended = crate::tracker::run_ended_by(&stats, tokio::time::Instant::now());
+    gap.stored.take().unwrap().stored(Ok(()));
+    gap.h.live.shared.spawner.hash().idle().await;
+    assert_eq!(stats.get().left_bytes, Some(0));
+    assert_eq!(ended.await.left_bytes, Some(u64::from(PIECE_LENGTH)));
 }

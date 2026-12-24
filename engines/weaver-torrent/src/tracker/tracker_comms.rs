@@ -202,6 +202,35 @@ pub trait TorrentStatsProvider: Send + Sync {
     fn run_ended(&self) -> BoxFuture<'static, TrackerCommsStats> {
         futures::future::ready(self.get()).boxed()
     }
+
+    /// What the run [`Self::run_ended`] reports on lacked as it was paused,
+    /// None in it until the pause has counted that. Asked with it.
+    fn ending_left(&self) -> Option<tokio::sync::watch::Receiver<Option<u64>>> {
+        None
+    }
+}
+
+/// [`TorrentStatsProvider::run_ended`] of the run `stats` is of, asked now
+/// and waited for until `until`. A run that outlasts it reports the counters
+/// as they are then, and what it lacked as it was paused once that is known.
+pub(crate) fn run_ended_by(
+    stats: &Arc<dyn TorrentStatsProvider>,
+    until: Instant,
+) -> BoxFuture<'static, TrackerCommsStats> {
+    let left = stats.ending_left();
+    let ended = stats.run_ended();
+    let stats = stats.clone();
+    async move {
+        if let Ok(ended) = tokio::time::timeout_at(until, ended).await {
+            return ended;
+        }
+        let mut so_far = stats.get();
+        // Read after the counters, which wait for a pause under way.
+        let lacked = left.and_then(|left| *left.borrow());
+        so_far.left_bytes = lacked.or(so_far.left_bytes);
+        so_far
+    }
+    .boxed()
 }
 
 impl TorrentStatsProvider for () {
@@ -3412,18 +3441,8 @@ impl TrackerComms {
         let whole = run_end + timeout;
         // A pending start uses the original socket's departure machinery:
         // only that stream knows whether it received an acknowledgement.
-        let ended = (!trackers.is_empty() || !pending_starts.is_empty()).then(|| {
-            let ended = self.stats.run_ended();
-            let stats = self.stats.clone();
-            let until = Instant::now() + run_end;
-            async move {
-                tokio::time::timeout_at(until, ended)
-                    .await
-                    .unwrap_or_else(|_| stats.get())
-            }
-            .boxed()
-            .shared()
-        });
+        let ended = (!trackers.is_empty() || !pending_starts.is_empty())
+            .then(|| run_ended_by(&self.stats, Instant::now() + run_end).shared());
         if let Some(ended) = &ended {
             for url in pending_starts {
                 self.status

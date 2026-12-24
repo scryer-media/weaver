@@ -25,6 +25,8 @@ use crate::{
     type_aliases::PeerSource,
 };
 use futures::{FutureExt, future::BoxFuture};
+use tokio::sync::watch;
+use tokio_util::task::TaskTracker;
 use tracing::{trace, warn};
 
 use super::peer_finder::{self, PeerAsk, TrackerAsk};
@@ -760,6 +762,20 @@ impl PeerRxTorrentInfo {
     }
 }
 
+/// What the announces of `handle`'s torrent read their counters from.
+#[cfg(test)]
+pub(crate) fn announce_stats(
+    session: &Arc<Session>,
+    handle: &ManagedTorrentHandle,
+) -> Arc<dyn crate::tracker::TorrentStatsProvider> {
+    Arc::new(PeerRxTorrentInfo {
+        info_hashes: handle.info_hashes(),
+        session: Arc::downgrade(session),
+        torrent: Default::default(),
+        peer_limit: None,
+    })
+}
+
 impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
     fn peers_wanted(&self) -> usize {
         let Some(session) = self.session.upgrade() else {
@@ -815,25 +831,28 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         let ending = torrent
             .as_ref()
             .and_then(|t| t.shared().ending_run.lock().clone());
-        // What it lacked as it ended: a piece whose write lands while its
-        // tasks end is had after it, and its `stopped` does not say so.
-        let lacked = ending
-            .as_ref()
-            .and(torrent.as_ref())
-            .and_then(|t| *t.shared().last_run.lock())
-            .map(|run| run.left_bytes);
         async move {
             let (Some(torrent), Some(from)) = (torrent, from) else {
                 return Default::default();
             };
-            if let Some(tasks) = ending {
-                tasks.wait().await;
+            let mut lacked = None;
+            if let Some(mut run) = ending {
+                run.tasks.wait().await;
+                // What it lacked as it was paused: a piece whose write
+                // lands while its tasks end is had after it, and its
+                // `stopped` does not say so (libtorrent `torrent::do_pause`
+                // calls `stop_announcing`, which builds the request there
+                // and then, with `bytes_left()`). An error is a pause that
+                // failed before it counted that.
+                if let Ok(left) = run.left_bytes.wait_for(Option::is_some).await {
+                    lacked = *left;
+                }
                 // The run's tasks have all ended: the torrent forgets them,
                 // unless a later run's end has named its own since.
                 let mut ending = torrent.shared().ending_run.lock();
                 if ending
                     .as_ref()
-                    .is_some_and(|named| tokio_util::task::TaskTracker::ptr_eq(named, &tasks))
+                    .is_some_and(|named| TaskTracker::ptr_eq(&named.tasks, &run.tasks))
                 {
                     *ending = None;
                 }
@@ -843,6 +862,11 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
             stats
         }
         .boxed()
+    }
+
+    fn ending_left(&self) -> Option<watch::Receiver<Option<u64>>> {
+        let ending = self.torrent()?.shared().ending_run.lock();
+        ending.as_ref().map(|run| run.left_bytes.clone())
     }
 
     fn wait_until_completed(&self) -> BoxFuture<'_, ()> {
