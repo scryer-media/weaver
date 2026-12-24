@@ -728,6 +728,39 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
     }
 }
 
+// Weaver killed between reserving a file's name in the destination and
+// renaming the file over it leaves an empty file there, its source whole in
+// the working directory. The restart finds the move by its row and goes on:
+// each such name is replaced by its file, not refused as taken.
+#[tokio::test]
+async fn a_restart_replaces_a_name_reserved_and_not_yet_renamed_over() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
+        held_after_five(&room, true).await;
+    let source = successful_move_facts(&pipeline).source;
+    let waiting = cut_short_copies(&pipeline);
+    let dest = waiting[0].parent().unwrap().to_path_buf();
+    for name in &waiting {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(name)
+            .unwrap();
+    }
+
+    assert!(drop_disk_hold(&mut pipeline));
+    resume_recorded_move(&mut pipeline, dest, source).await;
+    drive(&mut pipeline, &scenario, JOB, |_| false).await;
+
+    assert_eq!(job_status(&pipeline, JOB), Some(JobStatus::Complete));
+    let files = delivered(&complete_dir);
+    assert_eq!(files.len(), 12, "each file once: {:?}", files.keys());
+    for (name, body) in twelve() {
+        assert_eq!(file_named(&files, &name), body.as_slice(), "{name}");
+    }
+    assert!(!working_dir.exists(), "the sources are gone");
+}
+
 // The row that says a move began is refused for want of room on the
 // database's disk: nothing moves, the job is held on the data folder's
 // disk and shown waiting for disk space, not failed. A reading that shows

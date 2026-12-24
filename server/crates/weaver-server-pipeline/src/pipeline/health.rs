@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::pipeline::completion::finalize::StagedReturn;
+use weaver_server_base::events::model::StagedLeft;
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) type FailedReleaseHook =
@@ -270,26 +272,6 @@ impl Pipeline {
             self.metrics
                 .post_state_moved(released, crate::jobs::model::PostState::Failed);
         }
-        // What the staging directory holds the job delivered: it goes back
-        // to the working directory as that is released. Kept for the
-        // scripts, or with no working directory to return to, it goes.
-        let (staging_dir, returned) = match (staging_dir, working_dir.is_some()) {
-            (Some(staging), true) => (None, Some(staging)),
-            (staging, _) => (staging, None),
-        };
-        if let Some(staging) = staging_dir {
-            tokio::spawn(async move {
-                if let Err(e) = tokio::fs::remove_dir_all(&staging).await
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!(
-                        dir = %staging.display(),
-                        error = %e,
-                        "failed to clean up staging directory on job failure"
-                    );
-                }
-            });
-        }
         self.active_download_passes.remove(&job_id);
         self.jobs_finalizing_download.remove(&job_id);
         self.active_download_connections_by_job.remove(&job_id);
@@ -309,7 +291,9 @@ impl Pipeline {
         self.clear_job_phase_progress_runtime(job_id);
         self.clear_job_retention_excludes(job_id);
         self.clear_job_write_backlog(job_id);
-        working_dir.map(|dir| (dir, returned))
+        // What the staging directory holds the job delivered: it goes back
+        // to the working directory as that is released.
+        working_dir.map(|dir| (dir, staging_dir))
     }
 
     // What the job leaves in its working directory is what it delivered:
@@ -351,6 +335,7 @@ impl Pipeline {
                 returned.await;
             }
             let dir = working_dir.clone();
+            let staged = staging.clone();
             let released = tokio::task::spawn_blocking(move || {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,
@@ -360,26 +345,59 @@ impl Pipeline {
                 )
             })
             .await;
-            let failure = match released {
-                Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
+            let (returned, freed) = match released {
+                Ok(released) => (released.returned, released.freed),
+                // The worker failed: what it had moved by then is unknown.
+                Err(error) => (Err(std::io::Error::other(error)), Ok(())),
             };
-            if let Some(failure) = failure {
+            let left = match returned {
+                Ok(StagedReturn::Whole) => None,
+                Ok(StagedReturn::Left { entries }) => Some(StagedLeft::NamesTaken { entries }),
+                Err(error) => {
+                    tracing::warn!(
+                        job_id = job_id.0,
+                        dir = %working_dir.display(),
+                        %error,
+                        "a failed job's staged delivery did not go back to its working directory"
+                    );
+                    staged.is_some().then_some(StagedLeft::MoveFailed)
+                }
+            };
+            if let (Some(left), Some(staged)) = (left, staged) {
+                tracing::warn!(
+                    job_id = job_id.0,
+                    dir = %staged.display(),
+                    ?left,
+                    "a failed job's staging directory stays with what is left in it"
+                );
+            }
+            if let Err(error) = freed {
                 tracing::warn!(
                     job_id = job_id.0,
                     dir = %working_dir.display(),
-                    error = %failure,
+                    %error,
                     "failed to release a failed job's working directory"
                 );
             }
             // A closed channel means the pipeline is gone.
-            let _ = done.send(super::FailedJobReleased { job_id, error }).await;
+            let _ = done
+                .send(super::FailedJobReleased {
+                    job_id,
+                    error,
+                    left,
+                })
+                .await;
         });
     }
 
     pub fn handle_failed_job_released(&mut self, released: super::FailedJobReleased) {
         self.releasing_failed_jobs.remove(&released.job_id);
+        if let Some(left) = released.left {
+            self.emit_job_event(PipelineEvent::StagedDeliveryLeft {
+                job_id: released.job_id,
+                left,
+            });
+        }
         self.record_failed_job(released.job_id, released.error);
     }
 

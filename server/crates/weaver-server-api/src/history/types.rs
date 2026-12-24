@@ -567,6 +567,8 @@ pub enum EventKind {
     RecoverySetUnused,
     // A file whose CRC32 disagrees with a checksum listing's.
     SfvMismatch,
+    // A failed job's delivery that stays in its staging directory.
+    StagedDeliveryLeft,
     MoveToCompleteStarted,
     MoveToCompleteFinished,
     SegmentRetryScheduled,
@@ -626,6 +628,7 @@ impl std::str::FromStr for EventKind {
             "ArchiveDemoted" => Ok(Self::ArchiveDemoted),
             "RecoverySetUnused" => Ok(Self::RecoverySetUnused),
             "SfvMismatch" => Ok(Self::SfvMismatch),
+            "StagedDeliveryLeft" => Ok(Self::StagedDeliveryLeft),
             "MoveToCompleteStarted" => Ok(Self::MoveToCompleteStarted),
             "MoveToCompleteFinished" => Ok(Self::MoveToCompleteFinished),
             "SegmentRetryScheduled" => Ok(Self::SegmentRetryScheduled),

@@ -162,6 +162,26 @@ pub fn before_first_move(pipeline: &Pipeline, hook: impl FnOnce(JobId) + Send + 
         .insert(pipeline.complete_dir.clone(), Box::new(hook));
 }
 
+// The final move's listing of the job's working directory fails after
+// `after` entries, with the system's error `errno`.
+pub fn working_dir_listing_fails(
+    pipeline: &Pipeline,
+    intermediate_dir: &Path,
+    after: usize,
+    errno: i32,
+) {
+    let intermediate = intermediate_dir.to_path_buf();
+    before_first_move(pipeline, move |job_id| {
+        let working_dir = crate::jobs::working_dir::find_job_working_dir(&intermediate, job_id)
+            .unwrap()
+            .unwrap();
+        crate::pipeline::completion::finalize::output::SOURCE_LISTING_FAILS
+            .lock()
+            .unwrap()
+            .insert(working_dir, (after, errno));
+    });
+}
+
 pub fn before_spent_removal(pipeline: &Pipeline, hook: impl FnOnce(&[PathBuf]) + Send + 'static) {
     crate::pipeline::completion::finalize::FIXTURE_SPENT_HOOKS
         .lock()

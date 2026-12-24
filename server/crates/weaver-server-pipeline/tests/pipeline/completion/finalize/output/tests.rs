@@ -25,7 +25,7 @@ fn safe_move_uses_rename_without_copy_on_the_same_filesystem() {
         },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -57,7 +57,7 @@ fn same_filesystem_directory_publication_renames_without_copy() {
         rename_path_for_publication,
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -87,9 +87,10 @@ fn safe_move_uses_exactly_one_copy_after_cross_device_rename_failure() {
         Arc::clone(&counters),
         |_, _| {
             rename_calls.set(rename_calls.get() + 1);
-            Ok(weaver_server_disk::runtime::fs::Placement::Copy(
-                std::io::Error::new(std::io::ErrorKind::CrossesDevices, "simulated EXDEV"),
-            ))
+            Ok(Placement::Copy {
+                why: StepsRefused::default(),
+                error: std::io::Error::new(std::io::ErrorKind::CrossesDevices, "simulated EXDEV"),
+            })
         },
         |src, dst, counters| {
             copy_calls.set(copy_calls.get() + 1);
@@ -130,12 +131,15 @@ fn safe_move_does_not_copy_after_an_unrelated_rename_failure() {
         },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap_err();
 
-    assert_eq!(error.0.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(
+        matches!(&error, EntryNotMoved::Step(step) if step.kind() == std::io::ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
     assert_eq!(copy_calls.get(), 0);
     assert_eq!(std::fs::read(&src).unwrap(), b"unmoved payload");
     assert!(!dst.exists());
@@ -476,6 +480,9 @@ async fn the_rename_pass_sees_staging_and_working_output_as_one_delivery() {
     .unwrap();
 
     assert_eq!(result.moved_entries, 2);
+    // Each entry was placed by one step, and none was copied.
+    let placed = result.tally.link + result.tally.exclusive_rename + result.tally.folder_rename;
+    assert_eq!((placed, result.tally.copied), (2, 0), "{:?}", result.tally);
     assert_eq!(result.renamed_members.len(), 2);
     assert!(dest.join("Silver Horizon 2024.mkv").is_file());
     assert!(dest.join("Silver Horizon 2024.eng.srt").is_file());
@@ -563,7 +570,10 @@ fn prepublication_scan_checks_both_delivery_roots() {
     let error = validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new())
         .unwrap_err();
 
-    assert_eq!(error, "unwanted extension '.exe' in 'extras/Payload.EXE'");
+    assert_eq!(
+        error.to_string(),
+        "unwanted extension '.exe' in 'extras/Payload.EXE'"
+    );
     assert!(working.join("safe.mkv").exists());
     assert!(staging.join("extras/Payload.EXE").exists());
 }
@@ -722,7 +732,8 @@ fn prepublication_scan_refuses_symlinked_directories() {
     };
 
     let error = validate_delivery_sources(&working, None, &settings, &HashSet::new()).unwrap_err();
-    assert!(error.contains("link or reparse point"));
+    assert!(matches!(error, ScanFailure::Refused(_)), "{error:?}");
+    assert!(error.to_string().contains("link or reparse point"));
 }
 
 #[test]
@@ -832,6 +843,177 @@ fn a_failed_job_s_staged_delivery_returns_to_its_working_directory() {
     assert!(!staging.exists());
 }
 
+// Every file under `dir` with what it holds.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((path, bytes));
+        }
+    }
+    found
+}
+
+fn held_somewhere(root: &Path, bytes: &[u8]) -> bool {
+    files_under(root).iter().any(|(_, held)| held == bytes)
+}
+
+// A working directory and a staging directory, each with its marker.
+fn failed_delivery(root: &Path) -> (PathBuf, PathBuf) {
+    let working = root.join("working");
+    let staging = root.join("staging");
+    std::fs::create_dir_all(&working).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(working.join(WORKING_DIR_MARKER), b"working marker").unwrap();
+    std::fs::write(staging.join(WORKING_DIR_MARKER), b"staging marker").unwrap();
+    (working, staging)
+}
+
+// The way back was cut short part way through a copy: the whole file is the
+// staged one, and it takes its name back from the copy.
+#[test]
+fn a_whole_staged_file_replaces_its_copy_cut_short_in_the_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"the whole movie").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"the whole").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert!(
+        held_somewhere(temp.path(), b"the whole movie"),
+        "{returned:?}"
+    );
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(
+        std::fs::read(working.join("movie.mkv")).unwrap(),
+        b"the whole movie"
+    );
+    assert!(!staging.exists());
+}
+
+#[test]
+fn a_folder_both_hold_loses_no_staged_file_whose_name_is_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::create_dir_all(working.join("Sample")).unwrap();
+    std::fs::create_dir_all(staging.join("Sample")).unwrap();
+    std::fs::write(staging.join("Sample/cut.mkv"), b"the whole sample").unwrap();
+    std::fs::write(working.join("Sample/cut.mkv"), b"the").unwrap();
+    std::fs::write(staging.join("Sample/other.mkv"), b"staged").unwrap();
+    std::fs::write(working.join("Sample/other.mkv"), b"worked").unwrap();
+    std::fs::write(staging.join("Sample/free.srt"), b"subs").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    for bytes in [&b"the whole sample"[..], b"staged", b"worked", b"subs"] {
+        assert!(held_somewhere(temp.path(), bytes), "{returned:?}");
+    }
+    assert_eq!(returned.unwrap(), StagedReturn::Left { entries: 1 });
+    assert_eq!(
+        std::fs::read(working.join("Sample/cut.mkv")).unwrap(),
+        b"the whole sample"
+    );
+    assert_eq!(
+        std::fs::read(working.join("Sample/free.srt")).unwrap(),
+        b"subs"
+    );
+    // Only the file whose name is taken is left, beside the marker.
+    let left = files_under(&staging);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(
+        std::fs::read(staging.join("Sample/other.mkv")).unwrap(),
+        b"staged"
+    );
+}
+
+#[test]
+fn a_staged_file_whose_name_another_file_took_stays_staged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"staged").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"worked").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert!(held_somewhere(temp.path(), b"worked"), "{returned:?}");
+    assert!(held_somewhere(temp.path(), b"staged"), "{returned:?}");
+    assert_eq!(returned.unwrap(), StagedReturn::Left { entries: 1 });
+    assert_eq!(
+        std::fs::read(staging.join(WORKING_DIR_MARKER)).unwrap(),
+        b"staging marker"
+    );
+
+    // Tried again once the name is free, it goes back.
+    std::fs::rename(working.join("movie.mkv"), working.join("other.mkv")).unwrap();
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(std::fs::read(working.join("movie.mkv")).unwrap(), b"staged");
+    assert_eq!(std::fs::read(working.join("other.mkv")).unwrap(), b"worked");
+    assert!(!staging.exists());
+}
+
+// A copy stopped after its last byte and before its source was removed.
+#[test]
+fn a_staged_file_already_copied_whole_goes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"movie").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"movie").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(std::fs::read(working.join("movie.mkv")).unwrap(), b"movie");
+    assert!(!staging.exists());
+}
+
+// The staging directory goes with its marker and its chunk directory, and
+// never with anything else.
+#[test]
+fn a_staging_directory_goes_only_with_what_is_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, staging) = failed_delivery(temp.path());
+    std::fs::create_dir_all(staging.join(".weaver-chunks/movie")).unwrap();
+    std::fs::write(staging.join("movie.mkv"), b"movie").unwrap();
+
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 1);
+    assert_eq!(std::fs::read(staging.join("movie.mkv")).unwrap(), b"movie");
+    assert!(staging.join(WORKING_DIR_MARKER).is_file());
+
+    std::fs::remove_file(staging.join("movie.mkv")).unwrap();
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+    assert!(!staging.exists());
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+}
+
 // A staged delivery that cannot all go back still releases the working
 // directory: the graph's internals go, what came back stays, and what could
 // not move stays in the staging directory, the job's for as long as its
@@ -857,25 +1039,28 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
 
     // The first entry moves; the second finds the disk full.
     let moved = std::cell::RefCell::new(Vec::new());
-    let error = release_failed_delivery_using(
+    let released = release_failed_delivery_using(
         &root,
         &working,
         Some(&staging),
         JobId(31),
         |src: &Path, dst: &Path, bytes: u64, counters: Arc<PhaseCounters>| {
             if !moved.borrow().is_empty() {
-                return Err((
-                    std::io::Error::from(std::io::ErrorKind::CrossesDevices),
-                    std::io::Error::from(std::io::ErrorKind::StorageFull),
-                ));
+                return Err(EntryNotMoved::Copy {
+                    step: std::io::Error::from(std::io::ErrorKind::CrossesDevices),
+                    copy: std::io::Error::from(std::io::ErrorKind::StorageFull),
+                });
             }
             moved.borrow_mut().push(src.file_name().unwrap().to_owned());
             move_path_with_safe_rename_or_copy_fallback(src, dst, bytes, counters)
         },
-    )
-    .unwrap_err();
+    );
 
-    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+    assert_eq!(
+        released.returned.unwrap_err().kind(),
+        std::io::ErrorKind::StorageFull
+    );
+    released.freed.unwrap();
     let returned = moved.into_inner().pop().unwrap();
     let kept = if returned == "a.mkv" {
         "b.mkv"
@@ -1154,12 +1339,123 @@ async fn a_part_moved_directory_needs_room_for_what_is_left_of_it() {
     assert_eq!(left_to_copy(&dir, &denied).await, 0);
 }
 
-// A mount that refuses the link a delivery is placed by, as FUSE, SMB and
-// exFAT mounts do: only a copy can place the file.
+// A mount that refuses every call a file is placed by: only a copy can
+// place it.
 fn links_refused(src: &Path, dst: &Path) -> std::io::Result<Placement> {
-    rename_path_for_publication_with(src, dst, |_, _| {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-    })
+    let denied =
+        |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    rename_path_for_publication_with(
+        src,
+        dst,
+        &NameCalls {
+            first: FirstStep::Link,
+            exclusive_rename: denied,
+            rename: denied,
+            link: denied,
+        },
+    )
+}
+
+// An app's shared storage on Android: links denied and no exclusive rename.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn shared_storage(src: &Path, dst: &Path) -> std::io::Result<Placement> {
+    rename_path_for_publication_with(
+        src,
+        dst,
+        &NameCalls {
+            first: FirstStep::ExclusiveRename,
+            exclusive_rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+            link: |_, _| Err(std::io::Error::from_raw_os_error(libc::EACCES)),
+            ..NameCalls::system()
+        },
+    )
+}
+
+// Each entry of a delivery tells the step that placed it: on a mount with
+// neither links nor the exclusive rename a file goes by a reserved rename
+// and a folder by its own, and a copy tells what refused every other step
+// and how many files it copied.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_move_tells_by_which_step_each_entry_went() {
+    let temp = tempfile::tempdir().unwrap();
+    let working = temp.path().join("working");
+    let complete = temp.path().join("complete");
+    std::fs::create_dir_all(working.join("extras")).unwrap();
+    std::fs::create_dir_all(&complete).unwrap();
+    std::fs::write(working.join("lantern.mkv"), b"film").unwrap();
+    std::fs::write(working.join("extras/one.mkv"), b"one").unwrap();
+    std::fs::write(working.join("extras/two.mkv"), b"two").unwrap();
+    let moved = |name: &str, place: fn(&Path, &Path) -> std::io::Result<Placement>| {
+        move_path_through_using(
+            None,
+            &working.join(name),
+            &complete.join(name),
+            0,
+            Arc::new(PhaseCounters::default()),
+            place,
+            move_path_with_copy_fallback,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        moved("lantern.mkv", shared_storage),
+        MoveTally {
+            reserved_rename: 1,
+            reserved_why: Some(Refusal {
+                cause: RefusalCause::Unsupported,
+                errno: Some(libc::EINVAL),
+            }),
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        moved("extras", shared_storage),
+        MoveTally {
+            folder_rename: 1,
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        std::fs::read(complete.join("lantern.mkv")).unwrap(),
+        b"film"
+    );
+    assert_eq!(
+        std::fs::read(complete.join("extras/two.mkv")).unwrap(),
+        b"two"
+    );
+
+    // The same folder on another filesystem.
+    std::fs::rename(complete.join("extras"), working.join("extras")).unwrap();
+    let other_filesystem = |src: &Path, dst: &Path| {
+        rename_path_for_publication_with(
+            src,
+            dst,
+            &NameCalls {
+                rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV)),
+                ..NameCalls::system()
+            },
+        )
+    };
+    assert_eq!(
+        moved("extras", other_filesystem),
+        MoveTally {
+            copied: 2,
+            copied_why: Some(StepsRefused {
+                folder_rename: Some(Refusal {
+                    cause: RefusalCause::OtherFilesystem,
+                    errno: Some(libc::EXDEV),
+                }),
+                ..StepsRefused::default()
+            }),
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        std::fs::read(complete.join("extras/one.mkv")).unwrap(),
+        b"one"
+    );
 }
 
 // The destination volume's writer, on its own thread as outside tests, and
@@ -1282,7 +1578,10 @@ fn a_delivery_only_a_copy_can_place_never_overwrites_its_destination() {
     )
     .unwrap_err();
 
-    assert_eq!(error.0.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(
+        matches!(&error, EntryNotMoved::Step(step) if step.kind() == std::io::ErrorKind::AlreadyExists),
+        "{error:?}"
+    );
     assert_eq!(copies.get(), 0);
     assert_eq!(std::fs::read(&src).unwrap(), b"source payload");
     assert_eq!(std::fs::read(&dst).unwrap(), b"existing payload");
@@ -1314,7 +1613,7 @@ fn a_delivery_to_another_spelling_of_its_source_copies_nothing_and_keeps_its_nam
         links_refused,
         |_, _, _| {
             copies.set(copies.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -1351,7 +1650,7 @@ fn a_delivery_cut_off_between_link_and_unlink_finishes_without_a_copy() {
         links_refused,
         |_, _, _| {
             copies.set(copies.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -1395,10 +1694,146 @@ fn a_delivery_copy_that_fails_removes_only_the_file_it_created() {
     )
     .unwrap_err();
 
-    assert_eq!(error.1.kind(), std::io::ErrorKind::StorageFull);
+    assert!(matches!(error, EntryNotMoved::Copy { .. }), "{error:?}");
+    assert_eq!(error.cause().kind(), std::io::ErrorKind::StorageFull);
     assert!(!dst.exists(), "the copy's own file was removed");
     assert_eq!(std::fs::read(&neighbour).unwrap(), b"another job's file");
     assert_eq!(std::fs::read(&src).unwrap(), payload);
     drop((renames, other));
     writers.wait_ended(&volume);
+}
+
+// A job's two delivery folders, each holding two files, and its claim.
+fn two_folders(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (working, staging, dest) = (
+        root.join("working"),
+        root.join("staging"),
+        root.join("complete"),
+    );
+    for folder in [&working, &staging, &dest] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(working.join("harbor.nfo"), b"notes").unwrap();
+    std::fs::write(working.join("harbor.srt"), b"subs").unwrap();
+    std::fs::write(staging.join("harbor.mkv"), b"feature").unwrap();
+    std::fs::write(staging.join("sample.mkv"), b"sample").unwrap();
+    (working, staging, dest)
+}
+
+async fn move_two_folders(
+    working: &Path,
+    staging: &Path,
+    dest: &Path,
+) -> Result<MoveToCompleteResult, MoveToCompleteFailure> {
+    run_move_to_complete(
+        JobId(1),
+        working.to_path_buf(),
+        Some(staging.to_path_buf()),
+        dest.to_path_buf(),
+        Arc::new(PhaseCounters::default()),
+        None,
+        DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
+        HashSet::new(),
+        None,
+    )
+    .await
+}
+
+// Either delivery folder read part way, or not at all, fails the move with
+// the folder and the system's error, before anything leaves either.
+#[tokio::test]
+async fn a_delivery_folder_not_read_to_its_end_fails_the_move_with_its_error() {
+    const EIO: i32 = 5;
+    for (folder, after) in [
+        ("staging", 0),
+        ("staging", 1),
+        ("working", 0),
+        ("working", 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (working, staging, dest) = two_folders(temp.path());
+        let held = files_under(temp.path());
+        let folder = temp.path().join(folder);
+        SOURCE_LISTING_FAILS
+            .lock()
+            .unwrap()
+            .insert(folder.clone(), (after, EIO));
+
+        let error = move_two_folders(&working, &staging, &dest)
+            .await
+            .expect_err("a move that did not see every file finished");
+
+        assert!(
+            matches!(
+                &error,
+                MoveToCompleteFailure::Unread(unread)
+                    if unread.path == folder && unread.error.raw_os_error() == Some(EIO)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(files_under(temp.path()), held, "everything stays");
+        std::fs::create_dir_all(&dest).unwrap();
+        move_two_folders(&working, &staging, &dest).await.unwrap();
+        for name in ["harbor.mkv", "sample.mkv", "harbor.nfo", "harbor.srt"] {
+            assert!(dest.join(name).is_file(), "{name}");
+        }
+    }
+}
+
+// A folder inside the delivery that cannot be read as the move scans it: the
+// move fails with that folder and the system's error, and nothing moves.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_the_scan_cannot_read_fails_the_move_with_its_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging, dest) = two_folders(temp.path());
+    let shut = working.join("Extras");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("cover.jpg"), b"cover").unwrap();
+    let held = files_under(temp.path());
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = move_two_folders(&working, &staging, &dest)
+        .await
+        .unwrap_err();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            &error,
+            MoveToCompleteFailure::Unscanned(unread)
+                if unread.path == shut
+                    && unread.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && unread.error.raw_os_error().is_some()
+        ),
+        "{error:?}"
+    );
+    assert_eq!(files_under(temp.path()), held);
+}
+
+// A staged folder that may not be renamed out: what the return passes on is
+// that refusal, not that no copy was tried after it.
+#[cfg(unix)]
+#[test]
+fn a_return_that_could_not_rename_says_the_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = (temp.path().join("working"), temp.path().join("staging"));
+    std::fs::create_dir(&working).unwrap();
+    std::fs::create_dir_all(staging.join("Sample")).unwrap();
+    std::fs::write(staging.join("Sample/sample.mkv"), b"sample").unwrap();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let error = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    )
+    .unwrap_err();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.raw_os_error().is_some());
+    assert!(staging.join("Sample/sample.mkv").is_file());
 }
