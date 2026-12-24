@@ -67,6 +67,7 @@ repository = "https://github.com/scryer-media/weaver"
 tokio = { version = "1.54", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1.0", default-features = false, features = ["derive", "rc", "std"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+sonic-rs = "0.5.12"
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "json"] }
