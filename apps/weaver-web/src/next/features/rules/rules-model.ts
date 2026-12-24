@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { formatRate } from "../../data/format.ts";
-import type { RuleOutputName } from "./builder-model.ts";
+import type { RuleFactName, RuleOutputName } from "./builder-model.ts";
 
 /** The rules as the screens show them. Times are epoch milliseconds. */
 
@@ -139,7 +139,7 @@ export type EnableCounts = {
 export type TryOutcome =
   | { kind: "NO_MATCH" }
   | { kind: "DECIDED"; actions: Pick<RuleAction, "kind" | "value">[] }
-  | { kind: "HELD"; facts: { name: string; reason: UnknownReason }[] }
+  | { kind: "HELD"; facts: { name: RuleFactName; reason: UnknownReason }[] }
   | { kind: "FAILED"; failure: JudgeFailure }
   | { kind: "NO_SUCH_JOB" }
   | { kind: "REFUSED" };

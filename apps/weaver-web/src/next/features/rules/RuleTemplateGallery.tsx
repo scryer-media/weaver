@@ -4,11 +4,12 @@
 import { useTranslate } from "@/lib/context/translate-context";
 import { Card } from "@/next/components/cards";
 import { testIds } from "@/next/testids";
-import { labelOr } from "./rule-labels";
+import type { RuleTemplateId } from "./builder-model";
+import { templateLabel } from "./rule-labels";
 
 export type RuleTemplateGalleryProps = {
-  templates: readonly { id: string }[];
-  onPick: (id: string) => void;
+  templates: readonly { id: RuleTemplateId }[];
+  onPick: (id: RuleTemplateId) => void;
   /** Starts from nothing. */
   onBlank: () => void;
 };
@@ -53,7 +54,7 @@ export function RuleTemplateGallery({
       {templates.map(({ id }) => (
         <Choice
           key={id}
-          label={labelOr(t, `next.rules.template.${id}`, id)}
+          label={templateLabel(t, id)}
           onClick={() => onPick(id)}
           testId={testIds.option("rule-template", id)}
         />

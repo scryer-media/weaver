@@ -15,7 +15,9 @@ import {
   readComparison,
   readDiagnosticCode,
   readDryRunReason,
+  readFactName,
   readFailureKind,
+  readFieldName,
   readFormMissing,
   readFormProblem,
   readHealthState,
@@ -25,7 +27,7 @@ import {
   readOutputKind,
   readOutputName,
   readOutputProblem,
-  readSection,
+  readTemplateId,
   readTryOutcome,
   readUnknownReason,
   readValueKind,
@@ -86,7 +88,18 @@ const ENUMS: [(value: string) => string, string][] = [
   ],
   [readTryOutcome, "NO_MATCH DECIDED HELD FAILED NO_SUCH_JOB REFUSED"],
   [readJoin, "ALL ANY"],
-  [readSection, "SUBJECT FACTS"],
+  [
+    readFieldName,
+    "KIND NAME CATEGORY TAGS STATE PRIVATE SIZE_BYTES PROGRESS_PERCENT AGE_HOURS",
+  ],
+  [
+    readFactName,
+    "RATIO UPLOADED_BYTES DOWNLOADED_BYTES RUN_UPLOADED_BYTES RUN_DOWNLOADED_BYTES WASTED_BYTES HAVE_BYTES WANTED_BYTES REMAINING_BYTES UPLOAD_BPS DOWNLOAD_BPS UPLOAD_AVG_BPS DOWNLOAD_AVG_BPS ETA_SECONDS UPLOAD_LIMIT DOWNLOAD_LIMIT PEERS PEERS_SEEDING PEERS_LEECHING MAX_PEERS SWARM_SEEDS SWARM_LEECHERS ACTIVE_HOURS SEEDING_HOURS CONSECUTIVE_SEEDING_HOURS IDLE_HOURS COMPLETED_HOURS LAST_SEEN_COMPLETE_HOURS SEEDING_GOAL_MET FORCED CROSS_SEED SOURCE VERSION INFOHASH ORIGINAL_NAME COMMENT CREATED_BY TRACKER_HOSTS TRACKER_STATUSES TRACKER_RULE QUEUE_POSITION PAUSED_BY STORAGE_DIR DISK_FREE_BYTES HEALTH FAILED_BYTES TOTAL_FILES COMPLETED_FILES REMAINING_PAR_FILES HAS_PASSWORD TOTAL_ARTICLES POSTED_ARTICLES ACCEPTED_ARTICLES FAILED_TRIES REPOSTS PROFILE ERROR_CODE",
+  ],
+  [
+    readTemplateId,
+    "TAG_PRIVATE LIMIT_UPLOAD_AFTER_RATIO STOP_IDLE_SEEDS PAUSE_STALLED TAG_FAILED_UPLOADS",
+  ],
   [
     readComparison,
     "IS_TRUE IS_FALSE EQUALS NOT_EQUALS GREATER_THAN GREATER_OR_EQUAL LESS_THAN LESS_OR_EQUAL IS_ONE_OF IS_NOT_ONE_OF CONTAINS NOT_CONTAINS CONTAINS_ANY CONTAINS_NONE IS_EMPTY IS_NOT_EMPTY HAS_VALUE HAS_NO_VALUE",
@@ -271,11 +284,11 @@ test("every outcome of a try is read", () => {
   assert.deepEqual(
     outcome({
       outcome: "HELD",
-      unknownFacts: [{ name: "seeders", reason: "NO_TRACKER_ANSWER" }],
+      unknownFacts: [{ name: "SWARM_SEEDS", reason: "NO_TRACKER_ANSWER" }],
     }),
     {
       kind: "HELD",
-      facts: [{ name: "seeders", reason: "NO_TRACKER_ANSWER" }],
+      facts: [{ name: "SWARM_SEEDS", reason: "NO_TRACKER_ANSWER" }],
     },
   );
   const failed = outcome({
@@ -299,8 +312,8 @@ test("the form is made from what the server lists", () => {
     ruleSchema: {
       fields: [
         {
-          section: "SUBJECT",
-          name: "state",
+          field: "STATE",
+          fact: null,
           kind: "TEXT",
           choices: ["queued"],
           comparisons: [{ comparison: "IS_ONE_OF", operand: "TEXT_SET" }],
@@ -330,16 +343,18 @@ test("the form is made from what the server lists", () => {
       keptRevisions: 20,
     },
     ruleTemplates: [
-      { id: "pause", model: { join: "ANY", conditions: [], outputs: [] } },
+      {
+        id: "PAUSE_STALLED",
+        model: { join: "ANY", conditions: [], outputs: [] },
+      },
     ],
     scriptInstances: [
-      { id: "1", name: "On finish", enabled: true, trigger: "EVENT" },
+      { id: "1", name: "On finish", enabled: true, trigger: "QUEUE" },
       { id: "2", name: "By rule", enabled: false, trigger: "RULE" },
     ],
   });
   assert.deepEqual(parts.schema.fields[0], {
-    section: "SUBJECT",
-    name: "state",
+    entry: { section: "SUBJECT", name: "STATE" },
     kind: "TEXT",
     choices: ["queued"],
     comparisons: [{ comparison: "IS_ONE_OF", operand: "TEXT_SET" }],
@@ -367,8 +382,7 @@ test("the form is made from what the server lists", () => {
 
 test("a form is sent whole or not at all", () => {
   const condition = {
-    section: "SUBJECT" as const,
-    name: "state",
+    entry: { section: "SUBJECT" as const, name: "STATE" as const },
     comparison: "IS_ONE_OF" as const,
     value: "",
     values: ["queued"],
@@ -379,7 +393,14 @@ test("a form is sent whole or not at all", () => {
     {
       model: {
         join: "ALL",
-        conditions: [condition],
+        conditions: [
+          {
+            field: "STATE",
+            comparison: "IS_ONE_OF",
+            value: "",
+            values: ["queued"],
+          },
+        ],
         outputs: [{ name: "PAUSE", value: "", values: [] }],
       },
     },
@@ -388,6 +409,14 @@ test("a form is sent whole or not at all", () => {
     modelSource({
       join: "ALL",
       conditions: [condition, { ...condition, comparison: "" }],
+      outputs,
+    }),
+    null,
+  );
+  assert.equal(
+    modelSource({
+      join: "ALL",
+      conditions: [{ ...condition, entry: null }],
       outputs,
     }),
     null,
@@ -500,7 +529,7 @@ test("every place has an address that leads back to it", () => {
     { kind: "actions" },
     { kind: "start" },
     { kind: "new", template: null },
-    { kind: "new", template: "tag-private" },
+    { kind: "new", template: "TAG_PRIVATE" },
     { kind: "rule", id: 7, tab: "rule" },
     { kind: "rule", id: 7, tab: "matches" },
     { kind: "rule", id: 7, tab: "actions" },
@@ -509,6 +538,10 @@ test("every place has an address that leads back to it", () => {
   for (const place of places) {
     assert.deepEqual(rulesPlace(new URLSearchParams(rulesQuery(place))), place);
   }
+  assert.deepEqual(rulesPlace(new URLSearchParams("rule=new&template=other")), {
+    kind: "new",
+    template: null,
+  });
   for (const query of ["rule=x", "rule=0", "rule=1.5", "view=other"]) {
     assert.deepEqual(rulesPlace(new URLSearchParams(query)), { kind: "list" });
   }

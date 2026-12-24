@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use core::marker::PhantomData;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -10,7 +9,7 @@ use regorus::{LimitError, Value};
 
 use crate::compile;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::family::{Family, Head};
+use crate::family::{Family, Name};
 use crate::input::Input;
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem};
@@ -19,13 +18,12 @@ use crate::rule::{Reads, Revision, RuleId, RuleSource, SourceHash};
 use crate::validate::{Accepted, check_with};
 
 /// The rules of one family, ready to judge. A clone shares them.
-pub struct Engine<F> {
-    shared: Arc<Shared>,
-    family: PhantomData<fn() -> F>,
+pub struct Engine<F: Family> {
+    shared: Arc<Shared<F>>,
 }
 
-struct Shared {
-    rules: Vec<Loaded>,
+struct Shared<F: Family> {
+    rules: Vec<Loaded<F>>,
     /// How to run each rule, in the order of `rules`. None of these ever
     /// runs, so a clone starts clean.
     programs: Vec<Program>,
@@ -43,11 +41,11 @@ struct Program {
 
 /// A rule the engine holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Loaded {
+pub struct Loaded<F: Family> {
     pub id: RuleId,
     pub revision: Revision,
     pub hash: SourceHash,
-    pub reads: Reads,
+    pub reads: Reads<F>,
 }
 
 /// A rule the engine left out, and why.
@@ -59,13 +57,12 @@ pub struct Refused {
 }
 
 /// Judges subjects, one at a time.
-pub struct Evaluator<F> {
-    shared: Arc<Shared>,
+pub struct Evaluator<F: Family> {
+    shared: Arc<Shared<F>>,
     /// In the order of the rules. A rule that fails can leave what it put in
     /// place of the input and of functions by `with`, so its program is
     /// replaced by a clean one.
     programs: Vec<Program>,
-    family: PhantomData<fn() -> F>,
 }
 
 /// What came of one rule on one subject.
@@ -80,13 +77,13 @@ pub enum Outcome<F: Family> {
     NoMatch,
     Decided(F::Decision),
     /// The rule reads these facts, which are unknown. It did not run.
-    Held(Vec<(&'static str, F::Reason)>),
+    Held(Vec<(F::Fact, F::Reason)>),
     Failed(Failure<F::Head>),
 }
 
 /// Why a rule came to no result on a subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum Failure<H: Head> {
+pub enum Failure<H: Name> {
     #[error("the rule ran out of time")]
     TimeLimit,
     #[error("the rule failed while it ran")]
@@ -97,11 +94,10 @@ pub enum Failure<H: Head> {
     InputTooLarge { size: usize, limit: usize },
 }
 
-impl<F> Clone for Engine<F> {
+impl<F: Family> Clone for Engine<F> {
     fn clone(&self) -> Self {
         Self {
             shared: Arc::clone(&self.shared),
-            family: PhantomData,
         }
     }
 }
@@ -167,13 +163,12 @@ impl<F: Family> Engine<F> {
                 programs,
                 input_bytes: limits.input_bytes,
             }),
-            family: PhantomData,
         };
         (engine, refused)
     }
 
     /// The rules held, in the order they were given.
-    pub fn rules(&self) -> &[Loaded] {
+    pub fn rules(&self) -> &[Loaded<F>] {
         &self.shared.rules
     }
 
@@ -184,7 +179,6 @@ impl<F: Family> Engine<F> {
         Evaluator {
             programs: self.shared.programs.clone(),
             shared: Arc::clone(&self.shared),
-            family: PhantomData,
         }
     }
 }
@@ -230,13 +224,13 @@ impl<F: Family> Evaluator<F> {
 
 /// The unknown facts a rule reads, when there are any.
 fn unknown_facts<F: Family>(
-    reads: &Reads,
+    reads: &Reads<F>,
     input: &Input<F>,
-) -> Option<Vec<(&'static str, F::Reason)>> {
+) -> Option<Vec<(F::Fact, F::Reason)>> {
     let unknown: Vec<_> = reads
         .facts
         .iter()
-        .filter_map(|fact| Some((*fact, input.unknown(fact)?)))
+        .filter_map(|fact| Some((*fact, input.unknown(*fact)?)))
         .collect();
     (!unknown.is_empty()).then_some(unknown)
 }
@@ -272,7 +266,7 @@ fn run<F: Family>(program: &mut Program, clean: &Program, input: Value) -> Outco
 ///
 /// Regorus returns its typed limit error, except from inside a function,
 /// where only that error's text is left.
-fn failure<H: Head>(error: &(dyn core::error::Error + Send + Sync + 'static)) -> Failure<H> {
+fn failure<H: Name>(error: &(dyn core::error::Error + Send + Sync + 'static)) -> Failure<H> {
     let mut cause: Option<&(dyn core::error::Error + 'static)> = Some(error);
     while let Some(error) = cause {
         match error.downcast_ref::<LimitError>() {

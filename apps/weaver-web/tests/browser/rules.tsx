@@ -38,8 +38,8 @@ const NUMBER = [
 const schema: ApiSchema = {
   fields: [
     {
-      section: "SUBJECT",
-      name: "private",
+      field: "PRIVATE",
+      fact: null,
       kind: "BOOL",
       choices: [],
       comparisons: [
@@ -48,15 +48,15 @@ const schema: ApiSchema = {
       ],
     },
     {
-      section: "SUBJECT",
-      name: "state",
+      field: "STATE",
+      fact: null,
       kind: "TEXT",
       choices: ["queued", "stalled", "seeding"],
       comparisons: [{ comparison: "IS_ONE_OF", operand: "TEXT_SET" }],
     },
     {
-      section: "FACTS",
-      name: "ratio",
+      field: null,
+      fact: "RATIO",
       kind: "FLOAT",
       choices: [],
       comparisons: NUMBER,
@@ -97,8 +97,8 @@ const tagPrivate: ApiModel = {
   join: "ALL",
   conditions: [
     {
-      section: "SUBJECT",
-      name: "private",
+      field: "PRIVATE",
+      fact: null,
       comparison: "IS_TRUE",
       value: "",
       values: [],
@@ -110,8 +110,8 @@ const pauseStalled: ApiModel = {
   join: "ALL",
   conditions: [
     {
-      section: "SUBJECT",
-      name: "state",
+      field: "STATE",
+      fact: null,
       comparison: "IS_ONE_OF",
       value: "",
       values: ["stalled"],
@@ -124,7 +124,11 @@ const written = (model: ApiModel) =>
     "package rule",
     "",
     ...model.outputs.map(({ name }) => `${name.toLowerCase()} if {`),
-    ...model.conditions.map(({ name }) => `  input.${name}`),
+    ...model.conditions.map(({ field, fact }) =>
+      field === null
+        ? `  input.facts.${fact?.toLowerCase()}`
+        : `  input.job.${field.toLowerCase()}`,
+    ),
     "}",
   ].join("\n");
 
@@ -322,12 +326,12 @@ function graphql(name: string, variables: Variables) {
         data: {
           ruleSchema: schema,
           ruleTemplates: [
-            { id: "tag-private", model: tagPrivate },
-            { id: "pause-stalled", model: pauseStalled },
+            { id: "TAG_PRIVATE", model: tagPrivate },
+            { id: "PAUSE_STALLED", model: pauseStalled },
           ],
           scriptInstances: [
             { id: "31", name: "Notify", enabled: true, trigger: "RULE" },
-            { id: "32", name: "Unpack", enabled: true, trigger: "EVENT" },
+            { id: "32", name: "Unpack", enabled: true, trigger: "QUEUE" },
           ],
         },
       };

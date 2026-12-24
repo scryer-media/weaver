@@ -11,7 +11,7 @@ use crate::common::{TestHarness, assert_no_errors, response_data};
 // Matches every Usenet download, and tags it.
 const TAG_USENET: &str = r#"{ model: {
     join: ALL
-    conditions: [{ section: SUBJECT, name: "kind", comparison: EQUALS, value: "usenet" }]
+    conditions: [{ field: KIND, comparison: EQUALS, value: "usenet" }]
     outputs: [{ name: ADD_TAGS, values: ["seen"] }]
 } }"#;
 
@@ -186,7 +186,7 @@ async fn a_rule_is_read_back_and_changed() {
                 rule { name matches } rego
                 form { missing model {
                     join
-                    conditions { section name comparison value values }
+                    conditions { field fact comparison value values }
                     outputs { name value values }
                 } }
             }
@@ -205,7 +205,7 @@ async fn a_rule_is_read_back_and_changed() {
         json!({ "missing": null, "model": {
             "join": "ALL",
             "conditions": [{
-                "section": "SUBJECT", "name": "kind", "comparison": "EQUALS",
+                "field": "KIND", "fact": null, "comparison": "EQUALS",
                 "value": "usenet", "values": [],
             }],
             "outputs": [{ "name": "ADD_TAGS", "value": "", "values": ["seen"] }],
@@ -308,7 +308,7 @@ async fn a_refused_rule_says_why() {
 
     let unfinished = r#"{ model: {
         join: ALL
-        conditions: [{ section: SUBJECT, name: "", comparison: EQUALS }]
+        conditions: [{ field: KIND, comparison: EQUALS }]
         outputs: [{ name: SET_UPLOAD_LIMIT, value: "fast" }]
     } }"#;
     let made = create(&harness, "bad", unfinished).await;
@@ -341,16 +341,17 @@ async fn a_refused_rule_says_why() {
     assert_eq!(checked["checkRule"]["passed"], true);
     assert_eq!(
         checked["checkRule"]["reads"],
-        json!({ "fields": ["kind"], "facts": [] })
+        json!({ "fields": ["KIND"], "facts": [] })
     );
 
-    let source = r#"{ model: {
-        join: ANY
-        conditions: [{ section: FACTS, name: "kind", comparison: EQUALS }]
-        outputs: []
-    } }"#;
-    let response = harness.execute(&check(source)).await;
-    assert_eq!(code(&response), "RULE_FIELD_UNKNOWN");
+    // A condition reads one field or one fact, never neither and never both.
+    for reads in ["", "field: KIND, fact: RATIO, "] {
+        let source = format!(
+            "{{ model: {{ join: ANY, conditions: [{{ {reads}comparison: EQUALS }}], outputs: [] }} }}"
+        );
+        let response = harness.execute(&check(&source)).await;
+        assert_eq!(code(&response), "RULE_FIELD_UNKNOWN", "{reads}");
+    }
     // An output rules do not have is no value of the schema.
     for name in ["EXPLODE", r#""add_tags""#] {
         let source =
@@ -453,7 +454,7 @@ async fn the_form_is_told_what_it_offers() {
         &harness,
         "{
             ruleSchema {
-                fields { section name kind choices comparisons { comparison operand } }
+                fields { field fact kind choices comparisons { comparison operand } }
                 outputs { name kind destructive max maxItems maxBytes }
                 maxConditions maxSetItems maxOperandBytes maxNameBytes maxRules
                 keptRevisions maxPage
@@ -463,7 +464,10 @@ async fn the_form_is_told_what_it_offers() {
     )
     .await;
     let fields = data["ruleSchema"]["fields"].as_array().unwrap();
-    let kind = fields.iter().find(|field| field["name"] == "kind").unwrap();
+    let kind = fields
+        .iter()
+        .find(|field| field["field"] == "KIND")
+        .unwrap();
     assert_eq!(
         kind["choices"],
         json!(["torrent", "usenet", "usenet_upload", "torrent_upload"])
@@ -487,7 +491,23 @@ async fn the_form_is_told_what_it_offers() {
         })
     );
     assert_eq!(data["ruleSchema"]["maxPage"], 200);
-    assert!(!data["ruleTemplates"].as_array().unwrap().is_empty());
+    let ratio = fields
+        .iter()
+        .find(|field| field["fact"] == "RATIO")
+        .unwrap();
+    assert_eq!(ratio["field"], Value::Null);
+    let templates = data["ruleTemplates"].as_array().unwrap();
+    let ids: Vec<_> = templates.iter().map(|template| &template["id"]).collect();
+    assert_eq!(
+        ids,
+        [
+            "TAG_PRIVATE",
+            "LIMIT_UPLOAD_AFTER_RATIO",
+            "STOP_IDLE_SEEDS",
+            "PAUSE_STALLED",
+            "TAG_FAILED_UPLOADS",
+        ]
+    );
 }
 
 // What is not in a rule's row is read when it is asked for, once for all the

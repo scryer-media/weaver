@@ -89,7 +89,7 @@ impl RulesQuery {
             .templates()
             .iter()
             .map(|template| RuleTemplateGql {
-                id: template.id.to_owned(),
+                id: template.id.into(),
                 model: (template.model)().into(),
             })
             .collect())

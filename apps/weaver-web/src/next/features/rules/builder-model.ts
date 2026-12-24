@@ -11,7 +11,88 @@
 
 export type ScalarKind =
   "BOOL" | "INT" | "UINT" | "FLOAT" | "TEXT" | "TEXT_LIST";
-export type RuleSection = "SUBJECT" | "FACTS";
+/** What a condition may read of any download, always known. */
+export type RuleFieldName =
+  | "KIND"
+  | "NAME"
+  | "CATEGORY"
+  | "TAGS"
+  | "STATE"
+  | "PRIVATE"
+  | "SIZE_BYTES"
+  | "PROGRESS_PERCENT"
+  | "AGE_HOURS";
+/** What a condition may read of a download that may be unknown. */
+export type RuleFactName =
+  | "RATIO"
+  | "UPLOADED_BYTES"
+  | "DOWNLOADED_BYTES"
+  | "RUN_UPLOADED_BYTES"
+  | "RUN_DOWNLOADED_BYTES"
+  | "WASTED_BYTES"
+  | "HAVE_BYTES"
+  | "WANTED_BYTES"
+  | "REMAINING_BYTES"
+  | "UPLOAD_BPS"
+  | "DOWNLOAD_BPS"
+  | "UPLOAD_AVG_BPS"
+  | "DOWNLOAD_AVG_BPS"
+  | "ETA_SECONDS"
+  | "UPLOAD_LIMIT"
+  | "DOWNLOAD_LIMIT"
+  | "PEERS"
+  | "PEERS_SEEDING"
+  | "PEERS_LEECHING"
+  | "MAX_PEERS"
+  | "SWARM_SEEDS"
+  | "SWARM_LEECHERS"
+  | "ACTIVE_HOURS"
+  | "SEEDING_HOURS"
+  | "CONSECUTIVE_SEEDING_HOURS"
+  | "IDLE_HOURS"
+  | "COMPLETED_HOURS"
+  | "LAST_SEEN_COMPLETE_HOURS"
+  | "SEEDING_GOAL_MET"
+  | "FORCED"
+  | "CROSS_SEED"
+  | "SOURCE"
+  | "VERSION"
+  | "INFOHASH"
+  | "ORIGINAL_NAME"
+  | "COMMENT"
+  | "CREATED_BY"
+  | "TRACKER_HOSTS"
+  | "TRACKER_STATUSES"
+  | "TRACKER_RULE"
+  | "QUEUE_POSITION"
+  | "PAUSED_BY"
+  | "STORAGE_DIR"
+  | "DISK_FREE_BYTES"
+  | "HEALTH"
+  | "FAILED_BYTES"
+  | "TOTAL_FILES"
+  | "COMPLETED_FILES"
+  | "REMAINING_PAR_FILES"
+  | "HAS_PASSWORD"
+  | "TOTAL_ARTICLES"
+  | "POSTED_ARTICLES"
+  | "ACCEPTED_ARTICLES"
+  | "FAILED_TRIES"
+  | "REPOSTS"
+  | "PROFILE"
+  | "ERROR_CODE";
+/** What a condition reads. The two sections have names of their own. */
+export type RuleEntry =
+  | { section: "SUBJECT"; name: RuleFieldName }
+  | { section: "FACTS"; name: RuleFactName };
+export type RuleSection = RuleEntry["section"];
+/** The rules offered to start from. */
+export type RuleTemplateId =
+  | "TAG_PRIVATE"
+  | "LIMIT_UPLOAD_AFTER_RATIO"
+  | "STOP_IDLE_SEEDS"
+  | "PAUSE_STALLED"
+  | "TAG_FAILED_UPLOADS";
 export type Comparison =
   | "IS_TRUE"
   | "IS_FALSE"
@@ -46,8 +127,7 @@ export type HeadKind = "FLAG" | "UINT" | "TEXT" | "TEXT_LIST";
 export type RuleJoin = "ALL" | "ANY";
 
 export type BuilderField = {
-  section: RuleSection;
-  name: string;
+  entry: RuleEntry;
   kind: ScalarKind;
   comparisons: readonly { comparison: Comparison; operand: OperandKind }[];
   /** When not empty, the texts of an operand are picked from these. */
@@ -75,9 +155,8 @@ export type BuilderSchema = {
 };
 
 export type BuilderCondition = {
-  /** Empty while the row is unfinished. */
-  section: RuleSection | "";
-  name: string;
+  /** Null while none is picked. */
+  entry: RuleEntry | null;
   comparison: Comparison | "";
   /** NUMBER and TEXT operands, as typed. */
   value: string;
@@ -123,7 +202,7 @@ function unreachable(value: never): never {
 }
 
 function emptyCondition(): BuilderCondition {
-  return { section: "", name: "", comparison: "", value: "", values: [] };
+  return { entry: null, comparison: "", value: "", values: [] };
 }
 
 function emptyOutput(): BuilderOutput {
@@ -140,17 +219,21 @@ export function emptyModel(): BuilderModel {
 
 /* ------------------------------------------------------------------ lookups */
 
+/** Tells an entry from every other: one name could stand in both sections. */
+export function entryKey({ section, name }: RuleEntry): string {
+  return `${section}.${name}`;
+}
+
 /** The field a condition reads, or null while it names none the schema lists. */
 export function fieldOf(
   schema: BuilderSchema,
-  condition: Pick<BuilderCondition, "section" | "name">,
+  condition: Pick<BuilderCondition, "entry">,
 ): BuilderField | null {
-  return (
-    schema.fields.find(
-      (field) =>
-        field.section === condition.section && field.name === condition.name,
-    ) ?? null
-  );
+  if (condition.entry === null) {
+    return null;
+  }
+  const key = entryKey(condition.entry);
+  return schema.fields.find((field) => entryKey(field.entry) === key) ?? null;
 }
 
 /** The head an output sets, or null while it names none the schema lists. */
@@ -204,13 +287,12 @@ function changeCondition(
 export function setConditionField(
   model: BuilderModel,
   row: number,
-  section: RuleSection,
-  name: string,
+  entry: RuleEntry,
   schema: BuilderSchema,
 ): BuilderModel {
   return changeCondition(model, row, (condition) => {
     const before = fieldOf(schema, condition);
-    const after = fieldOf(schema, { section, name });
+    const after = fieldOf(schema, { entry });
     const operand = operandIn(after, condition.comparison);
     const kept =
       before !== null &&
@@ -218,9 +300,7 @@ export function setConditionField(
       before.kind === after.kind &&
       operand !== null &&
       operand === operandIn(before, condition.comparison);
-    return kept
-      ? { ...condition, section, name }
-      : { ...emptyCondition(), section, name };
+    return kept ? { ...condition, entry } : { ...emptyCondition(), entry };
   });
 }
 

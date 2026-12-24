@@ -33,6 +33,9 @@ import {
   type BuilderOutput,
   type BuilderProblemCode,
   type BuilderSchema,
+  type RuleEntry,
+  type RuleFactName,
+  type RuleFieldName,
 } from "../src/next/features/rules/builder-model.ts";
 
 const NUMERIC: BuilderField["comparisons"] = [
@@ -53,14 +56,16 @@ const LISTED: BuilderField["comparisons"] = [
   { comparison: "CONTAINS_NONE", operand: "TEXT_SET" },
 ];
 
+const of = (name: RuleFieldName): RuleEntry => ({ section: "SUBJECT", name });
+const fact = (name: RuleFactName): RuleEntry => ({ section: "FACTS", name });
+
 function field(
-  section: BuilderField["section"],
-  name: string,
+  entry: RuleEntry,
   kind: BuilderField["kind"],
   comparisons: BuilderField["comparisons"],
   choices: readonly string[] = [],
 ): BuilderField {
-  return { section, name, kind, comparisons, choices };
+  return { entry, kind, comparisons, choices };
 }
 
 function head(
@@ -81,14 +86,14 @@ function head(
 
 const schema: BuilderSchema = {
   fields: [
-    field("SUBJECT", "category", "TEXT", TEXTUAL),
-    field("SUBJECT", "title", "TEXT", TEXTUAL.slice(1)),
-    field("SUBJECT", "protocol", "TEXT", TEXTUAL, ["usenet", "torrent"]),
-    field("SUBJECT", "size", "UINT", NUMERIC),
-    field("FACTS", "size", "UINT", NUMERIC),
-    field("FACTS", "offset", "INT", NUMERIC),
-    field("FACTS", "ratio", "FLOAT", NUMERIC),
-    field("FACTS", "statuses", "TEXT_LIST", LISTED, ["up", "down", "off"]),
+    field(of("CATEGORY"), "TEXT", TEXTUAL),
+    field(of("NAME"), "TEXT", TEXTUAL.slice(1)),
+    field(of("KIND"), "TEXT", TEXTUAL, ["usenet", "torrent"]),
+    field(of("SIZE_BYTES"), "UINT", NUMERIC),
+    field(fact("UPLOADED_BYTES"), "UINT", NUMERIC),
+    field(fact("ETA_SECONDS"), "INT", NUMERIC),
+    field(fact("RATIO"), "FLOAT", NUMERIC),
+    field(fact("TRACKER_STATUSES"), "TEXT_LIST", LISTED, ["up", "down", "off"]),
   ],
   heads: [
     head("PAUSE", "FLAG"),
@@ -116,8 +121,7 @@ function frozen<T>(value: T): T {
 
 function condition(patch: Partial<BuilderCondition> = {}): BuilderCondition {
   return {
-    section: "",
-    name: "",
+    entry: null,
     comparison: "",
     value: "",
     values: [],
@@ -134,8 +138,7 @@ function model(patch: Partial<BuilderModel> = {}): BuilderModel {
 }
 
 const category = condition({
-  section: "SUBJECT",
-  name: "category",
+  entry: of("CATEGORY"),
   comparison: "NOT_EQUALS",
   value: "tv",
 });
@@ -150,13 +153,10 @@ test("a new form holds one unfinished row of each", () => {
 });
 
 test("a field is found by its section and its name", () => {
-  const facts = condition({ section: "FACTS", name: "size" });
+  const facts = condition({ entry: fact("UPLOADED_BYTES") });
   assert.equal(fieldOf(schema, facts), schema.fields[4]);
   assert.equal(fieldOf(schema, condition()), null);
-  assert.equal(
-    fieldOf(schema, condition({ section: "FACTS", name: "category" })),
-    null,
-  );
+  assert.equal(fieldOf(schema, condition({ entry: fact("COMMENT") })), null);
   assert.equal(
     headOf(schema, output({ head: "SET_UPLOAD_LIMIT" })),
     schema.heads[1],
@@ -177,16 +177,16 @@ test("a condition's operand follows its comparison", () => {
 test("another field of the same kind keeps a comparison it offers", () => {
   const before = model({ conditions: [category] });
   assert.deepEqual(
-    setConditionField(before, 0, "SUBJECT", "title", schema).conditions,
-    [{ ...category, name: "title" }],
+    setConditionField(before, 0, of("NAME"), schema).conditions,
+    [{ ...category, entry: of("NAME") }],
   );
   const equals = model({
     conditions: [{ ...category, comparison: "EQUALS" }],
   });
   // The title does not offer EQUALS.
   assert.deepEqual(
-    setConditionField(equals, 0, "SUBJECT", "title", schema).conditions,
-    [condition({ section: "SUBJECT", name: "title" })],
+    setConditionField(equals, 0, of("NAME"), schema).conditions,
+    [condition({ entry: of("NAME") })],
   );
 });
 
@@ -196,12 +196,12 @@ test("a field of another kind clears the rest of the row", () => {
   });
   // The size offers EQUALS too, of a number.
   assert.deepEqual(
-    setConditionField(before, 0, "FACTS", "size", schema).conditions,
-    [condition({ section: "FACTS", name: "size" })],
+    setConditionField(before, 0, fact("UPLOADED_BYTES"), schema).conditions,
+    [condition({ entry: fact("UPLOADED_BYTES") })],
   );
   assert.deepEqual(
-    setConditionField(model(), 0, "FACTS", "size", schema).conditions,
-    [condition({ section: "FACTS", name: "size" })],
+    setConditionField(model(), 0, fact("UPLOADED_BYTES"), schema).conditions,
+    [condition({ entry: fact("UPLOADED_BYTES") })],
   );
 });
 
@@ -393,7 +393,7 @@ function problemOf(
 
 test("a condition is unfinished until the schema lists all of it", () => {
   assert.equal(problemOf({}), "UNFINISHED");
-  assert.equal(problemOf({ ...category, name: "gone" }), "UNFINISHED");
+  assert.equal(problemOf({ ...category, entry: of("TAGS") }), "UNFINISHED");
   assert.equal(problemOf({ ...category, comparison: "" }), "UNFINISHED");
   assert.equal(problemOf({ ...category, comparison: "IS_TRUE" }), "UNFINISHED");
   assert.equal(
@@ -403,40 +403,40 @@ test("a condition is unfinished until the schema lists all of it", () => {
 });
 
 test("a number is judged by its field's kind", () => {
-  const cases: [string, string, BuilderProblemCode | undefined][] = [
-    ["size", "", "EMPTY"],
-    ["size", "0", undefined],
-    ["size", "18446744073709551615", undefined],
-    ["size", "18446744073709551616", "TOO_LARGE"],
-    ["offset", "9223372036854775807", undefined],
-    ["offset", "9223372036854775808", "TOO_LARGE"],
-    ["offset", "-9223372036854775808", undefined],
-    ["offset", "-9223372036854775809", "TOO_LARGE"],
-    ["ratio", "18446744073709551615.5", undefined],
-    ["ratio", "-18446744073709551616", "TOO_LARGE"],
-    ["size", "1.5", "NOT_WHOLE"],
-    ["size", "-1.5", "NOT_WHOLE"],
-    ["size", "-1", "NEGATIVE"],
-    ["size", "1e5", "NOT_A_NUMBER"],
-    ["size", " 5", "NOT_A_NUMBER"],
-    ["size", "+5", "NOT_A_NUMBER"],
-    ["size", "007", "NOT_A_NUMBER"],
-    ["size", "00", "NOT_A_NUMBER"],
-    ["offset", "-07", "NOT_A_NUMBER"],
-    ["ratio", "01.5", "NOT_A_NUMBER"],
-    ["ratio", "0.5", undefined],
-    ["offset", "-1", undefined],
-    ["offset", "1.0", "NOT_WHOLE"],
-    ["ratio", "1", undefined],
-    ["ratio", "-1.123456", undefined],
-    ["ratio", "1.1234567", "TOO_LONG"],
-    ["ratio", "1.", "NOT_A_NUMBER"],
-    ["ratio", ".5", "NOT_A_NUMBER"],
-    ["ratio", "NaN", "NOT_A_NUMBER"],
+  const cases: [RuleFactName, string, BuilderProblemCode | undefined][] = [
+    ["UPLOADED_BYTES", "", "EMPTY"],
+    ["UPLOADED_BYTES", "0", undefined],
+    ["UPLOADED_BYTES", "18446744073709551615", undefined],
+    ["UPLOADED_BYTES", "18446744073709551616", "TOO_LARGE"],
+    ["ETA_SECONDS", "9223372036854775807", undefined],
+    ["ETA_SECONDS", "9223372036854775808", "TOO_LARGE"],
+    ["ETA_SECONDS", "-9223372036854775808", undefined],
+    ["ETA_SECONDS", "-9223372036854775809", "TOO_LARGE"],
+    ["RATIO", "18446744073709551615.5", undefined],
+    ["RATIO", "-18446744073709551616", "TOO_LARGE"],
+    ["UPLOADED_BYTES", "1.5", "NOT_WHOLE"],
+    ["UPLOADED_BYTES", "-1.5", "NOT_WHOLE"],
+    ["UPLOADED_BYTES", "-1", "NEGATIVE"],
+    ["UPLOADED_BYTES", "1e5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", " 5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "+5", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "007", "NOT_A_NUMBER"],
+    ["UPLOADED_BYTES", "00", "NOT_A_NUMBER"],
+    ["ETA_SECONDS", "-07", "NOT_A_NUMBER"],
+    ["RATIO", "01.5", "NOT_A_NUMBER"],
+    ["RATIO", "0.5", undefined],
+    ["ETA_SECONDS", "-1", undefined],
+    ["ETA_SECONDS", "1.0", "NOT_WHOLE"],
+    ["RATIO", "1", undefined],
+    ["RATIO", "-1.123456", undefined],
+    ["RATIO", "1.1234567", "TOO_LONG"],
+    ["RATIO", "1.", "NOT_A_NUMBER"],
+    ["RATIO", ".5", "NOT_A_NUMBER"],
+    ["RATIO", "NaN", "NOT_A_NUMBER"],
   ];
   for (const [name, value, expected] of cases) {
     assert.equal(
-      problemOf({ section: "FACTS", name, comparison: "GREATER_THAN", value }),
+      problemOf({ entry: fact(name), comparison: "GREATER_THAN", value }),
       expected,
       `${name} ${value}`,
     );
@@ -450,7 +450,7 @@ test("a text operand is bounded in bytes and held to its choices", () => {
   // Three characters of three bytes each.
   assert.equal(problemOf({ ...category, value: "映画館" }), "TOO_LONG");
   assert.equal(problemOf({ ...category, value: "映画" }), undefined);
-  const protocol = { ...category, name: "protocol" };
+  const protocol = { ...category, entry: of("KIND") };
   assert.equal(problemOf({ ...protocol, value: "torrent" }), undefined);
   assert.equal(problemOf({ ...protocol, value: "ftp" }), "NOT_A_CHOICE");
   assert.equal(problemOf({ ...protocol, value: "" }), "EMPTY");
@@ -469,7 +469,7 @@ test("a set of texts is bounded in length and in number", () => {
 });
 
 test("a list's operands are held to the choices of its items", () => {
-  const statuses = condition({ section: "FACTS", name: "statuses" });
+  const statuses = condition({ entry: fact("TRACKER_STATUSES") });
   for (const comparison of ["CONTAINS", "NOT_CONTAINS"] as const) {
     const one = { ...statuses, comparison };
     assert.equal(problemOf({ ...one, value: "up" }), undefined);
@@ -484,8 +484,7 @@ test("a list's operands are held to the choices of its items", () => {
   }
   // A text with choices is held to them in a set as well.
   const protocol = condition({
-    section: "SUBJECT",
-    name: "protocol",
+    entry: of("KIND"),
     comparison: "IS_ONE_OF",
     values: ["usenet", "ftp"],
   });

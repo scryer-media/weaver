@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use regorus::unstable::{Module, Parser, Source};
 
-use crate::compile;
+use crate::compile::{self, CompileError};
 use crate::depth::TooDeep;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::family::{Family, Field};
+use crate::family::{Family, FieldSpec, Name};
 use crate::limits::Limits;
 use crate::references::{FACTS, Finding, Path, Root, Step, own_name, walk};
 use crate::rule::{PACKAGE_ROOT, Reads, RuleId, SourceHash, package_leaf};
@@ -18,20 +18,20 @@ use crate::source::{LOADED_LENGTHS, LoadedSource, measure, skip_blank};
 
 /// A rule that may be saved and loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    pub reads: Reads,
+pub struct Checked<F: Family> {
+    pub reads: Reads<F>,
     pub hash: SourceHash,
 }
 
 /// Checks a rule as [`crate::Engine::build`] does, and learns what it reads.
 /// The caller's thread needs [`crate::MIN_STACK_BYTES`] of stack.
-pub fn check<F: Family>(id: RuleId, rego: &str) -> Result<Checked, Vec<Diagnostic>> {
+pub fn check<F: Family>(id: RuleId, rego: &str) -> Result<Checked<F>, Vec<Diagnostic>> {
     check_with::<F>(id, rego, &F::limits()).map(|accepted| accepted.checked)
 }
 
 /// A rule that passed the check, loaded and analysed, ready to run.
-pub(crate) struct Accepted {
-    pub(crate) checked: Checked,
+pub(crate) struct Accepted<F: Family> {
+    pub(crate) checked: Checked<F>,
     pub(crate) engine: regorus::Engine,
     /// The regular expressions it matches against.
     pub(crate) patterns: BTreeSet<String>,
@@ -42,7 +42,7 @@ pub(crate) fn check_with<F: Family>(
     id: RuleId,
     rego: &str,
     limits: &Limits,
-) -> Result<Accepted, Vec<Diagnostic>> {
+) -> Result<Accepted<F>, Vec<Diagnostic>> {
     measure(rego, limits).map_err(|over| vec![over])?;
     let loaded = LoadedSource::new::<F>(id, rego);
     let text = loaded.text();
@@ -97,11 +97,11 @@ pub(crate) fn check_with<F: Family>(
         let mut engine = compile::engine();
         compile::load::<F>(&mut engine, id, text)?;
         compile::prepare(&mut engine)?;
-        Ok(engine)
+        Ok::<_, CompileError>(engine)
     };
-    let engine = analyse(text).map_err(|message: String| {
-        let message = analyse(loaded.text_for_messages()).err().unwrap_or(message);
-        vec![at(DiagnosticCode::Syntax, None, message)]
+    let engine = analyse(text).map_err(|error| {
+        let error = analyse(loaded.text_for_messages()).err().unwrap_or(error);
+        vec![at(DiagnosticCode::Syntax, None, error.to_string())]
     })?;
     let hash = SourceHash::of(rego);
     Ok(Accepted {
@@ -156,7 +156,7 @@ type Refusal = (DiagnosticCode, String);
 fn judge<F: Family>(
     finding: Finding,
     package: &[&str],
-    reads: &mut Reads,
+    reads: &mut Reads<F>,
     patterns: &mut BTreeSet<String>,
 ) -> Result<(), Refusal> {
     match finding {
@@ -204,7 +204,11 @@ fn describe_depth(reason: TooDeep) -> Refusal {
     (DiagnosticCode::TooDeep, text.to_owned())
 }
 
-fn judge_path<F: Family>(path: &Path, package: &[&str], reads: &mut Reads) -> Result<(), Refusal> {
+fn judge_path<F: Family>(
+    path: &Path,
+    package: &[&str],
+    reads: &mut Reads<F>,
+) -> Result<(), Refusal> {
     match path.root {
         Root::Input => judge_input::<F>(path, reads),
         Root::Data => judge_data(path, package),
@@ -221,7 +225,7 @@ fn judge_data(path: &Path, package: &[&str]) -> Result<(), Refusal> {
     }
 }
 
-fn judge_input<F: Family>(path: &Path, reads: &mut Reads) -> Result<(), Refusal> {
+fn judge_input<F: Family>(path: &Path, reads: &mut Reads<F>) -> Result<(), Refusal> {
     let [Step::Name(section), rest @ ..] = path.steps.as_slice() else {
         return Err((
             DiagnosticCode::WholeInput,
@@ -231,7 +235,8 @@ fn judge_input<F: Family>(path: &Path, reads: &mut Reads) -> Result<(), Refusal>
             ),
         ));
     };
-    let section = if section == F::SUBJECT {
+    let step = rest.first();
+    if section == F::SUBJECT {
         Section {
             name: F::SUBJECT,
             catalog: F::FIELDS,
@@ -240,6 +245,7 @@ fn judge_input<F: Family>(path: &Path, reads: &mut Reads) -> Result<(), Refusal>
             dynamic: DiagnosticCode::DynamicField,
             unknown: DiagnosticCode::UnknownField,
         }
+        .judge(step)
     } else if section == FACTS {
         Section {
             name: FACTS,
@@ -249,26 +255,26 @@ fn judge_input<F: Family>(path: &Path, reads: &mut Reads) -> Result<(), Refusal>
             dynamic: DiagnosticCode::DynamicFact,
             unknown: DiagnosticCode::UnknownFact,
         }
+        .judge(step)
     } else {
-        return Err((
+        Err((
             DiagnosticCode::UnknownSection,
             format!("There is no `input.{section}`."),
-        ));
-    };
-    section.judge(rest.first())
+        ))
+    }
 }
 
 /// One section of the input.
-struct Section<'r> {
+struct Section<'r, N: Name> {
     name: &'static str,
-    catalog: &'static [Field],
-    read: &'r mut BTreeSet<&'static str>,
+    catalog: &'static [FieldSpec<N>],
+    read: &'r mut BTreeSet<N>,
     whole: DiagnosticCode,
     dynamic: DiagnosticCode,
     unknown: DiagnosticCode,
 }
 
-impl Section<'_> {
+impl<N: Name> Section<'_, N> {
     fn judge(self, step: Option<&Step>) -> Result<(), Refusal> {
         let section = self.name;
         match step {
@@ -280,16 +286,18 @@ impl Section<'_> {
                 self.dynamic,
                 format!("A name under `input.{section}` must be written out."),
             )),
-            Some(Step::Name(name)) => match self.catalog.iter().find(|field| field.name == name) {
-                Some(field) => {
-                    self.read.insert(field.name);
-                    Ok(())
-                }
-                None => Err((
-                    self.unknown,
-                    format!("There is no `input.{section}.{name}`."),
-                )),
-            },
+            // From here on it is the enum, never the text.
+            Some(Step::Name(name)) => {
+                let named = self.catalog.iter().find(|spec| spec.field.name() == name);
+                let Some(spec) = named else {
+                    return Err((
+                        self.unknown,
+                        format!("There is no `input.{section}.{name}`."),
+                    ));
+                };
+                self.read.insert(spec.field);
+                Ok(())
+            }
         }
     }
 }

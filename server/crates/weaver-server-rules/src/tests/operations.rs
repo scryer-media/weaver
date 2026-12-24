@@ -3,8 +3,8 @@
 
 use std::num::NonZeroU32;
 
-use weaver_rules::builder::{Comparison, Condition, Join, Model, Output, Problem, Section};
-use weaver_rules::job::{Job, JobHead, Unmeasured};
+use weaver_rules::builder::{self, Comparison, Condition, Join, Model, Output, Problem};
+use weaver_rules::job::{Job, JobFact, JobField, JobHead, Unmeasured};
 use weaver_rules::{DiagnosticCode, Failure, Family, Observation, Scalar};
 use weaver_server_rules_store::{
     ActionFilter, CandidateState, DryRunReason, JobId, Revision, RuleFamily, RuleId, RuleMode,
@@ -22,12 +22,11 @@ const LIMITS: RuleLimits = RuleLimits {
 const BIG: &str = "pause if input.job.size_bytes > 100";
 const REFUSED: &str = "pause if input.job.weight > 100";
 
-fn model(bytes: &str) -> Model<JobHead> {
+fn model(bytes: &str) -> Model<Job> {
     Model {
         join: Join::All,
         conditions: vec![Condition {
-            section: Section::Subject,
-            name: "size_bytes".to_owned(),
+            entry: builder::Entry::Field(JobField::SizeBytes),
             comparison: Comparison::GreaterThan,
             value: bytes.to_owned(),
             values: Vec::new(),
@@ -205,8 +204,8 @@ async fn a_save_puts_an_enabled_rule_back_to_a_dry_run() {
 #[tokio::test]
 async fn enabling_takes_the_counts_that_were_shown() {
     let bench = Bench::new().await;
-    let private = ("private", Entry::Field(Scalar::Bool(true)));
-    let goal = |met| fact("seeding_goal_met", Scalar::Bool(met));
+    let private = Entry::Field(JobField::Private, Scalar::Bool(true));
+    let goal = |met| fact(JobFact::SeedingGoalMet, Scalar::Bool(met));
     bench
         .jobs()
         .put(1, &[size(200), private.clone(), goal(false)]);
@@ -265,7 +264,10 @@ async fn counts_go_over_every_page() {
     for job in 0..450 {
         bench.jobs().put(
             job,
-            &[size(200), ("private", Entry::Field(Scalar::Bool(true)))],
+            &[
+                size(200),
+                Entry::Field(JobField::Private, Scalar::Bool(true)),
+            ],
         );
     }
     let id = bench.add("big", BIG).await.id;
@@ -281,9 +283,9 @@ async fn a_rule_can_be_tried_on_a_job() {
         1,
         &[
             size(200),
-            (
-                "swarm_seeds",
-                Entry::Fact(Observation::Unknown(Unmeasured::NoTrackerAnswer)),
+            Entry::Fact(
+                JobFact::SwarmSeeds,
+                Observation::Unknown(Unmeasured::NoTrackerAnswer),
             ),
         ],
     );
@@ -306,7 +308,7 @@ async fn a_rule_can_be_tried_on_a_job() {
         tried("pause if input.facts.swarm_seeds > 1", 1)
             .await
             .unwrap(),
-        TryOutcome::Held(vec![("swarm_seeds", Unmeasured::NoTrackerAnswer)])
+        TryOutcome::Held(vec![(JobFact::SwarmSeeds, Unmeasured::NoTrackerAnswer)])
     );
     assert_eq!(
         tried("set_upload_limit := input.job.size_bytes / 0", 1)
@@ -326,7 +328,7 @@ async fn a_rule_can_be_tried_on_a_job() {
 async fn a_text_is_checked_without_being_stored() {
     let bench = Bench::new().await;
     let checked = bench.service.check_rego(BIG.to_owned()).await.unwrap();
-    assert!(checked.unwrap().reads.fields.contains("size_bytes"));
+    assert!(checked.unwrap().reads.fields.contains(&JobField::SizeBytes));
     let refused = bench.service.check_rego(REFUSED.to_owned()).await.unwrap();
     assert_eq!(refused.unwrap_err()[0].code, DiagnosticCode::UnknownField);
     assert_eq!(bench.store.writes(), 0);
@@ -432,8 +434,7 @@ async fn a_form_too_large_to_store_is_refused_when_it_is_checked() {
     let bench = Bench::new().await;
     let values = (0..32).map(|nth| format!("{nth:0>250}")).collect();
     let row = Condition {
-        section: Section::Subject,
-        name: "name".to_owned(),
+        entry: builder::Entry::Field(JobField::Name),
         comparison: Comparison::IsOneOf,
         value: String::new(),
         values,

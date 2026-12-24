@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use weaver_rules::job::{Job, Unmeasured};
-use weaver_rules::{Family, Field, Observation, Scalar};
+use weaver_rules::job::{Job, JobFact, JobField, JobState, Unmeasured};
+use weaver_rules::{Family, FieldSpec, Observation, Scalar};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{Hold, HoldOrigin, HoldOwner, JobInfo};
 use weaver_server_jobs::jobs::model::{JobStatus, RunState};
@@ -26,15 +26,16 @@ use crate::facts::{
 
 const HOUR_MS: i64 = 3_600_000;
 
-fn choices(list: &'static [Field], name: &str) -> &'static [&'static str] {
-    list.iter()
-        .find(|field| field.name == name)
+fn choices(fact: JobFact) -> &'static [&'static str] {
+    Job::FACTS
+        .iter()
+        .find(|spec| spec.field == fact)
         .unwrap()
         .choices
 }
 
 // Whether `value` is one the catalog says `field` may hold.
-fn fits(field: &Field, value: &Scalar) -> bool {
+fn fits<N>(field: &FieldSpec<N>, value: &Scalar) -> bool {
     let chosen = |text: &Arc<str>| field.choices.is_empty() || field.choices.contains(&&**text);
     value.kind() == field.kind
         && match value {
@@ -46,27 +47,27 @@ fn fits(field: &Field, value: &Scalar) -> bool {
 
 // Every entry of the catalog, in its order, holds what the catalog says.
 fn assert_in_catalog<J>(table: &Table<J>, job: &J) {
-    for (field, (name, read)) in Job::FIELDS.iter().zip(&table.fields) {
-        assert_eq!(field.name, *name);
+    for (spec, (field, read)) in Job::FIELDS.iter().zip(&table.fields) {
+        assert_eq!(spec.field, *field);
         let value = read(job, HOUR_MS);
-        assert!(fits(field, &value), "{name}: {value:?}");
+        assert!(fits(spec, &value), "{field:?}: {value:?}");
     }
-    for (fact, (name, read)) in Job::FACTS.iter().zip(&table.facts) {
-        assert_eq!(fact.name, *name);
+    for (spec, (fact, read)) in Job::FACTS.iter().zip(&table.facts) {
+        assert_eq!(spec.field, *fact);
         match read(job, HOUR_MS) {
-            Observation::Known(value) => assert!(fits(fact, &value), "{name}: {value:?}"),
+            Observation::Known(value) => assert!(fits(spec, &value), "{fact:?}: {value:?}"),
             Observation::Absent | Observation::Unknown(_) => {}
         }
     }
 }
 
-fn field<J>(table: &Table<J>, job: &J, name: &str) -> Scalar {
-    let (_, read) = table.fields.iter().find(|entry| entry.0 == name).unwrap();
+fn field<J>(table: &Table<J>, job: &J, field: JobField) -> Scalar {
+    let (_, read) = table.fields.iter().find(|entry| entry.0 == field).unwrap();
     read(job, 10 * HOUR_MS)
 }
 
-fn fact<J>(table: &Table<J>, job: &J, name: &str) -> Observation<Scalar, Unmeasured> {
-    let (_, read) = table.facts.iter().find(|entry| entry.0 == name).unwrap();
+fn fact<J>(table: &Table<J>, job: &J, fact: JobFact) -> Observation<Scalar, Unmeasured> {
+    let (_, read) = table.facts.iter().find(|entry| entry.0 == fact).unwrap();
     read(job, 10 * HOUR_MS)
 }
 
@@ -89,75 +90,30 @@ fn queue_job(job: JobInfo) -> QueueJob {
 }
 
 #[test]
-fn every_state_is_one_the_catalog_names() {
-    let states = choices(Job::FIELDS, "state");
-    for state in [
-        TorrentState::Queued,
-        TorrentState::CheckingResumeData,
-        TorrentState::FetchingMetadata,
-        TorrentState::CheckingFiles,
-        TorrentState::Downloading,
-        TorrentState::Stalled,
-        TorrentState::Seeding,
-        TorrentState::Paused,
-        TorrentState::Stopped,
-        TorrentState::Moving,
-        TorrentState::NeedsCertificate,
-        TorrentState::FilesMissing,
-    ] {
-        assert!(states.contains(&torrent_state(state)), "{state:?}");
-    }
-    let failed = JobStatus::Failed {
-        error: "a reason".to_owned(),
-    };
-    for status in [
-        JobStatus::AwaitingQueueScripts,
-        JobStatus::Queued,
-        JobStatus::Downloading,
-        JobStatus::Checking,
-        JobStatus::Verifying,
-        JobStatus::QueuedRepair,
-        JobStatus::Repairing,
-        JobStatus::QueuedExtract,
-        JobStatus::Extracting,
-        JobStatus::Moving,
-        JobStatus::QueuedPostProcessing,
-        JobStatus::PostProcessing,
-        JobStatus::Sending,
-        JobStatus::Complete,
-        JobStatus::Partial,
-        failed,
-        JobStatus::Paused,
-        JobStatus::FetchingMetadata,
-        JobStatus::CheckingFiles,
-        JobStatus::Seeding,
-        JobStatus::Stalled,
-    ] {
-        assert!(states.contains(&queue_state(&status)), "{status:?}");
-    }
+fn every_upload_status_has_a_state_of_its_own() {
     for (status, state) in [
-        (UploadStatus::Queued, "queued"),
-        (UploadStatus::Preparing, "preparing"),
-        (UploadStatus::Posting, "posting"),
-        (UploadStatus::Checking, "checking"),
-        (UploadStatus::Paused, "paused"),
-        (UploadStatus::Held, "held"),
-        (UploadStatus::Posted, "posted"),
-        (UploadStatus::Failed, "failed"),
-        (UploadStatus::Cancelled, "cancelled"),
-        (UploadStatus::Created, "created"),
+        (UploadStatus::Queued, JobState::Queued),
+        (UploadStatus::Preparing, JobState::Preparing),
+        (UploadStatus::Posting, JobState::Posting),
+        (UploadStatus::Checking, JobState::Checking),
+        (UploadStatus::Paused, JobState::Paused),
+        (UploadStatus::Held, JobState::Held),
+        (UploadStatus::Posted, JobState::Posted),
+        (UploadStatus::Failed, JobState::Failed),
+        (UploadStatus::Cancelled, JobState::Cancelled),
+        (UploadStatus::Created, JobState::Created),
     ] {
         assert_eq!(upload_state(status), state);
     }
-    for status in UploadStatus::ALL {
-        assert!(states.contains(&upload_state(status)), "{status:?}");
-    }
-    // What an operator has to act on has a name of its own.
-    assert_eq!(queue_state(&JobStatus::Partial), "partial");
+}
+
+#[test]
+fn what_an_operator_has_to_act_on_has_a_state_of_its_own() {
+    assert_eq!(queue_state(&JobStatus::Partial), JobState::Partial);
     let certificate = torrent_state(TorrentState::NeedsCertificate);
-    assert_eq!(certificate, "needs_certificate");
+    assert_eq!(certificate, JobState::NeedsCertificate);
     let missing = torrent_state(TorrentState::FilesMissing);
-    assert_eq!(missing, "files_missing");
+    assert_eq!(missing, JobState::FilesMissing);
 }
 
 #[test]
@@ -168,17 +124,17 @@ fn every_origin_source_version_and_tracker_state_is_one_the_catalog_names() {
         HoldOrigin::SpeedTest,
         HoldOrigin::Wifi,
     ] {
-        assert!(choices(Job::FACTS, "paused_by").contains(&pauser(origin)));
+        assert!(choices(JobFact::PausedBy).contains(&pauser(origin)));
     }
     for from in [TorrentSource::Magnet, TorrentSource::Metainfo] {
-        assert!(choices(Job::FACTS, "source").contains(&source(from)));
+        assert!(choices(JobFact::Source).contains(&source(from)));
     }
     for held in [
         TorrentVersion::V1,
         TorrentVersion::V2,
         TorrentVersion::Hybrid,
     ] {
-        assert!(choices(Job::FACTS, "version").contains(&version(held)));
+        assert!(choices(JobFact::Version).contains(&version(held)));
     }
     let statuses = [
         TrackerStatus::NotContacted,
@@ -189,7 +145,7 @@ fn every_origin_source_version_and_tracker_state_is_one_the_catalog_names() {
         TrackerStatus::Disabled,
         TrackerStatus::Unsupported,
     ];
-    let named = choices(Job::FACTS, "tracker_statuses");
+    let named = choices(JobFact::TrackerStatuses);
     assert_eq!(statuses.map(tracker_status), named);
 }
 
@@ -233,34 +189,34 @@ async fn a_torrents_row_gives_every_entry() {
     snapshot.put_one(id, Some(&view), snapshot.stamp());
     let row = snapshot.row(id).unwrap();
     assert_in_catalog(&TORRENT, &*row);
-    let name = field(&TORRENT, &*row, "name");
+    let name = field(&TORRENT, &*row, JobField::Name);
     assert_eq!(name, Scalar::Text(cut(&view.name).into()));
-    let percent = field(&TORRENT, &*row, "progress_percent");
+    let percent = field(&TORRENT, &*row, JobField::ProgressPercent);
     assert_eq!(percent, Scalar::Uint(99));
-    assert_eq!(field(&TORRENT, &*row, "age_hours"), Scalar::Uint(10));
+    assert_eq!(field(&TORRENT, &*row, JobField::AgeHours), Scalar::Uint(10));
     for (name, value) in [
-        ("remaining_bytes", uint(600)),
-        ("seeding_hours", uint(1)),
-        ("idle_hours", uint(2)),
-        ("completed_hours", uint(1)),
-        ("swarm_seeds", uint(0)),
+        (JobFact::RemainingBytes, uint(600)),
+        (JobFact::SeedingHours, uint(1)),
+        (JobFact::IdleHours, uint(2)),
+        (JobFact::CompletedHours, uint(1)),
+        (JobFact::SwarmSeeds, uint(0)),
         // No tracker has said, which is not that there are none.
         (
-            "swarm_leechers",
+            JobFact::SwarmLeechers,
             Observation::Unknown(Unmeasured::NoTrackerAnswer),
         ),
-        ("eta_seconds", uint(5)),
-        ("upload_limit", uint(6)),
-        ("download_limit", Observation::Absent),
-        ("queue_position", uint(3)),
-        ("paused_by", text("speed_test")),
-        ("comment", text("a comment")),
-        ("version", text("v1")),
-        ("source", text("metainfo")),
-        ("disk_free_bytes", NOT_READ),
-        ("health", Observation::Absent),
+        (JobFact::EtaSeconds, uint(5)),
+        (JobFact::UploadLimit, uint(6)),
+        (JobFact::DownloadLimit, Observation::Absent),
+        (JobFact::QueuePosition, uint(3)),
+        (JobFact::PausedBy, text("speed_test")),
+        (JobFact::Comment, text("a comment")),
+        (JobFact::Version, text("v1")),
+        (JobFact::Source, text("metainfo")),
+        (JobFact::DiskFreeBytes, NOT_READ),
+        (JobFact::Health, Observation::Absent),
     ] {
-        assert_eq!(fact(&TORRENT, &*row, name), value, "{name}");
+        assert_eq!(fact(&TORRENT, &*row, name), value, "{name:?}");
     }
 
     // Before its metainfo is in hand.
@@ -274,13 +230,13 @@ async fn a_torrents_row_gives_every_entry() {
     let row = snapshot.row(id).unwrap();
     assert_in_catalog(&TORRENT, &*row);
     for name in [
-        "version",
-        "wanted_bytes",
-        "remaining_bytes",
-        "comment",
-        "created_by",
+        JobFact::Version,
+        JobFact::WantedBytes,
+        JobFact::RemainingBytes,
+        JobFact::Comment,
+        JobFact::CreatedBy,
     ] {
-        assert_eq!(fact(&TORRENT, &*row, name), NOT_READ, "{name}");
+        assert_eq!(fact(&TORRENT, &*row, name), NOT_READ, "{name:?}");
     }
 }
 
@@ -288,29 +244,38 @@ async fn a_torrents_row_gives_every_entry() {
 fn a_queue_jobs_row_gives_every_entry() {
     let job = queue_job(info(1));
     assert_in_catalog(&QUEUE, &job);
-    assert_eq!(field(&QUEUE, &job, "name"), Scalar::Text("job 1".into()));
-    assert_eq!(field(&QUEUE, &job, "category"), Scalar::Text("tv".into()));
-    assert_eq!(field(&QUEUE, &job, "progress_percent"), Scalar::Uint(25));
-    assert_eq!(field(&QUEUE, &job, "age_hours"), Scalar::Uint(10));
+    assert_eq!(
+        field(&QUEUE, &job, JobField::Name),
+        Scalar::Text("job 1".into())
+    );
+    assert_eq!(
+        field(&QUEUE, &job, JobField::Category),
+        Scalar::Text("tv".into())
+    );
+    assert_eq!(
+        field(&QUEUE, &job, JobField::ProgressPercent),
+        Scalar::Uint(25)
+    );
+    assert_eq!(field(&QUEUE, &job, JobField::AgeHours), Scalar::Uint(10));
     for (name, value) in [
-        ("downloaded_bytes", uint(250)),
-        ("have_bytes", uint(200)),
-        ("wanted_bytes", uint(800)),
-        ("remaining_bytes", uint(600)),
-        ("health", uint(990)),
-        ("failed_bytes", uint(7)),
-        ("total_files", uint(4)),
-        ("completed_files", uint(1)),
-        ("remaining_par_files", uint(2)),
-        ("has_password", Observation::Known(Scalar::Bool(true))),
-        ("storage_dir", text("/data/job")),
-        ("paused_by", Observation::Absent),
-        ("ratio", Observation::Absent),
-        ("completed_hours", Observation::Absent),
-        ("idle_hours", NOT_READ),
-        ("disk_free_bytes", NOT_READ),
+        (JobFact::DownloadedBytes, uint(250)),
+        (JobFact::HaveBytes, uint(200)),
+        (JobFact::WantedBytes, uint(800)),
+        (JobFact::RemainingBytes, uint(600)),
+        (JobFact::Health, uint(990)),
+        (JobFact::FailedBytes, uint(7)),
+        (JobFact::TotalFiles, uint(4)),
+        (JobFact::CompletedFiles, uint(1)),
+        (JobFact::RemainingParFiles, uint(2)),
+        (JobFact::HasPassword, Observation::Known(Scalar::Bool(true))),
+        (JobFact::StorageDir, text("/data/job")),
+        (JobFact::PausedBy, Observation::Absent),
+        (JobFact::Ratio, Observation::Absent),
+        (JobFact::CompletedHours, Observation::Absent),
+        (JobFact::IdleHours, NOT_READ),
+        (JobFact::DiskFreeBytes, NOT_READ),
     ] {
-        assert_eq!(fact(&QUEUE, &job, name), value, "{name}");
+        assert_eq!(fact(&QUEUE, &job, name), value, "{name:?}");
     }
 }
 
@@ -332,14 +297,17 @@ fn a_download_has_a_rate_once_it_is_measured() {
         queue_job(job)
     };
     let idle = job(Vec::new());
-    assert_eq!(fact(&QUEUE, &idle, "download_bps"), uint(0));
-    assert_eq!(fact(&QUEUE, &idle, "eta_seconds"), Observation::Absent);
+    assert_eq!(fact(&QUEUE, &idle, JobFact::DownloadBps), uint(0));
+    assert_eq!(
+        fact(&QUEUE, &idle, JobFact::EtaSeconds),
+        Observation::Absent
+    );
     let started = job(vec![phase(None, None)]);
-    assert_eq!(fact(&QUEUE, &started, "download_bps"), NOT_READ);
-    assert_eq!(fact(&QUEUE, &started, "eta_seconds"), NOT_READ);
+    assert_eq!(fact(&QUEUE, &started, JobFact::DownloadBps), NOT_READ);
+    assert_eq!(fact(&QUEUE, &started, JobFact::EtaSeconds), NOT_READ);
     let running = job(vec![phase(Some(40), Some(1500))]);
-    assert_eq!(fact(&QUEUE, &running, "download_bps"), uint(40));
-    assert_eq!(fact(&QUEUE, &running, "eta_seconds"), uint(2));
+    assert_eq!(fact(&QUEUE, &running, JobFact::DownloadBps), uint(40));
+    assert_eq!(fact(&QUEUE, &running, JobFact::EtaSeconds), uint(2));
 }
 
 #[test]
@@ -354,7 +322,7 @@ fn a_hold_is_named_and_a_pause_of_the_jobs_own_is_not() {
             let row = queue.row(JobId(id)).unwrap();
             QueueJob::of(row, &queue.globals, Texts::of(FactMask::EMPTY))
         });
-        fact(&QUEUE, &job, "paused_by")
+        fact(&QUEUE, &job, JobFact::PausedBy)
     };
     assert_eq!(paused_by(1), Observation::Absent);
     assert_eq!(paused_by(2), Observation::Absent);
@@ -376,14 +344,14 @@ fn a_torrents_first_hosts_are_read() {
 }
 
 // The facts of an upload alone.
-const OF_UPLOADS: [&str; 7] = [
-    "total_articles",
-    "posted_articles",
-    "accepted_articles",
-    "failed_tries",
-    "reposts",
-    "profile",
-    "error_code",
+const OF_UPLOADS: [JobFact; 7] = [
+    JobFact::TotalArticles,
+    JobFact::PostedArticles,
+    JobFact::AcceptedArticles,
+    JobFact::FailedTries,
+    JobFact::Reposts,
+    JobFact::Profile,
+    JobFact::ErrorCode,
 ];
 
 #[tokio::test]
@@ -398,9 +366,9 @@ async fn no_other_job_has_the_facts_of_an_upload() {
         assert_eq!(
             fact(&TORRENT, &torrent, name),
             Observation::Absent,
-            "{name}"
+            "{name:?}"
         );
-        assert_eq!(fact(&QUEUE, &queued, name), Observation::Absent, "{name}");
+        assert_eq!(fact(&QUEUE, &queued, name), Observation::Absent, "{name:?}");
     }
 }
 
@@ -441,35 +409,35 @@ fn a_posts_row_gives_every_entry() {
     let mut job = upload(UploadKind::Usenet, UploadStatus::Posting);
     assert_in_catalog(&UPLOAD, &job);
     for (name, value) in [
-        ("kind", Scalar::Text("usenet_upload".into())),
-        ("name", Scalar::Text("an upload".into())),
-        ("category", Scalar::Text("".into())),
-        ("tags", Scalar::TextList([Arc::from("seen")].into())),
-        ("state", Scalar::Text("posting".into())),
-        ("private", Scalar::Bool(false)),
-        ("size_bytes", Scalar::Uint(1000)),
-        ("progress_percent", Scalar::Uint(25)),
-        ("age_hours", Scalar::Uint(7)),
+        (JobField::Kind, Scalar::Text("usenet_upload".into())),
+        (JobField::Name, Scalar::Text("an upload".into())),
+        (JobField::Category, Scalar::Text("".into())),
+        (JobField::Tags, Scalar::TextList([Arc::from("seen")].into())),
+        (JobField::State, Scalar::Text("posting".into())),
+        (JobField::Private, Scalar::Bool(false)),
+        (JobField::SizeBytes, Scalar::Uint(1000)),
+        (JobField::ProgressPercent, Scalar::Uint(25)),
+        (JobField::AgeHours, Scalar::Uint(7)),
     ] {
-        assert_eq!(field(&UPLOAD, &job, name), value, "{name}");
+        assert_eq!(field(&UPLOAD, &job, name), value, "{name:?}");
     }
     let known = [
-        ("active_hours", uint(2)),
-        ("has_password", Observation::Known(Scalar::Bool(true))),
-        ("storage_dir", text("/data/files")),
-        ("total_articles", uint(200)),
-        ("posted_articles", uint(50)),
-        ("accepted_articles", uint(60)),
-        ("failed_tries", uint(4)),
-        ("reposts", uint(3)),
-        ("profile", text("small")),
-        ("error_code", text("a_code")),
+        (JobFact::ActiveHours, uint(2)),
+        (JobFact::HasPassword, Observation::Known(Scalar::Bool(true))),
+        (JobFact::StorageDir, text("/data/files")),
+        (JobFact::TotalArticles, uint(200)),
+        (JobFact::PostedArticles, uint(50)),
+        (JobFact::AcceptedArticles, uint(60)),
+        (JobFact::FailedTries, uint(4)),
+        (JobFact::Reposts, uint(3)),
+        (JobFact::Profile, text("small")),
+        (JobFact::ErrorCode, text("a_code")),
     ];
     for described in Job::FACTS {
-        let name = described.name;
+        let name = described.field;
         let value = known.iter().find(|known| known.0 == name);
         let value = value.map_or(Observation::Absent, |known| known.1.clone());
-        assert_eq!(fact(&UPLOAD, &job, name), value, "{name}");
+        assert_eq!(fact(&UPLOAD, &job, name), value, "{name:?}");
     }
 
     // The run under way says more than the row.
@@ -485,19 +453,22 @@ fn a_posts_row_gives_every_entry() {
         elapsed_ms: 3 * HOUR_MS as u64,
     }));
     assert_eq!(
-        field(&UPLOAD, &job, "state"),
+        field(&UPLOAD, &job, JobField::State),
         Scalar::Text("checking".into())
     );
     // Not whole until the last one is posted.
-    assert_eq!(field(&UPLOAD, &job, "progress_percent"), Scalar::Uint(99));
+    assert_eq!(
+        field(&UPLOAD, &job, JobField::ProgressPercent),
+        Scalar::Uint(99)
+    );
     for (name, value) in [
-        ("posted_articles", 199),
-        ("accepted_articles", 200),
-        ("failed_tries", 5),
-        ("reposts", 6),
-        ("active_hours", 3),
+        (JobFact::PostedArticles, 199),
+        (JobFact::AcceptedArticles, 200),
+        (JobFact::FailedTries, 5),
+        (JobFact::Reposts, 6),
+        (JobFact::ActiveHours, 3),
     ] {
-        assert_eq!(fact(&UPLOAD, &job, name), uint(value), "{name}");
+        assert_eq!(fact(&UPLOAD, &job, name), uint(value), "{name:?}");
     }
 }
 
@@ -505,14 +476,14 @@ fn a_posts_row_gives_every_entry() {
 fn a_torrent_being_made_gives_every_entry() {
     let mut job = upload(UploadKind::Torrent, UploadStatus::Preparing);
     assert_in_catalog(&UPLOAD, &job);
-    let kind = field(&UPLOAD, &job, "kind");
+    let kind = field(&UPLOAD, &job, JobField::Kind);
     assert_eq!(kind, Scalar::Text("torrent_upload".into()));
-    assert_eq!(field(&UPLOAD, &job, "private"), Scalar::Bool(true));
+    assert_eq!(field(&UPLOAD, &job, JobField::Private), Scalar::Bool(true));
     // Pieces are not articles.
     for name in &OF_UPLOADS[..5] {
-        assert_eq!(fact(&UPLOAD, &job, name), Observation::Absent, "{name}");
+        assert_eq!(fact(&UPLOAD, &job, *name), Observation::Absent, "{name:?}");
     }
-    let progress = |job: &UploadJob| field(&UPLOAD, job, "progress_percent");
+    let progress = |job: &UploadJob| field(&UPLOAD, job, JobField::ProgressPercent);
     assert_eq!(progress(&job), Scalar::Uint(0));
     job.run = Some(Run::Hashing(150));
     assert_eq!(progress(&job), Scalar::Uint(75));
@@ -530,9 +501,9 @@ fn an_upload_is_completed_once_it_made_all_it_was_to() {
         let job = upload(kind, status);
         let whole = progress == 100;
         let completed = if whole { uint(2) } else { Observation::Absent };
-        assert_eq!(fact(&UPLOAD, &job, "completed_hours"), completed);
+        assert_eq!(fact(&UPLOAD, &job, JobFact::CompletedHours), completed);
         assert_eq!(
-            field(&UPLOAD, &job, "progress_percent"),
+            field(&UPLOAD, &job, JobField::ProgressPercent),
             Scalar::Uint(progress),
             "{status:?}"
         );

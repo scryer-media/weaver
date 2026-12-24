@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use weaver_rules::job::{Job, JobDecision, JobHead, Unmeasured};
+use weaver_rules::job::{Job, JobDecision, JobFact, JobHead, Unmeasured};
 use weaver_rules::{Failure, Judged, Outcome, OutputProblem, OutputProblemKind};
 use weaver_server_rules_store::{
     Candidate, CandidateState, JobId, Revision, RuleId, RuleMode, RuleRow,
@@ -89,7 +89,7 @@ impl Standing {
     }
 
     // An outcome counts once for each reason it was held for.
-    fn hold(&mut self, unknown: &[(&'static str, Unmeasured)]) {
+    fn hold(&mut self, unknown: &[(JobFact, Unmeasured)]) {
         let reasons: BTreeSet<Unmeasured> = unknown.iter().map(|(_, reason)| *reason).collect();
         for reason in reasons {
             let count = self.held.entry(reason).or_default();

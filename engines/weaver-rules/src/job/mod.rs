@@ -9,14 +9,16 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use crate::builder::{FormOutput, Problem, RowProblem};
-use crate::family::{Family, Field, Head, HeadKind, HeadSpec};
+use crate::family::{Family, FieldSpec, HeadKind, HeadSpec};
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem, OutputProblemKind};
 use crate::value::{Scalar, ScalarKind};
 
+mod names;
 mod templates;
 
-pub use templates::{Template, templates};
+pub use names::{JobFact, JobField, JobHead, JobKind, JobState};
+pub use templates::{Template, TemplateId, templates};
 
 /// Most tags one rule may add, and most it may remove.
 pub const MAX_TAGS: usize = 16;
@@ -27,7 +29,6 @@ pub const MAX_RATE: u64 = 1 << 40;
 /// Bytes in the name of a script.
 pub const MAX_SCRIPT_BYTES: usize = 120;
 
-const KINDS: &[&str] = &["torrent", "usenet", "usenet_upload", "torrent_upload"];
 const SOURCES: &[&str] = &["magnet", "metainfo"];
 const VERSIONS: &[&str] = &["v1", "v2", "hybrid"];
 /// Who paused it.
@@ -41,96 +42,10 @@ const TRACKER_STATUSES: &[&str] = &[
     "disabled",
     "unsupported",
 ];
-const STATES: &[&str] = &[
-    "queued",
-    "checking",
-    "fetching_metadata",
-    "downloading",
-    "stalled",
-    "needs_certificate",
-    "seeding",
-    "paused",
-    "files_missing",
-    "stopped",
-    "moving",
-    "processing",
-    "complete",
-    "partial",
-    "failed",
-    "preparing",
-    "posting",
-    "held",
-    "posted",
-    "cancelled",
-    "created",
-];
 
 /// The family of rules about jobs.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Job;
-
-/// What a rule about a job may set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum JobHead {
-    AddTags,
-    RemoveTags,
-    SetUploadLimit,
-    SetDownloadLimit,
-    Pause,
-    Resume,
-    StopSeeding,
-    RunScript,
-}
-
-impl JobHead {
-    pub const ALL: [Self; 8] = [
-        Self::AddTags,
-        Self::RemoveTags,
-        Self::SetUploadLimit,
-        Self::SetDownloadLimit,
-        Self::Pause,
-        Self::Resume,
-        Self::StopSeeding,
-        Self::RunScript,
-    ];
-}
-
-impl Head for JobHead {
-    fn name(self) -> &'static str {
-        match self {
-            Self::AddTags => "add_tags",
-            Self::RemoveTags => "remove_tags",
-            Self::SetUploadLimit => "set_upload_limit",
-            Self::SetDownloadLimit => "set_download_limit",
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::StopSeeding => "stop_seeding",
-            Self::RunScript => "run_script",
-        }
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|known| known.name() == name)
-    }
-
-    // These numbers are stored: never change one, nor use one again.
-    fn code(self) -> u8 {
-        match self {
-            Self::AddTags => 1,
-            Self::RemoveTags => 2,
-            Self::SetUploadLimit => 3,
-            Self::SetDownloadLimit => 4,
-            Self::Pause => 5,
-            Self::Resume => 6,
-            Self::StopSeeding => 7,
-            Self::RunScript => 8,
-        }
-    }
-
-    fn from_code(code: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|known| known.code() == code)
-    }
-}
 
 /// Why a fact about a job is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -191,19 +106,19 @@ impl Hold {
     pub const ALL: [Self; 2] = [Self::Pause, Self::Resume];
 }
 
-const fn field(name: &'static str, kind: ScalarKind) -> Field {
-    Field {
-        name,
+const fn field<N: Copy>(field: N, kind: ScalarKind) -> FieldSpec<N> {
+    FieldSpec {
+        field,
         kind,
         choices: &[],
         missing: false,
     }
 }
 
-const fn fact(name: &'static str, kind: ScalarKind) -> Field {
-    Field {
+const fn fact(fact: JobFact, kind: ScalarKind) -> FieldSpec<JobFact> {
+    FieldSpec {
         missing: true,
-        ..field(name, kind)
+        ..field(fact, kind)
     }
 }
 
@@ -221,104 +136,123 @@ const TAGS: HeadKind = HeadKind::TextList {
 };
 const RATE: HeadKind = HeadKind::Uint { max: MAX_RATE };
 
+// Each enum lists its catalog in order, so a name's place in one is its place
+// in the other.
+const _: () = {
+    assert!(Job::FIELDS.len() == JobField::ALL.len());
+    let mut at = 0;
+    while at < Job::FIELDS.len() {
+        assert!(Job::FIELDS[at].field as usize == at);
+        at += 1;
+    }
+    assert!(Job::FACTS.len() == JobFact::ALL.len());
+    let mut at = 0;
+    while at < Job::FACTS.len() {
+        assert!(Job::FACTS[at].field as usize == at);
+        at += 1;
+    }
+};
+
 impl Family for Job {
     const NAME: &'static str = "job";
     const SUBJECT: &'static str = "job";
-    const FIELDS: &'static [Field] = &[
-        Field {
-            choices: KINDS,
-            ..field("kind", ScalarKind::Text)
+    type Field = JobField;
+    const FIELDS: &'static [FieldSpec<JobField>] = &[
+        FieldSpec {
+            choices: JobKind::NAMES,
+            ..field(JobField::Kind, ScalarKind::Text)
         },
-        field("name", ScalarKind::Text),
+        field(JobField::Name, ScalarKind::Text),
         // Empty when the job has none.
-        field("category", ScalarKind::Text),
-        field("tags", ScalarKind::TextList),
-        Field {
-            choices: STATES,
-            ..field("state", ScalarKind::Text)
+        field(JobField::Category, ScalarKind::Text),
+        field(JobField::Tags, ScalarKind::TextList),
+        FieldSpec {
+            choices: JobState::NAMES,
+            ..field(JobField::State, ScalarKind::Text)
         },
-        field("private", ScalarKind::Bool),
-        field("size_bytes", ScalarKind::Uint),
-        field("progress_percent", ScalarKind::Uint),
-        field("age_hours", ScalarKind::Uint),
+        field(JobField::Private, ScalarKind::Bool),
+        field(JobField::SizeBytes, ScalarKind::Uint),
+        field(JobField::ProgressPercent, ScalarKind::Uint),
+        field(JobField::AgeHours, ScalarKind::Uint),
     ];
-    const FACTS: &'static [Field] = &[
+    type Fact = JobFact;
+    const FACTS: &'static [FieldSpec<JobFact>] = &[
         // What was moved, and how fast.
-        fact("ratio", ScalarKind::Float),
-        fact("uploaded_bytes", ScalarKind::Uint),
-        fact("downloaded_bytes", ScalarKind::Uint),
-        fact("run_uploaded_bytes", ScalarKind::Uint),
-        fact("run_downloaded_bytes", ScalarKind::Uint),
-        fact("wasted_bytes", ScalarKind::Uint),
-        fact("have_bytes", ScalarKind::Uint),
-        fact("wanted_bytes", ScalarKind::Uint),
-        fact("remaining_bytes", ScalarKind::Uint),
-        fact("upload_bps", ScalarKind::Uint),
-        fact("download_bps", ScalarKind::Uint),
-        fact("upload_avg_bps", ScalarKind::Uint),
-        fact("download_avg_bps", ScalarKind::Uint),
-        fact("eta_seconds", ScalarKind::Uint),
-        fact("upload_limit", ScalarKind::Uint),
-        fact("download_limit", ScalarKind::Uint),
+        fact(JobFact::Ratio, ScalarKind::Float),
+        fact(JobFact::UploadedBytes, ScalarKind::Uint),
+        fact(JobFact::DownloadedBytes, ScalarKind::Uint),
+        fact(JobFact::RunUploadedBytes, ScalarKind::Uint),
+        fact(JobFact::RunDownloadedBytes, ScalarKind::Uint),
+        fact(JobFact::WastedBytes, ScalarKind::Uint),
+        fact(JobFact::HaveBytes, ScalarKind::Uint),
+        fact(JobFact::WantedBytes, ScalarKind::Uint),
+        fact(JobFact::RemainingBytes, ScalarKind::Uint),
+        fact(JobFact::UploadBps, ScalarKind::Uint),
+        fact(JobFact::DownloadBps, ScalarKind::Uint),
+        fact(JobFact::UploadAvgBps, ScalarKind::Uint),
+        fact(JobFact::DownloadAvgBps, ScalarKind::Uint),
+        fact(JobFact::EtaSeconds, ScalarKind::Uint),
+        fact(JobFact::UploadLimit, ScalarKind::Uint),
+        fact(JobFact::DownloadLimit, ScalarKind::Uint),
         // Peers it is connected to, and the whole swarm.
-        fact("peers", ScalarKind::Uint),
-        fact("peers_seeding", ScalarKind::Uint),
-        fact("peers_leeching", ScalarKind::Uint),
-        fact("max_peers", ScalarKind::Uint),
-        fact("swarm_seeds", ScalarKind::Uint),
-        fact("swarm_leechers", ScalarKind::Uint),
+        fact(JobFact::Peers, ScalarKind::Uint),
+        fact(JobFact::PeersSeeding, ScalarKind::Uint),
+        fact(JobFact::PeersLeeching, ScalarKind::Uint),
+        fact(JobFact::MaxPeers, ScalarKind::Uint),
+        fact(JobFact::SwarmSeeds, ScalarKind::Uint),
+        fact(JobFact::SwarmLeechers, ScalarKind::Uint),
         // How long, or how long ago.
-        fact("active_hours", ScalarKind::Uint),
-        fact("seeding_hours", ScalarKind::Uint),
-        fact("consecutive_seeding_hours", ScalarKind::Uint),
-        fact("idle_hours", ScalarKind::Uint),
-        fact("completed_hours", ScalarKind::Uint),
-        fact("last_seen_complete_hours", ScalarKind::Uint),
+        fact(JobFact::ActiveHours, ScalarKind::Uint),
+        fact(JobFact::SeedingHours, ScalarKind::Uint),
+        fact(JobFact::ConsecutiveSeedingHours, ScalarKind::Uint),
+        fact(JobFact::IdleHours, ScalarKind::Uint),
+        fact(JobFact::CompletedHours, ScalarKind::Uint),
+        fact(JobFact::LastSeenCompleteHours, ScalarKind::Uint),
         // Of a torrent alone.
-        fact("seeding_goal_met", ScalarKind::Bool),
-        fact("forced", ScalarKind::Bool),
-        fact("cross_seed", ScalarKind::Bool),
-        Field {
+        fact(JobFact::SeedingGoalMet, ScalarKind::Bool),
+        fact(JobFact::Forced, ScalarKind::Bool),
+        fact(JobFact::CrossSeed, ScalarKind::Bool),
+        FieldSpec {
             choices: SOURCES,
-            ..fact("source", ScalarKind::Text)
+            ..fact(JobFact::Source, ScalarKind::Text)
         },
-        Field {
+        FieldSpec {
             choices: VERSIONS,
-            ..fact("version", ScalarKind::Text)
+            ..fact(JobFact::Version, ScalarKind::Text)
         },
-        fact("infohash", ScalarKind::Text),
-        fact("original_name", ScalarKind::Text),
-        fact("comment", ScalarKind::Text),
-        fact("created_by", ScalarKind::Text),
-        fact("tracker_hosts", ScalarKind::TextList),
-        Field {
+        fact(JobFact::Infohash, ScalarKind::Text),
+        fact(JobFact::OriginalName, ScalarKind::Text),
+        fact(JobFact::Comment, ScalarKind::Text),
+        fact(JobFact::CreatedBy, ScalarKind::Text),
+        fact(JobFact::TrackerHosts, ScalarKind::TextList),
+        FieldSpec {
             choices: TRACKER_STATUSES,
-            ..fact("tracker_statuses", ScalarKind::TextList)
+            ..fact(JobFact::TrackerStatuses, ScalarKind::TextList)
         },
-        fact("tracker_rule", ScalarKind::Text),
-        fact("queue_position", ScalarKind::Uint),
+        fact(JobFact::TrackerRule, ScalarKind::Text),
+        fact(JobFact::QueuePosition, ScalarKind::Uint),
         // What holds it, and where it is.
-        Field {
+        FieldSpec {
             choices: PAUSERS,
-            ..fact("paused_by", ScalarKind::Text)
+            ..fact(JobFact::PausedBy, ScalarKind::Text)
         },
-        fact("storage_dir", ScalarKind::Text),
-        fact("disk_free_bytes", ScalarKind::Uint),
+        fact(JobFact::StorageDir, ScalarKind::Text),
+        fact(JobFact::DiskFreeBytes, ScalarKind::Uint),
         // Of a Usenet download alone, but for the last, which an upload has too.
-        fact("health", ScalarKind::Uint),
-        fact("failed_bytes", ScalarKind::Uint),
-        fact("total_files", ScalarKind::Uint),
-        fact("completed_files", ScalarKind::Uint),
-        fact("remaining_par_files", ScalarKind::Uint),
-        fact("has_password", ScalarKind::Bool),
+        fact(JobFact::Health, ScalarKind::Uint),
+        fact(JobFact::FailedBytes, ScalarKind::Uint),
+        fact(JobFact::TotalFiles, ScalarKind::Uint),
+        fact(JobFact::CompletedFiles, ScalarKind::Uint),
+        fact(JobFact::RemainingParFiles, ScalarKind::Uint),
+        fact(JobFact::HasPassword, ScalarKind::Bool),
         // Of an upload alone.
-        fact("total_articles", ScalarKind::Uint),
-        fact("posted_articles", ScalarKind::Uint),
-        fact("accepted_articles", ScalarKind::Uint),
-        fact("failed_tries", ScalarKind::Uint),
-        fact("reposts", ScalarKind::Uint),
-        fact("profile", ScalarKind::Text),
-        fact("error_code", ScalarKind::Text),
+        fact(JobFact::TotalArticles, ScalarKind::Uint),
+        fact(JobFact::PostedArticles, ScalarKind::Uint),
+        fact(JobFact::AcceptedArticles, ScalarKind::Uint),
+        fact(JobFact::FailedTries, ScalarKind::Uint),
+        fact(JobFact::Reposts, ScalarKind::Uint),
+        fact(JobFact::Profile, ScalarKind::Text),
+        fact(JobFact::ErrorCode, ScalarKind::Text),
     ];
     type Head = JobHead;
     const HEADS: &'static [HeadSpec<JobHead>] = &[

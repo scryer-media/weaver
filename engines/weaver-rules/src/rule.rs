@@ -32,12 +32,19 @@ impl SourceHash {
 }
 
 /// What a rule reads, learned from its source.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Reads {
-    /// Names from [`Family::FIELDS`].
-    pub fields: BTreeSet<&'static str>,
-    /// Names from [`Family::FACTS`].
-    pub facts: BTreeSet<&'static str>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reads<F: Family> {
+    pub fields: BTreeSet<F::Field>,
+    pub facts: BTreeSet<F::Fact>,
+}
+
+impl<F: Family> Default for Reads<F> {
+    fn default() -> Self {
+        Self {
+            fields: BTreeSet::new(),
+            facts: BTreeSet::new(),
+        }
+    }
 }
 
 /// First component of every package path.

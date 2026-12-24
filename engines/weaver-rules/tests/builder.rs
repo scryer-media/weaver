@@ -6,20 +6,20 @@
 use std::collections::BTreeSet;
 
 use weaver_rules::builder::{
-    Coded, Comparison, DecodeError, EncodeError, Join, MAX_CONDITIONS, MAX_MODEL_BYTES,
+    Coded, Comparison, DecodeError, EncodeError, Entry, Join, MAX_CONDITIONS, MAX_MODEL_BYTES,
     MAX_OPERAND_BYTES, MAX_SET_ITEMS, Model, OperandKind, Problem, Problems, RowProblem, Section,
     comparisons, decode, encode, schema, write,
 };
-use weaver_rules::job::{Job, JobHead, Unmeasured};
+use weaver_rules::job::{Job, JobFact, JobField, JobHead, Unmeasured};
 use weaver_rules::{
-    Family, Field, Head, HeadKind, Input, Observation, Outcome, Scalar, ScalarKind, check,
+    Family, FieldSpec, HeadKind, Input, Name, Observation, Outcome, Scalar, ScalarKind, check,
 };
 
 mod form;
 mod thing;
 
 use form::{ID, all, among, condition, decided, judge, list, output, sound};
-use thing::{Decision, Reason, Thing, ThingHead};
+use thing::{Decision, Reason, Thing, ThingFact, ThingField, ThingHead};
 
 /// The operand of each case, and values on both sides of it.
 struct Case {
@@ -36,7 +36,7 @@ fn texts(items: &[&str]) -> Scalar {
     Scalar::TextList(items.iter().map(|item| (*item).into()).collect())
 }
 
-fn case(field: &Field) -> Case {
+fn case<N: Name>(field: &FieldSpec<N>) -> Case {
     let case = |value, values: &[&'static str], inputs| Case {
         value,
         values: values.to_vec(),
@@ -146,55 +146,64 @@ fn matched<F: Family>(outcome: Outcome<F>) -> bool {
 /// Every comparison of every field and fact, on values that satisfy it, that
 /// do not, and that are not there.
 fn every_comparison<F: Family>(flag: F::Head, unknown: F::Reason) {
-    for (section, fields) in [(Section::Subject, F::FIELDS), (Section::Facts, F::FACTS)] {
-        for field in fields {
-            let case = case(field);
-            for &(comparison, _) in comparisons(field) {
-                let model = all(
-                    vec![weaver_rules::builder::Condition {
-                        value: case.value.to_owned(),
-                        ..among(section, field.name, comparison, &case.values)
-                    }],
-                    vec![output(flag, "")],
-                );
-                let about = format!("{} {}", field.name, comparison.as_str());
+    for spec in F::FIELDS {
+        every_comparison_of(Entry::<F>::Field(spec.field), spec, flag, unknown);
+    }
+    for spec in F::FACTS {
+        every_comparison_of(Entry::<F>::Fact(spec.field), spec, flag, unknown);
+    }
+}
 
-                let checked = check::<F>(ID, &sound::<F>(&model)).expect(&about);
-                let read = BTreeSet::from([field.name]);
-                let (fields, facts) = match section {
-                    Section::Subject => (read, BTreeSet::new()),
-                    Section::Facts => (BTreeSet::new(), read),
-                };
-                assert_eq!((checked.reads.fields, checked.reads.facts), (fields, facts));
+fn every_comparison_of<F: Family, N: Name>(
+    entry: Entry<F>,
+    spec: &FieldSpec<N>,
+    flag: F::Head,
+    unknown: F::Reason,
+) {
+    let case = case(spec);
+    for &(comparison, _) in comparisons(spec) {
+        let model = all(
+            vec![weaver_rules::builder::Condition {
+                value: case.value.to_owned(),
+                ..among(entry, comparison, &case.values)
+            }],
+            vec![output(flag, "")],
+        );
+        let about = format!("{} {}", spec.field.name(), comparison.as_str());
 
-                let on = |value: Option<&Scalar>| {
-                    let mut input = Input::<F>::new();
-                    match (section, value) {
-                        (Section::Subject, Some(value)) => input.field(field.name, value.clone()),
-                        (Section::Subject, None) => panic!("{about} is always there"),
-                        (Section::Facts, Some(value)) => {
-                            input.fact(field.name, Observation::Known(value.clone()));
-                        }
-                        (Section::Facts, None) => input.fact(field.name, Observation::Absent),
-                    }
-                    matched(judge(&model, &input))
-                };
-                let mut seen = BTreeSet::new();
-                let missing = field.missing.then_some(None);
-                for value in case.inputs.iter().map(Some).chain(missing) {
-                    let expected = holds(comparison, &case, value);
-                    assert_eq!(on(value), expected, "{about} on {value:?}");
-                    seen.insert(expected);
+        let checked = check::<F>(ID, &sound::<F>(&model)).expect(&about);
+        let (fields, facts) = match entry {
+            Entry::Field(field) => (BTreeSet::from([field]), BTreeSet::new()),
+            Entry::Fact(fact) => (BTreeSet::new(), BTreeSet::from([fact])),
+        };
+        assert_eq!((checked.reads.fields, checked.reads.facts), (fields, facts));
+
+        let on = |value: Option<&Scalar>| {
+            let mut input = Input::<F>::new();
+            match (entry, value) {
+                (Entry::Field(field), Some(value)) => input.field(field, value.clone()),
+                (Entry::Field(_), None) => panic!("{about} is always there"),
+                (Entry::Fact(fact), Some(value)) => {
+                    input.fact(fact, Observation::Known(value.clone()));
                 }
-                assert_eq!(seen.len(), 2, "{about} was not seen both ways");
-
-                if field.missing {
-                    let mut input = Input::<F>::new();
-                    input.fact(field.name, Observation::Unknown(unknown));
-                    let outcome = judge(&model, &input);
-                    assert!(matches!(outcome, Outcome::Held(_)), "{about}");
-                }
+                (Entry::Fact(fact), None) => input.fact(fact, Observation::Absent),
             }
+            matched(judge(&model, &input))
+        };
+        let mut seen = BTreeSet::new();
+        let missing = spec.missing.then_some(None);
+        for value in case.inputs.iter().map(Some).chain(missing) {
+            let expected = holds(comparison, &case, value);
+            assert_eq!(on(value), expected, "{about} on {value:?}");
+            seen.insert(expected);
+        }
+        assert_eq!(seen.len(), 2, "{about} was not seen both ways");
+
+        if let (true, Entry::Fact(fact)) = (spec.missing, entry) {
+            let mut input = Input::<F>::new();
+            input.fact(fact, Observation::Unknown(unknown));
+            let outcome = judge(&model, &input);
+            assert!(matches!(outcome, Outcome::Held(_)), "{about}");
         }
     }
 }
@@ -212,16 +221,20 @@ fn every_comparison_of_a_job_means_what_it_says() {
 #[test]
 fn a_form_joins_its_conditions() {
     let conditions = vec![
-        condition(Section::Subject, "size", Comparison::GreaterThan, "10"),
-        condition(Section::Subject, "name", Comparison::Equals, "lamp"),
-        condition(Section::Facts, "done", Comparison::IsTrue, ""),
+        condition(
+            Entry::Field(ThingField::Size),
+            Comparison::GreaterThan,
+            "10",
+        ),
+        condition(Entry::Field(ThingField::Name), Comparison::Equals, "lamp"),
+        condition(Entry::Fact(ThingFact::Done), Comparison::IsTrue, ""),
     ];
     for held in 0..8 {
         let on = |bit: u32| held >> bit & 1 == 1;
         let mut input = Input::<Thing>::new();
-        input.field("size", Scalar::Uint(if on(0) { 11 } else { 10 }));
-        input.field("name", text(if on(1) { "lamp" } else { "sofa" }));
-        input.fact("done", Observation::Known(Scalar::Bool(on(2))));
+        input.field(ThingField::Size, Scalar::Uint(if on(0) { 11 } else { 10 }));
+        input.field(ThingField::Name, text(if on(1) { "lamp" } else { "sofa" }));
+        input.fact(ThingFact::Done, Observation::Known(Scalar::Bool(on(2))));
         for (join, expected) in [(Join::All, held == 7), (Join::Any, held != 0)] {
             let model = Model {
                 join,
@@ -236,8 +249,7 @@ fn a_form_joins_its_conditions() {
 fn a_form_sets_every_type_of_output() {
     let model = all(
         vec![condition(
-            Section::Subject,
-            "size",
+            Entry::Field(ThingField::Size),
             Comparison::Equals,
             "40",
         )],
@@ -264,8 +276,12 @@ fn a_form_is_written_the_same_each_time() {
         join: Join::Any,
         ..all(
             vec![
-                condition(Section::Facts, "free", Comparison::NotEquals, "007"),
-                among(Section::Subject, "name", Comparison::IsOneOf, &["b", "a"]),
+                condition(Entry::Fact(ThingFact::Free), Comparison::NotEquals, "007"),
+                among(
+                    Entry::Field(ThingField::Name),
+                    Comparison::IsOneOf,
+                    &["b", "a"],
+                ),
             ],
             vec![output(ThingHead::Keep, ""), output(ThingHead::Limit, "5")],
         )
@@ -295,11 +311,14 @@ fn any_text_a_rule_can_hold_arrives_as_it_was_typed() {
     let typed = "a \"b\" \\ \\n ${c} `d` {e} é 漢 🦀";
     let model = all(
         vec![
-            condition(Section::Subject, "name", Comparison::Equals, typed),
-            condition(Section::Subject, "category", Comparison::Contains, typed),
+            condition(Entry::Field(JobField::Name), Comparison::Equals, typed),
+            condition(
+                Entry::Field(JobField::Category),
+                Comparison::Contains,
+                typed,
+            ),
             among(
-                Section::Facts,
-                "tracker_hosts",
+                Entry::Fact(JobFact::TrackerHosts),
                 Comparison::ContainsAny,
                 &[typed],
             ),
@@ -310,22 +329,17 @@ fn any_text_a_rule_can_hold_arrives_as_it_was_typed() {
         ],
     );
     let mut input = Input::<Job>::new();
-    input.field("name", text(typed));
-    input.field("category", text(&format!("<{typed}>")));
-    input.fact("tracker_hosts", Observation::Known(texts(&[typed])));
+    input.field(JobField::Name, text(typed));
+    input.field(JobField::Category, text(&format!("<{typed}>")));
+    input.fact(JobFact::TrackerHosts, Observation::Known(texts(&[typed])));
     let decision = decided(judge(&model, &input));
     assert_eq!(decision.run_script.as_deref(), Some(typed));
     assert_eq!(decision.add_tags, [typed.into()]);
 }
 
-fn problem_of(field: &str, value: &str) -> Option<Problem> {
+fn problem_of(field: ThingField, value: &str) -> Option<Problem> {
     let model = all(
-        vec![condition(
-            Section::Subject,
-            field,
-            Comparison::Equals,
-            value,
-        )],
+        vec![condition(Entry::Field(field), Comparison::Equals, value)],
         vec![output(ThingHead::Keep, "")],
     );
     let problems = write::<Thing>(ID, &model).err()?;
@@ -339,33 +353,33 @@ fn a_number_is_read_as_it_was_typed() {
     use Problem::*;
     let long = "0".repeat(MAX_OPERAND_BYTES + 1);
     for (field, typed, expected) in [
-        ("size", "", Some(Unfinished)),
-        ("size", " 1", Some(NotANumber)),
-        ("size", "1e3", Some(NotANumber)),
-        ("size", "+1", Some(NotANumber)),
-        ("size", "-", Some(NotANumber)),
-        ("size", ".5", Some(NotANumber)),
-        ("size", "5.", Some(NotANumber)),
-        ("size", "1.2.3", Some(NotANumber)),
-        ("size", "١", Some(NotANumber)),
-        ("size", "1.5", Some(NotWhole)),
-        ("size", "-1.5", Some(NotWhole)),
-        ("size", "-1", Some(Negative)),
-        ("size", "-0", None),
-        ("size", "1.0", None),
-        ("size", "18446744073709551615", None),
-        ("size", "18446744073709551616", Some(TooLarge)),
-        ("size", &long, Some(TooLong)),
-        ("shift", "-9223372036854775808", None),
-        ("shift", "-9223372036854775809", Some(TooLarge)),
-        ("shift", "9223372036854775807", None),
-        ("shift", "9223372036854775808", Some(TooLarge)),
-        ("shift", "0.5", Some(NotWhole)),
-        ("weight", "-0.123456", None),
-        ("weight", "0.1234567", Some(TooLong)),
-        ("weight", "18446744073709551616", Some(TooLarge)),
+        (ThingField::Size, "", Some(Unfinished)),
+        (ThingField::Size, " 1", Some(NotANumber)),
+        (ThingField::Size, "1e3", Some(NotANumber)),
+        (ThingField::Size, "+1", Some(NotANumber)),
+        (ThingField::Size, "-", Some(NotANumber)),
+        (ThingField::Size, ".5", Some(NotANumber)),
+        (ThingField::Size, "5.", Some(NotANumber)),
+        (ThingField::Size, "1.2.3", Some(NotANumber)),
+        (ThingField::Size, "١", Some(NotANumber)),
+        (ThingField::Size, "1.5", Some(NotWhole)),
+        (ThingField::Size, "-1.5", Some(NotWhole)),
+        (ThingField::Size, "-1", Some(Negative)),
+        (ThingField::Size, "-0", None),
+        (ThingField::Size, "1.0", None),
+        (ThingField::Size, "18446744073709551615", None),
+        (ThingField::Size, "18446744073709551616", Some(TooLarge)),
+        (ThingField::Size, &long, Some(TooLong)),
+        (ThingField::Shift, "-9223372036854775808", None),
+        (ThingField::Shift, "-9223372036854775809", Some(TooLarge)),
+        (ThingField::Shift, "9223372036854775807", None),
+        (ThingField::Shift, "9223372036854775808", Some(TooLarge)),
+        (ThingField::Shift, "0.5", Some(NotWhole)),
+        (ThingField::Weight, "-0.123456", None),
+        (ThingField::Weight, "0.1234567", Some(TooLong)),
+        (ThingField::Weight, "18446744073709551616", Some(TooLarge)),
     ] {
-        assert_eq!(problem_of(field, typed), expected, "{field} {typed}");
+        assert_eq!(problem_of(field, typed), expected, "{field:?} {typed}");
     }
 }
 
@@ -375,22 +389,21 @@ fn a_text_is_bounded_and_must_fit_a_rule() {
     let longest = "x".repeat(MAX_OPERAND_BYTES);
     let long = "x".repeat(MAX_OPERAND_BYTES + 1);
     for (field, typed, expected) in [
-        ("name", "", None),
-        ("name", &longest, None),
-        ("name", &long, Some(TooLong)),
-        ("name", "a\nb", Some(Unrepresentable)),
-        ("name", "a\0b", Some(Unrepresentable)),
-        ("name", "a\u{85}b", Some(Unrepresentable)),
-        ("name", "a\u{2028}b", Some(Unrepresentable)),
-        ("name", "a\u{2029}b", Some(Unrepresentable)),
-        ("color", "", Some(Unfinished)),
-        ("color", "red", None),
-        ("color", "green", Some(NotAChoice)),
-        ("nothing", "red", Some(Unfinished)),
+        (ThingField::Name, "", None),
+        (ThingField::Name, &longest, None),
+        (ThingField::Name, &long, Some(TooLong)),
+        (ThingField::Name, "a\nb", Some(Unrepresentable)),
+        (ThingField::Name, "a\0b", Some(Unrepresentable)),
+        (ThingField::Name, "a\u{85}b", Some(Unrepresentable)),
+        (ThingField::Name, "a\u{2028}b", Some(Unrepresentable)),
+        (ThingField::Name, "a\u{2029}b", Some(Unrepresentable)),
+        (ThingField::Color, "", Some(Unfinished)),
+        (ThingField::Color, "red", None),
+        (ThingField::Color, "green", Some(NotAChoice)),
         // Offered, but not to be compared this way.
-        ("fragile", "true", Some(Unfinished)),
+        (ThingField::Fragile, "true", Some(Unfinished)),
     ] {
-        assert_eq!(problem_of(field, typed), expected, "{field} {typed:?}");
+        assert_eq!(problem_of(field, typed), expected, "{field:?} {typed:?}");
     }
 }
 
@@ -410,8 +423,7 @@ fn a_set_reports_its_first_problem() {
     ] {
         let model = all(
             vec![among(
-                Section::Subject,
-                "labels",
+                Entry::Field(ThingField::Labels),
                 Comparison::ContainsAny,
                 &values,
             )],
@@ -430,7 +442,7 @@ fn an_item_of_a_list_must_be_a_choice() {
     let statuses = statuses
         .fields
         .iter()
-        .find(|field| field.name == "tracker_statuses")
+        .find(|field| field.entry == Entry::Fact(JobFact::TrackerStatuses))
         .unwrap();
     for choice in statuses.choices {
         assert_eq!(status_problem(&[choice]), [None; 4], "{choice}");
@@ -450,7 +462,7 @@ fn status_problem(typed: &[&str]) -> [Option<Problem>; 4] {
     .map(|comparison| {
         let row = weaver_rules::builder::Condition {
             value: typed[0].to_owned(),
-            ..among(Section::Facts, "tracker_statuses", comparison, typed)
+            ..among(Entry::Fact(JobFact::TrackerStatuses), comparison, typed)
         };
         let problems = write::<Job>(ID, &all(vec![row], vec![output(JobHead::Pause, "")])).err()?;
         Some(problems.conditions[0].problem)
@@ -470,7 +482,11 @@ fn an_output_keeps_to_its_bounds() {
         (list(ThingHead::Labels, &["sevenby"]), TooLong),
     ] {
         let model = all(
-            vec![condition(Section::Facts, "done", Comparison::IsTrue, "")],
+            vec![condition(
+                Entry::Fact(ThingFact::Done),
+                Comparison::IsTrue,
+                "",
+            )],
             vec![output(ThingHead::Keep, ""), row],
         );
         let problems = write::<Thing>(ID, &model).unwrap_err();
@@ -487,8 +503,8 @@ fn an_output_keeps_to_its_bounds() {
 
 #[test]
 fn every_problem_of_a_form_is_reported() {
-    let good = condition(Section::Facts, "done", Comparison::IsTrue, "");
-    let bad = condition(Section::Subject, "size", Comparison::Equals, "x");
+    let good = condition(Entry::Fact(ThingFact::Done), Comparison::IsTrue, "");
+    let bad = condition(Entry::Field(ThingField::Size), Comparison::Equals, "x");
     let row = |row, problem| RowProblem { row, problem };
 
     let none = write::<Thing>(ID, &all(vec![], vec![])).unwrap_err();
@@ -518,24 +534,27 @@ fn every_problem_of_a_form_is_reported() {
 }
 
 /// Forms that take the most of one bound each.
-fn largest() -> [Model<JobHead>; 3] {
+fn largest() -> [Model<Job>; 3] {
     let quotes = "\"".repeat(MAX_OPERAND_BYTES);
     let widest = vec![quotes.as_str(); MAX_SET_ITEMS];
     let short = "\"".repeat(120);
     let many = vec![short.as_str(); MAX_SET_ITEMS];
-    let rows = |section, name, comparison, values: &[&str], count| {
-        vec![among(section, name, comparison, values); count]
-    };
+    let rows =
+        |entry, comparison, values: &[&str], count| vec![among(entry, comparison, values); count];
     let outputs = vec![output(JobHead::Pause, "")];
     [
         all(
-            rows(Section::Subject, "name", Comparison::IsNotOneOf, &widest, 7),
+            rows(
+                Entry::Field(JobField::Name),
+                Comparison::IsNotOneOf,
+                &widest,
+                7,
+            ),
             outputs.clone(),
         ),
         all(
             rows(
-                Section::Facts,
-                "tracker_hosts",
+                Entry::Fact(JobFact::TrackerHosts),
                 Comparison::ContainsNone,
                 &many,
                 MAX_CONDITIONS,
@@ -546,8 +565,7 @@ fn largest() -> [Model<JobHead>; 3] {
             join: Join::Any,
             ..all(
                 rows(
-                    Section::Facts,
-                    "tracker_hosts",
+                    Entry::Fact(JobFact::TrackerHosts),
                     Comparison::ContainsNone,
                     &many,
                     MAX_CONDITIONS,
@@ -567,15 +585,19 @@ fn the_largest_form_that_can_be_stored_is_a_sound_job_rule() {
     }
 }
 
-fn full() -> Model<ThingHead> {
+fn full() -> Model<Thing> {
+    let entries = [
+        Entry::Field(ThingField::Name),
+        Entry::Fact(ThingFact::Owner),
+    ];
     Model {
         join: Join::Any,
         conditions: Comparison::ALL
             .iter()
-            .zip(Section::ALL.iter().cycle())
-            .map(|(comparison, section)| weaver_rules::builder::Condition {
+            .zip(entries.into_iter().cycle())
+            .map(|(comparison, entry)| weaver_rules::builder::Condition {
                 value: "é \"1\"".to_owned(),
-                ..among(*section, "name", *comparison, &["", "漢", "x"])
+                ..among(entry, *comparison, &["", "漢", "x"])
             })
             .collect(),
         outputs: vec![
@@ -587,10 +609,10 @@ fn full() -> Model<ThingHead> {
 
 #[test]
 fn a_form_is_stored_and_read_back() {
-    let empty = all(vec![], vec![]);
+    let empty: Model<Thing> = all(vec![], vec![]);
     assert_eq!(encode(&empty).unwrap(), [2, 1, 0, 0, 0, 0]);
     for model in [full(), empty] {
-        assert_eq!(decode(&encode(&model).unwrap()), Ok(model));
+        assert_eq!(decode::<Thing>(&encode(&model).unwrap()), Ok(model));
     }
 }
 
@@ -601,13 +623,56 @@ fn every_output_is_stored<F: Family>() {
     for spec in F::HEADS {
         let head = spec.head;
         assert_eq!(F::Head::from_code(head.code()), Some(head));
-        let model = all(vec![], vec![output(head, "")]);
+        let model: Model<F> = all(vec![], vec![output(head, "")]);
         let stored = encode(&model).unwrap();
         assert_eq!(stored, [2, 1, 0, 0, 1, 0, head.code(), 0, 0, 0, 0]);
         assert_eq!(decode(&stored), Ok(model));
     }
     for code in (0..=u8::MAX).filter(|code| !codes.contains(code)) {
         assert_eq!(F::Head::from_code(code), None, "{code}");
+    }
+}
+
+/// Every field or fact of a family has a code of its own and is read back.
+fn every_name_is_read_back<N: Name>(catalog: &[FieldSpec<N>]) {
+    let codes: BTreeSet<_> = catalog.iter().map(|spec| spec.field.code()).collect();
+    assert_eq!(codes.len(), catalog.len());
+    for spec in catalog {
+        assert_eq!(N::from_code(spec.field.code()), Some(spec.field));
+    }
+    for code in (0..=u8::MAX).filter(|code| !codes.contains(code)) {
+        assert_eq!(N::from_code(code), None, "{code}");
+    }
+}
+
+#[test]
+fn a_condition_is_stored_by_codes() {
+    every_name_is_read_back(Thing::FIELDS);
+    every_name_is_read_back(Thing::FACTS);
+    every_name_is_read_back(Job::FIELDS);
+    every_name_is_read_back(Job::FACTS);
+    // What rules already stored say.
+    assert_eq!(
+        JobField::ALL.map(JobField::code),
+        core::array::from_fn(|at| at as u8 + 1)
+    );
+    assert_eq!(
+        JobFact::ALL.map(JobFact::code),
+        core::array::from_fn(|at| at as u8 + 1)
+    );
+
+    for (entry, section, name) in [
+        (Entry::Field(JobField::Private), 1, 6),
+        (Entry::Fact(JobFact::ErrorCode), 2, 57),
+    ] {
+        let model: Model<Job> = all(vec![condition(entry, Comparison::IsTrue, "")], vec![]);
+        let stored = encode(&model).unwrap();
+        let comparison = Comparison::IsTrue as u8;
+        assert_eq!(
+            stored,
+            [2, 1, 1, 0, section, name, comparison, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(decode(&stored), Ok(model));
     }
 }
 
@@ -621,7 +686,7 @@ fn an_output_is_stored_by_its_code() {
 
 #[test]
 fn a_form_too_large_to_store_is_refused() {
-    let form = |length| {
+    let form = |length| -> Model<Thing> {
         all(
             vec![],
             vec![
@@ -633,11 +698,11 @@ fn a_form_too_large_to_store_is_refused() {
     let rest = encode(&form(0)).unwrap().len();
     let most = encode(&form(MAX_MODEL_BYTES - rest)).unwrap();
     assert_eq!(most.len(), MAX_MODEL_BYTES);
-    assert!(decode::<ThingHead>(&most).is_ok());
+    assert!(decode::<Thing>(&most).is_ok());
     let past = encode(&form(MAX_MODEL_BYTES - rest + 1));
     assert_eq!(past, Err(EncodeError::TooLarge));
     assert_eq!(
-        decode::<ThingHead>(&vec![1; MAX_MODEL_BYTES + 1]),
+        decode::<Thing>(&vec![1; MAX_MODEL_BYTES + 1]),
         Err(DecodeError::TooLarge)
     );
 }
@@ -647,7 +712,7 @@ fn a_damaged_form_is_an_error() {
     let bytes = encode(&full()).unwrap();
     for end in 0..bytes.len() {
         assert_eq!(
-            decode::<ThingHead>(&bytes[..end]),
+            decode::<Thing>(&bytes[..end]),
             Err(DecodeError::Truncated),
             "{end}"
         );
@@ -657,15 +722,16 @@ fn a_damaged_form_is_an_error() {
         for byte in 0..=u8::MAX {
             let mut damaged = bytes.clone();
             damaged[at] = byte;
-            if let Ok(model) = decode::<ThingHead>(&damaged) {
+            if let Ok(model) = decode::<Thing>(&damaged) {
                 assert_eq!(encode(&model).unwrap(), damaged);
             }
         }
     }
 
     let unknown = |what| Err(DecodeError::UnknownCode { what });
-    let row =
-        |section, comparison| [2, 1, 1, 0, section, comparison, 0, 0, 0, 0, 0, 0, 0, 0].to_vec();
+    let row = |section, name, comparison| {
+        [2, 1, 1, 0, section, name, comparison, 0, 0, 0, 0, 0, 0].to_vec()
+    };
     for (bytes, expected) in [
         (vec![3, 1, 0, 0, 0, 0], Err(DecodeError::UnknownVersion)),
         // The first version, which kept an output by its name.
@@ -674,8 +740,12 @@ fn a_damaged_form_is_an_error() {
             Err(DecodeError::UnknownVersion),
         ),
         (vec![2, 3, 0, 0, 0, 0], unknown(Coded::Join)),
-        (row(3, 1), unknown(Coded::Section)),
-        (row(1, 19), unknown(Coded::Comparison)),
+        (row(3, 1, 1), unknown(Coded::Section)),
+        (row(1, 0, 1), unknown(Coded::Field)),
+        (row(1, 8, 1), unknown(Coded::Field)),
+        (row(2, 0, 1), unknown(Coded::Fact)),
+        (row(2, 8, 1), unknown(Coded::Fact)),
+        (row(1, 1, 19), unknown(Coded::Comparison)),
         (vec![2, 1, 0, 0, 0, 0, 0], Err(DecodeError::Trailing)),
         (vec![2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], unknown(Coded::Head)),
         (vec![2, 1, 0, 0, 1, 0, 5, 0, 0, 0, 0], unknown(Coded::Head)),
@@ -690,7 +760,7 @@ fn a_damaged_form_is_an_error() {
             Err(DecodeError::NotText),
         ),
     ] {
-        assert_eq!(decode::<ThingHead>(&bytes), expected, "{bytes:?}");
+        assert_eq!(decode::<Thing>(&bytes), expected, "{bytes:?}");
     }
 }
 
@@ -721,18 +791,10 @@ fn every_code_is_read_back_from_its_text() {
 #[test]
 fn the_schema_lists_the_whole_catalog() {
     let schema = schema::<Thing>();
-    let names: Vec<_> = schema
-        .fields
-        .iter()
-        .map(|field| (field.section, field.name))
-        .collect();
-    let subject = Thing::FIELDS
-        .iter()
-        .map(|field| (Section::Subject, field.name));
-    let facts = Thing::FACTS
-        .iter()
-        .map(|field| (Section::Facts, field.name));
-    assert_eq!(names, subject.chain(facts).collect::<Vec<_>>());
+    let entries: Vec<_> = schema.fields.iter().map(|field| field.entry).collect();
+    let fields = Thing::FIELDS.iter().map(|spec| Entry::Field(spec.field));
+    let facts = Thing::FACTS.iter().map(|spec| Entry::Fact(spec.field));
+    assert_eq!(entries, fields.chain(facts).collect::<Vec<_>>());
 
     let color = &schema.fields[4];
     assert_eq!(color.choices, ["red", "blue"]);
@@ -743,7 +805,10 @@ fn the_schema_lists_the_whole_catalog() {
         (Comparison::IsNotOneOf, OperandKind::TextSet),
     ];
     assert_eq!(color.comparisons, offered);
-    let done = schema.fields.iter().find(|field| field.name == "done");
+    let done = schema
+        .fields
+        .iter()
+        .find(|field| field.entry == Entry::Fact(ThingFact::Done));
     let offered = [
         Comparison::IsTrue,
         Comparison::IsFalse,

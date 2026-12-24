@@ -8,18 +8,18 @@ mod thing;
 use std::collections::BTreeSet;
 
 use thing::{ID, Thing, assert_refused, places, refusals, thing as a_thing};
-use weaver_rules::{DiagnosticCode, Engine, RuleId, check};
+use weaver_rules::{DiagnosticCode, Engine, Name, RuleId, check};
 
 #[track_caller]
 fn assert_reads(rego: &str, fields: &[&str], facts: &[&str]) {
     let reads = check::<Thing>(ID, rego).expect(rego).reads;
     assert_eq!(
-        reads.fields,
+        BTreeSet::from_iter(reads.fields.into_iter().map(Name::name)),
         BTreeSet::from_iter(fields.iter().copied()),
         "{rego}"
     );
     assert_eq!(
-        reads.facts,
+        BTreeSet::from_iter(reads.facts.into_iter().map(Name::name)),
         BTreeSet::from_iter(facts.iter().copied()),
         "{rego}"
     );

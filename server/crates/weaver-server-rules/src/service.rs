@@ -104,7 +104,7 @@ pub struct RuleView {
 pub enum StoredForm {
     /// It was written as text.
     None,
-    Model(Model<JobHead>),
+    Model(Model<Job>),
     Unreadable(DecodeError),
 }
 
@@ -327,7 +327,7 @@ where
         self.read(move |store| {
             let row = store.rule(id)?;
             let source = store.source(id, row.revision)?;
-            let form = match source.builder_model.as_deref().map(builder::decode) {
+            let form = match source.builder_model.as_deref().map(builder::decode::<Job>) {
                 None => StoredForm::None,
                 Some(Ok(model)) => StoredForm::Model(model),
                 Some(Err(error)) => StoredForm::Unreadable(error),
@@ -342,7 +342,7 @@ where
     }
 
     /// What a form for a rule offers.
-    pub fn schema(&self) -> Schema<JobHead> {
+    pub fn schema(&self) -> Schema<Job> {
         builder::schema::<Job>()
     }
 
@@ -355,7 +355,7 @@ where
     pub async fn check_rego(
         &self,
         text: String,
-    ) -> Result<Result<Checked, Vec<Diagnostic>>, RulesError> {
+    ) -> Result<Result<Checked<Job>, Vec<Diagnostic>>, RulesError> {
         match self.prepare(None, NewSource::Rego(text)).await {
             Ok(prepared) => Ok(Ok(prepared.checked)),
             Err(RulesError::Refused(diagnostics)) => Ok(Err(diagnostics)),
@@ -366,7 +366,7 @@ where
     /// Writes a form as the text of a rule. The inner result is the form's.
     pub async fn check_model(
         &self,
-        model: Model<JobHead>,
+        model: Model<Job>,
     ) -> Result<Result<String, Problems>, RulesError> {
         match self.shared.judge.write(model).await? {
             Ok(rego) => Ok(Ok(rego)),

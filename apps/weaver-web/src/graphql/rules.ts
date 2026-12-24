@@ -28,7 +28,7 @@ const REFUSAL_FIELDS = `
 `;
 const MODEL_FIELDS = `
   join
-  conditions { section name comparison value values }
+  conditions { field fact comparison value values }
   outputs { name value values }
 `;
 
@@ -63,8 +63,8 @@ export const RULE_FORM_QUERY = gql`
   query RuleForm {
     ruleSchema {
       fields {
-        section
-        name
+        field
+        fact
         kind
         choices
         comparisons { comparison operand }

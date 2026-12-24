@@ -5,23 +5,23 @@
 
 use std::time::Duration;
 
-use weaver_rules::job::Job;
-use weaver_rules::{Input, Observation, Revision, RuleId, RuleSource, Scalar};
+use weaver_rules::job::{Job, JobFact, JobField};
+use weaver_rules::{Input, Name, Observation, Revision, RuleId, RuleSource, Scalar};
 
 /// Facts the large rule reads, each at least `KNOWN`.
-const COUNTS: [&str; 12] = [
-    "uploaded_bytes",
-    "downloaded_bytes",
-    "have_bytes",
-    "wanted_bytes",
-    "peers",
-    "peers_seeding",
-    "swarm_seeds",
-    "swarm_leechers",
-    "active_hours",
-    "seeding_hours",
-    "completed_hours",
-    "disk_free_bytes",
+const COUNTS: [JobFact; 12] = [
+    JobFact::UploadedBytes,
+    JobFact::DownloadedBytes,
+    JobFact::HaveBytes,
+    JobFact::WantedBytes,
+    JobFact::Peers,
+    JobFact::PeersSeeding,
+    JobFact::SwarmSeeds,
+    JobFact::SwarmLeechers,
+    JobFact::ActiveHours,
+    JobFact::SeedingHours,
+    JobFact::CompletedHours,
+    JobFact::DiskFreeBytes,
 ];
 const KNOWN: u64 = 1000;
 const CONDITIONS: usize = 48;
@@ -34,7 +34,7 @@ pub fn small(rule: usize) -> String {
 pub fn large() -> String {
     let mut rego = "add_tags := [\"large\"] if {\n".to_owned();
     for (at, fact) in COUNTS.iter().cycle().take(CONDITIONS).enumerate() {
-        rego.push_str(&format!("  input.facts.{fact} > {at}\n"));
+        rego.push_str(&format!("  input.facts.{} > {at}\n", fact.name()));
     }
     for pattern in [
         r"^[Ss]ome[ ._-][Nn]ame",
@@ -54,17 +54,17 @@ pub fn large() -> String {
 pub fn subject(at: u64) -> Input<Job> {
     let mut input = Input::new();
     input.field(
-        "name",
+        JobField::Name,
         Scalar::Text(format!("Some.Name.2024.{at}.1080p.x265-GROUP").into()),
     );
-    input.field("size_bytes", Scalar::Uint(at));
+    input.field(JobField::SizeBytes, Scalar::Uint(at));
     input.field(
-        "tags",
+        JobField::Tags,
         Scalar::TextList(["a".into(), "b".into(), "c".into()].into()),
     );
-    input.fact("ratio", Observation::Known(Scalar::Float(2.0)));
-    for name in COUNTS {
-        input.fact(name, Observation::Known(Scalar::Uint(KNOWN + at)));
+    input.fact(JobFact::Ratio, Observation::Known(Scalar::Float(2.0)));
+    for fact in COUNTS {
+        input.fact(fact, Observation::Known(Scalar::Uint(KNOWN + at)));
     }
     input
 }

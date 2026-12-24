@@ -4,15 +4,15 @@
 //! The stored form of a [`Model`]: a version, then each part in order. A
 //! number is little-endian; a text and a list follow their own length.
 
-use super::{Comparison, Condition, Join, MAX_MODEL_BYTES, Model, Output, Section};
-use crate::family::Head;
+use super::{Comparison, Condition, Entry, Join, MAX_MODEL_BYTES, Model, Output, Section};
+use crate::family::{Family, Name};
 
 const VERSION: u8 = 2;
 
 /// Bytes in a length.
 const LENGTH: usize = 2;
-/// The least a condition can take: two codes and three lengths.
-const LEAST_CONDITION: usize = 2 + 3 * LENGTH;
+/// The least a condition can take: three codes and two lengths.
+const LEAST_CONDITION: usize = 3 + 2 * LENGTH;
 /// The least an output can take: a code and two lengths.
 const LEAST_OUTPUT: usize = 1 + 2 * LENGTH;
 
@@ -43,6 +43,8 @@ pub enum DecodeError {
 pub enum Coded {
     Join,
     Section,
+    Field,
+    Fact,
     Comparison,
     Head,
 }
@@ -52,7 +54,7 @@ impl EncodeError {
 }
 
 impl DecodeError {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::UnknownVersion,
         Self::Truncated,
         Self::TooLarge,
@@ -60,6 +62,8 @@ impl DecodeError {
         Self::UnknownCode {
             what: Coded::Section,
         },
+        Self::UnknownCode { what: Coded::Field },
+        Self::UnknownCode { what: Coded::Fact },
         Self::UnknownCode {
             what: Coded::Comparison,
         },
@@ -70,16 +74,29 @@ impl DecodeError {
 }
 
 impl Coded {
-    pub const ALL: [Self; 4] = [Self::Join, Self::Section, Self::Comparison, Self::Head];
+    pub const ALL: [Self; 6] = [
+        Self::Join,
+        Self::Section,
+        Self::Field,
+        Self::Fact,
+        Self::Comparison,
+        Self::Head,
+    ];
 }
 
-pub fn encode<H: Head>(model: &Model<H>) -> Result<Vec<u8>, EncodeError> {
+pub fn encode<F: Family>(model: &Model<F>) -> Result<Vec<u8>, EncodeError> {
     let mut out = Writer(vec![VERSION, model.join as u8]);
     out.length(model.conditions.len())?;
     for condition in &model.conditions {
-        out.0
-            .extend([condition.section as u8, condition.comparison as u8]);
-        out.text(&condition.name)?;
+        let entry = match condition.entry {
+            Entry::Field(field) => field.code(),
+            Entry::Fact(fact) => fact.code(),
+        };
+        out.put(&[
+            condition.entry.section() as u8,
+            entry,
+            condition.comparison as u8,
+        ])?;
         out.text(&condition.value)?;
         out.texts(&condition.values)?;
     }
@@ -120,7 +137,7 @@ impl Writer {
 }
 
 /// Reads what [`encode`] wrote. Any bytes at all give a form or an error.
-pub fn decode<H: Head>(bytes: &[u8]) -> Result<Model<H>, DecodeError> {
+pub fn decode<F: Family>(bytes: &[u8]) -> Result<Model<F>, DecodeError> {
     if bytes.len() > MAX_MODEL_BYTES {
         return Err(DecodeError::TooLarge);
     }
@@ -132,17 +149,18 @@ pub fn decode<H: Head>(bytes: &[u8]) -> Result<Model<H>, DecodeError> {
         join: from.code(Coded::Join, Join::ALL, |known| known as u8)?,
         conditions: from.list(LEAST_CONDITION, |from| {
             Ok(Condition {
-                section: from.code(Coded::Section, Section::ALL, |known| known as u8)?,
+                entry: match from.code(Coded::Section, Section::ALL, |known| known as u8)? {
+                    Section::Subject => Entry::Field(from.name(Coded::Field)?),
+                    Section::Facts => Entry::Fact(from.name(Coded::Fact)?),
+                },
                 comparison: from.code(Coded::Comparison, Comparison::ALL, |known| known as u8)?,
-                name: from.text()?,
                 value: from.text()?,
                 values: from.list(LENGTH, Reader::text)?,
             })
         })?,
         outputs: from.list(LEAST_OUTPUT, |from| {
             Ok(Output {
-                head: H::from_code(from.byte()?)
-                    .ok_or(DecodeError::UnknownCode { what: Coded::Head })?,
+                head: from.name(Coded::Head)?,
                 value: from.text()?,
                 values: from.list(LENGTH, Reader::text)?,
             })
@@ -198,6 +216,10 @@ impl<'b> Reader<'b> {
             return Err(DecodeError::Truncated);
         }
         (0..length).map(|_| item(self)).collect()
+    }
+
+    fn name<N: Name>(&mut self, what: Coded) -> Result<N, DecodeError> {
+        N::from_code(self.byte()?).ok_or(DecodeError::UnknownCode { what })
     }
 
     fn code<T: Copy>(

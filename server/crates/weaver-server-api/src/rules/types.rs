@@ -8,11 +8,11 @@ use async_graphql::{ComplexObject, Context, Enum, InputObject, OneofObject, Resu
 use chrono::{DateTime, TimeZone, Utc};
 use tokio::sync::OnceCell;
 use weaver_rules::builder::{
-    self, Condition, DecodeError, Model, Output, Problems, RowProblem, Schema, SchemaField,
+    self, Condition, DecodeError, Entry, Model, Output, Problems, RowProblem, Schema, SchemaField,
     SchemaHead,
 };
 use weaver_rules::job::{Hold, Job, JobDecision, JobHead, RateLimit};
-use weaver_rules::{Checked, Diagnostic, Failure, Family, HeadKind};
+use weaver_rules::{Checked, Diagnostic, Failure, HeadKind};
 use weaver_server_rules::{
     EnableCounts, Health, NewSource, RuleView, RulesError, StoredForm, TryOutcome,
 };
@@ -21,8 +21,8 @@ use weaver_server_rules_store::{
     RuleId, RuleRow, RulesStoreError,
 };
 
-use super::{rules_error, service, store_error};
-use crate::auth::{graphql_error, not_found};
+use super::{RuleErrorCode, rules_error, service, store_error};
+use crate::auth::not_found;
 use crate::observability::spawn_blocking_with;
 
 fn at(ms: i64) -> Option<DateTime<Utc>> {
@@ -180,14 +180,95 @@ pub enum RuleJoinGql {
     Any,
 }
 
-/// The part of the input a condition reads.
+/// What a condition may read of any job, always known. A Rego text calls it
+/// by the same name in lower case, under `input.job`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
-#[graphql(name = "RuleSection", remote = "weaver_rules::builder::Section")]
-pub enum RuleSectionGql {
-    /// Fields of the job, always known.
-    Subject,
-    /// Facts that may be unknown.
-    Facts,
+#[graphql(name = "RuleFieldName", remote = "weaver_rules::job::JobField")]
+pub enum RuleFieldNameGql {
+    Kind,
+    Name,
+    Category,
+    Tags,
+    State,
+    Private,
+    SizeBytes,
+    ProgressPercent,
+    AgeHours,
+}
+
+/// What a condition may read of a job that may be unknown. A Rego text calls
+/// it by the same name in lower case, under `input.facts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "RuleFactName", remote = "weaver_rules::job::JobFact")]
+pub enum RuleFactNameGql {
+    Ratio,
+    UploadedBytes,
+    DownloadedBytes,
+    RunUploadedBytes,
+    RunDownloadedBytes,
+    WastedBytes,
+    HaveBytes,
+    WantedBytes,
+    RemainingBytes,
+    UploadBps,
+    DownloadBps,
+    UploadAvgBps,
+    DownloadAvgBps,
+    EtaSeconds,
+    UploadLimit,
+    DownloadLimit,
+    Peers,
+    PeersSeeding,
+    PeersLeeching,
+    MaxPeers,
+    SwarmSeeds,
+    SwarmLeechers,
+    ActiveHours,
+    SeedingHours,
+    ConsecutiveSeedingHours,
+    IdleHours,
+    CompletedHours,
+    LastSeenCompleteHours,
+    SeedingGoalMet,
+    Forced,
+    CrossSeed,
+    Source,
+    Version,
+    Infohash,
+    OriginalName,
+    Comment,
+    CreatedBy,
+    TrackerHosts,
+    TrackerStatuses,
+    TrackerRule,
+    QueuePosition,
+    PausedBy,
+    StorageDir,
+    DiskFreeBytes,
+    Health,
+    FailedBytes,
+    TotalFiles,
+    CompletedFiles,
+    RemainingParFiles,
+    HasPassword,
+    TotalArticles,
+    PostedArticles,
+    AcceptedArticles,
+    FailedTries,
+    Reposts,
+    Profile,
+    ErrorCode,
+}
+
+/// Which rule to start from it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "RuleTemplateId", remote = "weaver_rules::job::TemplateId")]
+pub enum RuleTemplateIdGql {
+    TagPrivate,
+    LimitUploadAfterRatio,
+    StopIdleSeeds,
+    PauseStalled,
+    TagFailedUploads,
 }
 
 /// What a condition asks of a value.
@@ -609,18 +690,15 @@ pub(crate) fn or_refusal<T>(
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "RuleReads")]
 pub struct RuleReadsGql {
-    pub fields: Vec<String>,
-    pub facts: Vec<String>,
+    pub fields: Vec<RuleFieldNameGql>,
+    pub facts: Vec<RuleFactNameGql>,
 }
 
-impl From<Checked> for RuleReadsGql {
-    fn from(checked: Checked) -> Self {
-        let owned = |names: std::collections::BTreeSet<&'static str>| {
-            names.into_iter().map(str::to_owned).collect()
-        };
+impl From<Checked<Job>> for RuleReadsGql {
+    fn from(checked: Checked<Job>) -> Self {
         Self {
-            fields: owned(checked.reads.fields),
-            facts: owned(checked.reads.facts),
+            fields: checked.reads.fields.into_iter().map(Into::into).collect(),
+            facts: checked.reads.facts.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -661,13 +739,12 @@ impl RuleSaveResultGql {
     }
 }
 
-/// One condition of a form.
+/// One condition of a form. It reads `field` or `fact`: exactly one is set.
 #[derive(Clone, Debug, SimpleObject, InputObject)]
 #[graphql(name = "RuleCondition", input_name = "RuleConditionInput")]
 pub struct RuleConditionGql {
-    pub section: RuleSectionGql,
-    /// A field `ruleSchema` lists in the section. Empty while none is picked.
-    pub name: String,
+    pub field: Option<RuleFieldNameGql>,
+    pub fact: Option<RuleFactNameGql>,
     pub comparison: RuleComparisonGql,
     /// What a number or a text is compared to, as typed.
     #[graphql(default)]
@@ -699,19 +776,30 @@ pub struct RuleModelGql {
     pub outputs: Vec<RuleOutputGql>,
 }
 
-impl From<Model<JobHead>> for RuleModelGql {
-    fn from(model: Model<JobHead>) -> Self {
+// An entry on the wire: `field` or `fact`, the other absent.
+fn named(entry: Entry<Job>) -> (Option<RuleFieldNameGql>, Option<RuleFactNameGql>) {
+    match entry {
+        Entry::Field(field) => (Some(field.into()), None),
+        Entry::Fact(fact) => (None, Some(fact.into())),
+    }
+}
+
+impl From<Model<Job>> for RuleModelGql {
+    fn from(model: Model<Job>) -> Self {
         Self {
             join: model.join.into(),
             conditions: model
                 .conditions
                 .into_iter()
-                .map(|condition| RuleConditionGql {
-                    section: condition.section.into(),
-                    name: condition.name,
-                    comparison: condition.comparison.into(),
-                    value: condition.value,
-                    values: condition.values,
+                .map(|condition| {
+                    let (field, fact) = named(condition.entry);
+                    RuleConditionGql {
+                        field,
+                        fact,
+                        comparison: condition.comparison.into(),
+                        value: condition.value,
+                        values: condition.values,
+                    }
                 })
                 .collect(),
             outputs: model
@@ -727,13 +815,7 @@ impl From<Model<JobHead>> for RuleModelGql {
     }
 }
 
-// A field picked in a form is one the engine has. None picked yet is for the
-// check to report.
-fn known(mut names: impl Iterator<Item = &'static str>, name: &str) -> bool {
-    name.is_empty() || names.any(|known| known == name)
-}
-
-impl TryFrom<RuleModelGql> for Model<JobHead> {
+impl TryFrom<RuleModelGql> for Model<Job> {
     type Error = async_graphql::Error;
 
     fn try_from(model: RuleModelGql) -> Result<Self> {
@@ -741,20 +823,16 @@ impl TryFrom<RuleModelGql> for Model<JobHead> {
             .conditions
             .into_iter()
             .map(|condition| {
-                let section = builder::Section::from(condition.section);
-                let fields = match section {
-                    builder::Section::Subject => Job::FIELDS,
-                    builder::Section::Facts => Job::FACTS,
+                let entry = match (condition.field, condition.fact) {
+                    (Some(field), None) => Entry::Field(field.into()),
+                    (None, Some(fact)) => Entry::Fact(fact.into()),
+                    (None, None) | (Some(_), Some(_)) => {
+                        return Err(RuleErrorCode::FieldUnknown
+                            .error("a condition reads one field or one fact"));
+                    }
                 };
-                if !known(fields.iter().map(|field| field.name), &condition.name) {
-                    return Err(graphql_error(
-                        "RULE_FIELD_UNKNOWN",
-                        "a condition names a field that rules do not have",
-                    ));
-                }
                 Ok(Condition {
-                    section,
-                    name: condition.name,
+                    entry,
                     comparison: condition.comparison.into(),
                     value: condition.value,
                     values: condition.values,
@@ -931,30 +1009,32 @@ pub struct RuleFieldComparisonGql {
     pub operand: RuleOperandKindGql,
 }
 
-/// A field or fact a condition may read.
+/// A field or fact a condition may read: exactly one of `field` and `fact` is
+/// set.
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "RuleField")]
 pub struct RuleFieldGql {
-    pub section: RuleSectionGql,
-    pub name: String,
+    pub field: Option<RuleFieldNameGql>,
+    pub fact: Option<RuleFactNameGql>,
     pub kind: RuleValueKindGql,
     /// Every text it may hold. Empty when any text will do.
     pub choices: Vec<String>,
     pub comparisons: Vec<RuleFieldComparisonGql>,
 }
 
-impl From<SchemaField> for RuleFieldGql {
-    fn from(field: SchemaField) -> Self {
+impl From<SchemaField<Job>> for RuleFieldGql {
+    fn from(offered: SchemaField<Job>) -> Self {
+        let (field, fact) = named(offered.entry);
         Self {
-            section: field.section.into(),
-            name: field.name.to_owned(),
-            kind: field.kind.into(),
-            choices: field
+            field,
+            fact,
+            kind: offered.kind.into(),
+            choices: offered
                 .choices
                 .iter()
                 .map(|choice| (*choice).to_owned())
                 .collect(),
-            comparisons: field
+            comparisons: offered
                 .comparisons
                 .iter()
                 .map(|(comparison, operand)| RuleFieldComparisonGql {
@@ -1040,8 +1120,8 @@ pub struct RuleSchemaGql {
     pub max_page: u32,
 }
 
-impl From<Schema<JobHead>> for RuleSchemaGql {
-    fn from(schema: Schema<JobHead>) -> Self {
+impl From<Schema<Job>> for RuleSchemaGql {
+    fn from(schema: Schema<Job>) -> Self {
         Self {
             fields: schema.fields.into_iter().map(Into::into).collect(),
             outputs: schema.heads.into_iter().map(Into::into).collect(),
@@ -1060,7 +1140,7 @@ impl From<Schema<JobHead>> for RuleSchemaGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "RuleTemplate")]
 pub struct RuleTemplateGql {
-    pub id: String,
+    pub id: RuleTemplateIdGql,
     pub model: RuleModelGql,
 }
 
@@ -1199,7 +1279,7 @@ pub struct RuleDecidedActionGql {
 #[derive(Clone, Debug, SimpleObject)]
 #[graphql(name = "RuleUnknownFact")]
 pub struct RuleUnknownFactGql {
-    pub name: String,
+    pub name: RuleFactNameGql,
     pub reason: RuleUnknownReasonGql,
 }
 
@@ -1248,7 +1328,7 @@ impl From<TryOutcome> for RuleTryResultGql {
                 unknown_facts: facts
                     .into_iter()
                     .map(|(name, reason)| RuleUnknownFactGql {
-                        name: name.to_owned(),
+                        name: name.into(),
                         reason: reason.into(),
                     })
                     .collect(),

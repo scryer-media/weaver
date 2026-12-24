@@ -3,7 +3,7 @@
 
 //! Loads checked sources into Regorus.
 
-use crate::family::{Family, Head, HeadKind};
+use crate::family::{Family, HeadKind, Name};
 use crate::rule::{PACKAGE_ROOT, RuleId, package_leaf, rule_package};
 use crate::source::LOADED_LENGTHS;
 
@@ -12,6 +12,23 @@ const DECISION: &str = "decision";
 
 /// What Regorus calls a rule's source in its messages.
 pub(crate) const SOURCE_NAME: &str = "rule";
+
+/// Why a rule could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CompileError {
+    /// Regorus refused it. Its errors carry a text alone, which is for display
+    /// only.
+    #[error("{detail}")]
+    Regorus { detail: String },
+}
+
+impl CompileError {
+    fn regorus(error: impl ToString) -> Self {
+        Self::Regorus {
+            detail: error.to_string(),
+        }
+    }
+}
 
 pub(crate) fn engine() -> regorus::Engine {
     let mut engine = regorus::Engine::new();
@@ -25,21 +42,21 @@ pub(crate) fn load<F: Family>(
     engine: &mut regorus::Engine,
     id: RuleId,
     text: String,
-) -> Result<(), String> {
+) -> Result<(), CompileError> {
     engine
         .add_policy(SOURCE_NAME.to_owned(), text)
         .and_then(|_| engine.add_policy("wrapper".to_owned(), wrapper::<F>(id)))
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(CompileError::regorus)
 }
 
 /// Analyses everything loaded, which Regorus otherwise does at the first
 /// evaluation.
-pub(crate) fn prepare(engine: &mut regorus::Engine) -> Result<(), String> {
+pub(crate) fn prepare(engine: &mut regorus::Engine) -> Result<(), CompileError> {
     engine
         .eval_bool_query("true".to_owned(), false)
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(CompileError::regorus)
 }
 
 fn wrapper_package<F: Family>(id: RuleId) -> String {

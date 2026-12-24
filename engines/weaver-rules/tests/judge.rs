@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use thing::{
     Decision, FAILS_UNDER_WITH, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, SHAPE,
-    Seen, Thing, ThingHead, decided, engine, judge, judge_all, judge_on, keep, mixed_rules,
-    mixed_subjects, seen, sized, source, thing as a_thing,
+    Seen, Thing, ThingFact, ThingField, ThingHead, decided, engine, judge, judge_all, judge_on,
+    keep, mixed_rules, mixed_subjects, seen, sized, source, thing as a_thing,
 };
 use weaver_rules::{
     DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
@@ -29,7 +29,7 @@ fn a_rule_that_matches_decides_and_one_that_does_not_is_no_match() {
         }
     );
     let mut other = a_thing();
-    other.field("name", Scalar::Text("chair".into()));
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
     assert!(matches!(judge_on(SHAPE, &other), Outcome::NoMatch));
 }
 
@@ -55,22 +55,26 @@ fn every_output_reaches_the_family() {
 #[test]
 fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
     let mut input = a_thing();
-    input.fact("free", Observation::Unknown(Reason::NotYet));
-    input.fact("ratio", Observation::Unknown(Reason::Unsupported));
+    input.fact(ThingFact::Free, Observation::Unknown(Reason::NotYet));
+    input.fact(ThingFact::Ratio, Observation::Unknown(Reason::Unsupported));
     // Were it run, this would fail.
     let fails = "keep if { to := 1 / 0; to > input.facts.free }";
     assert!(matches!(judge(fails), Outcome::Failed(Failure::Runtime)));
     let Outcome::Held(facts) = judge_on(fails, &input) else {
         panic!("not held");
     };
-    assert_eq!(facts, [("free", Reason::NotYet)]);
+    assert_eq!(facts, [(ThingFact::Free, Reason::NotYet)]);
     let Outcome::Held(facts) = judge_on("keep if input.facts.free > input.facts.ratio", &input)
     else {
         panic!("not held");
     };
+    // In the order of the catalog.
     assert_eq!(
         facts,
-        [("free", Reason::NotYet), ("ratio", Reason::Unsupported)]
+        [
+            (ThingFact::Ratio, Reason::Unsupported),
+            (ThingFact::Free, Reason::NotYet)
+        ]
     );
     // One that reads neither runs.
     assert_eq!(
@@ -82,7 +86,7 @@ fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
 #[test]
 fn a_rule_runs_when_a_fact_it_reads_is_absent() {
     let mut input = a_thing();
-    input.fact("free", Observation::Absent);
+    input.fact(ThingFact::Free, Observation::Absent);
     assert_eq!(
         decided(&judge_on("keep if not input.facts.free", &input)),
         &keep()
@@ -143,7 +147,7 @@ fn a_rule_that_fails_on_one_subject_fails_only_there() {
     ]);
     let mut evaluator = engine.evaluator();
     let mut empty = a_thing();
-    empty.field("size", Scalar::Uint(0));
+    empty.field(ThingField::Size, Scalar::Uint(0));
     let mut out = Vec::new();
     evaluator.judge(&empty, |_| true, &mut out);
     evaluator.judge(&a_thing(), |_| true, &mut out);
@@ -246,7 +250,7 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
 fn an_input_over_its_limit_is_not_evaluated() {
     let sized = |size: usize| {
         let mut input = Input::new();
-        input.field("name", Scalar::Text("x".repeat(size).into()));
+        input.field(ThingField::Name, Scalar::Text("x".repeat(size).into()));
         assert_eq!(input.size(), size);
         input
     };
@@ -419,7 +423,7 @@ fn an_evaluator_answers_for_the_subject_it_is_given() {
         "note := input.thing.name",
     ]);
     let mut other = sized(60);
-    other.field("name", Scalar::Text("chair".into()));
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
     let mut evaluator = engine.evaluator();
     let mut out = Vec::new();
     evaluator.judge(&a_thing(), |_| true, &mut out);

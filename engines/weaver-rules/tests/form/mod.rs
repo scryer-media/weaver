@@ -6,23 +6,22 @@
 
 use std::time::Duration;
 
-use weaver_rules::builder::{Comparison, Condition, Join, Model, Output, Section, write};
+use weaver_rules::builder::{Comparison, Condition, Entry, Join, Model, Output, write};
 use weaver_rules::{Engine, Family, Input, Limits, Outcome, Revision, RuleId, RuleSource, check};
 
-pub fn condition(section: Section, name: &str, comparison: Comparison, value: &str) -> Condition {
+pub fn condition<F: Family>(entry: Entry<F>, comparison: Comparison, value: &str) -> Condition<F> {
     Condition {
-        section,
-        name: name.to_owned(),
+        entry,
         comparison,
         value: value.to_owned(),
         values: Vec::new(),
     }
 }
 
-pub fn among(section: Section, name: &str, comparison: Comparison, values: &[&str]) -> Condition {
+pub fn among<F: Family>(entry: Entry<F>, comparison: Comparison, values: &[&str]) -> Condition<F> {
     Condition {
         values: owned(values),
-        ..condition(section, name, comparison, "")
+        ..condition(entry, comparison, "")
     }
 }
 
@@ -45,7 +44,7 @@ fn owned(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
-pub fn all<H>(conditions: Vec<Condition>, outputs: Vec<Output<H>>) -> Model<H> {
+pub fn all<F: Family>(conditions: Vec<Condition<F>>, outputs: Vec<Output<F::Head>>) -> Model<F> {
     Model {
         join: Join::All,
         conditions,
@@ -57,7 +56,7 @@ pub const ID: RuleId = RuleId(3);
 
 /// The source of a form that must be a sound rule.
 #[track_caller]
-pub fn sound<F: Family>(model: &Model<F::Head>) -> String {
+pub fn sound<F: Family>(model: &Model<F>) -> String {
     let rego = write::<F>(ID, model).unwrap_or_else(|problems| panic!("{problems:?}\n{model:?}"));
     if let Err(diagnostics) = check::<F>(ID, &rego) {
         panic!("{diagnostics:?}\n{rego}");
@@ -67,7 +66,7 @@ pub fn sound<F: Family>(model: &Model<F::Head>) -> String {
 
 /// What comes of a form on one input.
 #[track_caller]
-pub fn judge<F: Family>(model: &Model<F::Head>, input: &Input<F>) -> Outcome<F> {
+pub fn judge<F: Family>(model: &Model<F>, input: &Input<F>) -> Outcome<F> {
     judge_rego(&sound::<F>(model), input)
 }
 

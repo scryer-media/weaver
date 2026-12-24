@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 
 use regorus::Value;
 
-use crate::family::{Family, Head, HeadKind};
+use crate::family::{Family, HeadKind, Name};
 
 /// 2^64, the first whole number a `u64` cannot hold.
 const PAST_U64: f64 = 18_446_744_073_709_551_616.0;
@@ -19,7 +19,7 @@ pub struct Heads<'a, F> {
 /// An output the family cannot use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("output `{}` {kind}", .head.name())]
-pub struct OutputProblem<H: Head> {
+pub struct OutputProblem<H: Name> {
     pub head: H,
     pub kind: OutputProblemKind,
 }

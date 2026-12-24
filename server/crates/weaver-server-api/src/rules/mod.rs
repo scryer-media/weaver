@@ -17,28 +17,76 @@ use weaver_server_rules_store::RulesStoreError;
 use crate::auth::graphql_error;
 use crate::observability::{join_error, state_error};
 
+/// Why the API of rules refuses a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleErrorCode {
+    Unavailable,
+    Refused,
+    FormRefused,
+    FormTooLarge,
+    FieldUnknown,
+    RevisionMoved,
+    MatchesMoved,
+    NameTaken,
+    NameInvalid,
+    LimitReached,
+    TextTooLarge,
+    RevisionsExhausted,
+    PositionInvalid,
+    InvalidInput,
+    NotFound,
+    Internal,
+}
+
+impl RuleErrorCode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "RULES_UNAVAILABLE",
+            Self::Refused => "RULE_REFUSED",
+            Self::FormRefused => "RULE_FORM_REFUSED",
+            Self::FormTooLarge => "RULE_FORM_TOO_LARGE",
+            Self::FieldUnknown => "RULE_FIELD_UNKNOWN",
+            Self::RevisionMoved => "RULE_REVISION_MOVED",
+            Self::MatchesMoved => "RULE_MATCHES_MOVED",
+            Self::NameTaken => "RULE_NAME_TAKEN",
+            Self::NameInvalid => "RULE_NAME_INVALID",
+            Self::LimitReached => "RULE_LIMIT_REACHED",
+            Self::TextTooLarge => "RULE_TEXT_TOO_LARGE",
+            Self::RevisionsExhausted => "RULE_REVISIONS_EXHAUSTED",
+            Self::PositionInvalid => "RULE_POSITION_INVALID",
+            Self::InvalidInput => "INVALID_INPUT",
+            Self::NotFound => "NOT_FOUND",
+            Self::Internal => "INTERNAL",
+        }
+    }
+
+    pub(crate) fn error(self, message: impl Into<String>) -> Error {
+        graphql_error(self.as_str(), message)
+    }
+}
+
 pub(crate) fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a Arc<Rules>> {
     ctx.data_opt::<Arc<Rules>>()
-        .ok_or_else(|| graphql_error("RULES_UNAVAILABLE", "this server has no rules"))
+        .ok_or_else(|| RuleErrorCode::Unavailable.error("this server has no rules"))
 }
 
 pub(crate) fn rules_error(error: RulesError) -> Error {
     let message = error.to_string();
     match error {
         RulesError::Store(error) => store_error(error),
-        RulesError::Refused(_) => graphql_error("RULE_REFUSED", message),
-        RulesError::Form(_) => graphql_error("RULE_FORM_REFUSED", message),
+        RulesError::Refused(_) => RuleErrorCode::Refused.error(message),
+        RulesError::Form(_) => RuleErrorCode::FormRefused.error(message),
         RulesError::FormTooLarge(EncodeError::TooLarge) => {
-            graphql_error("RULE_FORM_TOO_LARGE", message)
+            RuleErrorCode::FormTooLarge.error(message)
         }
         RulesError::RevisionMoved { given, found } => {
-            moved("RULE_REVISION_MOVED", message, given.0, found.0)
+            moved(RuleErrorCode::RevisionMoved, message, given.0, found.0)
         }
         RulesError::MatchesMoved { given, found } => {
-            moved("RULE_MATCHES_MOVED", message, given, found)
+            moved(RuleErrorCode::MatchesMoved, message, given, found)
         }
         RulesError::JudgeNotStarted(_) | RulesError::JudgeStopped(_) => {
-            graphql_error("INTERNAL", message)
+            RuleErrorCode::Internal.error(message)
         }
         RulesError::Unfinished(error) => join_error(error),
     }
@@ -49,31 +97,31 @@ pub(crate) fn store_error(error: RulesStoreError) -> Error {
     let code = match error {
         RulesStoreError::State(error) => return state_error(error),
         RulesStoreError::RevisionConflict { expected, found } => {
-            return moved("RULE_REVISION_MOVED", message, expected.0, found.0);
+            return moved(RuleErrorCode::RevisionMoved, message, expected.0, found.0);
         }
-        RulesStoreError::NotFound => "NOT_FOUND",
-        RulesStoreError::NameTaken => "RULE_NAME_TAKEN",
-        RulesStoreError::NameInvalid => "RULE_NAME_INVALID",
-        RulesStoreError::TooManyRules => "RULE_LIMIT_REACHED",
-        RulesStoreError::RegoTooLarge { .. } => "RULE_TEXT_TOO_LARGE",
-        RulesStoreError::BuilderModelTooLarge { .. } => "RULE_FORM_TOO_LARGE",
-        RulesStoreError::RevisionsExhausted => "RULE_REVISIONS_EXHAUSTED",
-        RulesStoreError::PositionOutOfRange => "RULE_POSITION_INVALID",
+        RulesStoreError::NotFound => RuleErrorCode::NotFound,
+        RulesStoreError::NameTaken => RuleErrorCode::NameTaken,
+        RulesStoreError::NameInvalid => RuleErrorCode::NameInvalid,
+        RulesStoreError::TooManyRules => RuleErrorCode::LimitReached,
+        RulesStoreError::RegoTooLarge { .. } => RuleErrorCode::TextTooLarge,
+        RulesStoreError::BuilderModelTooLarge { .. } => RuleErrorCode::FormTooLarge,
+        RulesStoreError::RevisionsExhausted => RuleErrorCode::RevisionsExhausted,
+        RulesStoreError::PositionOutOfRange => RuleErrorCode::PositionInvalid,
         RulesStoreError::NulByte { .. }
         | RulesStoreError::PageTooLarge
-        | RulesStoreError::NumberTooLarge { .. } => "INVALID_INPUT",
+        | RulesStoreError::NumberTooLarge { .. } => RuleErrorCode::InvalidInput,
         RulesStoreError::ValueTextTooLong
         | RulesStoreError::ValueMismatch { .. }
         | RulesStoreError::ModeMismatch { .. }
         | RulesStoreError::DueMismatch { .. }
-        | RulesStoreError::UnknownStored { .. } => "INTERNAL",
+        | RulesStoreError::UnknownStored { .. } => RuleErrorCode::Internal,
     };
-    graphql_error(code, message)
+    code.error(message)
 }
 
 // What the caller saw is no longer so: `params` has both numbers.
-fn moved(code: &'static str, message: String, given: u32, found: u32) -> Error {
-    graphql_error(code, message).extend_with(|_, extensions| {
+fn moved(code: RuleErrorCode, message: String, given: u32, found: u32) -> Error {
+    code.error(message).extend_with(|_, extensions| {
         extensions.set(
             "params",
             async_graphql::value!({ "given": given, "found": found }),
