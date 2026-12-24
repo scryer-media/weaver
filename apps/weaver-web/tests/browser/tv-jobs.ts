@@ -307,7 +307,7 @@ export const tvHistory = [
   ended(SENT, "alpine-3.23-x86_64", "COMPLETE", {
     outputShare: {
       host: "nas.lan",
-      port: 445,
+      port: 1445,
       share: "media",
       path: "linux/alpine",
     },
@@ -377,20 +377,23 @@ export function tvSnapshot(queue: readonly GraphqlJobData[], id: number) {
 
 export function tvOutputFiles(id: number) {
   const job = tvHistory.find((entry) => entry.id === id);
+  // What a job sent to a share is listed under its folder there.
+  const folder = job?.outputShare?.path ?? job?.outputDir ?? null;
   const files =
-    job === undefined || job.outputDir === null
+    folder === null
       ? []
       : ["disc 1.iso", "SHA256SUMS", "docs/readme.txt"].map((path, index) => ({
           name: path.split("/").at(-1)!,
-          path: `${job.outputDir}/${path}`,
+          path: `${folder}/${path}`,
           sizeBytes: index === 0 ? 3.9 * GB : 2_048,
         }));
   return {
-    outputDir: job?.outputDir ?? null,
+    outputDir: folder,
     files,
     totalBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
     totalCount: files.length,
     archived: false,
+    onShare: job?.outputShare != null,
     nextCursor: null,
   };
 }

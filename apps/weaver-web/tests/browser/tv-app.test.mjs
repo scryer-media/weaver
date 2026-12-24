@@ -575,8 +575,10 @@ test("a delivered file opens in another app, and one sent to a share does not", 
   await page.getByText("No app opens this file").waitFor();
 
   await page.evaluate(() => window.androidFixture.navigate("/jobs/903"));
-  await page.getByText("\\\\nas.lan\\media\\linux\\alpine").waitFor();
+  await page.getByText("\\\\nas.lan:1445\\media\\linux\\alpine").waitFor();
   await file.waitFor();
+  // Its files are told below that place, folders and all.
+  await page.getByTestId("tv-file-2").getByText("docs\\").waitFor();
   assert.equal(await file.getByRole("button").count(), 0);
   await close();
 });
