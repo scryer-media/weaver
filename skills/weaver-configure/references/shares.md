@@ -40,8 +40,10 @@ jq '{id, input: {name, host, port, share, username, domain, requireEncryption, v
 | `SHARE_FULL`, `QUOTA_FULL` | No room on the share, or none left for the account. |
 | `SHARE_BUSY` | Try again later. |
 | `SIGN_IN_REFUSED` | The username or password is refused, or no password is saved. |
+| `SESSION_REFUSED` | The server turned the session away without refusing the username or password. One cause: the server requires encryption and offers only SMB 2, which has none. |
 | `ACCESS_DENIED` | The account may not use the share. |
 | `ENCRYPTION_UNAVAILABLE` | `requireEncryption` is on and the server does not encrypt. |
+| `ENCRYPTION_REQUIRED` | The server requires encryption, and signed the account in as a guest, which cannot have it. Use an account of the server. |
 | `SHARE_NOT_FOUND` | The server has no share of that name. |
 | `TAMPERED`, `PROTOCOL_ERROR` | The server's answers fail their integrity check, or make no sense. Report it. |
 
