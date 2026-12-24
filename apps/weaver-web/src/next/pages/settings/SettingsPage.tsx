@@ -101,6 +101,7 @@ function SearchOutcomeState({
  */
 
 const CLEAN: PanelFlags = {
+  saves: false,
   dirty: false,
   busy: false,
   status: null,
@@ -219,6 +220,7 @@ export function SettingsScreen({
   // would re-register on each of the shell's own renders.
   const setFlags = useCallback((next: PanelFlags) => {
     setFlagsState((current) =>
+      current.saves === next.saves &&
       current.dirty === next.dirty &&
       current.busy === next.busy &&
       current.status === next.status &&

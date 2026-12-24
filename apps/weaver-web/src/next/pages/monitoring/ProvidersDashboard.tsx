@@ -30,6 +30,7 @@ import { WV } from "../../data/palette";
 import { providerStateLabel } from "../../i18n/labels";
 import { COLS_CLASS, columnStyle } from "../../components/columns";
 import { DashboardSlot } from "./shell-slots";
+import { dayText } from "./day-text";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";
 import { useUsageHistory } from "./usage";
 
@@ -106,10 +107,10 @@ export function ProvidersDashboard() {
     });
   const chartDays = rows.find((row) => row.usage !== null)?.usage?.days ?? [];
   const xLabels = [
-    chartDays[0]?.day ?? "",
-    chartDays[Math.floor(chartDays.length / 2)]?.day ?? "",
-    chartDays[chartDays.length - 1]?.day ?? "",
-  ];
+    chartDays[0],
+    chartDays[Math.floor(chartDays.length / 2)],
+    chartDays[chartDays.length - 1],
+  ].map((at) => (at === undefined ? "" : dayText(t, at.day)));
 
   return (
     <>

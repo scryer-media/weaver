@@ -3082,7 +3082,9 @@ export const nextTr: LocaleDictionary = {
   "next.networking.pools.title": "Proksi havuzları",
   "next.networking.pools.count.one": "{{count}} havuz",
   "next.networking.pools.count.other": "{{count}} havuz",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Havuzlar tek türdeki proksileri yarıştırır, sonra teslim kanıtı olan üyeleri tercih eder. WireGuard tüm çıkış yollarında en fazla {{count}} tünele izin verir ve bu tünel {{budget}} MiB ayırır.",
+  "next.networking.pools.note.other":
     "Havuzlar tek türdeki proksileri yarıştırır, sonra teslim kanıtı olan üyeleri tercih eder. WireGuard tüm çıkış yollarında en fazla {{count}} tünele izin verir ve her biri {{budget}} MiB ayırır.",
   "next.networking.pools.name": "Ad",
   "next.networking.pools.type": "Proksi türü",

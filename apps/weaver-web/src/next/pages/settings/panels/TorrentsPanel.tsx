@@ -68,6 +68,10 @@ import { onTv } from "../../../components/tv";
 import { EM_DASH } from "../../../data/format";
 import { useNextData } from "../../../data/next-data";
 import {
+  routeName,
+  type TorrentRouteScope,
+} from "../../../features/torrents/route-name";
+import {
   SettingsBlocks,
   useDraft,
   usePanelStatus,
@@ -987,10 +991,7 @@ interface TorrentPortMapping {
 
 interface TorrentRoute {
   key: string;
-  scopes: {
-    scope: "DEFAULT" | "CATEGORY" | "TRACKER_RULE";
-    name: string | null;
-  }[];
+  scopes: TorrentRouteScope[];
   open: boolean;
   listenAddress: string | null;
   utp: boolean;
@@ -1030,10 +1031,6 @@ function useTorrentRoutes(t: Translate): SettingsBlock {
     requestPolicy: "cache-and-network",
   });
   const routes = data?.torrentRoutes ?? [];
-  const scopeName = (scope: TorrentRoute["scopes"][number]) =>
-    scope.scope === "DEFAULT"
-      ? t("next.torrents.routeDefault")
-      : (scope.name ?? EM_DASH);
   return {
     kind: "table",
     id: "torrentRoutes",
@@ -1050,7 +1047,7 @@ function useTorrentRoutes(t: Translate): SettingsBlock {
     ],
     empty: t("next.torrents.routesEmpty"),
     rows: routes.map((route) => {
-      const scopes = route.scopes.map(scopeName).join(", ");
+      const scopes = routeName(t, route.scopes);
       const listen =
         route.listenAddress === null
           ? EM_DASH
@@ -1547,7 +1544,7 @@ function useTrackerRules(
                         <TextField
                           value={form.name}
                           label={t("next.torrents.trackerRuleName")}
-                          placeholder="IPT"
+                          placeholder="tracker.example"
                           mono={false}
                           onChange={(name) =>
                             setForm((current) => ({ ...current, name }))

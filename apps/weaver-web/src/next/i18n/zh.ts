@@ -2858,7 +2858,9 @@ export const nextZh: LocaleDictionary = {
   "next.networking.pools.title": "代理池",
   "next.networking.pools.count.one": "{{count}} 个代理池",
   "next.networking.pools.count.other": "{{count}} 个代理池",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "代理池让同类型代理相互竞速，然后优先选用有传输记录的成员。WireGuard 在所有出口路径上最多允许 {{count}} 条隧道，每条预留 {{budget}} MiB。",
+  "next.networking.pools.note.other":
     "代理池让同类型代理相互竞速，然后优先选用有传输记录的成员。WireGuard 在所有出口路径上最多允许 {{count}} 条隧道，每条预留 {{budget}} MiB。",
   "next.networking.pools.name": "名称",
   "next.networking.pools.type": "代理类型",

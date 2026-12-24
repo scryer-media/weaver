@@ -943,14 +943,17 @@ export function HistoryPage() {
         <TvList>
           {rows.length === 0 ? (
             <TvEmpty>
-              {pageError?.message ??
-                t(
-                  fetching
-                    ? "next.common.loading"
-                    : counts.all === 0
-                      ? "next.completed.nothingFinished"
-                      : "next.downloads.noMatchTitle",
-                )}
+              {/* "nothing finished yet" is written to follow a figure. */}
+              <p className="first-letter:uppercase">
+                {pageError?.message ??
+                  t(
+                    fetching
+                      ? "next.common.loading"
+                      : counts.all === 0
+                        ? "next.completed.nothingFinished"
+                        : "next.downloads.noMatchTitle",
+                  )}
+              </p>
             </TvEmpty>
           ) : (
             rows.map((row) => (

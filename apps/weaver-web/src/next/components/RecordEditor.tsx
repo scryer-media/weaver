@@ -133,6 +133,7 @@ export function RecordEditor({
       width={width}
       overlay={overlay}
       onDismiss={onDismiss}
+      form="watched"
       testId={testId}
       footer={
         <>

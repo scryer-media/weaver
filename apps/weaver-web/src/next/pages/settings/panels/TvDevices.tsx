@@ -10,11 +10,7 @@ import {
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { accessName } from "@/lib/oauth";
-import {
-  PLATFORM_LABELS,
-  seenLabel,
-  type PairedDevicePlatform,
-} from "@/lib/pairing";
+import { PLATFORM_LABELS, type PairedDevicePlatform } from "@/lib/pairing";
 import { useRestartAction } from "@/lib/setup-flow";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -27,7 +23,7 @@ import {
   TvScreen,
   TvScroll,
 } from "../../../components/tv";
-import { useNow } from "../../../data/clock";
+import { formatWhen } from "../../../data/format";
 import { usePhoneBack } from "../../../shell/PhoneShell";
 import { settingsIds, testIds } from "../../../testids";
 import { useOauthApps, type ConnectedApp } from "./oauth-apps";
@@ -55,7 +51,6 @@ const isSame = (a: Entry | null, b: Entry) =>
 export function TvDevicesScreen() {
   const t = useTranslate();
   const back = usePhoneBack();
-  const now = useNow(60_000);
   const [{ data, error }, refetch] = useQuery<{
     otherDevices: { enabled: boolean; devices: PairedDevice[] };
   }>({ query: OTHER_DEVICES_QUERY, requestPolicy: "network-only" });
@@ -186,7 +181,7 @@ export function TvDevicesScreen() {
                       [entry.name, 2.2],
                       [
                         entry.kind === "device"
-                          ? seenLabel(t, entry.device.lastSeenAt, now)
+                          ? formatWhen(entry.device.lastSeenAt)
                           : t("next.devices.app", {
                               access: accessName(t, entry.app.scope),
                             }),

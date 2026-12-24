@@ -644,7 +644,8 @@ html[data-weaver-android="tv"]
     [role="switch"]:not(.wv-ring-inside),
     [role="checkbox"],
     [type="checkbox"],
-    .wv-tap
+    .wv-tap,
+    .wv-ring-around
   ):focus-visible {
   outline-offset: 3px !important;
 }

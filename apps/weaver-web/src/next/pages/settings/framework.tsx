@@ -1105,6 +1105,8 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
 /* -------------------------------------------------------------------- shell */
 
 export interface PanelFlags {
+  /** The panel is edited as a draft: Save and Revert have something to act on. */
+  saves: boolean;
   dirty: boolean;
   busy: boolean;
   /** Replaces the status bar's "All changes saved" — a result, or a failure. */
@@ -1336,7 +1338,7 @@ export function usePanelState({
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty, busy, status, failed });
+      setFlags({ saves: true, dirty, busy, status, failed });
     }
   }, [active, busy, dirty, failed, setFlags, status]);
 
@@ -1347,6 +1349,7 @@ export function usePanelState({
     return () => {
       actionsRef.current = null;
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,
@@ -1369,7 +1372,7 @@ export function usePanelStatus(status: ReactNode, failed = false): void {
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty: false, busy: false, status, failed });
+      setFlags({ saves: false, dirty: false, busy: false, status, failed });
     }
   }, [active, failed, setFlags, status]);
 
@@ -1379,6 +1382,7 @@ export function usePanelStatus(status: ReactNode, failed = false): void {
     }
     return () =>
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,

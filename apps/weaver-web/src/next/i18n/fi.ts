@@ -3129,7 +3129,9 @@ export const nextFi: LocaleDictionary = {
   "next.networking.pools.title": "Välityspalvelinpoolit",
   "next.networking.pools.count.one": "{{count}} pooli",
   "next.networking.pools.count.other": "{{count}} poolia",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Poolit kilpailuttavat yhden tyypin välityspalvelimia ja suosivat sitten jäseniä, joilla on näyttöä toimituksista. WireGuard sallii enintään {{count}} tunnelin kaikilla lähtöpoluilla, ja se varaa {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Poolit kilpailuttavat yhden tyypin välityspalvelimia ja suosivat sitten jäseniä, joilla on näyttöä toimituksista. WireGuard sallii enintään {{count}} tunnelia kaikilla lähtöpoluilla, ja kukin varaa {{budget}} MiB.",
   "next.networking.pools.name": "Nimi",
   "next.networking.pools.type": "Välityspalvelimen tyyppi",

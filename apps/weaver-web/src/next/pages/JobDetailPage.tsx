@@ -146,6 +146,7 @@ import {
   downloadSupportReportJson,
   useJobSupportReport,
 } from "../data/support-report";
+import { useTorrentRouteName } from "../features/torrents/route-name";
 import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
 import { onTv } from "../components/tv";
 import { TvAction, TvEmpty } from "../components/tv-page";
@@ -655,6 +656,9 @@ export function JobDetail({
   // belong to a usenet job only; every other kind of job leaves them out.
   const usenet = job !== null && (job.protocol ?? "NZB") === "NZB";
   const { torrent } = useTorrent(jobId, isTorrent);
+  const routeName = useTorrentRouteName(
+    tv ? (torrent?.routeKey ?? null) : null,
+  );
   // Asked for once the job is known to be usenet: nothing else has one.
   const [{ data: duplicateData }, refetchDuplicate] = useQuery<{
     duplicateSnapshot: DuplicateSnapshot | null;
@@ -2118,6 +2122,7 @@ export function JobDetail({
       t,
       job,
       torrent,
+      routeName,
       // The server may still call a job that has just ended a queue item.
       inQueue: running,
       finished: !running,
@@ -2232,7 +2237,10 @@ export function JobDetail({
         torrent={inQueue ? torrent : null}
         files={files}
         fileTotal={fileTotal}
-        openable={!job.outputShare}
+        openable={
+          !job.outputShare &&
+          (!running || (torrent !== null && torrent.progress >= 1))
+        }
         archived={entryArchived}
         onMoreFiles={
           showsMore(fileTotal, files.length, nextFilesCursor !== null) &&

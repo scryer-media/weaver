@@ -3184,7 +3184,9 @@ export const nextRu: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} пулов",
   "next.networking.pools.count.few": "{{count}} пула",
   "next.networking.pools.count.many": "{{count}} пулов",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Пулы запускают прокси одного типа наперегонки, а затем отдают предпочтение участникам, которые подтвердили доставку. WireGuard допускает до {{count}} туннеля на все пути выхода, и он резервирует {{budget}} МиБ.",
+  "next.networking.pools.note.other":
     "Пулы запускают прокси одного типа наперегонки, а затем отдают предпочтение участникам, которые подтвердили доставку. WireGuard допускает до {{count}} туннелей на все пути выхода, и каждый резервирует {{budget}} МиБ.",
   "next.networking.pools.name": "Имя",
   "next.networking.pools.type": "Тип прокси",

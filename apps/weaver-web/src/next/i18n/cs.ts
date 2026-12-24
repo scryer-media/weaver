@@ -3118,7 +3118,9 @@ export const nextCs: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} poolů",
   "next.networking.pools.count.few": "{{count}} pooly",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pooly nechají soutěžit proxy jednoho typu a pak upřednostní členy, za kterými stojí doložené doručení. WireGuard povoluje až {{count}} tunel napříč všemi výstupními cestami a ten si rezervuje {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pooly nechají soutěžit proxy jednoho typu a pak upřednostní členy, za kterými stojí doložené doručení. WireGuard povoluje až {{count}} tunelů napříč všemi výstupními cestami a každý si rezervuje {{budget}} MiB.",
   "next.networking.pools.name": "Název",
   "next.networking.pools.type": "Typ proxy",

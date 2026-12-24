@@ -665,3 +665,203 @@ test("Backup offers no file to choose and no download on a TV", async () => {
     await close();
   }
 });
+
+/** In the form that is open, with the field `id` edited. */
+async function edit(page, id, text) {
+  await press(page, "ArrowDown", `field-${id}`);
+  await type(page, text);
+}
+const question = (page) => page.getByTestId("confirm-dismiss");
+/** Back, which is asked about: Cancel is in hand. */
+async function backAsks(page) {
+  await page.goBack();
+  await question(page).waitFor();
+  await focusOn(page, "confirm-dismiss");
+}
+
+test("Back from an edited form asks first, on Cancel, and leaves an unedited one", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rss");
+  await press(page, "ArrowRight", "add-feeds");
+  const form = page.getByTestId("dialog-feed");
+
+  // Nothing was edited: the one press closes it.
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed");
+  await page.goBack();
+  await form.waitFor({ state: "detached" });
+  await focusOn(page, "add-feeds");
+
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed");
+  await edit(page, "name", "Images");
+  await backAsks(page);
+  // OK there keeps the form as it was, with focus where it was.
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  await focusOn(page, "field-name");
+  assert.equal(await page.getByTestId("field-name").inputValue(), "Images");
+  // So does Back.
+  await backAsks(page);
+  await page.goBack();
+  await question(page).waitFor({ state: "detached" });
+  await focusOn(page, "field-name");
+  // The question's other button drops the edit and the form with it.
+  await backAsks(page);
+  await press(page, "ArrowRight", "confirm-accept");
+  await page.keyboard.press("Enter");
+  await form.waitFor({ state: "detached" });
+  await focusOn(page, "add-feeds");
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.androidFixture.sent.filter(({ name }) => name === "AddRssFeed"),
+    ),
+    [],
+  );
+  // Settings has kept its own place in the history.
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+test("a form put back as it was closes on one Back", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "servers");
+  await page.getByTestId("add-servers").focus();
+  await page.keyboard.press("Enter");
+  const form = page.getByTestId("editor-save");
+  await form.waitFor();
+  await press(page, "ArrowDown", "field-host");
+  await type(page, "x");
+  await page.keyboard.press("Backspace");
+  await page.goBack();
+  await form.waitFor({ state: "detached" });
+  assert.equal(await question(page).count(), 0);
+  await close();
+});
+
+test("the cancel button of an edited form is not asked about", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rss");
+  await press(page, "ArrowRight", "add-feeds");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed");
+  await edit(page, "name", "Images");
+  await page.getByTestId("dialog-feed").getByText("Cancel").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  assert.equal(await question(page).count(), 0);
+  await close();
+});
+
+test("in a browser Escape closes an edited form at once", async () => {
+  const { page, close } = await open({ form: null });
+  await page.evaluate(() => window.androidFixture.navigate("/settings/rss"));
+  await page.getByTestId("add-feeds").click();
+  await page.getByTestId("field-name").fill("Images");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  assert.equal(await question(page).count(), 0);
+  await close();
+});
+
+test("Back from the speed limit asks once a limit is changed", async () => {
+  const { page, close } = await open();
+  await page.getByTestId("tv-speed-limit").focus();
+  await page.keyboard.press("Enter");
+  const limit = page.getByRole("dialog").getByRole("switch").first();
+  await limit.focus();
+  await page.keyboard.press("Enter");
+  await backAsks(page);
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  // Turned off again it is as it was.
+  await limit.focus();
+  await page.keyboard.press("Enter");
+  await page.goBack();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await close();
+});
+
+test("the title bar has Revert and Save only where a panel is edited as a draft", async () => {
+  const { page, close } = await open();
+  for (const [path, own, count] of [
+    ["general", "field-normalizedName", 0],
+    ["servers", "add-servers", 0],
+    ["watch-folder", "field-path-browse", 1],
+  ]) {
+    await page.evaluate(
+      (path) => window.androidFixture.navigate(`/settings/${path}`),
+      path,
+    );
+    await page.getByTestId(own).first().waitFor();
+    assert.equal(
+      await page.getByTestId("settings-revert").count(),
+      count,
+      path,
+    );
+    assert.equal(
+      await page.locator("[data-tv-settings-bar]").isVisible(),
+      count === 1,
+      `${path}'s bar`,
+    );
+  }
+  await close();
+});
+
+test("the app's way to the download folders lands on them, time after time", async () => {
+  const { page, close } = await open();
+  for (let time = 0; time < 2; time += 1) {
+    await page.evaluate(() =>
+      window.androidFixture.navigate("/settings/general#intermediateDir"),
+    );
+    await focusOn(page, "field-intermediateDir-browse");
+    await page.waitForFunction(() => location.hash === "");
+    const box = await page
+      .getByTestId("field-intermediateDir-browse")
+      .boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 720, "in view");
+    await page.getByTestId("field-maxRetries").focus();
+  }
+  await close();
+});
+
+test("the ring on a colour goes around it, where the chosen one has an edge of its own", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/general"),
+  );
+  const colour = page.locator(
+    '[data-testid^="appearance-progress-"][aria-pressed="false"]',
+  );
+  await colour.first().focus();
+  // An arrow is what a remote's ring is drawn for.
+  await page.keyboard.press("ArrowRight");
+  const ring = await page
+    .locator('[data-testid^="appearance-progress-"][aria-pressed]:focus')
+    .evaluate((one) => {
+      const style = getComputedStyle(one);
+      return [style.outlineStyle, parseFloat(style.outlineOffset)];
+    });
+  assert.equal(ring[0], "solid");
+  assert.ok(ring[1] > 0, `the ring is ${ring[1]}px outside`);
+  await close();
+});
+
+test("one WireGuard tunnel is told in the singular", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/networking/proxies"),
+  );
+  await page.getByText(/up to 4 tunnels/).waitFor();
+  await page.evaluate(() => window.androidFixture.wireguardTunnels(1));
+  await page.evaluate(() => window.androidFixture.navigate("/history"));
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/networking/proxies"),
+  );
+  await page.getByText(/up to 1 tunnel[^s]/).waitFor();
+  await close();
+});

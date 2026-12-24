@@ -118,11 +118,12 @@ test("the screen shows the address and the code, and every control is an arrow a
   await page.getByTestId("devices-qr").waitFor();
   assert.match(
     await page.getByTestId("devices-device-7").innerText(),
-    /^Android phone\nToday /,
+    /^Android phone\n\d{2}:\d{2}$/,
   );
-  assert.equal(
+  // The day is in front of the time for any day but today.
+  assert.match(
     await page.getByTestId("devices-device-8").innerText(),
-    "Mac\nYesterday",
+    /^Mac\n.*\D \d{2}:\d{2}$/,
   );
   assert.equal(
     await page.getByTestId("devices-app-3").innerText(),

@@ -2071,6 +2071,19 @@ export const TORRENT_ROUTES_QUERY = gql`
   }
 `;
 
+/** Every torrent route's key and the scopes that name it. */
+export const TORRENT_ROUTE_NAMES_QUERY = gql`
+  query TorrentRouteNames {
+    torrentRoutes {
+      key
+      scopes {
+        scope
+        name
+      }
+    }
+  }
+`;
+
 export const SAVE_TRACKER_RULE_MUTATION = gql`
   mutation SaveTrackerRule($id: Int, $input: TrackerRuleInput!) {
     saveTrackerRule(id: $id, input: $input) {

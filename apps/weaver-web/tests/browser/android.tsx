@@ -23,6 +23,7 @@ import { noteAuthStatus } from "@/lib/login-required";
 import type { PairedDevicePlatform, PairingAnswer } from "@/lib/pairing";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
+import type { TorrentData } from "@/lib/torrents";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import {
   NextDataContext,
@@ -213,6 +214,11 @@ Object.assign(fixture, {
     );
     for (const follower of queueFollowers) follower(queuePage);
   },
+  editTorrent: (id: number, fields: Partial<TorrentData>) =>
+    Object.assign(
+      tvTorrents.find((torrent) => torrent.id === id)!,
+      fields,
+    ),
   // The row is drawn anew among the paused ones, as after a pause.
   pauseJob: (id: number) => {
     const moved = queuePage.items.filter((job) => job.id === id);
@@ -447,9 +453,11 @@ const answers: Record<string, unknown> = {
 
 // What a test has an operation answer instead: other data, or a refusal by its code.
 const refusals: Record<string, string> = {};
+const given = new Set<string>();
 Object.assign(fixture, {
   answer: (name: string, data: unknown) => {
     delete refusals[name];
+    given.add(name);
     Object.defineProperty(answers, name, { value: data, configurable: true });
   },
   refuse: (name: string, code: string) => {
@@ -460,6 +468,11 @@ Object.assign(fixture, {
   },
 });
 if (TV_SETTINGS) {
+  Object.assign(fixture, {
+    wireguardTunnels: (count: number) => {
+      tvNetworking.platformNetworking.maxWireguardInstances = count;
+    },
+  });
   answers.Networking = tvNetworking;
   answers.NetworkFlow = { networkFlow: tvNetworkFlow };
   answers.SpeedTest = {
@@ -600,11 +613,15 @@ const client = new Client({
             applied(name, operation.variables as Record<string, unknown>);
           return fromValue({
             operation,
-            data:
-              deviceMutations[name]?.(operation.variables as never) ??
-              applyRss(name, operation.variables) ??
-              jobAnswer(name, operation.variables as Record<string, unknown>) ??
-              answers[name],
+            data: given.has(name)
+              ? answers[name]
+              : (deviceMutations[name]?.(operation.variables as never) ??
+                applyRss(name, operation.variables) ??
+                jobAnswer(
+                  name,
+                  operation.variables as Record<string, unknown>,
+                ) ??
+                answers[name]),
             stale: false,
             hasNext: false,
           } as OperationResult);

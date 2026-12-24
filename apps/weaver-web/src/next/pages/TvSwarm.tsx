@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import {
   TvAction,
   TvCaption,
+  TvEmpty,
   TvFooter,
   TvLine,
   useTvPageFocus,
@@ -37,6 +38,7 @@ import {
   sortPeers,
 } from "../features/torrents/peers";
 import { useTorrentPeers } from "../features/torrents/TorrentDetail";
+import { countLabel } from "../i18n/labels";
 import type { TvPlace } from "../shell/TvShell";
 import { testIds, tvIds } from "../testids";
 import { TvJobFrame } from "./TvJobDetail";
@@ -125,6 +127,9 @@ export function TvSwarm({
         <span className="w-17.5 text-right">{t("next.torrent.seeds")}</span>
         <span className="w-21.5 text-right">{t("next.torrent.peers")}</span>
       </TvCaption>
+      {torrent.trackers.length === 0 ? (
+        <TvEmpty>{t("next.torrentDash.noTracker")}</TvEmpty>
+      ) : null}
       {torrent.trackers.map((tracker, index) => {
         const { status, updating } = tracker;
         const next = normalizeGraphqlTimestamp(tracker.nextAnnounceAt);
@@ -194,6 +199,9 @@ export function TvSwarm({
           {t("next.networking.speed.upSwitch")}
         </span>
       </TvCaption>
+      {sorted.length === 0 ? (
+        <TvEmpty>{countLabel(t, "next.torrent.peerCount", 0)}</TvEmpty>
+      ) : null}
       {peersOfPage(sorted, page).map((peer, index) => (
         <TvLine
           key={peer.address}

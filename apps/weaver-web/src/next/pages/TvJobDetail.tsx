@@ -156,7 +156,7 @@ export function TvJobDetail({
   torrent: TorrentData | null;
   files: readonly OutputFile[];
   fileTotal: number;
-  /** Whether the files are on this machine, where another app can open them. */
+  /** Whether the files are whole and on this machine, where another app can open them. */
   openable: boolean;
   /** The files are only a record of what was there. */
   archived: boolean;
@@ -516,6 +516,7 @@ export function torrentFacts(
   t: ReturnType<typeof useTranslate>,
   torrent: TorrentData,
   added: string,
+  routeName: string | null,
 ): TvFact[] {
   const of = (total: number | null) =>
     total === null
@@ -550,7 +551,7 @@ export function torrentFacts(
   const route: TvFact = {
     id: "route",
     label: t("next.torrent.route"),
-    value: torrent.routeKey || EM_DASH,
+    value: routeName ?? EM_DASH,
   };
   const addedOn: TvFact = {
     id: "added",

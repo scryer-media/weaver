@@ -3236,7 +3236,9 @@ export const nextPl: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} pul",
   "next.networking.pools.count.few": "{{count}} pule",
   "next.networking.pools.count.many": "{{count}} pul",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pule urządzają wyścig serwerów proxy jednego typu, a potem preferują członków, którzy udowodnili, że dostarczają dane. Maksymalna liczba tuneli WireGuard na wszystkich ścieżkach wyjść: {{count}}; rezerwuje on {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pule urządzają wyścig serwerów proxy jednego typu, a potem preferują członków, którzy udowodnili, że dostarczają dane. Maksymalna liczba tuneli WireGuard na wszystkich ścieżkach wyjść: {{count}}; każdy rezerwuje {{budget}} MiB.",
   "next.networking.pools.name": "Nazwa",
   "next.networking.pools.type": "Typ proxy",

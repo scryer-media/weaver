@@ -3226,7 +3226,9 @@ export const nextUk: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} пулів",
   "next.networking.pools.count.few": "{{count}} пули",
   "next.networking.pools.count.many": "{{count}} пулів",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Пули влаштовують перегони між проксі одного типу, а потім надають перевагу членам, які вже довели доставку. WireGuard дозволяє до {{count}} тунелю на всіх шляхах виходу, і він резервує {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Пули влаштовують перегони між проксі одного типу, а потім надають перевагу членам, які вже довели доставку. WireGuard дозволяє до {{count}} тунелів на всіх шляхах виходу, і кожен резервує {{budget}} MiB.",
   "next.networking.pools.name": "Назва",
   "next.networking.pools.type": "Тип проксі",

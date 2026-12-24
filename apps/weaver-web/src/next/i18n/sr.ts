@@ -3122,7 +3122,9 @@ export const nextSr: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} пул",
   "next.networking.pools.count.other": "{{count}} пулова",
   "next.networking.pools.count.few": "{{count}} пула",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Пулови пуштају проксије истог типа да се надмећу, а затим дају предност члановима који су доказано испоручивали. WireGuard дозвољава до {{count}} тунел на свим излазним путањама, а он резервише {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Пулови пуштају проксије истог типа да се надмећу, а затим дају предност члановима који су доказано испоручивали. WireGuard дозвољава до {{count}} тунела на свим излазним путањама, а сваки резервише {{budget}} MiB.",
   "next.networking.pools.name": "Назив",
   "next.networking.pools.type": "Тип проксија",

@@ -3202,7 +3202,9 @@ export const nextRo: LocaleDictionary = {
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} de pool-uri",
   "next.networking.pools.count.few": "{{count}} pool-uri",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pool-urile pun în competiție proxy-uri de același tip, apoi preferă membrii care au dovedit că livrează. WireGuard permite până la {{count}} tunel pe toate căile de ieșire, iar acesta rezervă {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pool-urile pun în competiție proxy-uri de același tip, apoi preferă membrii care au dovedit că livrează. WireGuard permite până la {{count}} tuneluri pe toate căile de ieșire, iar fiecare rezervă {{budget}} MiB.",
   "next.networking.pools.name": "Nume",
   "next.networking.pools.type": "Tip de proxy",

@@ -16,7 +16,7 @@ import {
   type StorageVolume,
 } from "@/next/components/storage";
 import { STRIP, TvAction, TvBar, TvLine } from "@/next/components/tv-page";
-import { EM_DASH, formatRate, formatSize } from "@/next/data/format";
+import { formatRate, formatSize } from "@/next/data/format";
 import { statusColor, WV } from "@/next/data/palette";
 import { useDownloadRate } from "@/next/data/use-download-rate";
 import {
@@ -71,7 +71,7 @@ export function TvQueueControls({
   );
 }
 
-/** When the queue is done, and what each disk has free. */
+/** When the queue is done, while there is an estimate, and what each disk has free. */
 export function TvFigures({
   completeIn,
   volumes,
@@ -80,6 +80,16 @@ export function TvFigures({
   volumes: readonly StorageVolume[];
 }) {
   const t = useTranslate();
+  const mounts = storageMounts(volumes)
+    .filter(
+      (
+        mount,
+      ): mount is StorageMount & {
+        capacity: NonNullable<StorageMount["capacity"]>;
+      } => mount.capacity !== null,
+    )
+    .slice(0, 3);
+  if (completeIn === null && mounts.length === 0) return null;
   return (
     <div
       data-testid={tvIds.figures}
@@ -88,26 +98,17 @@ export function TvFigures({
         STRIP,
       )}
     >
-      <Figure label={t("next.downloads.completeIn")}>
-        {completeIn ?? EM_DASH}
-      </Figure>
-      {storageMounts(volumes)
-        .filter(
-          (
-            mount,
-          ): mount is StorageMount & {
-            capacity: NonNullable<StorageMount["capacity"]>;
-          } => mount.capacity !== null,
-        )
-        .slice(0, 3)
-        .map((mount) => (
-          <Figure key={mount.key} label={mount.label}>
-            {formatSize(mount.capacity.freeBytes)}
-            <span className="ml-3.5 text-[length:calc(var(--spacing)*4)] font-normal text-wv-muted">
-              {t("next.vpn.flagFree")}
-            </span>
-          </Figure>
-        ))}
+      {completeIn === null ? null : (
+        <Figure label={t("next.downloads.completeIn")}>{completeIn}</Figure>
+      )}
+      {mounts.map((mount) => (
+        <Figure key={mount.key} label={mount.label}>
+          {formatSize(mount.capacity.freeBytes)}
+          <span className="ml-3.5 text-[length:calc(var(--spacing)*4)] font-normal text-wv-muted">
+            {t("next.vpn.flagFree")}
+          </span>
+        </Figure>
+      ))}
     </div>
   );
 }

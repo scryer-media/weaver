@@ -55,6 +55,7 @@ export function tvView({
   t,
   job,
   torrent,
+  routeName,
   inQueue,
   finished,
   state,
@@ -74,6 +75,8 @@ export function tvView({
   t: Translate;
   job: JobData;
   torrent: TorrentData | null;
+  /** The name of the route the torrent takes; null while there is none known. */
+  routeName: string | null;
   inQueue: boolean;
   /** The job is over: its actions and figures are those of history. */
   finished: boolean;
@@ -163,7 +166,7 @@ export function tvView({
     work: finished && cause === null ? [] : work,
     facts:
       torrent !== null && !finished
-        ? torrentFacts(t, torrent, formatWhen(job.createdAt))
+        ? torrentFacts(t, torrent, formatWhen(job.createdAt), routeName)
         : finished
           ? finishedFacts()
           : runningFacts(),

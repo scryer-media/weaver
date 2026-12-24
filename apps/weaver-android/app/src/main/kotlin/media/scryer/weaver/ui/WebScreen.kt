@@ -68,7 +68,12 @@ class WebScreen(
     /** The URL loaded last, so a renderer restart lands back on it. */
     private var lastUrl: String? = null
 
-    val canGoBack: Boolean get() = webView?.canGoBack() == true
+    /**
+     * Back is one step through the page's history, whatever put it there: the
+     * WebView's own Back passes over an entry the page added without a press,
+     * and what is open on screen has one.
+     */
+    val canGoBack: Boolean get() = webView?.copyBackForwardList()?.let { it.currentIndex > 0 } == true
 
     /** Creates the WebView. False when Android has no usable WebView. */
     fun create(): Boolean {
@@ -194,7 +199,7 @@ class WebScreen(
     val ready: Boolean get() = helloSeen && reply != null
 
     fun goBack() {
-        webView?.goBack()
+        webView?.evaluateJavascript("history.back()", null)
     }
 
     fun onResume() {

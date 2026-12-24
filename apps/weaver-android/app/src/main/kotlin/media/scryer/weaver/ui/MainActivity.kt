@@ -10,6 +10,8 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -42,11 +44,13 @@ import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.HiddenRelease
 import media.scryer.weaver.core.KeyboardInset
+import media.scryer.weaver.core.NetworkCarriers
 import media.scryer.weaver.core.Origins
 import media.scryer.weaver.core.Palette
 import media.scryer.weaver.core.SaveProgress
 import media.scryer.weaver.core.WebComponent
 import media.scryer.weaver.core.WebMessage
+import media.scryer.weaver.core.WifiOnlyChoice
 import media.scryer.weaver.server.LanAddresses
 import media.scryer.weaver.server.Phase
 import media.scryer.weaver.server.ServerModel
@@ -361,6 +365,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             storage = storage,
             pickedStorage = app.settings.storageRoot,
             wifiOnly = app.settings.wifiOnly,
+            offersWifiOnly = WifiOnlyChoice.offered(networkInUse()),
             startOnBoot = app.settings.startOnBoot,
             batteryUnrestricted = power.isIgnoringBatteryOptimizations(packageName),
             // A TV answers for the battery screen with one that closes at once.
@@ -372,6 +377,16 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             rendererFailed = rendererGaveUp,
             firstRunDone = app.settings.firstRunDone,
             foldersSeeded = app.settings.foldersSeeded,
+        )
+    }
+
+    private fun networkInUse(): NetworkCarriers? {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork) ?: return null
+        return NetworkCarriers(
+            ethernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            wifi = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            cellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
         )
     }
 
@@ -693,6 +708,6 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         private const val WEB_RELEASE_DELAY_MS = 60_000L
 
         /** The web's settings panel that holds the download folders (router slug "general"). */
-        private const val FOLDER_SETTINGS_PATH = "/settings/general"
+        private const val FOLDER_SETTINGS_PATH = "/settings/general#intermediateDir"
     }
 }

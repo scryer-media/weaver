@@ -3190,7 +3190,9 @@ export const nextEl: LocaleDictionary = {
   "next.networking.pools.title": "Δεξαμενές proxy",
   "next.networking.pools.count.one": "{{count}} δεξαμενή",
   "next.networking.pools.count.other": "{{count}} δεξαμενές",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Οι δεξαμενές βάζουν σε ανταγωνισμό proxy ενός τύπου και έπειτα προτιμούν τα μέλη με αποδεδειγμένη παράδοση. Το WireGuard επιτρέπει έως {{count}} σήραγγα σε όλες τις διαδρομές εξόδου, και αυτή δεσμεύει {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Οι δεξαμενές βάζουν σε ανταγωνισμό proxy ενός τύπου και έπειτα προτιμούν τα μέλη με αποδεδειγμένη παράδοση. Το WireGuard επιτρέπει έως {{count}} σήραγγες σε όλες τις διαδρομές εξόδου, και καθεμία δεσμεύει {{budget}} MiB.",
   "next.networking.pools.name": "Όνομα",
   "next.networking.pools.type": "Τύπος proxy",

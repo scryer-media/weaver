@@ -3144,7 +3144,9 @@ export const nextEs: LocaleDictionary = {
   "next.networking.pools.title": "Grupos de proxies",
   "next.networking.pools.count.one": "{{count}} grupo",
   "next.networking.pools.count.other": "{{count}} grupos",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Los grupos hacen competir a proxies del mismo tipo y luego prefieren los miembros con pruebas de entrega. WireGuard permite hasta {{count}} túnel entre todas las rutas de salida, que reserva {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Los grupos hacen competir a proxies del mismo tipo y luego prefieren los miembros con pruebas de entrega. WireGuard permite hasta {{count}} túneles entre todas las rutas de salida y cada uno reserva {{budget}} MiB.",
   "next.networking.pools.name": "Nombre",
   "next.networking.pools.type": "Tipo de proxy",

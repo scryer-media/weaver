@@ -180,32 +180,3 @@ export const PLATFORM_LABELS: Record<PairedDevicePlatform, string> = {
   LINUX: "next.devices.platform.linux",
   OTHER: "next.devices.platform.other",
 };
-
-/** When a device was last here: today with the time, yesterday, or the day. */
-export function seenLabel(
-  t: (key: string) => string,
-  epochMs: number,
-  now: number,
-): string {
-  const midnight = (at: number) => {
-    const day = new Date(at);
-    return new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
-  };
-  const daysBack = Math.round((midnight(now) - midnight(epochMs)) / 86_400_000);
-  const seen = new Date(epochMs);
-  if (daysBack <= 0) {
-    const time = seen.toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-    return `${t("next.day.today")} ${time}`;
-  }
-  if (daysBack === 1) return t("next.day.yesterday");
-  return seen.toLocaleDateString([], {
-    day: "numeric",
-    month: "short",
-    ...(seen.getFullYear() === new Date(now).getFullYear()
-      ? {}
-      : { year: "numeric" }),
-  });
-}

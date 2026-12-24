@@ -3030,7 +3030,9 @@ export const nextKo: LocaleDictionary = {
   "next.networking.pools.title": "프록시 풀",
   "next.networking.pools.count.one": "풀 {{count}}개",
   "next.networking.pools.count.other": "풀 {{count}}개",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "풀은 같은 유형의 프록시를 경쟁시킨 뒤 전송 근거가 있는 구성원을 우선합니다. WireGuard는 모든 송신 경로에서 터널을 최대 {{count}}개까지 허용하며 터널마다 {{budget}} MiB를 예약합니다.",
+  "next.networking.pools.note.other":
     "풀은 같은 유형의 프록시를 경쟁시킨 뒤 전송 근거가 있는 구성원을 우선합니다. WireGuard는 모든 송신 경로에서 터널을 최대 {{count}}개까지 허용하며 터널마다 {{budget}} MiB를 예약합니다.",
   "next.networking.pools.name": "이름",
   "next.networking.pools.type": "프록시 유형",

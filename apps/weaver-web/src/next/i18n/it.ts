@@ -3143,7 +3143,9 @@ export const nextIt: LocaleDictionary = {
   "next.networking.pools.title": "Pool di proxy",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pool",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "I pool mettono in gara proxy dello stesso tipo, poi preferiscono i membri con prove di consegna. WireGuard consente fino a {{count}} tunnel su tutte le uscite, che riserva {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "I pool mettono in gara proxy dello stesso tipo, poi preferiscono i membri con prove di consegna. WireGuard consente fino a {{count}} tunnel su tutte le uscite e ognuno riserva {{budget}} MiB.",
   "next.networking.pools.name": "Nome",
   "next.networking.pools.type": "Tipo di proxy",

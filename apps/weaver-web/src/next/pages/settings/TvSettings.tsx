@@ -99,7 +99,8 @@ export function TvSettings({
           <div
             data-tv-settings-bar=""
             style={PAGE_SCALE}
-            className="flex flex-none flex-wrap items-center justify-end gap-2.5 border-b border-wv-line-strong bg-wv-chrome px-[var(--wv-safe-x)] py-2.5"
+            // A panel with nothing to say, press or save has no bar.
+            className="flex flex-none flex-wrap items-center justify-end gap-2.5 border-b border-wv-line-strong bg-wv-chrome px-[var(--wv-safe-x)] py-2.5 has-[>:only-child:empty]:hidden"
           >
             <PanelBarControls {...bar} />
           </div>
@@ -267,7 +268,7 @@ function GroupTabs({
   );
 }
 
-/** What the panel says of itself, its own buttons, and Revert and Save. */
+/** What the panel says of itself, its own buttons, and Revert and Save where it is edited as a draft. */
 function PanelBarControls({
   setControlsHost,
   flags,
@@ -294,22 +295,26 @@ function PanelBarControls({
         ref={setControlsHost}
         className="flex flex-wrap items-center gap-2.5 empty:hidden"
       />
-      <SecondaryButton
-        icon="revert"
-        testId={settingsIds.revert}
-        disabled={!flags.dirty || flags.busy}
-        onClick={onRevert}
-      >
-        {t("next.settings.revert")}
-      </SecondaryButton>
-      <PrimaryButton
-        icon="save"
-        testId={saveTestId}
-        disabled={!flags.dirty || flags.busy}
-        onClick={onSave}
-      >
-        {saveLabel}
-      </PrimaryButton>
+      {flags.saves ? (
+        <>
+          <SecondaryButton
+            icon="revert"
+            testId={settingsIds.revert}
+            disabled={!flags.dirty || flags.busy}
+            onClick={onRevert}
+          >
+            {t("next.settings.revert")}
+          </SecondaryButton>
+          <PrimaryButton
+            icon="save"
+            testId={saveTestId}
+            disabled={!flags.dirty || flags.busy}
+            onClick={onSave}
+          >
+            {saveLabel}
+          </PrimaryButton>
+        </>
+      ) : null}
     </>
   );
 }

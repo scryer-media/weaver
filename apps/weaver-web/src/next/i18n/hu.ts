@@ -3122,7 +3122,9 @@ export const nextHu: LocaleDictionary = {
   "next.networking.pools.title": "Proxykészletek",
   "next.networking.pools.count.one": "{{count}} készlet",
   "next.networking.pools.count.other": "{{count}} készlet",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "A készletek egy típusú proxykat versenyeztetnek, majd azokat a tagokat részesítik előnyben, amelyek bizonyítottan szállítottak adatot. A WireGuard az összes kimeneti úton együtt legfeljebb {{count}} alagutat engedélyez, és ez {{budget}} MiB-ot foglal le.",
+  "next.networking.pools.note.other":
     "A készletek egy típusú proxykat versenyeztetnek, majd azokat a tagokat részesítik előnyben, amelyek bizonyítottan szállítottak adatot. A WireGuard az összes kimeneti úton együtt legfeljebb {{count}} alagutat engedélyez, és mindegyik {{budget}} MiB-ot foglal le.",
   "next.networking.pools.name": "Név",
   "next.networking.pools.type": "Proxy típusa",

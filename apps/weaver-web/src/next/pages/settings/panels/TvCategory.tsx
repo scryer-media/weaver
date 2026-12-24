@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useRef } from "react";
-import { useBackDismiss } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { sharePlace, type SmbShare } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
@@ -64,7 +63,6 @@ export function TvCategoryScreen({
   onClose: () => void;
 }) {
   const t = useTranslate();
-  useBackDismiss(true, onClose);
   // A new category starts at its name, one there is at where it is sent.
   const start = useRef<HTMLElement>(null);
   const existing = onRemove !== undefined;
@@ -81,6 +79,7 @@ export function TvCategoryScreen({
       testId={testIds.dialog("category")}
       initialFocus={start}
       onBack={onClose}
+      form
       bar={
         <>
           <TvButton primary testId={testIds.editorSave} onClick={onSave}>

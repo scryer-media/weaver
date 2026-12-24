@@ -373,6 +373,7 @@ export function RouteDialog({
       note={t(TYPE_KEYS[consumerType(consumer.kind)])}
       width={720}
       onDismiss={onClose}
+      form="watched"
       footer={
         <>
           {isTorrentConsumer(consumer.kind) ? (

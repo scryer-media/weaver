@@ -2897,7 +2897,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.networking.pools.title": "代理伺服器集區",
   "next.networking.pools.count.one": "{{count}} 個集區",
   "next.networking.pools.count.other": "{{count}} 個集區",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "集區會讓同類型的代理伺服器互相競速，再優先選用有實際傳輸記錄的成員。WireGuard 在所有出口路徑上最多允許 {{count}} 條通道，每條預留 {{budget}} MiB。",
+  "next.networking.pools.note.other":
     "集區會讓同類型的代理伺服器互相競速，再優先選用有實際傳輸記錄的成員。WireGuard 在所有出口路徑上最多允許 {{count}} 條通道，每條預留 {{budget}} MiB。",
   "next.networking.pools.name": "名稱",
   "next.networking.pools.type": "代理伺服器類型",

@@ -794,7 +794,14 @@ test("an empty History says so", async () => {
     query: "jobs=0&no-history&device&allowed&lan=192.0.2.9",
     path: "/history",
   });
-  await page.getByText("nothing finished yet").waitFor();
+  const empty = page.getByText("nothing finished yet");
+  await empty.waitFor();
+  assert.equal(
+    await empty.evaluate(
+      (text) => getComputedStyle(text, "::first-letter").textTransform,
+    ),
+    "uppercase",
+  );
   await close();
 });
 
@@ -872,4 +879,148 @@ test("a TV is dark until the operator chooses a mode", async () => {
   await system(other.page);
   assert.equal(await scheme(other.page), "light dark");
   await other.close();
+});
+
+const answer = (page, name, data) =>
+  page.evaluate(
+    ([name, data]) => window.androidFixture.answer(name, data),
+    [name, data],
+  );
+
+test("a torrent with no tracker and no peer says so in both lists", async () => {
+  const { page, close } = await open();
+  await answer(page, "TorrentPeers", {
+    torrent: { id: 4, peerConnections: [] },
+  });
+  await page.evaluate(() => {
+    window.androidFixture.editTorrent(4, { trackers: [] });
+    window.androidFixture.navigate("/jobs/4");
+  });
+  await page.getByTestId("tv-swarm").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("tv-reannounce").waitFor();
+  await page.getByText("No tracker", { exact: true }).waitFor();
+  await page.getByText("0 peers", { exact: true }).waitFor();
+  await close();
+});
+
+test("a torrent's route is told by its name, and its id is not shown", async () => {
+  const { page, close } = await open();
+  await answer(page, "TorrentRouteNames", {
+    torrentRoutes: [
+      { key: "direct", scopes: [{ scope: "DEFAULT", name: null }] },
+      { key: "5e0c", scopes: [{ scope: "CATEGORY", name: "linux images" }] },
+    ],
+  });
+  await page.evaluate(() => {
+    window.androidFixture.editTorrent(4, { routeKey: "5e0c" });
+    window.androidFixture.navigate("/jobs/4");
+  });
+  await page.getByText("linux images", { exact: true }).waitFor();
+  assert.equal(await page.getByText("5e0c").count(), 0);
+  await close();
+});
+
+test("a file of a download still under way is not offered to other apps", async () => {
+  const { page, close } = await open();
+  await answer(page, "JobOutputFiles", {
+    jobOutputFiles: {
+      outputDir: "/storage/Download/Weaver/linux",
+      files: [{ name: "part.iso", path: "/storage/part.iso", sizeBytes: 2048 }],
+      totalBytes: 2048,
+      totalCount: 1,
+      archived: false,
+      nextCursor: null,
+    },
+  });
+  for (const [job, buttons] of [
+    [2, 0],
+    [901, 1],
+  ]) {
+    await page.evaluate(
+      (job) => window.androidFixture.navigate(`/jobs/${job}`),
+      job,
+    );
+    await page.waitForFunction(
+      (job) => location.pathname.endsWith(`/jobs/${job}`),
+      job,
+    );
+    // The page of the job before stays until this one is read.
+    await page.waitForFunction(
+      (buttons) =>
+        document.querySelectorAll('[data-testid="tv-file-0"]').length === 1 &&
+        document.querySelectorAll('[data-testid="tv-file-0"] button').length ===
+          buttons,
+      buttons,
+    );
+  }
+  await close();
+});
+
+test("the queue says when it is done only while there is an estimate", async () => {
+  const { page, close } = await open();
+  const label = page.getByText("Complete in", { exact: true });
+  // Nothing comes in at first, so nothing says how long is left.
+  await row(page, 1).waitFor();
+  assert.equal(await label.count(), 0);
+  assert.equal(await page.getByTestId("tv-figures").count(), 0);
+  await close();
+});
+
+test("a day reads the same in Monitoring as in the TV's other lists", async () => {
+  const days = (page) =>
+    page.evaluate(() =>
+      [0, 1, 40].map((back) => {
+        const date = new Date();
+        date.setDate(date.getDate() - back);
+        const two = (part) => String(part).padStart(2, "0");
+        return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+      }),
+    );
+  for (const form of ["tv", null]) {
+    const { page, close } = await open({ form });
+    const [today, yesterday, before] = await days(page);
+    const consumer = {
+      kind: "SERVER",
+      id: "1",
+      removedHost: "news.fixture.invalid",
+      ...Object.fromEntries(
+        ["today", "week", "month", "allTime", "range"].map((name) => [
+          name,
+          {
+            bytes: 1024,
+            articlesTried: 1,
+            articlesSucceeded: 1,
+            downSeconds: 0,
+            bytesUploaded: 0,
+            events: 0,
+            durationMs: 0,
+          },
+        ]),
+      ),
+      days: [
+        { day: yesterday, bytes: 512 },
+        { day: today, bytes: 512 },
+      ],
+    };
+    await answer(page, "ProvidersUsage", {
+      usageHistory: {
+        today,
+        rangeStart: before,
+        rangeEnd: today,
+        consumers: [consumer],
+      },
+    });
+    await page.evaluate(() =>
+      window.androidFixture.navigate("/monitoring/providers"),
+    );
+    if (form === null) {
+      await page.getByText(`${before} – ${today}`).waitFor();
+    } else {
+      await page.getByText(/ – Today$/).waitFor();
+      assert.equal(await page.getByText(before).count(), 0);
+      assert.equal(await page.getByText(yesterday).count(), 0);
+    }
+    await close();
+  }
 });

@@ -2872,7 +2872,9 @@ export const nextZhHk: LocaleDictionary = {
   "next.networking.pools.title": "代理池",
   "next.networking.pools.count.one": "{{count}} 個代理池",
   "next.networking.pools.count.other": "{{count}} 個代理池",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "代理池會讓同一類型的代理競速，然後優先使用有成功傳送記錄的成員。WireGuard 在所有出口路徑上最多允許 {{count}} 條隧道，每條預留 {{budget}} MiB。",
+  "next.networking.pools.note.other":
     "代理池會讓同一類型的代理競速，然後優先使用有成功傳送記錄的成員。WireGuard 在所有出口路徑上最多允許 {{count}} 條隧道，每條預留 {{budget}} MiB。",
   "next.networking.pools.name": "名稱",
   "next.networking.pools.type": "代理類型",

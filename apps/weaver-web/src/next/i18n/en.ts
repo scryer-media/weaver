@@ -3036,7 +3036,9 @@ export const nextEn: LocaleDictionary = {
   "next.networking.pools.title": "Proxy pools",
   "next.networking.pools.count.one": "{{count}} pool",
   "next.networking.pools.count.other": "{{count}} pools",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnel across all egress paths, and it reserves {{budget}} MiB.",
+  "next.networking.pools.note.other":
     "Pools race proxies of one type, then prefer the members with delivery evidence behind them. WireGuard allows up to {{count}} tunnels across all egress paths, and each reserves {{budget}} MiB.",
   "next.networking.pools.name": "Name",
   "next.networking.pools.type": "Proxy type",

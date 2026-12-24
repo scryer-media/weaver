@@ -3105,7 +3105,9 @@ export const nextJa: LocaleDictionary = {
   "next.networking.pools.title": "プロキシプール",
   "next.networking.pools.count.one": "{{count}} プール",
   "next.networking.pools.count.other": "{{count}} プール",
-  "next.networking.pools.note":
+  "next.networking.pools.note.one":
+    "プールは同じ種類のプロキシを競わせ、配信実績のあるメンバーを優先します。WireGuard はすべての送信経路で最大 {{count}} 本のトンネルを使え、1 本ごとに {{budget}} MiB を確保します。",
+  "next.networking.pools.note.other":
     "プールは同じ種類のプロキシを競わせ、配信実績のあるメンバーを優先します。WireGuard はすべての送信経路で最大 {{count}} 本のトンネルを使え、1 本ごとに {{budget}} MiB を確保します。",
   "next.networking.pools.name": "名前",
   "next.networking.pools.type": "プロキシの種類",

@@ -1470,7 +1470,7 @@ export function DownloadsPage() {
             queue.summary.totalItems <= FIGURES_WITH_AT_MOST ? (
               <TvFigures
                 completeIn={
-                  remainingBytes > 0
+                  remainingBytes > 0 && etaSpeed > 0
                     ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
                     : null
                 }
