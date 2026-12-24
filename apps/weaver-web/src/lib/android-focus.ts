@@ -465,7 +465,7 @@ function moveBy(
 /**
  * A heading that the top edge cuts: a held one that the next pushes out goes
  * the rest of the way, or comes back at the end of the area; any other comes
- * whole into view.
+ * whole into view, or goes where that would hide the control.
  */
 function wholeHeading(area: HTMLElement, control: Control | null) {
   const edge = area.getBoundingClientRect().top;
@@ -480,7 +480,7 @@ function wholeHeading(area: HTMLElement, control: Control | null) {
       control,
       control === null || getComputedStyle(heading).position === "sticky"
         ? [out, back]
-        : [back],
+        : [back, out],
     );
     return;
   }

@@ -1452,6 +1452,32 @@ test("what stands after a panel's last control comes whole into view, under a wh
   await close();
 });
 
+test("no heading of an editor's form is cut in two, at any stop down it and back up", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page.getByTestId("add-webhooks").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-webhookName");
+  const inForm = () =>
+    page.evaluate(
+      () => document.activeElement.closest(".overflow-y-auto") !== null,
+    );
+  let stops = 0;
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    for (;;) {
+      const before = await page.evaluateHandle(() => document.activeElement);
+      await page.keyboard.press(key);
+      assert.deepEqual(await cutHeadings(page), [], key);
+      stops += 1;
+      if (!(await inForm())) break;
+      if (await page.evaluate((el) => el === document.activeElement, before))
+        break;
+    }
+  }
+  assert.ok(stops > 20, `${stops} stops`);
+  await close();
+});
+
 test("Back from a webhook's deliveries comes to its row, on the tab it was opened from", async () => {
   const { page, close } = await open();
   await webhooks(page);
