@@ -575,9 +575,16 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
   ]);
   await page.keyboard.press("Enter");
   await focusOn(page, "field-shareHost");
-  await page.getByTestId("editor-delete").focus();
+  // It is drawn as what removes a record is everywhere.
+  const color = (id) =>
+    page.getByTestId(id).evaluate((button) => getComputedStyle(button).color);
+  const removes = page.getByTestId("editor-delete");
+  assert.equal(await removes.locator("svg").count(), 1);
+  const drawn = await color("editor-delete");
+  await removes.focus();
   await page.keyboard.press("Enter");
   await walk(page, [["ArrowLeft", "confirm-accept"]]);
+  assert.equal(drawn, await color("confirm-accept"));
   await page.keyboard.press("Enter");
   await page.getByTestId("row-shares-4").waitFor({ state: "detached" });
   assert.deepEqual(await sent(page, "DeleteSmbShare"), [{ id: 4 }]);

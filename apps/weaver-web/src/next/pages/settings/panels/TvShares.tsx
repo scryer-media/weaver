@@ -446,7 +446,7 @@ function ShareFormScreen({
             {t(testing ? "next.providers.testing" : "next.providers.test")}
           </TvButton>
           {onRemove === undefined ? null : (
-            <TvButton testId={testIds.editorDelete} onClick={onRemove}>
+            <TvButton removes testId={testIds.editorDelete} onClick={onRemove}>
               {t("next.shares.remove")}
             </TvButton>
           )}

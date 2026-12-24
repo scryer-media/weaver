@@ -12,6 +12,7 @@ import { useBackDismiss } from "@/lib/android-back";
 import { remoteHeading, useRemoteFocusScope } from "@/lib/android-focus";
 import { cn } from "@/lib/utils";
 import { TextField } from "./controls";
+import { Icon } from "./icons";
 import { STRIP, TvBack, TvFrame } from "./tv-frame";
 import { useUnsavedQuestion } from "./unsaved-question";
 
@@ -295,6 +296,7 @@ export function TvButton({
   ref,
   onClick,
   primary = false,
+  removes = false,
   disabled,
   testId,
   className,
@@ -303,6 +305,8 @@ export function TvButton({
   ref?: Ref<HTMLButtonElement>;
   onClick: () => void;
   primary?: boolean;
+  /** Removes what the page is about. */
+  removes?: boolean;
   disabled?: boolean;
   testId?: string;
   className?: string;
@@ -316,15 +320,18 @@ export function TvButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "h-15 flex-none cursor-pointer px-7 font-semibold whitespace-nowrap",
+        "flex h-15 flex-none cursor-pointer items-center justify-center gap-2.5 px-7 font-semibold whitespace-nowrap",
         ROUND_BUTTON,
         primary
           ? "bg-wv-accent text-wv-on-accent"
-          : "bg-wv-button-hover text-wv-fg",
+          : removes
+            ? "border border-wv-danger-border bg-wv-button text-wv-error-text"
+            : "bg-wv-button-hover text-wv-fg",
         disabled && "cursor-default text-wv-disabled",
         className,
       )}
     >
+      {removes ? <Icon name="remove" size={22} className="flex-none" /> : null}
       {children}
     </button>
   );

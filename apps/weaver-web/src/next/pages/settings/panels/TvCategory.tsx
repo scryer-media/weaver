@@ -85,7 +85,7 @@ export function TvCategoryScreen({
             {t("action.save")}
           </TvButton>
           {onRemove === undefined ? null : (
-            <TvButton testId={testIds.editorDelete} onClick={onRemove}>
+            <TvButton removes testId={testIds.editorDelete} onClick={onRemove}>
               {t("next.categories.remove")}
             </TvButton>
           )}
