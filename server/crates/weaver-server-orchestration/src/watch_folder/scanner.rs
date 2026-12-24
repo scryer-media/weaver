@@ -1044,6 +1044,7 @@ mod tests {
 
     fn category(name: &str) -> CategoryConfig {
         CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),

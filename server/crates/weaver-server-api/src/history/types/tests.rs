@@ -8,6 +8,7 @@ use weaver_server_core::{CLIENT_REQUEST_ID_ATTRIBUTE_KEY, JobHistoryRow};
 #[test]
 fn history_item_roundtrips_attributes_and_client_request_id() {
     let row = JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
@@ -51,6 +52,7 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
 #[test]
 fn history_item_builds_for_a_name_that_is_not_media() {
     let row = JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 78,
         job_hash: None,
@@ -81,6 +83,7 @@ fn history_item_builds_for_a_name_that_is_not_media() {
 #[test]
 fn history_filter_supports_exact_attribute_matches() {
     let row = JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 88,
         job_hash: None,
@@ -131,6 +134,7 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
         SUBMITTED_PASSWORD_ATTRIBUTE_KEY, VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY,
     };
     let row = |metadata: Vec<(String, String)>| JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 79,
         job_hash: None,
@@ -172,6 +176,7 @@ fn history_item_has_password_for_a_submitted_or_validated_password() {
 #[tokio::test]
 async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
     let row = JobHistoryRow {
+        output_share: None,
         job_id: 79,
         job_hash: None,
         protocol: weaver_server_core::Protocol::Nzb,
@@ -237,6 +242,7 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
 #[tokio::test]
 async fn history_item_says_whether_it_failed_for_memory() {
     let row = |status: &str, error: Option<&str>, marked: bool| JobHistoryRow {
+        output_share: None,
         job_id: 80,
         job_hash: None,
         name: "Wide".to_string(),
@@ -328,6 +334,7 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     let mut db = weaver_server_core::Database::open_in_memory().unwrap();
     db.set_encryption_key(key.clone());
     let row = JobHistoryRow {
+        output_share: None,
         job_id: 81,
         job_hash: None,
         name: "Linked".to_string(),
@@ -437,6 +444,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     use crate::jobs::types::{Job, QueueItem, queue_item_from_job};
     const SAID: &str = "delivered in part; damaged: foo_dr.txt";
     let row = JobHistoryRow {
+        output_share: None,
         job_id: 82,
         job_hash: None,
         name: "Lantern".to_string(),

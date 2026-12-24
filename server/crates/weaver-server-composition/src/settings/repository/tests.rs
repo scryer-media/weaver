@@ -352,6 +352,7 @@ fn config_roundtrip() {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            share_dest: None,
             incomplete: weaver_server_settings::categories::IncompleteFolder::Folder(
                 "/srv/incomplete/tv".to_owned(),
             ),
@@ -520,6 +521,7 @@ fn category_crud() {
     let db = Database::open_in_memory().unwrap();
 
     let cat = CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),
@@ -559,6 +561,7 @@ fn next_category_id_empty() {
 fn a_database_without_torrent_settings_loads_the_defaults() {
     let db = Database::open_in_memory().unwrap();
     db.insert_category(&CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),
@@ -1757,6 +1760,7 @@ fn route_rows(db: &Database) -> Vec<String> {
 fn a_removed_route_owner_takes_its_route_row() {
     let db = Database::open_in_memory().unwrap();
     let category = |id: u32| CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),

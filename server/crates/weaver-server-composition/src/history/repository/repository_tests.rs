@@ -14,6 +14,7 @@ use weaver_server_base::jobs::ids::JobId;
 
 fn sample_history() -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,

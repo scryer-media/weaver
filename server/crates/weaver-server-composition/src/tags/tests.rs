@@ -40,6 +40,7 @@ fn tags_list_in_natural_order_case_aside_then_by_case() {
 
 fn history_row(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

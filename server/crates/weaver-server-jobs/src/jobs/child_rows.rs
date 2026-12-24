@@ -10,7 +10,7 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlTx, max_rows_for_tx}
 
 // The stored NZB is not among them: it stays while the job's history row
 // does, and goes by `delete_unowned_job_nzbs_tx`.
-pub const ACTIVE_JOB_CHILD_TABLES: [&str; 17] = [
+pub const ACTIVE_JOB_CHILD_TABLES: [&str; 18] = [
     "job_attributes",
     "job_full_file_names",
     "active_file_progress",
@@ -28,6 +28,7 @@ pub const ACTIVE_JOB_CHILD_TABLES: [&str; 17] = [
     "graph_facts_parts",
     "graph_held_parts",
     "job_adopted_files",
+    "job_share_sends",
 ];
 
 // Deletes one job's rows from each table, in order. PostgreSQL takes them in

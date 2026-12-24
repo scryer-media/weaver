@@ -108,7 +108,9 @@ impl Pipeline {
                 JobStatus::QueuedExtract | JobStatus::Extracting => {
                     crate::post_processing::model::PipelineFailureStage::Extract
                 }
-                JobStatus::Moving => crate::post_processing::model::PipelineFailureStage::Move,
+                JobStatus::Moving | JobStatus::Sending => {
+                    crate::post_processing::model::PipelineFailureStage::Move
+                }
                 _ => crate::post_processing::model::PipelineFailureStage::Download,
             })
             .unwrap_or(crate::post_processing::model::PipelineFailureStage::Download);

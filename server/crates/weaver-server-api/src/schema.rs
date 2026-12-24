@@ -75,6 +75,8 @@ pub struct QueryRoot(
     crate::vpn_providers::VpnProvidersQuery,
     rules_query::RulesQuery,
     crate::script_runtimes::ScriptRuntimesQuery,
+    crate::smb_shares::SmbSharesQuery,
+    crate::smb_discovery::SmbDiscoveryQuery,
 );
 
 #[derive(Default, MergedObject)]
@@ -94,6 +96,8 @@ struct ConnectivityMutations(
     crate::posting::PostingMutation,
     crate::tags::TagsMutation,
     crate::vpn_providers::VpnProvidersMutation,
+    crate::smb_shares::SmbSharesMutation,
+    crate::smb_discovery::SmbDiscoveryMutation,
 );
 
 #[derive(Default, MergedObject)]

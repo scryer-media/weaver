@@ -1,6 +1,7 @@
 #!/bin/sh
-# Set a news server's username or password, an indexer's API key (apiKey), or a
-# webhook's address, password, signingSecret or header:<Name>, in a variables file
+# Set a news server's or SMB share's username or password, an indexer's API key
+# (apiKey), or a webhook's address, password, signingSecret or header:<Name>, in
+# a variables file
 # ({"input": {...}}) without the value passing through the command line or
 # stdout.
 #

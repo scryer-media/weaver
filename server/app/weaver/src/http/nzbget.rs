@@ -2051,10 +2051,19 @@ fn post_progress_info(item: &QueueItem, post_started_at: Option<i64>) -> PostPro
             stage_time_sec: 0,
         };
     };
-    let progress = phase.and_then(|phase| {
+    // A send to a share is the last stretch of the move, so its figures
+    // stand for it once there are any.
+    let entry_of = |phase| {
         item.phase_progress
             .iter()
             .find(|entry| entry.phase == phase)
+    };
+    let progress = phase.and_then(|phase| match phase {
+        QueuePhase::Moving => entry_of(QueuePhase::Sending).or_else(|| entry_of(phase)),
+        QueuePhase::Downloading
+        | QueuePhase::Repairing
+        | QueuePhase::Extracting
+        | QueuePhase::Sending => entry_of(phase),
     });
     let stage_progress = progress
         .map(|entry| (entry.progress_percent.clamp(0.0, 100.0) * 10.0) as u64)

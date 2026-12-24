@@ -37,6 +37,49 @@ export interface EditorSection {
   body?: ReactNode;
 }
 
+/** An editor's sections: a heading each, over its rows. */
+export function EditorSections({
+  sections,
+}: {
+  sections: readonly EditorSection[];
+}) {
+  return (
+    <>
+      {sections.map((section) => (
+        <div
+          key={section.id}
+          data-testid={testIds.section(section.id)}
+          className="flex flex-none flex-col"
+        >
+          <SectionHeader
+            label={section.title}
+            tag={section.tag}
+            note={
+              section.noteIsHelp ? (
+                <span className="wv-touch:hidden">{section.note}</span>
+              ) : (
+                section.note
+              )
+            }
+            sticky={false}
+          />
+          {section.fields.length === 0 && !section.folded ? null : (
+            <div className="wv-touch-card flex flex-col">
+              <FieldRows fields={section.fields} />
+              {section.folded ? (
+                <Fold open={section.folded.open}>
+                  <FieldRows fields={section.folded.fields} />
+                </Fold>
+              ) : null}
+            </div>
+          )}
+          {section.body}
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function RecordEditor({
   open,
   title,
@@ -117,37 +160,7 @@ export function RecordEditor({
         </>
       }
     >
-      {sections.map((section) => (
-        <div
-          key={section.id}
-          data-testid={testIds.section(section.id)}
-          className="flex flex-none flex-col"
-        >
-          <SectionHeader
-            label={section.title}
-            tag={section.tag}
-            note={
-              section.noteIsHelp ? (
-                <span className="wv-touch:hidden">{section.note}</span>
-              ) : (
-                section.note
-              )
-            }
-            sticky={false}
-          />
-          {section.fields.length === 0 && !section.folded ? null : (
-            <div className="wv-touch-card flex flex-col">
-              <FieldRows fields={section.fields} />
-              {section.folded ? (
-                <Fold open={section.folded.open}>
-                  <FieldRows fields={section.folded.fields} />
-                </Fold>
-              ) : null}
-            </div>
-          )}
-          {section.body}
-        </div>
-      ))}
+      <EditorSections sections={sections} />
       {children}
       {error ? (
         <div

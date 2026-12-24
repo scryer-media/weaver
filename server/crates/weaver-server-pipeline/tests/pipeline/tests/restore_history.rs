@@ -2357,6 +2357,7 @@ async fn a_restart_finds_the_staging_directory_the_job_chose() {
     set_categories(
         &pipeline,
         vec![weaver_server_settings::categories::CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             id: 0,

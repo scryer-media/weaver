@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, port, TLS, connections, priority, backfill, retention, speed cap, quota, posting), tests a server's connection, switches Usenet posting, adds or edits categories, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed of one held there, sets up indexers searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, adds, edits, tests or removes webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install or update Python or Go for scripts.
+description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, TLS, connections, priority, backfill, speed cap, quota, posting), tests one, switches Usenet posting, adds or edits categories, adds, edits, tests or deletes SMB shares finished jobs are sent to, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed, sets up indexers searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, manages webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, disable or test a news server, add or edit a download category, send finished downloads to a NAS or SMB share, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install Python or Go for scripts.
 ---
 
-# Configure news servers, categories, webhooks and script toolchains, add cross-seeds, write rules
+# Configure news servers, categories, SMB shares, webhooks and script toolchains, add cross-seeds, write rules
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -73,6 +73,11 @@ is shown to the operator first and waits for a yes.
 | `SetWebhookEnabled` | `setWebhookEnabled` | ADMIN |
 | `RemoveWebhook` | `removeWebhook` | ADMIN |
 | `TestWebhook` | `testWebhook` | ADMIN |
+| `ListSmbShares` | `smbShares` | ADMIN |
+| `AddSmbShare` | `addSmbShare` | ADMIN |
+| `UpdateSmbShare` | `updateSmbShare` | ADMIN |
+| `DeleteSmbShare` | `deleteSmbShare` | ADMIN |
+| `TestSmbShare` | `testSmbShare` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -85,21 +90,23 @@ Each file's leading comment gives its purpose and a variables example.
   password, username or API key.
 - A connection test contacts the operator's news provider. `AddServer` and
   `UpdateServer` on an active server test before saving, and
-  `TestServerConnection` always does. Each needs a yes that names the host.
+  `TestServerConnection` always does. `TestSmbShare` contacts the share's
+  server; saving a share contacts nothing. Each needs a yes that names the
+  host.
 - Logins and API keys only from a file or environment variable the operator set, via
   `scripts/add-secret.sh`. Never ask for one in the conversation, never print
   one, never put one on a command line.
 - Updates replace the record. Build the input from the stored state, change
   only the agreed fields (`references/servers.md`,
-  `references/categories.md`).
+  `references/categories.md`, `references/shares.md`).
 - Never send `route`, `routing`, `postingRouting` or a category's torrent
   fields, never set a new adopted certificate, never reset quota usage.
   Give the web UI area instead. `postingAllowed` and `postingRoute` are
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing"). An indexer, a rule or a webhook is removed only when
-  the operator asks for that one.
+  (references, "Removing"). An SMB share, an indexer, a rule or a webhook is
+  removed only when the operator asks for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -112,10 +119,11 @@ Each file's leading comment gives its purpose and a variables example.
    - categories: `references/categories.md`
    - apps linked with OAuth: "Connected apps" below
    - webhooks: `references/webhooks.md`, in place of steps 2 to 8
+   - SMB shares, and sending a category's jobs to one: `references/shares.md`
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or
-   `ListCategories`). Show one line per item, not raw JSON:
+   `ListCategories`, `ListSmbShares`). Show one line per item, not raw JSON:
 
    ```sh
    jq -r '.data.servers[] | "\(.id) \(.host):\(.port) tls=\(.tls) conns=\(.connections) active=\(.active) prio=\(.priority) backfill=\(.backfill)"' servers.json
@@ -131,11 +139,13 @@ Each file's leading comment gives its purpose and a variables example.
    - Server add: write `{"input": {...}}` with jq.
    - Login: `sh "$S"/scripts/add-secret.sh vars.json username vars.json --env NNTP_USER`
      (same for `password`). Leave both out of an update to keep them.
-   - Category: `{id, input: {name, destDir, aliases}}` from the list entry.
+   - Category: `{id, input: {name, destDir, aliases}}` from the list entry;
+     `shareDest` only when it changes.
+   - SMB share: from the list entry (`references/shares.md`).
 
 5. **Show the change**:
    `sh "$S"/scripts/show-change.sh before.json vars.json`, where `before.json`
-   is `.data.server` from `server.json`, the category's list entry, or `{}`
+   is `.data.server` from `server.json`, the category's or share's list entry, or `{}`
    for an add. Present its lines as before/after. Add a plain note when:
    - the server is active: saving tests it against `<host>` first;
    - a field shows as cleared or reset (`tlsCaCert`, the adopted
@@ -152,7 +162,8 @@ Each file's leading comment gives its purpose and a variables example.
 
 8. **Test on request**: `TestServerConnection` with `{"id": N}`, after a yes
    naming the host. Report `success`, `message`, `latencyMs`; for a
-   certificate that names another host, see `references/servers.md`.
+   certificate that names another host, see `references/servers.md`. A share:
+   `TestSmbShare`, whose outcomes are in `references/shares.md`.
 
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they

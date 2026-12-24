@@ -3023,3 +3023,37 @@ kind = "sql"
 file = "migrations/0192_webhooks/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 193
+description = "SMB shares"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0193_smb_shares/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0193_smb_shares/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 194
+description = "Share sends"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0194_share_sends/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0194_share_sends/postgres.sql"
+engine = "postgres"
+scope = "all"

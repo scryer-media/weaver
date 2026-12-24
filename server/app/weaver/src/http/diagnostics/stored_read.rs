@@ -43,6 +43,7 @@ use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_rules_store::RulesStore;
+use weaver_server_core::shares::SharesPersistenceQueries;
 
 use super::archive::{ManifestStep, ManifestTable};
 use super::sanitize::{Guard, StoredNames};
@@ -68,6 +69,7 @@ pub(super) const STEP_LOGIN: &str = "login";
 pub(super) const STEP_SIGN_IN_PROVIDER: &str = "sign-in provider";
 pub(super) const STEP_SCHEDULES: &str = "schedules";
 pub(super) const STEP_PROXIES: &str = "proxy profiles";
+pub(super) const STEP_SHARES: &str = "SMB shares";
 pub(super) const STEP_EGRESS: &str = "egress interfaces";
 pub(super) const STEP_POOLS: &str = "proxy pools";
 pub(super) const STEP_DNS_LISTS: &str = "DNS server lists";
@@ -92,6 +94,7 @@ pub(super) const STEPS: [&str; 21] = [
     STEP_SIGN_IN_PROVIDER,
     STEP_SCHEDULES,
     STEP_PROXIES,
+    STEP_SHARES,
     STEP_EGRESS,
     STEP_POOLS,
     STEP_DNS_LISTS,
@@ -397,6 +400,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         || db.list_proxy_profiles(),
         |stored, value| {
             stored.proxies = value;
+        },
+    ))?;
+    go(read.one(
+        STEP_SHARES,
+        || db.list_shares(),
+        |stored, value| {
+            stored.shares = value;
         },
     ))?;
     go(read.one(

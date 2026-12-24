@@ -71,6 +71,7 @@ impl StoredCredentialQueries for Database {
         let encrypted_credentials_exist = self.run_sql_blocking_read(async move {
             for query in [
                 "SELECT password FROM servers WHERE password IS NOT NULL",
+                "SELECT password FROM smb_shares WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
                 "SELECT api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
@@ -142,6 +143,10 @@ impl StoredCredentialQueries for Database {
                 (
                     "server",
                     "SELECT id, password FROM servers WHERE password IS NOT NULL",
+                ),
+                (
+                    "SMB share",
+                    "SELECT id, password FROM smb_shares WHERE password IS NOT NULL",
                 ),
                 (
                     "RSS feed",
@@ -290,6 +295,39 @@ impl StoredCredentialQueries for Database {
                 tracing::info!(
                     count = server_rows.len(),
                     "encrypted plaintext server passwords"
+                );
+            }
+
+            let share_rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT id, password FROM smb_shares WHERE password IS NOT NULL",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|row| Ok((row.i64("id")?, row.text("password")?)))
+            .collect::<Result<Vec<_>, StateError>>()?
+            .into_iter()
+            .filter(|(_, pw)| !pw.is_empty() && !is_encrypted(pw))
+            .collect::<Vec<_>>();
+
+            for (id, plaintext) in &share_rows {
+                let val = Some(plaintext.clone());
+                if let Some(encrypted) =
+                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                {
+                    SqlRuntime::execute(
+                        datastore.write_exec(),
+                        "UPDATE smb_shares SET password = {} WHERE id = {}",
+                        &[SqlArg::Text(encrypted), SqlArg::I64(*id)],
+                    )
+                    .await?;
+                }
+            }
+            if !share_rows.is_empty() {
+                tracing::info!(
+                    count = share_rows.len(),
+                    "encrypted plaintext SMB share passwords"
                 );
             }
 

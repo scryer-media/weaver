@@ -144,6 +144,7 @@ export const nextDe: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} der Reparatur",
   "next.status.percentOf.EXTRACTING": "{{percent}} des Entpackens",
   "next.status.percentOf.MOVING": "{{percent}} des Verschiebens",
+  "next.status.percentOf.SENDING": "{{percent}} des Sendens an die Freigabe",
   "next.status.wait.propagation_delay": "Verbreitungsverzögerung",
   "next.downloads.search": "Downloads durchsuchen",
   "next.downloads.resumeAll": "Weaver fortsetzen",
@@ -524,6 +525,7 @@ export const nextDe: LocaleDictionary = {
   "next.job.while.REPAIRING": "beim Reparieren",
   "next.job.while.EXTRACTING": "beim Entpacken",
   "next.job.while.MOVING": "beim Verschieben",
+  "next.job.while.SENDING": "beim Senden an die Freigabe",
   "next.job.thisPhase": "diese Phase",
   "next.job.overDownloading": "über {{span}} Download",
   "next.job.recovery": "Wiederherstellung",
@@ -761,6 +763,7 @@ export const nextDe: LocaleDictionary = {
   "next.settings.panel.general": "Allgemein",
   "next.settings.panel.servers": "Anbieter",
   "next.settings.panel.serversNote": "in Prioritätsreihenfolge versucht",
+  "next.settings.panel.shares": "SMB-Freigaben",
   "next.settings.panel.security": "Sicherheit",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Kategorien",
@@ -917,6 +920,9 @@ export const nextDe: LocaleDictionary = {
     "Wenig Speicherplatz: braucht {{need}}, {{free}} frei",
   "next.status.wait.disk_space_unread":
     "Wartet auf eine Datenträgermessung: braucht {{need}}",
+  "next.status.wait.share_unreachable": "Warten auf die Freigabe",
+  "next.status.wait.share_full": "Freigabe ist voll",
+  "next.status.wait.share_busy": "Freigabe ist ausgelastet",
   "next.status.wait.disk_too_small": "Datenträger zu klein",
   "next.status.wait.disk_too_small_need":
     "Datenträger zu klein: braucht {{need}}, fasst {{most}}",
@@ -3145,6 +3151,7 @@ export const nextDe: LocaleDictionary = {
   "next.categories.torrentRoute": "Eigene Torrent-Netzwerkroute",
   "next.categories.routeOwn": "Unter Routen bearbeiten",
   "next.networking.defaultTorrent": "Standard-Torrent",
+  "next.networking.shareDiscovery": "SMB-Serversuche",
   "next.networking.deletedRoute": "eine gelöschte Route",
   "next.networking.torrentCategory": "[Kategorie] {{name}}",
   "next.networking.torrentTracker": "[Tracker-Regel] {{name}}",
@@ -3539,6 +3546,7 @@ export const nextDe: LocaleDictionary = {
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Usenet-Posting",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Wie Download",
   "next.networking.postingRoute": "{{name}} (Posting)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -4853,4 +4861,51 @@ export const nextDe: LocaleDictionary = {
     "Die Benutzerdaten des Anbieters haben ein nicht unterstütztes Format.",
   "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
     "Weaver konnte keine sichere Anmeldung erstellen.",
+
+  // SMB shares
+  "next.shares.smbShare": "SMB-Freigabe",
+  "next.shares.add": "Freigabe hinzufügen",
+  "next.shares.remove": "Freigabe entfernen",
+  "next.shares.removeBody": "{{name}} entfernen?",
+  "next.shares.empty": "Keine SMB-Freigaben",
+  "next.shares.share": "Freigabe",
+  "next.shares.encryption": "Verschlüsselung verlangen",
+  "next.shares.verify": "Uploads prüfen",
+  "next.shares.domain": "Domäne",
+  "next.shares.findServers": "Server suchen",
+  "next.shares.chooseShare": "Freigabe wählen",
+  "next.shares.searching": "Suche läuft…",
+  "next.shares.noServers": "Keine Server gefunden",
+  "next.shares.noShares": "Keine Freigaben gefunden",
+  "next.shares.saved": "Gespeichert",
+  "next.shares.onNetwork": "In deinem Netzwerk",
+  "next.shares.searchingMark": "Suche läuft",
+  "next.shares.enterAddress": "Adresse eingeben",
+  "next.shares.shares": "Freigaben",
+  "next.shares.signedIn": "Angemeldet",
+  "next.shares.signInRefused": "Anmeldung abgelehnt",
+  "next.shares.sendTo": "Senden an",
+  "next.shares.dropped": "{{count}} weitere nicht aufgeführt",
+  "next.shares.room": "{{free}} von {{total}} frei",
+  "next.shares.outcome.OK": "Die Freigabe hat geantwortet",
+  "next.shares.outcome.ROUTE_DOWN": "Die Route ist ausgefallen",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Die Route führt über einen Proxy, der das lokale Netzwerk nicht durchsuchen kann",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "Das System hat der Suche keinen Socket gegeben",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Der Server antwortet nicht",
+  "next.shares.outcome.SHARE_FULL": "Die Freigabe ist voll",
+  "next.shares.outcome.QUOTA_FULL": "Das Kontingent des Kontos ist erschöpft",
+  "next.shares.outcome.SHARE_BUSY": "Die Freigabe ist ausgelastet",
+  "next.shares.outcome.SIGN_IN_REFUSED":
+    "Der Server hat die Anmeldung abgelehnt",
+  "next.shares.outcome.ACCESS_DENIED":
+    "Das Konto darf die Freigabe nicht nutzen",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "Der Server bietet keine Verschlüsselung an",
+  "next.shares.outcome.SHARE_NOT_FOUND": "Der Server hat keine solche Freigabe",
+  "next.shares.outcome.TAMPERED":
+    "Die Antworten des Servers bestehen die Signaturprüfung nicht",
+  "next.shares.outcome.PROTOCOL_ERROR":
+    "Der Server hat das SMB-Protokoll verletzt",
 };

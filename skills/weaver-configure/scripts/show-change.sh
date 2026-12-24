@@ -3,9 +3,10 @@
 #
 # Usage: show-change.sh <before.json> <after.json>
 #   <before.json>  the current object: one server from ServerSettings
-#                  (.data.server), one category from ListCategories,
-#                  one indexer from CrossSeedIndexers or one webhook from
-#                  WebhookSettings (.data.webhook).
+#                  (.data.server), one category from ListCategories, one
+#                  share from ListSmbShares, one indexer from
+#                  CrossSeedIndexers or one webhook from WebhookSettings
+#                  (.data.webhook).
 #                  For an add, a file holding {}.
 #   <after.json>   the variables file for the write ({"input": {...}}), or
 #                  the bare input object.
@@ -14,8 +15,9 @@
 # the input leaves out are shown at what Weaver will store: the default or
 # cleared value, or nothing when Weaver keeps the stored value (password,
 # maxDownloadSpeed, downloadQuota, username, the route, postingAllowed, the
-# posting route; postingAllowed left out of an add is false). The username,
-# password and API key are never printed: a value being sent shows as <new secret>. The
+# posting route, a category's shareDest, a share's options; postingAllowed
+# left out of an add is false). The username, password and API key are never
+# printed: a value being sent shows as <new secret>. The
 # adopted certificate shows as its length only. Of a webhook's address only the
 # scheme, host and port are printed, and of its headers only the names.
 set -eu
@@ -26,7 +28,11 @@ after=${2:?usage: show-change.sh <before.json> <after.json>}
 jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   ($a[0] | (.input // .)) as $A
   | ($b[0] // {}) as $B
-  | (if $A | has("address") then "webhook" elif $A | has("host") then "server" elif $A | has("url") then "indexer" else "category" end) as $kind
+  | (if $A | has("address") then "webhook"
+     elif $A | has("share") then "share"
+     elif $A | has("host") then "server"
+     elif $A | has("url") then "indexer"
+     else "category" end) as $kind
   | ($B | length == 0) as $adding
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
@@ -36,14 +42,20 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
      elif $kind == "webhook" then
        ["name", "enabled", "events", "method", "address", "route", "contentType",
         "bodyTemplate", "headers"]
-     else ["name", "destDir", "aliases"] end) as $fields
+     elif $kind == "share" then
+       ["name", "host", "port", "share", "domain", "requireEncryption", "verifyUploads"]
+     else ["name", "destDir", "aliases", "shareDest"] end) as $fields
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
      elif $kind == "indexer" then {categories: []}
      elif $kind == "webhook" then {bodyTemplate: null, headers: []}
+     elif $kind == "share" then
+       (if $adding
+        then {port: 445, domain: "", requireEncryption: false, verifyUploads: true}
+        else {} end)
      else {destDir: null, aliases: ""} end) as $defaults
-  | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute"] as $kept
+  | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute", "shareDest"] as $kept
   | def quota: if type == "object"
       then {enabled, limitBytes, period, resetTimeMinutesLocal,
             weeklyResetWeekday, monthlyResetDay}
@@ -61,8 +73,10 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       if $k == "downloadQuota" and ($v | type) == "object"
       then ($v | quota | to_entries[] | ["\($k).\(.key)", .value])
       else [$k, $v] end;
+  # An update of a share always sends its username, so only a new one is a change.
   def secrets: ["username", "password", "apiKey", "signingSecret"][] as $f
       | select($A | has($f))
+      | select($kind != "share" or $f != "username" or $A.username != $B.username)
       | "\($f): \(if $A[$f] == null then "<cleared>" else "<new secret>" end)";
   [ $fields[] as $k
     | if ($A | has($k)) then [$k, ($A[$k] | if $k == "downloadQuota" then quota else . end)]

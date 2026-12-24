@@ -53,6 +53,7 @@ mod tests {
 
     fn history_row(id: u64) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             job_id: id,
             job_hash: None,
             name: "lantern".to_string(),

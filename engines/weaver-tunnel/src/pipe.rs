@@ -124,6 +124,12 @@ pub enum Purpose {
     },
     // Any other fetch Weaver makes over HTTP.
     Outbound,
+    // A connection to a saved SMB share.
+    Share {
+        share: u32,
+    },
+    // A connection to an SMB server no share is saved for.
+    ShareHost,
     // A torrent session's peers over TCP.
     Torrent,
     // The built-in I2P router's transport links to other routers over TCP:
@@ -636,7 +642,7 @@ pub struct ResolveTimedOut {
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{said}")]
 pub struct HostLookupFailed {
-    pub(crate) failure: LookupFailure,
+    pub failure: LookupFailure,
     said: String,
 }
 
@@ -644,7 +650,7 @@ impl HostLookupFailed {
     // `error`, as the host resolver returned it, with the same kind. The
     // system gives no code for why a lookup failed, only words, so this is
     // the one place those words are read: once, into a variant.
-    pub(crate) fn of(error: io::Error) -> io::Error {
+    pub fn of(error: io::Error) -> io::Error {
         let said = error.to_string();
         io::Error::new(
             error.kind(),

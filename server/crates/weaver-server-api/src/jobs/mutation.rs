@@ -2113,6 +2113,7 @@ mod tests {
     // directory the pipeline owns.
     fn history_row(job_id: u64, output_dir: &std::path::Path) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

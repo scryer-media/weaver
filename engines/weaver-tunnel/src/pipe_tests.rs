@@ -2993,6 +2993,8 @@ async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
         Purpose::TorrentHttp,
         Purpose::TorrentWebSeed,
         Purpose::Feed { feed: 1 },
+        Purpose::Share { share: 1 },
+        Purpose::ShareHost,
         Purpose::Probe,
         Purpose::Dns,
         Purpose::Datagram,

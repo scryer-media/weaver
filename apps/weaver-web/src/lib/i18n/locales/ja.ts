@@ -56,6 +56,7 @@ const ja: LocaleDictionary = {
   "status.postProcessing": "後処理中",
   "status.awaitingQueueScripts": "キュースクリプト待ち",
   "status.moving": "移動中",
+  "status.sending": "共有へ送信中",
   "status.complete": "完了",
   "status.failed": "失敗",
   "status.paused": "一時停止",
@@ -65,6 +66,7 @@ const ja: LocaleDictionary = {
   "phase.repairing": "修復中",
   "phase.extracting": "展開中",
   "phase.moving": "移動中",
+  "phase.sending": "共有へ送信中",
 
   // Actions
   "action.pause": "一時停止",

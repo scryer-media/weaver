@@ -1882,7 +1882,8 @@ pub(crate) fn job_status_label(status: &JobStatus) -> &'static str {
         JobStatus::Repairing => "repairing",
         JobStatus::QueuedExtract => "queued_extract",
         JobStatus::Extracting => "extracting",
-        JobStatus::Moving => "moving",
+        // One label for the files' way to where they end, here or on a share.
+        JobStatus::Moving | JobStatus::Sending => "moving",
         JobStatus::QueuedPostProcessing => "queued_post_processing",
         JobStatus::PostProcessing => "post_processing",
         JobStatus::Complete => "complete",

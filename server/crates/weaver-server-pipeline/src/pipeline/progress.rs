@@ -23,7 +23,7 @@ const fn stage_kind_for_phase(
         JobPhase::Downloading => JobStageKind::Download,
         JobPhase::Repairing => JobStageKind::Repair,
         JobPhase::Extracting => JobStageKind::Extract,
-        JobPhase::Moving => JobStageKind::Move,
+        JobPhase::Moving | JobPhase::Sending => JobStageKind::Move,
     }
 }
 

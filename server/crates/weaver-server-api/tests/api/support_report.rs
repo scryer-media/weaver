@@ -77,6 +77,7 @@ fn seed_history_job_with_facts(h: &TestHarness, job_id: u64, facts: Option<Strin
     h.db.archive_job(
         JobId(job_id),
         &JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,
@@ -381,6 +382,7 @@ async fn a_retired_torrent_job_reports_from_its_hash() {
     h.db.archive_job(
         JobId(44),
         &JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::Protocol::Torrent,
             job_id: 44,
             job_hash: Some(HASH.to_vec()),

@@ -50,6 +50,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     diskNeedBytes
@@ -107,6 +108,11 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     category: storedCategory
     tags
     outputDir
+    outputShare {
+      host
+      share
+      path
+    }
     createdAt
     completedAt
     deleteOperation {
@@ -876,6 +882,11 @@ export const JOB_QUERY = gql`
         outcome
         error
         outputDir
+        outputShare {
+          host
+          share
+          path
+        }
         createdAt
       }
       historyItem {
@@ -976,6 +987,11 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         outcome
         error
         outputDir
+        outputShare {
+          host
+          share
+          path
+        }
         createdAt
       }
       historyItem {
@@ -1754,6 +1770,10 @@ export const CATEGORY_EDITOR_QUERY = gql`
       contentLayout
       incompleteDir
       incompleteOff
+      shareDest {
+        shareId
+        folder
+      }
     }
   }
   ${CATEGORY_FIELDS}

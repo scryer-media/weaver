@@ -781,6 +781,8 @@ pub enum JobStatus {
     Moving,
     QueuedPostProcessing,
     PostProcessing,
+    // Sending the delivered files to the SMB share the job's category names.
+    Sending,
     Complete,
     // Delivered with what extracted; at least one member is damaged or
     // missing. Terminal like Complete; clients see it as failed.
@@ -821,6 +823,7 @@ impl JobStatus {
                 | Self::Moving
                 | Self::QueuedPostProcessing
                 | Self::PostProcessing
+                | Self::Sending
         )
     }
 
@@ -843,6 +846,7 @@ impl JobStatus {
             Self::Moving => "moving",
             Self::QueuedPostProcessing => "queued_post_processing",
             Self::PostProcessing => "post_processing",
+            Self::Sending => "sending",
             Self::Complete => "complete",
             Self::Partial => "partial",
             Self::Failed { .. } => "failed",
@@ -883,6 +887,7 @@ impl JobStatus {
             | Self::Moving
             | Self::QueuedPostProcessing
             | Self::PostProcessing
+            | Self::Sending
             | Self::Paused
             | Self::FetchingMetadata
             | Self::CheckingFiles
@@ -1062,6 +1067,7 @@ pub fn derive_legacy_job_status(
         PostState::Finalizing => JobStatus::Moving,
         PostState::QueuedPostProcessing => JobStatus::QueuedPostProcessing,
         PostState::PostProcessing => JobStatus::PostProcessing,
+        PostState::Sending => JobStatus::Sending,
         PostState::Repairing => JobStatus::Repairing,
         PostState::QueuedRepair => JobStatus::QueuedRepair,
         PostState::Verifying | PostState::AwaitingRepair => JobStatus::Verifying,
@@ -1097,6 +1103,7 @@ pub fn job_status_from_persisted_str(status: &str, error: Option<&str>) -> JobSt
         "moving" => JobStatus::Moving,
         "queued_post_processing" => JobStatus::QueuedPostProcessing,
         "post_processing" => JobStatus::PostProcessing,
+        "sending" => JobStatus::Sending,
         "complete" => JobStatus::Complete,
         "partial" => JobStatus::Partial,
         "failed" => JobStatus::Failed {
@@ -1170,6 +1177,11 @@ pub fn runtime_lanes_from_status_snapshot(
         JobStatus::PostProcessing => (
             DownloadState::Complete,
             PostState::PostProcessing,
+            RunState::Active,
+        ),
+        JobStatus::Sending => (
+            DownloadState::Complete,
+            PostState::Sending,
             RunState::Active,
         ),
         JobStatus::Complete | JobStatus::Partial => (

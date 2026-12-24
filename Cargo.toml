@@ -113,6 +113,9 @@ weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
+# SMB shares. An unpublished crate, on a development branch only: a pinned
+# published version replaces the path before any release.
+smb-share = { path = "../../../smb-share", default-features = false }
 anyhow = "1"
 arc-swap = "1.9"
 arrayvec = "0.7"

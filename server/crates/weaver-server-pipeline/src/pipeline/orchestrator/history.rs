@@ -26,6 +26,7 @@ impl Pipeline {
         self.inflight_moves.remove(&job_id);
         self.deferred_moves.remove(&job_id);
         self.moves_awaiting_disk.remove(&job_id);
+        self.share_sends.forget(job_id);
         self.reserved_complete_destinations.remove(&job_id);
         self.delivery_renames.remove(&job_id);
         self.active_download_passes.remove(&job_id);
@@ -175,7 +176,12 @@ impl Pipeline {
             )
         });
 
+        // A failed job's files stay here, whatever part of them was sent.
+        let output_share = completed
+            .then(|| self.share_sends.output_of(job_id))
+            .flatten();
         let row = crate::JobHistoryRow {
+            output_share: output_share.clone(),
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
@@ -203,6 +209,8 @@ impl Pipeline {
         let (download_state, post_state, run_state) =
             crate::jobs::model::runtime_lanes_from_status_snapshot(&state.status);
         let finished = JobInfo {
+            send_wait: None,
+            output_share,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(state.job_hash),

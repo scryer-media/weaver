@@ -89,6 +89,7 @@ use weaver_server_core::proxies::{
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_rules_store::RuleId;
+use weaver_server_core::shares::ShareConfig;
 
 use super::archive::{Component, Form};
 
@@ -271,6 +272,7 @@ pub(super) struct StoredNames {
     pub(super) servers: Vec<ServerConfig>,
     pub(super) schedules: Vec<ScheduleEntry>,
     pub(super) proxies: Vec<ProxyProfile>,
+    pub(super) shares: Vec<ShareConfig>,
     pub(super) egress: Vec<EgressInterface>,
     pub(super) pools: Vec<ProxyPool>,
     pub(super) dns_lists: Vec<DnsServerList>,
@@ -800,7 +802,8 @@ const NAME_HEADS: &[&str] = &[
 ];
 
 // Whole field names that carry names without saying so: a recovery record's
-// `as`, `over` and the member lists of a repair verdict.
+// `as`, `over` and the member lists of a repair verdict; and the name of the
+// SMB share a job was sent to, which may be deleted since.
 const NAME_KEYS: &[&str] = &[
     "as",
     "over",
@@ -811,6 +814,7 @@ const NAME_KEYS: &[&str] = &[
     "unrepaired",
     "withheld",
     "normalizedkey",
+    "share",
 ];
 
 const HOST_HEADS: &[&str] = &["host", "hostname", "address", "addr", "peer", "server"];
@@ -1267,6 +1271,9 @@ impl StandIns {
             if let Some(dest_dir) = &category.dest_dir {
                 table.numbered_dir(Path::new(dest_dir));
             }
+            if let Some(dest) = &category.share_dest {
+                table.name(&dest.folder, &format!("{stand_in}/folder"));
+            }
         }
 
         // Jobs, by id. Jobs that share a name share its stand-in, and it
@@ -1408,7 +1415,8 @@ impl StandIns {
             }
         }
 
-        // Schedules, egress interfaces, proxies, pools, scripts and feeds.
+        // Schedules, egress interfaces, proxies, SMB shares, pools, scripts and
+        // feeds.
         let mut count = 0;
         for schedule in &stored.schedules {
             count += usize::from(table.name(&schedule.label, &format!("schedule-{}", count + 1)));
@@ -1445,6 +1453,14 @@ impl StandIns {
             {
                 table.identity(key, &format!("{stand_in}/key"));
             }
+        }
+        for share in &stored.shares {
+            let stand_in = format!("share-{}", share.id);
+            table.name(&share.name, &stand_in);
+            table.name(&share.share, &format!("{stand_in}/folder"));
+            table.name(&share.domain, &format!("{stand_in}/domain"));
+            table.identity(&share.host, &stand_in);
+            table.identity(&share.username, &format!("{stand_in}/account"));
         }
         for pool in &stored.pools {
             table.name(&pool.name, &format!("proxy-pool-{}", pool.id));
@@ -3342,6 +3358,55 @@ mod json_log_spellings {
     // handshake, and its interface address once the DHT listens there. The
     // package holds none of them: the keys and the host become the proxy's
     // stand-ins, the address its shape.
+    #[test]
+    fn a_share_line_names_no_host_account_or_share() {
+        let stored = StoredNames {
+            shares: vec![ShareConfig {
+                id: 3,
+                name: "Attic storage".into(),
+                host: "vault.home.example".into(),
+                share: "family-media".into(),
+                username: "media-writer".into(),
+                domain: "HOME-LAB".into(),
+                ..ShareConfig::default()
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        assert_eq!(
+            table.sanitize_str(
+                "INFO Attic storage: HOME-LAB media-writer signed in to vault.home.example, family-media"
+            ),
+            "INFO share-3: share-3/domain share-3/account signed in to share-3, share-3/folder"
+        );
+    }
+
+    // Where a job was sent outlives the share it was sent to, and a
+    // category's folder on a share is as private as its folder here.
+    #[test]
+    fn a_sent_jobs_share_is_named_nowhere_once_the_share_is_deleted() {
+        let stored = StoredNames {
+            categories: vec![CategoryConfig {
+                share_dest: Some(weaver_server_core::categories::ShareDestination {
+                    share_id: 3,
+                    folder: "Family/Holidays".into(),
+                }),
+                ..CategoryConfig::named("tv".into())
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let document = table
+            .sanitize_json(
+                br#"{"outputShare":{"shareId":3,"host":"vault.home.example","share":"family-media","path":"Family/Holidays/Lake.2024"}}"#,
+            )
+            .expect("json");
+        let text = String::from_utf8(document).expect("text");
+        for value in ["vault", "family-media", "Family/Holidays", "Lake.2024"] {
+            assert!(!text.contains(value), "{value} in {text}");
+        }
+    }
+
     #[test]
     fn a_wireguard_tunnel_line_names_no_key_host_or_address() {
         use base64::Engine as _;
