@@ -635,6 +635,12 @@ function applied(name: string, variables: Record<string, unknown>) {
       "id" | "hasPassword"
     > & { password?: string };
     smbShares = [...smbShares, { ...input, id: 9, hasPassword: true }];
+  } else if (name === "MoveJobToTop") {
+    queuePage = pageOf([
+      ...queuePage.items.filter((job) => job.id === variables.id),
+      ...queuePage.items.filter((job) => job.id !== variables.id),
+    ]);
+    for (const follower of queueFollowers) follower(queuePage);
   } else if (name === "DeleteSmbShare") {
     smbShares = smbShares.filter(({ id }) => id !== variables.id);
   }

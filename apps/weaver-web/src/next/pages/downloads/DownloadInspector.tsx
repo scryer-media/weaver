@@ -13,6 +13,7 @@ import {
   RESUME_JOB_MUTATION,
   SET_TORRENT_FORCED_MUTATION,
   SET_TORRENT_SUPER_SEEDING_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
   UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
 import { useBackDismiss } from "@/lib/android-back";
@@ -319,6 +320,7 @@ export function DownloadInspector({
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [cancelState, cancelJob] = useMutation(CANCEL_JOB_MUTATION);
   const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [stopState, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
@@ -643,7 +645,7 @@ export function DownloadInspector({
             className="flex-auto justify-center"
             onClick={() => {
               setFailure(null);
-              void updateJobs({ ids: [job.id], priority: "HIGH" }).then(settle);
+              void moveToTop({ id: job.id }).then(settle);
             }}
           >
             {t("next.inspector.topOfQueue")}

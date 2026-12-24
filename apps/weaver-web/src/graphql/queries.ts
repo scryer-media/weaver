@@ -1535,6 +1535,12 @@ export const RESUME_CLASS_MUTATION = gql`
   }
 `;
 
+export const MOVE_JOB_TO_TOP_MUTATION = gql`
+  mutation MoveJobToTop($id: Int!) {
+    reorderQueueItem(id: $id, kind: TOP)
+  }
+`;
+
 export const UPDATE_JOBS_MUTATION = gql`
   mutation UpdateJobs($ids: [Int!]!, $category: String, $priority: String) {
     updateJobs(ids: $ids, category: $category, priority: $priority)

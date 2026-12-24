@@ -42,7 +42,7 @@ import {
   SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_QUEUE_ITEMS_PRIORITY_MUTATION,
   STORAGE_VOLUMES_QUERY,
-  UPDATE_JOBS_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
 } from "@/graphql/queries";
 import {
   formatJobReleaseName,
@@ -554,7 +554,7 @@ export function DownloadsPage() {
   const [, cancelJob] = useMutation<{ cancelJob: boolean }>(
     CANCEL_JOB_MUTATION,
   );
-  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
@@ -1174,7 +1174,7 @@ export function DownloadsPage() {
         onPause: () => pauseRow(id, true),
         onResume: () => pauseRow(id, false),
         onTop: () =>
-          void updateJobs({ ids: [id], priority: "HIGH" }).then((result) => {
+          void moveToTop({ id }).then((result) => {
             if (result.error) setReport(torrentErrorText(result.error));
             refreshQueue();
           }),

@@ -26,7 +26,7 @@ import {
   JOB_QUERY,
   TV_JOB_QUERY,
   TV_JOB_UPDATES_SUBSCRIPTION,
-  UPDATE_JOBS_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
   PAUSE_JOB_MUTATION,
   RECHECK_TORRENT_MUTATION,
   REDOWNLOAD_JOB_MUTATION,
@@ -587,7 +587,7 @@ export function JobDetail({
   const [, forgetDuplicateIdentity] = useMutation(
     FORGET_DUPLICATE_IDENTITY_MUTATION,
   );
-  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [, pauseJob] = useMutation(PAUSE_JOB_MUTATION);
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [, cancelJob] = useMutation(CANCEL_JOB_MUTATION);
@@ -2183,7 +2183,7 @@ export function JobDetail({
                     disabled: busy,
                     onSelect: () =>
                       void run(t("next.inspector.topOfQueue"), () =>
-                        updateJobs({ ids: [job.id], priority: "HIGH" }),
+                        moveToTop({ id: job.id }),
                       ),
                   },
                 ]),

@@ -1052,7 +1052,7 @@ async function reported(page) {
 test("what a page reports stands at its top right, as wide as its words, clear of every action", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
-    for (const name of ["UpdateJobs", "PauseJob"])
+    for (const name of ["MoveJobToTop", "PauseJob"])
       window.androidFixture.refuse(name, "INTERNAL");
   });
   await row(page, 2).getByRole("button").focus();
@@ -1593,4 +1593,61 @@ test("a day reads the same in Monitoring as in the TV's other lists", async () =
     }
     await close();
   }
+});
+
+test("Top of queue moves the job to the top and leaves its priority, from each place that offers it", async () => {
+  const waiting = async (options) => {
+    const opened = await open(options);
+    await opened.page.evaluate(() => {
+      for (const id of [2, 3])
+        window.androidFixture.editJob(id, { status: "QUEUED" });
+    });
+    return opened;
+  };
+  const moved = async (page) => {
+    await page.waitForFunction(() => window.androidFixture.sent.length > 0);
+    assert.deepEqual(await sent(page), [
+      { name: "MoveJobToTop", variables: { id: 3 } },
+    ]);
+  };
+  /** The rows of the two waiting downloads, in the order they are drawn. */
+  const inOrder = (page, order) =>
+    page.waitForFunction(
+      (order) =>
+        [...document.querySelectorAll('[data-testid^="queue-row-"]')]
+          .map((one) => one.dataset.testid)
+          .filter((id) => /^queue-row-[23]$/.test(id))
+          .join() === order.map((id) => `queue-row-${id}`).join(),
+      order,
+    );
+
+  // The line's own actions.
+  const line = await waiting();
+  await inOrder(line.page, [2, 3]);
+  await row(line.page, 3).getByRole("button").focus();
+  await line.page.keyboard.press("Enter");
+  await line.page.getByTestId("context-menu-item-top").focus();
+  await line.page.keyboard.press("Enter");
+  await moved(line.page);
+  await inOrder(line.page, [3, 2]);
+  await line.close();
+
+  // The job's page.
+  const job = await waiting({ path: "/jobs/3" });
+  await job.page.getByRole("button", { name: "Top of queue" }).focus();
+  await job.page.keyboard.press("Enter");
+  await moved(job.page);
+  await job.page.evaluate(() => window.androidFixture.navigate("/"));
+  await inOrder(job.page, [3, 2]);
+  await job.close();
+
+  // The panel a browser opens beside the list.
+  const beside = await waiting({ form: null });
+  await inOrder(beside.page, [2, 3]);
+  await row(beside.page, 3).click();
+  await beside.page.getByTestId("inspector-close").waitFor();
+  await beside.page.getByRole("button", { name: "Top of queue" }).click();
+  await moved(beside.page);
+  await inOrder(beside.page, [3, 2]);
+  await beside.close();
 });
