@@ -422,6 +422,13 @@ impl TorrentService {
             JobEnv::of_pipeline(pipeline, writers, buffers),
             clock,
         );
+        // Before any session opens: the pipeline gives its rates only to the
+        // client seated in its queue, once it runs.
+        service
+            .inner
+            .sessions
+            .rates()
+            .set(pipeline.torrent_start_rates());
         service.wire_to(queue);
         service.park_crashed(crashed);
         service.turn_at_start(config.torrent.enabled).await;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::new_direct_pipeline_with_backlog;
+use super::{new_direct_pipeline_with_backlog, new_direct_pipeline_with_saved_limits};
 use crate::jobs::HoldOrigin;
 use crate::proxies::Bandwidth;
 use crate::settings::queries::SettingsQueries;
@@ -20,6 +20,37 @@ impl BandwidthFixture {
     pub async fn direct(temp: &TempDir) -> Self {
         let (pipeline, _, _) = super::new_direct_pipeline(temp).await;
         Self(pipeline)
+    }
+
+    /// A pipeline started with `saved` as its saved global limits.
+    pub async fn started_with(temp: &TempDir, saved: Bandwidth) -> Self {
+        let (pipeline, _, _) =
+            new_direct_pipeline_with_saved_limits(temp, 16 * 1024 * 1024, 0, saved).await;
+        Self(pipeline)
+    }
+
+    /// Hold a download's slot, as a job restored at the start does: a
+    /// pipeline with nothing to drive parks in its first turn.
+    pub async fn hold_a_download(&mut self) {
+        let spec = super::standalone_job_spec("Restored", &[("restored.bin".into(), 512 * 1024)]);
+        super::insert_active_job(&mut self.0, crate::JobId(1), spec).await;
+        assert!(self.0.has_work_to_drive());
+    }
+
+    /// Enter the pipeline's run loop for one poll: what it does as it starts,
+    /// with no wait of it over.
+    pub async fn begin_run(&mut self) {
+        let mut run = std::pin::pin!(self.0.run());
+        std::future::poll_fn(|cx| {
+            let ended = std::future::Future::poll(run.as_mut(), cx).is_ready();
+            assert!(!ended, "nothing asked the run to end");
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    pub fn torrent_start_rates(&self) -> crate::bandwidth::ClassRates {
+        self.0.torrent_start_rates()
     }
 
     pub fn clear_scheduled_bandwidth(&mut self) {
