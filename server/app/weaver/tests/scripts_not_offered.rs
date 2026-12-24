@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 use weaver_server_core::persistence::Database;
-use weaver_server_core::post_processing::events::{EventContext, EventRun, launch_event};
+use weaver_server_core::post_processing::events::{About, EventContext, EventRun, launch_event};
 use weaver_server_core::post_processing::executor::PostProcessingExecutor;
 use weaver_server_core::post_processing::instances::{
     InstanceSchedule, InstanceTrigger, PostProcessingInstancesQueries, ScriptInstance,
@@ -163,6 +163,7 @@ async fn an_event_runs_its_scripts_only_where_scripts_are_offered() {
         let fixture = fixture(offer);
         fixture.instance(InstanceTrigger::Queue(QueueEvent::NzbAdded));
         let mut context = EventContext {
+            about: About::Other,
             job_id: Some(7),
             event: ScriptEventLabel::Queue(QueueEvent::NzbAdded),
             category: None,
