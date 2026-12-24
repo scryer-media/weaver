@@ -9,11 +9,9 @@ The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
 Use up-udp to also enable SSU2 and udp [java|i2pd] for framed datagrams.
 up-multi-tcp starts the up-multi routers with NTCP2 only.
 up-load and up-load-tcp raise every router's bandwidth to 64 MiB/s.
-Set WEAVER_I2P_TRACE_DROPS=1 for both up-multi and the origin comparison
-to count stock Java transit drops during each measured echo interval.
 Set WEAVER_I2P_TRACE_BUILDS=1 with up to log Java's transit refusals.
-Set WEAVER_I2P_TRACE_STREAMS=1 with up to log Java's streaming at DEBUG and
-run the lab's own i2pd at debug.
+Run lab.py transit after up-load and before the ignored fault tests: it
+returns once every running router accepts a transit build.
 """
 
 import base64
@@ -46,6 +44,15 @@ IMAGES = {
     "java": "docker.io/geti2p/i2p@sha256:2150431b4555c88080032ca16161d8578c9282f208cdee37c521b79f9f497806",
     "pipe": "docker.io/library/python@sha256:62dfff558065d2b648ff3cf8e22c3222b92f21d68006d2f3b6e3201260407f14",
 }
+# WEAVER_I2P_LAB_IMAGE_I2PD, _JAVA and _PIPE replace a pin on a host whose
+# platform it does not cover. A replacement is pinned by digest as well; the
+# pipe needs only python3.
+for _name in IMAGES:
+    _image = os.environ.get(f"WEAVER_I2P_LAB_IMAGE_{_name.upper()}")
+    if _image is not None:
+        if not re.fullmatch(r"[a-z0-9./_-]+@sha256:[0-9a-f]{64}", _image):
+            sys.exit(f"WEAVER_I2P_LAB_IMAGE_{_name.upper()} must be pinned by digest")
+        IMAGES[_name] = _image
 
 # Give i2pd an empty local seed archive so even a completely empty netDb
 # cannot lead it to the public reseed list. Java disables reseeding directly.
@@ -227,20 +234,10 @@ def up(udp=False, multi=False, load=False):
     daemon = I2PD
     router = JAVA
     records = []
-    if multi and not load and os.getenv("WEAVER_I2P_TRACE_DROPS") == "1":
-        records.append("logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO")
     if os.getenv("WEAVER_I2P_TRACE_BUILDS") == "1":
         # Log each transit request Java drops or refuses, with its hops.
         records += ["logger.record.net.i2p.router.tunnel.pool.BuildHandler=INFO",
                     "logger.record.net.i2p.router.RouterThrottleImpl=INFO"]
-    if os.getenv("WEAVER_I2P_TRACE_NETDB") == "1":
-        # Log each store, lookup and reply the network database handles.
-        records += ["logger.record.net.i2p.router.networkdb=DEBUG",
-                    "logger.record.net.i2p.router.client=INFO"]
-    streams = os.getenv("WEAVER_I2P_TRACE_STREAMS") == "1"
-    if streams:
-        # Keep one file per run: every packet of a bulk stream is a record.
-        records += ["logger.record.net.i2p.client.streaming=DEBUG", "logger.logFileSize=512m"]
     if records:
         router = """set -eu
 mkdir -p /tmp/interop
@@ -296,6 +293,7 @@ i2np.udp.ipv6=false""")
     podman("exec", i2pd, "sh", "-ec",
            'pid=$(cat /tmp/interop.pid); test "$(cat /proc/$pid/comm)" = i2pd-daemon; kill -TERM "$pid"')
     podman("exec", "-d", "--user", "i2p", java, "sh", "-c", pid + router)
+    (STATE / "java.start").write_text(pid + router)
     refresh(("java",), udp)
     while podman("exec", i2pd, "sh", "-ec",
                  'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
@@ -312,9 +310,50 @@ i2np.udp.ipv6=false""")
                     seed(other, name, "i2pd")
             podman("exec", "-d", identity, "sh", "-c", pid + daemon.replace("10.77.190.2", ip))
             refresh((name,), udp)
-    podman("exec", "-d", i2pd, "sh", "-c", pid + (daemon.replace("loglevel=info", "loglevel=debug")
-                                                  if streams else daemon))
+    final = pid + daemon
+    podman("exec", "-d", i2pd, "sh", "-c", final)
+    (STATE / "i2pd.start").write_text(final)
+    (STATE / "udp").write_text("1" if udp else "0")
     refresh(udp=udp)
+
+
+def await_transit(names):
+    """Return once each router has accepted a one-hop transit build.
+
+    Java refuses every build for its first 90 seconds whatever
+    router.rejectStartupTime says. The probe is a throwaway Weaver router, so
+    no reference router's peer profile records those refusals.
+    """
+    subprocess.run(
+        ["cargo", "test", "--locked", "--offline", "-p", "weaver-i2p-router", "--lib", "--",
+         "--ignored", "--exact", "tcp::tests::circuits::private_transit_ready", "--nocapture"],
+        cwd=HERE.parents[1], env={**os.environ, "WEAVER_I2P_LAB_PEERS": ",".join(names)},
+        check=True)
+
+
+def restart(name):
+    """Stop one reference router and start it again with its keys and settings.
+
+    Returns once it listens again and accepts a transit build.
+    """
+    check_network()
+    identity, _ = owned(name)
+    # Each starts as up() started it: i2pd as the image's user, Java as i2p.
+    user, comm = {"i2pd": ((), "i2pd-daemon"), "java": (("--user", "i2p"), "java")}[name]
+    podman("exec", *user, identity, "sh", "-ec",
+           f'pid=$(cat /tmp/interop.pid); test "$(cat /proc/$pid/comm)" = {comm}; kill -TERM "$pid"')
+    while podman("exec", identity, "sh", "-ec",
+                 'if test -d /proc/$(cat /tmp/interop.pid); then echo running; fi'):
+        pass
+    # The SAM port stays bound a while after the router exits; i2pd started
+    # before it is free runs on without its SAM bridge.
+    while podman("exec", identity, "sh", "-c", "grep -i ':1DE8 ' /proc/net/tcp /proc/net/tcp6"
+                 " 2>/dev/null || true"):
+        pass
+    podman("exec", "-d", *user, identity, "sh", "-c", (STATE / f"{name}.start").read_text())
+    refresh((name,), (STATE / "udp").read_text() == "1")
+    await_transit((name,))
+    print(f"{name} restarted", flush=True)
 
 
 def router_key(info):
@@ -377,6 +416,9 @@ def refresh(names=("i2pd", "java"), udp=False):
         probe = """
 if grep -q ':4D41 .* 0A ' /proc/net/tcp && grep -q ':1DE8 .* 0A ' /proc/net/tcp && test -s /tmp/interop/router.info; then
     cat /tmp/interop/router.info
+elif grep -q 'Exception in SAM bridge' /tmp/interop/router.log 2>/dev/null; then
+    echo 'lab fault: SAM bridge failed to start' >&2
+    exit 1
 else
     kill -0 "$(cat /tmp/interop.pid)"
 fi"""
@@ -448,17 +490,25 @@ if __name__ == "__main__":
         names = ("i2pd", *HOPS) if multi else ("i2pd",)
         await_publication(names, target)
         sys.exit(0)
-    if (len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp")
+    if (len(sys.argv) == 3 and sys.argv[1] in ("peer", "udp", "fault")
             and (sys.argv[2] in ("java", "i2pd") or sys.argv[1] == "udp" and sys.argv[2] in HOPS)):
         check_network()
         identity, _ = owned("pipe")
+        # WEAVER_I2P_LAB_NETEM impairs each SSU2 link Weaver opens: netem.py.
+        netem = os.environ.get("WEAVER_I2P_LAB_NETEM") if sys.argv[1] == "udp" else None
+        script = "netem" if netem else sys.argv[1]
         os.execvp(ENGINE, [ENGINE, "exec", "-i", identity, "python3", "-u", "-c",
-                            (HERE / f"{sys.argv[1]}.py").read_text(), sys.argv[2]])
+                            (HERE / f"{script}.py").read_text(), sys.argv[2], *([netem] if netem else [])])
     actions = {"up": up, "up-udp": lambda: up(udp=True), "refresh": refresh, "down": down}
+    actions["transit"] = lambda: await_transit(
+        tuple(name for name in ("i2pd", "java", *HOPS) if (STATE / f"{name}.id").exists()))
     actions["up-multi"] = lambda: up(udp=True, multi=True)
     actions["up-multi-tcp"] = lambda: up(multi=True)
     actions["up-load"] = lambda: up(udp=True, multi=True, load=True)
     actions["up-load-tcp"] = lambda: up(multi=True, load=True)
+    if len(sys.argv) == 3 and sys.argv[1] == "restart" and sys.argv[2] in ("java", "i2pd"):
+        restart(sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) != 2 or sys.argv[1] not in actions:
-        sys.exit("expected up, up-udp, up-multi, up-multi-tcp, up-load, up-load-tcp, refresh, down or (peer|udp) [java|i2pd]")
+        sys.exit("expected up, up-udp, up-multi, up-multi-tcp, up-load, up-load-tcp, transit, refresh, down, restart [java|i2pd] or (peer|udp|fault) [java|i2pd]")
     actions[sys.argv[1]]()

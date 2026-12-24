@@ -159,7 +159,7 @@ def check_delivery(mode, waves, width, verified):
         require(verified == waves * width * directions * WAVE, "unverified payload")
 
 
-def tunnel_counts(ids, role, trace):
+def tunnel_counts(ids, role):
     # Exploratory pools are zero-hop on both i2pd routers. Only successful
     # build replies produce these messages. Never export any tunnel IDs.
     script = r"""
@@ -170,34 +170,20 @@ def tunnel_counts(ids, role, trace):
     counts = {}
     for name in (("east", "i2pd") if role == "i2pd" else ("east",)):
         counts[name] = lab.podman("exec", ids[name], "awk", script, "/tmp/interop/router.log")
-    if trace:
-        joins = r"""
-        set -eu
-        cd /tmp/interop
-        test ! -f logs/log-1.txt
-        if test -f logs/log-0.txt; then
-            awk '/Joining as IBGW/ {g++} /Joining as OBEP/ {e++}
-                 END {print g+0,e+0}' logs/log-0.txt
-        else
-            echo 0 0
-        fi
-        """
-        counts["java"] = lab.podman("exec", "--user", "i2p", ids["java"], "sh", "-c", joins)
     return {name: tuple(map(int, data.split())) for name, data in counts.items()}
 
 
 def report_tunnels(before, after, *, qualify=False):
     # Build counts include replacements. They cannot certify simultaneous
-    # membership or actual use by i2pd, even when both joins are visible.
+    # membership or actual use by i2pd.
     require(before.keys() == after.keys(), "changed tunnel probes")
     for name, (inbound, outbound) in after.items():
         old_in, old_out = before[name]
         inbound -= old_in
         outbound -= old_out
         require(min(inbound, outbound) >= 0, "tunnel counter reset")
-        left, right = ("joined_ibgw", "joined_obep") if name == "java" else ("built_in", "built_out")
         enough = "yes" if min(inbound, outbound) >= 2 else "no"
-        print(f"warmup_router={name} {left}={inbound} {right}={outbound} "
+        print(f"warmup_router={name} built_in={inbound} built_out={outbound} "
               f"two_each_observed={enough}", flush=True)
         if qualify:
             require(min(inbound, outbound) >= 2, "missing parallel build evidence")
@@ -267,14 +253,13 @@ def transfer(ids, role, mode, waves, *, qualify=False):
 
     paths = plan(mode, waves)
     width = sum(count for _, _, count in paths)
-    trace = mode in ("shared", "parallel", "mixed") and os.getenv("WEAVER_I2P_TRACE_DROPS") == "1"
     with ExitStack() as stack:
         identity = stack.enter_context(native()) if role == "weaver" else ids["i2pd"]
         if mode == "parallel":
             print(f"origin={role} mode=parallel requested_inbound=2 requested_outbound=2 "
                   "length=1 i2pd_active_paths=unverified comparable=false", flush=True)
             probe_role = "i2pd" if qualify else role
-            before = tunnel_counts(ids, probe_role, trace)
+            before = tunnel_counts(ids, probe_role)
         peers, remotes, targets = [], [], []
         for action, _, _ in paths:
             args = compare.command(ids["pipe"], action)
@@ -323,26 +308,15 @@ def transfer(ids, role, mode, waves, *, qualify=False):
         print(f"origin={role} stage=warmup", flush=True)
         ready(origin)
         if mode == "parallel":
-            report_tunnels(before, tunnel_counts(ids, probe_role, trace), qualify=qualify)
+            report_tunnels(before, tunnel_counts(ids, probe_role), qualify=qualify)
         sampler = start([lab.ENGINE, "exec", "-i", identity, "sh", "-ec", SAMPLE,
                          "measure", "native" if role == "weaver" else "i2pd-daemon"])
-        if trace:
-            probes = stack.enter_context(ThreadPoolExecutor(max_workers=2))
-            java_start = probes.submit(compare.java_drops, ids["java"], sizes=True)
-            east_start = probes.submit(compare.east_snapshot, ids["east"])
-            drops = java_start.result()
-            missing, retries = east_start.result()
         load = os.getloadavg()[0]
         print(f"origin={role} stage=measure host_load1_start={load:.2f}", flush=True)
         first = snapshot(sampler, b"start")
         origin.stdin.write(b"+")
         verified = int.from_bytes(exact(origin.stdout, 8), "big")
         last = snapshot(sampler, b"finish")
-        if trace:
-            # Launch both reads outside the CPU cuts, before releasing
-            # the application. Never gate its final receipts on log I/O.
-            java_end = probes.submit(compare.java_drops, ids["java"], sizes=True)
-            east_end = probes.submit(compare.east_snapshot, ids["east"], since=retries)
         print(f"origin={role} stage=verified host_load1_end={os.getloadavg()[0]:.2f}", flush=True)
         check_delivery(mode, waves, width, verified)
         require(sampler.wait() == 0, "CPU sampler failed")
@@ -359,18 +333,6 @@ def transfer(ids, role, mode, waves, *, qualify=False):
         for peer in peers:
             peer.stdin.write(b"QUIT\n")
         require(all(peer.wait() == 0 for peer in peers), "echo failed")
-        if trace:
-            after = java_end.result()
-            current, last_retry = east_end.result()
-            compare.java_timeline(ids["java"], drops, after)
-            delta = [a - b for a, b in zip(after, drops, strict=True)]
-            absent = current - missing
-            repeated = last_retry - retries
-            require(min(delta) >= 0 and absent >= 0 and repeated >= 0, "counter reset")
-            print(f"origin={role} per_tunnel={delta[0]} shared={delta[1]} "
-                  f"gateway={delta[2]} endpoint={delta[3]} participant={delta[4]} "
-                  f"short_gateway={delta[5]} short_endpoint={delta[6]} "
-                  f"east_missing_outbound={absent} east_retries={repeated}", flush=True)
         if qualify:
             evidence.result()
         report(role, first, last, verified, mode)

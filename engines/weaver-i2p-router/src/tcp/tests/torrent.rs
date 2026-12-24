@@ -341,7 +341,7 @@ pub(crate) struct Peer {
 }
 impl Peer {
     pub(crate) async fn start(client: &str) -> Self {
-        let mut child = Command::new("python3")
+        let child = Command::new("python3")
             .current_dir(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .ancestors()
@@ -353,6 +353,10 @@ impl Peer {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        Self::from_child(child)
+    }
+    /// A sidecar started with piped stdin and stdout.
+    pub(crate) fn from_child(mut child: Child) -> Self {
         let reader = BufReader::new(child.stdout.take().unwrap());
         let writer = child.stdin.take().unwrap();
         Self {
