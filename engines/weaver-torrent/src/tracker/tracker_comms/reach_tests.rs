@@ -56,7 +56,7 @@ async fn refusal_of(
     status: &super::TrackerStatus,
     peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     url: &Url,
-) -> String {
+) -> super::AnnounceError {
     let mut rx = status.subscribe();
     tokio::select! {
         _ = peers.next() => panic!("a refused tracker gave peers"),
@@ -68,7 +68,6 @@ async fn refusal_of(
         .unwrap()
         .result
         .unwrap_err()
-        .message
 }
 
 // An e2e build asks a loopback tracker at any path.
@@ -125,7 +124,7 @@ async fn a_tracker_url_that_could_forge_a_request_is_never_asked() {
 
     for url in &forged {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains("SSRF"), "{url}: {e}");
+        assert!(e.message.contains("SSRF"), "{url}: {e}");
     }
     let q = answer_with_a_peer(
         &ok,
@@ -181,7 +180,7 @@ async fn a_redirect_to_a_loopback_path_no_tracker_answers_is_never_fetched() {
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("SSRF"), "{e}");
+    assert!(e.message.contains("SSRF"), "{e}");
     // The moved host heard nothing.
     assert!(moved.accept().now_or_never().is_none());
     drop(peers);
@@ -600,7 +599,7 @@ async fn a_tracker_the_torrent_named_is_refused_at_a_private_address() {
 
     for url in &refused {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains("not public"), "{url}: {e}");
+        assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{url}: {e}");
     }
     let q = answer_with_a_peer(
         &tracker,
@@ -733,7 +732,11 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
             _ = serve => unreachable!(),
             e = refusal_of(&status, &mut peers, &url) => e,
         };
-        assert!(e.contains("not public"), "{named_by:?}: {e}");
+        assert_eq!(
+            e.kind,
+            super::AnnounceErrorKind::NotPublic,
+            "{named_by:?}: {e}"
+        );
         assert_eq!(
             *clients.built.lock(),
             [IpAddr::from(Ipv4Addr::new(8, 8, 8, 8))],
@@ -767,7 +770,7 @@ async fn a_refused_tracker_named_by_the_operator_keeps_its_place_and_hears_one_s
         &stopped,
     );
     let e = refusal_of(&status, &mut peers, &url).await;
-    assert!(e.contains("not public"), "{e}");
+    assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{e}");
     let next = || {
         let runs = status.runs();
         let list = runs[0].list.lock();
@@ -907,7 +910,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("local one"), "{e}");
+    assert_eq!(e.kind, super::AnnounceErrorKind::NotPublic, "{e}");
     // The first hop's client was built, with no address known; none for
     // the local name.
     assert!(clients.built.lock().is_empty());
@@ -1177,7 +1180,7 @@ async fn a_tracker_with_no_address_the_session_may_reach_is_never_asked() {
 
     for (url, why) in &refused {
         let e = refusal_of(&status, &mut peers, url).await;
-        assert!(e.contains(why), "{url}: {e}");
+        assert!(e.message.contains(why), "{url}: {e}");
     }
     // No client was built, and neither tracker heard anything.
     assert!(clients.built.lock().is_empty());
@@ -1244,7 +1247,7 @@ async fn every_hop_of_a_tracker_get_goes_only_to_addresses_the_session_may_reach
         _ = serve => unreachable!(),
         e = refusal_of(&status, &mut peers, &url) => e,
     };
-    assert!(e.contains("banned by the IP filter"), "{e}");
+    assert!(e.message.contains("banned by the IP filter"), "{e}");
     // The tracker was reached at the one address left; the moved host
     // never had a client built for it.
     assert_eq!(
