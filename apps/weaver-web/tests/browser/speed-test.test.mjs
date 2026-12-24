@@ -715,6 +715,32 @@ test("Default outbound is tested for bandwidth only, and its run is named for it
   }
 });
 
+test("the test opens on the first route that is not blocked, and a blocked route reads as blocked", async () => {
+  const { page, errors } = await open("?blocked", "Speed test");
+  try {
+    await page.getByTestId("flow-leg-1-IDLE").waitFor();
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Route", exact: true })
+        .textContent(),
+      "news.fixture.invalid",
+    );
+    await page.getByRole("button", { name: "Route", exact: true }).click();
+    await page
+      .getByRole("menuitemradio", { name: "Default outbound", exact: true })
+      .click();
+    await page.getByTestId("flow-leg-1-IDLE").waitFor({ state: "detached" });
+    assert.equal(await page.getByTestId("flow-leg-0-BLOCKED").count(), 1);
+    assert.equal(
+      await page.getByText("share moved", { exact: true }).count(),
+      0,
+    );
+    assert.equal(errors.length, 0, errors.join("\n"));
+  } finally {
+    await page.close();
+  }
+});
+
 test("a Usenet test takes one .nzb file, sent with the start, and runs it again from the run without sending it twice", async () => {
   const { page, errors } = await open("", "news.fixture.invalid");
   try {

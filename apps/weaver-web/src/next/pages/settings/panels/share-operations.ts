@@ -23,9 +23,12 @@ import { usePageVisible } from "@/lib/page-visible";
 import { refusalMessage } from "@/lib/refusal";
 import {
   NEW_SMB_SHARE,
+  addressProblemKey,
   hostSharesInput,
+  parseSmbAddress,
   smbShareForm,
   smbShareInput,
+  type SmbAddressProblem,
   type SmbHostShares,
   type SmbHostSharesInput,
   type SmbServerSearch,
@@ -171,6 +174,9 @@ export function useShareEditor({
   );
   const [form, setForm] = useState(opened);
   const [error, setError] = useState<string | null>(null);
+  // What was wrong with the address as it was last sent off, until it is edited.
+  const [addressProblem, setAddressProblem] =
+    useState<SmbAddressProblem | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<SmbShareTestResult | null>(null);
@@ -179,14 +185,24 @@ export function useShareEditor({
   const patch = (next: Partial<SmbShareForm>) => {
     // A result is of the share as saved, so it goes once a field is edited.
     setResult(null);
+    if (next.address !== undefined) setAddressProblem(null);
     setForm((current) => ({ ...current, ...next }));
+  };
+
+  /** The address the form names, or null once what is wrong with it is told. */
+  const readAddress = () => {
+    const parsed = parseSmbAddress(form.address);
+    setAddressProblem(parsed.ok ? null : parsed.problem);
+    return parsed.ok ? parsed.address : null;
   };
 
   /** Saves the form, with `chosen` over what it holds. */
   const save = async (chosen?: Partial<SmbShareForm>) => {
-    setBusy(true);
     setError(null);
-    const input = smbShareInput({ ...form, ...chosen });
+    const address = readAddress();
+    if (address === null) return;
+    setBusy(true);
+    const input = smbShareInput({ ...form, ...chosen }, address);
     let id = saved?.id ?? null;
     let failed;
     if (saved) {
@@ -239,7 +255,9 @@ export function useShareEditor({
   return {
     form,
     patch,
-    error,
+    error: addressProblem ? t(addressProblemKey(addressProblem)) : error,
+    addressProblem,
+    readAddress,
     clearError: () => setError(null),
     busy,
     testing,
