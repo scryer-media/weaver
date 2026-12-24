@@ -3,6 +3,7 @@
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
+use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 
@@ -112,6 +113,55 @@ async fn list_api_keys_hides_raw_key() {
     assert_eq!(key["scope"].as_str().unwrap(), "CONTROL");
     assert!(key["createdAt"].as_f64().unwrap() > 1_000_000_000_000.0);
     assert!(key["lastUsedAt"].is_null());
+}
+
+// Deleting a key answers with those left: each with the times the list gives
+// it, one that has been used and one that has not.
+#[tokio::test]
+async fn deleting_an_api_key_answers_the_times_the_list_does() {
+    let h = TestHarness::new().await;
+    let mut ids = Vec::new();
+    for name in ["gone", "used", "unused"] {
+        let resp = h
+            .execute(&format!(
+                r#"mutation {{ createApiKey(name: "{name}", scope: READ) {{ key {{ id }} }} }}"#
+            ))
+            .await;
+        assert_no_errors(&resp);
+        let id = response_data(&resp)["createApiKey"]["key"]["id"].as_i64();
+        ids.push(id.unwrap());
+    }
+    let [gone, used, _] = ids[..] else {
+        panic!("three keys: {ids:?}");
+    };
+    let used_at = 1_735_000_000_123_i64;
+    h.db.touch_api_key_last_used(used, used_at).unwrap();
+
+    let resp = h
+        .execute("{ apiKeys { id name scope createdAt lastUsedAt } }")
+        .await;
+    assert_no_errors(&resp);
+    let mut listed = response_data(&resp)["apiKeys"].as_array().unwrap().clone();
+    listed.retain(|key| key["id"].as_i64() != Some(gone));
+    assert_eq!(listed.len(), 2);
+    let of_used = listed.iter().find(|key| key["id"].as_i64() == Some(used));
+    let last_used = of_used.unwrap()["lastUsedAt"].as_f64();
+    assert_eq!(last_used, Some(used_at as f64));
+
+    let resp = h
+        .execute(&format!(
+            "mutation {{ deleteApiKey(id: {gone}) {{ id name scope createdAt lastUsedAt }} }}"
+        ))
+        .await;
+    assert_no_errors(&resp);
+    let mut left = response_data(&resp)["deleteApiKey"]
+        .as_array()
+        .unwrap()
+        .clone();
+    // Two created in one millisecond have no order of their own.
+    listed.sort_by_key(|key| key["id"].as_i64());
+    left.sort_by_key(|key| key["id"].as_i64());
+    assert_eq!(left, listed);
 }
 
 #[tokio::test]

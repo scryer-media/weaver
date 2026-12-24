@@ -52,16 +52,16 @@ impl AuthMutation {
         info!(id, name = %name, scope = ?scope, "API key created");
 
         Ok(CreateApiKeyResult {
-            key: ApiKey {
+            key: ApiKey::from(ApiKeyRow {
                 id,
                 name,
-                scope,
+                scope: scope.into(),
                 created_at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis() as f64,
+                    .as_millis() as i64,
                 last_used_at: None,
-            },
+            }),
             raw_key,
         })
     }
@@ -78,16 +78,7 @@ impl AuthMutation {
         }
         let db = ctx.data::<Database>()?.clone();
         let rows = spawn_blocking_with(move || db.list_api_keys(), state_error).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| ApiKey {
-                id: row.id,
-                name: row.name,
-                scope: row.scope.into(),
-                created_at: row.created_at as f64 * 1000.0,
-                last_used_at: row.last_used_at.map(|value| value as f64 * 1000.0),
-            })
-            .collect())
+        Ok(rows.into_iter().map(ApiKey::from).collect())
     }
     /// Set the address Weaver listens on, applied at the next restart.
     ///

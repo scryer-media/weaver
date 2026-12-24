@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use async_graphql::{Enum, Error, ErrorExtensions, InputObject, SimpleObject};
-use weaver_server_core::auth::CallerScope;
+use weaver_server_core::auth::{ApiKeyRow, CallerScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ApiKeyScope {
@@ -44,6 +44,19 @@ pub struct ApiKey {
     pub scope: ApiKeyScope,
     pub created_at: f64,
     pub last_used_at: Option<f64>,
+}
+
+impl From<ApiKeyRow> for ApiKey {
+    // Its times are stored in Unix milliseconds, and answered so.
+    fn from(row: ApiKeyRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            scope: row.scope.into(),
+            created_at: row.created_at as f64,
+            last_used_at: row.last_used_at.map(|at| at as f64),
+        }
+    }
 }
 
 #[derive(Debug, Clone, SimpleObject)]

@@ -233,16 +233,7 @@ impl AuthQuery {
         let db = ctx.data::<weaver_server_core::Database>()?;
         let db = db.clone();
         let rows = spawn_blocking_with(move || db.list_api_keys(), state_error).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| ApiKey {
-                id: r.id,
-                name: r.name,
-                scope: r.scope.into(),
-                created_at: r.created_at as f64,
-                last_used_at: r.last_used_at.map(|t| t as f64),
-            })
-            .collect())
+        Ok(rows.into_iter().map(ApiKey::from).collect())
     }
 }
 
