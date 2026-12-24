@@ -24,13 +24,20 @@ Weaver host under the same path and Weaver's setting for it is empty: a folder
 that is set is kept. A category whose folder does not exist is saved without
 one. The "run external program" commands are not made script jobs.
 
+When qBittorrent ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete and category folders, and the torrent setting for unfinished
+torrents, are then looked for, and saved, where the mapping puts them.
+
 Torrents come over separately, from the `BT_backup` folder (`.fastresume` and
 `.torrent` files, and `queue`). Each is added stopped, uses its files where they
 are, and is rechecked; give a path mapping when Weaver sees the folders under
-other paths. An unfinished torrent moves to its qBittorrent save path when it
-finishes; a finished one stays where it is. For an automatically managed torrent
-the save path comes from `qBittorrent.conf` and `categories.json`; without them
-it stays where it is and its row says "Final folder not known".
+other paths. A torrent whose files are not in its qBittorrent save path moves
+there: a finished one once the recheck has found it whole, an unfinished one
+when it finishes. For an automatically managed torrent the save path comes from
+`qBittorrent.conf` and `categories.json`; without them it stays where it is and
+its row says "Final folder not known".
 
 The alternative speed limits become two schedules: the alternative limits when
 the hours start, the normal limits when they end. They are off when

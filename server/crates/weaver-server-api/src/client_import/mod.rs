@@ -30,7 +30,8 @@ impl ClientImportMutation {
     /// is saved. The file is refused under `CLIENT_CONFIG_TOO_LARGE`,
     /// `CLIENT_CONFIG_NOT_RECOGNISED`, `CLIENT_CONFIG_WRONG_CLIENT` or
     /// `CLIENT_CONFIG_INVALID`; the last says why in `reason`, and gives the
-    /// `line` when it is one line's.
+    /// `line` when it is one line's. A path map that is not valid is refused
+    /// under `CLIENT_CONFIG_PATH_MAP_INVALID`, with its own `reason`.
     #[graphql(guard = "AdminGuard")]
     async fn preview_client_config(
         &self,

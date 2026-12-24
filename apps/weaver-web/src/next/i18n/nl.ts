@@ -1640,6 +1640,8 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2095,11 +2097,7 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.continue": "Doorgaan",
   "next.firstRun.saving": "Opslaan…",
   "next.firstRun.provider.title": "Verbind je Usenet-provider",
-  "next.firstRun.provider.body":
-    "Weaver downloadt van de newsservers van je provider. Het serveradres, de poort en de inloggegevens staan in de welkomstmail of op de accountpagina van je provider.",
   "next.firstRun.provider.tls": "Versleutelde verbinding (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Bijna elke provider biedt het aan. De gebruikelijke poort is 563 met TLS en 119 zonder.",
   "next.providers.certFingerprint": "SHA-256-vingerafdruk: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Het certificaat van deze server dekt {{host}} niet. Het is uitgegeven voor {{names}}. Vertrouw het alleen als je zeker weet dat dit de server van je provider is.",
@@ -2133,6 +2131,8 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

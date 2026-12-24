@@ -41,6 +41,7 @@ import {
   pathStateLabelKey,
   type ImportRow,
   type ImportView,
+  type PairSide,
   type PathPair,
   type PathStyle,
   type TorrentAnswer,
@@ -63,11 +64,11 @@ const sender = createImportSender((path, form, signal) =>
   }),
 );
 
-interface MapRow extends PathPair {
+export interface MapRow extends PathPair {
   key: number;
 }
 
-function usePathStyle(): PathStyle {
+export function usePathStyle(): PathStyle {
   const [{ data }] = useQuery<{ platformNetworking: { platform: string } }>({
     query: SERVER_PLATFORM_QUERY,
   });
@@ -77,13 +78,23 @@ function usePathStyle(): PathStyle {
   return data.platformNetworking.platform === "windows" ? "WINDOWS" : "POSIX";
 }
 
-/** One import, stopped when the screen that shows it goes. It begins with `savePaths`. */
-export function useTorrentImport(savePaths: SavePaths | null = null): {
+const NO_PAIRS: readonly PathPair[] = [];
+
+/** One import, stopped when the screen that shows it goes. It begins with `savePaths` and `pathMap`. */
+export function useTorrentImport(
+  savePaths: SavePaths | null = null,
+  pathMap: readonly PathPair[] = NO_PAIRS,
+): {
   torrents: TorrentImport;
   view: ImportView;
 } {
   const [torrents] = useState(() =>
-    createTorrentImport({ sender, visibility: documentVisibility, savePaths }),
+    createTorrentImport({
+      sender,
+      visibility: documentVisibility,
+      savePaths,
+      pathMap,
+    }),
   );
   const view = useSyncExternalStore(torrents.subscribe, torrents.view);
 
@@ -96,17 +107,22 @@ export function useTorrentImport(savePaths: SavePaths | null = null): {
 export function TorrentImportBody({
   torrents,
   view,
+  initialPathMap = NO_PAIRS,
   config,
   renderBlocks,
 }: {
   torrents: TorrentImport;
   view: ImportView;
+  /** The pairs `torrents` began with. */
+  initialPathMap?: readonly PathPair[];
   /** Takes qBittorrent's config, on a screen that has none yet. */
   config?: SettingsBlock;
   renderBlocks: (blocks: readonly SettingsBlock[]) => ReactNode;
 }) {
   const t = useTranslate();
-  const [pathMap, setPathMap] = useState<readonly MapRow[]>([]);
+  const [pathMap, setPathMap] = useState<readonly MapRow[]>(() =>
+    initialPathMap.map((pair, key) => ({ ...pair, key })),
+  );
   const pathStyle = usePathStyle();
 
   const blocks: SettingsBlock[] = [
@@ -331,16 +347,19 @@ function Total({
   );
 }
 
-/** Where qBittorrent's paths are on this server. An edit counts once its row is left. */
-function PathMap({
+/** Where the other client's paths are on this server. An edit counts once its row is left. */
+export function PathMap({
   rows,
   pathStyle,
+  problemKey = pairProblemKey,
   disabled,
   onChange,
   onCommit,
 }: {
   rows: readonly MapRow[];
   pathStyle: PathStyle;
+  /** What is said of a pair the daemon would refuse. */
+  problemKey?: (side: PairSide) => string;
   disabled: boolean;
   onChange: (rows: readonly MapRow[]) => void;
   onCommit: (rows: readonly MapRow[]) => void;
@@ -409,7 +428,7 @@ function PathMap({
                 data-testid={torrentImportIds.mapProblem(index)}
                 className="text-[12px] text-wv-error-text"
               >
-                {t(pairProblemKey(problem))}
+                {t(problemKey(problem))}
               </span>
             )}
           </div>

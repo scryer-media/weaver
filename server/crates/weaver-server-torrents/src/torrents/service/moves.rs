@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::disk_room::OwedLanding;
 use super::file_work::Working;
 use super::intake::OUTSIDE_SAVE_FOLDERS;
 use super::retire::{Shown, held_of, held_tops};
@@ -1057,7 +1058,7 @@ impl TorrentService {
             // it ends, and a write it refuses holds it anew. What it finds
             // is judged once it ends.
             self.end_disk_room(torrent);
-            self.rejudge_after_check(torrent, &session, &handle);
+            self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
         }
         Ok(false)
     }
@@ -1313,7 +1314,7 @@ impl TorrentService {
                 if let Some(torrent) = self.inner.live.lock().await.get_mut(&job_id) {
                     self.end_disk_room(torrent);
                     if checked.is_ok() {
-                        self.rejudge_after_check(torrent, &session, &handle);
+                        self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
                     }
                 }
                 checked

@@ -10,7 +10,7 @@ use sha1::{Digest, Sha1};
 use weaver_torrent::core::lengths::Lengths;
 use weaver_torrent::storage::TorrentStorage;
 
-use super::disk_room::Waiting;
+use super::disk_room::{OwedLanding, Waiting};
 use super::intake::{Resolving, absolute_placement, parse};
 use super::live::{count_waste, take_file_have};
 use super::moves::Moving;

@@ -3,8 +3,9 @@
 
 use async_graphql::{ErrorExtensions, resolver_utils::enum_value};
 use weaver_server_import::ImportError;
+use weaver_server_import::path_map::PathMapError;
 
-use super::types::InvalidReason;
+use super::types::{InvalidReason, PathMapReason};
 use crate::auth::graphql_error;
 
 /// Why an uploaded config was refused.
@@ -19,6 +20,8 @@ pub(super) enum ClientConfigError {
         reason: InvalidReason,
         line: Option<usize>,
     },
+    /// The path map sent with it, not the config.
+    PathMap(PathMapReason),
 }
 
 impl ClientConfigError {
@@ -39,6 +42,7 @@ impl ClientConfigError {
             Self::NotRecognised => "CLIENT_CONFIG_NOT_RECOGNISED",
             Self::WrongClient => "CLIENT_CONFIG_WRONG_CLIENT",
             Self::Invalid { .. } => "CLIENT_CONFIG_INVALID",
+            Self::PathMap(_) => "CLIENT_CONFIG_PATH_MAP_INVALID",
         }
     }
 
@@ -48,6 +52,7 @@ impl ClientConfigError {
             Self::NotRecognised => "The file is not a config file Weaver can read.",
             Self::WrongClient => "The file is another client's config file.",
             Self::Invalid { .. } => "The config file cannot be read.",
+            Self::PathMap(_) => "The path mapping is not valid.",
         }
     }
 }
@@ -80,6 +85,12 @@ impl From<ImportError> for ClientConfigError {
     }
 }
 
+impl From<PathMapError> for ClientConfigError {
+    fn from(error: PathMapError) -> Self {
+        Self::PathMap(error.into())
+    }
+}
+
 impl From<ClientConfigError> for async_graphql::Error {
     fn from(error: ClientConfigError) -> Self {
         let refused = graphql_error(error.code(), error.message());
@@ -89,6 +100,9 @@ impl From<ClientConfigError> for async_graphql::Error {
                 if let Some(line) = line {
                     extensions.set("line", line as u64);
                 }
+            }),
+            ClientConfigError::PathMap(reason) => refused.extend_with(|_, extensions| {
+                extensions.set("reason", enum_value(reason));
             }),
             ClientConfigError::TooLarge
             | ClientConfigError::NotRecognised

@@ -1610,6 +1610,8 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2053,11 +2055,7 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.continue": "Devam",
   "next.firstRun.saving": "Kaydediliyor…",
   "next.firstRun.provider.title": "Usenet sağlayıcınızı bağlayın",
-  "next.firstRun.provider.body":
-    "Weaver, sağlayıcınızın haber sunucularından indirir. Sunucu adresi, bağlantı noktası ve oturum bilgileri sağlayıcınızın hoş geldiniz e-postasında veya hesap sayfasındadır.",
   "next.firstRun.provider.tls": "Şifreli bağlantı (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Neredeyse her sağlayıcı sunar. Olağan bağlantı noktası TLS ile 563, TLS olmadan 119'dur.",
   "next.providers.certFingerprint": "SHA-256 parmak izi: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Bu sunucunun sertifikası şu ana makineyi kapsamıyor: {{host}}. Sertifika şunlar için verilmiş: {{names}}. Yalnızca bunun sağlayıcınızın sunucusu olduğundan eminseniz güvenin.",
@@ -2089,6 +2087,8 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

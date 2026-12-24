@@ -1657,6 +1657,8 @@ export const nextDe: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2116,11 +2118,7 @@ export const nextDe: LocaleDictionary = {
   "next.firstRun.continue": "Weiter",
   "next.firstRun.saving": "Wird gespeichert…",
   "next.firstRun.provider.title": "Usenet-Anbieter verbinden",
-  "next.firstRun.provider.body":
-    "Weaver lädt von den News-Servern deines Anbieters. Serveradresse, Port und Zugangsdaten stehen in der Willkommens-E-Mail oder auf der Kontoseite deines Anbieters.",
   "next.firstRun.provider.tls": "Verschlüsselte Verbindung (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Fast jeder Anbieter bietet das an. Üblich ist Port 563 mit TLS und 119 ohne.",
   "next.providers.certFingerprint": "SHA-256-Fingerabdruck: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Das Zertifikat dieses Servers gilt nicht für {{host}}. Es ist ausgestellt für {{names}}. Vertraue ihm nur, wenn du sicher bist, dass es der Server deines Anbieters ist.",
@@ -2155,6 +2153,8 @@ export const nextDe: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

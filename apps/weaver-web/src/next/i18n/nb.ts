@@ -1605,6 +1605,8 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2052,11 +2054,7 @@ export const nextNb: LocaleDictionary = {
   "next.firstRun.continue": "Fortsett",
   "next.firstRun.saving": "Lagrer…",
   "next.firstRun.provider.title": "Koble til Usenet-leverandøren din",
-  "next.firstRun.provider.body":
-    "Weaver laster ned fra nyhetsserverne til leverandøren din. Serveradressen, porten og påloggingen står i velkomst-e-posten fra leverandøren eller på kontosiden din.",
   "next.firstRun.provider.tls": "Kryptert tilkobling (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Nesten alle leverandører tilbyr det. Den vanlige porten er 563 med TLS og 119 uten.",
   "next.providers.certFingerprint": "SHA-256-fingeravtrykk: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Sertifikatet til denne serveren dekker ikke {{host}}. Det er utstedt for {{names}}. Stol bare på det hvis du er sikker på at dette er serveren til leverandøren din.",
@@ -2090,6 +2088,8 @@ export const nextNb: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

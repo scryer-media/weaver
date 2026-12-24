@@ -53,6 +53,7 @@ import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import {
   heldForInterests,
+  heldPathMap,
   heldSavePaths,
   NO_IMPORTS,
   type HeldImports,
@@ -73,12 +74,14 @@ import {
   type ScriptStepSaves,
 } from "../data/first-run-scripts";
 import {
+  NO_ROUTING,
   stepFrom,
   stepsFor,
   type FirstRunPlan,
   type FirstRunStep,
   type GateChoice,
   type Interests,
+  type Routing,
 } from "../data/first-run-steps";
 import { formatHostnames, formatLatency } from "../data/format";
 import {
@@ -275,6 +278,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
   });
   // The proxies saved in the connection step, which it forgets when it is left.
   const [savedConnections, setSavedConnections] = useState<number[]>([]);
+  const [routing, setRouting] = useState<Routing>(NO_ROUTING);
   const began = useRef(false);
 
   // Adding the provider would otherwise end the owed walk on the next reload.
@@ -306,6 +310,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
     ...interests,
     offersProfile: offersProfileChoice(profileData?.hardwareProfile),
     networking,
+    routing,
     trackers,
   };
   const steps = stepsFor(plan);
@@ -382,6 +387,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 ...new Set([...current, ...ids]),
               ])
             }
+            onRouting={setRouting}
             onBack={back}
             onContinue={onward}
           />
@@ -419,6 +425,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
         return (
           <TorrentImportStep
             savePaths={heldSavePaths(held)}
+            pathMap={heldPathMap(held)}
             onBack={back}
             onContinue={onward}
             onBusy={setImporting}
@@ -669,24 +676,9 @@ function ProviderStep({
       ) : null}
       <StepBody
         title={t("next.firstRun.provider.title")}
-        body={t("next.firstRun.provider.body")}
         footer={
           editing ? (
             <>
-              {servers.length > 0 ? null : (
-                <SecondaryButton onClick={onBack} disabled={testing || saving}>
-                  {t("next.firstRun.back")}
-                </SecondaryButton>
-              )}
-              <SecondaryButton
-                icon="test"
-                onClick={() => void runTest()}
-                disabled={testing || saving || !routeKnown}
-              >
-                {testing
-                  ? t("next.providers.testing")
-                  : t("next.providers.test")}
-              </SecondaryButton>
               {servers.length > 0 ? (
                 <SecondaryButton
                   onClick={() => {
@@ -700,20 +692,36 @@ function ProviderStep({
                   {t("action.cancel")}
                 </SecondaryButton>
               ) : (
-                <SecondaryButton onClick={onContinue}>
-                  {t("next.firstRun.provider.skip")}
+                <SecondaryButton onClick={onBack} disabled={testing || saving}>
+                  {t("next.firstRun.back")}
                 </SecondaryButton>
               )}
-              <PrimaryButton
-                icon="add"
-                onClick={() => void save()}
-                disabled={saving || !routeKnown || !normalizeHost(form.host)}
-                className="ml-auto"
-              >
-                {saving
-                  ? t("next.firstRun.saving")
-                  : t("next.firstRun.provider.save")}
-              </PrimaryButton>
+              {/* Labels too long for one row put these below, still together. */}
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+                {servers.length > 0 ? null : (
+                  <SecondaryButton onClick={onContinue}>
+                    {t("next.firstRun.provider.skip")}
+                  </SecondaryButton>
+                )}
+                <SecondaryButton
+                  icon="test"
+                  onClick={() => void runTest()}
+                  disabled={testing || saving || !routeKnown}
+                >
+                  {testing
+                    ? t("next.providers.testing")
+                    : t("next.providers.test")}
+                </SecondaryButton>
+                <PrimaryButton
+                  icon="add"
+                  onClick={() => void save()}
+                  disabled={saving || !routeKnown || !normalizeHost(form.host)}
+                >
+                  {saving
+                    ? t("next.firstRun.saving")
+                    : t("next.firstRun.provider.save")}
+                </PrimaryButton>
+              </div>
             </>
           ) : (
             <>
@@ -796,15 +804,10 @@ function ProviderStep({
               </FormField>
             </div>
 
-            <div className="flex items-start justify-between gap-4 wv-touch:min-h-11 wv-touch:items-center">
-              <div className="flex min-w-0 flex-col gap-[7px]">
-                <span className="text-[12px] font-medium text-wv-secondary">
-                  {t("next.firstRun.provider.tls")}
-                </span>
-                <span className="text-[11.5px] leading-[1.45] text-wv-muted wv-touch:hidden">
-                  {t("next.firstRun.provider.tlsHint")}
-                </span>
-              </div>
+            <div className="flex items-center justify-between gap-4 wv-touch:min-h-11">
+              <span className="min-w-0 text-[12px] font-medium text-wv-secondary">
+                {t("next.firstRun.provider.tls")}
+              </span>
               <Toggle
                 label={t("next.firstRun.provider.tls")}
                 checked={form.tls}

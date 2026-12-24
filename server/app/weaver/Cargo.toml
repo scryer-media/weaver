@@ -33,6 +33,7 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 weaver-server-api = { path = "../../crates/weaver-server-api", default-features = false }
+weaver-server-import = { path = "../../crates/weaver-server-import" }
 weaver-server-import-torrents = { path = "../../crates/weaver-server-import-torrents" }
 weaver-server-rules-jobs = { path = "../../crates/weaver-server-rules-jobs" }
 weaver-server-rules-store = { path = "../../crates/weaver-server-rules-store" }

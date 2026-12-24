@@ -4023,11 +4023,14 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
       folders {
         kind
         path
+        mappedPath
         state
       }
       categories {
         name
         folder
+        mappedFolder
+        folderState
         alreadySaved
       }
       limits {
@@ -4049,6 +4052,7 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
       torrentSettings {
         setting
         value
+        mappedPath
       }
       skipped {
         reason

@@ -8,6 +8,7 @@
 mod detect;
 mod error;
 mod nzbget;
+pub mod path_map;
 mod plan;
 mod qbittorrent;
 mod sabnzbd;

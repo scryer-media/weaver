@@ -110,6 +110,7 @@ fn rows(
             .map(|folder| ImportFolderPreview {
                 kind: folder.kind,
                 path: folder.at.path,
+                mapped_path: folder.at.mapped,
                 state: folder.at.state,
             })
             .collect(),
@@ -117,14 +118,15 @@ fn rows(
             .categories
             .into_iter()
             .map(|category| {
-                let (folder, folder_state) = category
+                let folder_state = category.folder.as_ref().map(|folder| folder.state);
+                let (folder, mapped_folder) = category
                     .folder
-                    .map(|folder| (folder.path, folder.state))
-                    .unzip();
+                    .map_or((None, None), |folder| (Some(folder.path), folder.mapped));
                 ImportCategoryPreview {
                     already_saved: categories.contains(&category.name.to_ascii_lowercase()),
                     name: category.name,
                     folder,
+                    mapped_folder,
                     folder_state,
                 }
             })
@@ -141,6 +143,7 @@ fn rows(
             .map(|change| ImportTorrentSettingPreview {
                 setting: change.setting(),
                 value: change.display(),
+                mapped_path: change.mapped_path().map(str::to_owned),
             })
             .collect(),
         skipped: read

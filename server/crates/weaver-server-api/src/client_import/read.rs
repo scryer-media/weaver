@@ -8,6 +8,7 @@ use std::path::Path;
 use async_graphql::Result;
 use base64::Engine as _;
 use weaver_server_core::settings::TorrentLimit;
+use weaver_server_import::path_map::{PathMap, PathPair, SourcePath};
 use weaver_server_import::{
     CategoryPriority, CategoryScripts, CertificateCheck, EncryptionMode, ImportInput, ImportPlan,
     ImportedCategory, ImportedFolders, ImportedLimits, ImportedSchedule, ImportedScheduleAction,
@@ -52,8 +53,22 @@ pub(super) struct ConfigFolder {
 }
 
 pub(super) struct FolderAt {
+    /// As the config has it, completed.
     pub path: String,
+    /// Where the path map puts it on this server, when a pair is for it.
+    pub mapped: Option<String>,
     pub state: ImportFolderState,
+}
+
+impl FolderAt {
+    /// The path on this server: the one looked for, and saved.
+    pub(super) fn here(&self) -> &str {
+        self.mapped.as_deref().unwrap_or(&self.path)
+    }
+
+    pub(super) fn into_here(self) -> String {
+        self.mapped.unwrap_or(self.path)
+    }
 }
 
 pub(super) struct ConfigCategory {
@@ -96,6 +111,25 @@ impl TorrentChange {
             Self::Pex(_) => ImportTorrentSetting::Pex,
             Self::Lsd(_) => ImportTorrentSetting::Lsd,
             Self::Encryption(_) => ImportTorrentSetting::Encryption,
+        }
+    }
+
+    /// Where the path map puts the folder of a setting that is one.
+    pub(super) fn mapped_path(&self) -> Option<&str> {
+        match self {
+            Self::TempPath(folder) => folder.mapped.as_deref(),
+            Self::ListenPort(_)
+            | Self::RatioLimit(_)
+            | Self::SeedingMinutesLimit(_)
+            | Self::InactiveSeedingMinutesLimit(_)
+            | Self::LimitAction(_)
+            | Self::LimitMatch(_)
+            | Self::MaxConnections(_)
+            | Self::MaxUploads(_)
+            | Self::Dht(_)
+            | Self::Pex(_)
+            | Self::Lsd(_)
+            | Self::Encryption(_) => None,
         }
     }
 
@@ -156,13 +190,15 @@ pub(super) async fn read_config<T: Send + 'static>(
     {
         return Err(ClientConfigError::TooLarge.into());
     }
-    spawn_blocking_with(move || with(decode_and_read(&home, &input)?), |error| error).await
+    spawn_blocking_with(move || with(decode_and_read(&home, input)?), |error| error).await
 }
 
 fn decode_and_read(
     home: &HomeFolder,
-    input: &ClientConfigInput,
+    input: ClientConfigInput,
 ) -> std::result::Result<ReadConfig, ClientConfigError> {
+    let pairs = input.path_map.unwrap_or_default();
+    let map = PathMap::read(pairs.into_iter().map(PathPair::from).collect())?;
     let config = decode(&input.config_base64)?;
     let categories = input.categories_base64.as_deref().map(decode).transpose()?;
     // A file no client is told from is read as one of them all the same, so
@@ -178,7 +214,7 @@ fn decode_and_read(
             categories: categories.as_deref(),
         },
     )?;
-    Ok(ReadConfig::of(home, client, plan))
+    Ok(ReadConfig::of(home, &map, client, plan))
 }
 
 fn decode(file: &str) -> std::result::Result<Vec<u8>, ClientConfigError> {
@@ -188,7 +224,7 @@ fn decode(file: &str) -> std::result::Result<Vec<u8>, ClientConfigError> {
 }
 
 impl ReadConfig {
-    fn of(home: &HomeFolder, client: SourceClient, plan: ImportPlan) -> Self {
+    fn of(home: &HomeFolder, map: &PathMap, client: SourceClient, plan: ImportPlan) -> Self {
         let mut skipped = Skipped::default();
         for skip in &plan.skipped {
             skipped.count(skip.reason.into(), 1);
@@ -209,8 +245,15 @@ impl ReadConfig {
             });
         }
         let roots = home.roots(client, plan.folders.main.as_deref());
-        let folders = folders(&roots, plan.folders, &mut skipped);
-        let categories = categories(&roots, client, &folders, &plan.categories, &mut skipped);
+        let folders = folders(&roots, map, plan.folders, &mut skipped);
+        let categories = categories(
+            &roots,
+            map,
+            client,
+            &folders,
+            &plan.categories,
+            &mut skipped,
+        );
         Self {
             client,
             folders,
@@ -221,7 +264,7 @@ impl ReadConfig {
             },
             torrent: plan
                 .torrent_settings
-                .map(|settings| torrent_changes(settings, &mut skipped))
+                .map(|settings| torrent_changes(map, settings, &mut skipped))
                 .unwrap_or_default(),
             schedules: storable_schedules(plan.schedules, &mut skipped),
             server_identities: plan.servers.iter().map(identity).collect(),
@@ -241,7 +284,7 @@ impl ReadConfig {
                 folder.kind == ImportFolderKind::Scripts
                     && folder.at.state == ImportFolderState::Usable
             })
-            .map(|folder| folder.at.path.as_str())
+            .map(|folder| folder.at.here())
     }
 }
 
@@ -266,9 +309,17 @@ impl Skipped {
 
 // Whether a folder is there is asked of the disk itself. A path still relative
 // here could not be completed, so it is no folder.
-fn look_up(path: String) -> FolderAt {
-    let folder = Path::new(&path);
-    let state = if !folder.is_absolute() {
+fn look_up(map: &PathMap, path: String) -> FolderAt {
+    let mapped = SourcePath::read(&path)
+        .and_then(|path| map.of(&path))
+        .map(|path| path.to_string_lossy().into_owned());
+    let mut at = FolderAt {
+        path,
+        mapped,
+        state: ImportFolderState::Missing,
+    };
+    let folder = Path::new(at.here());
+    at.state = if !folder.is_absolute() {
         ImportFolderState::Missing
     } else {
         match std::fs::metadata(folder) {
@@ -277,11 +328,12 @@ fn look_up(path: String) -> FolderAt {
             Err(_) => ImportFolderState::Missing,
         }
     };
-    FolderAt { path, state }
+    at
 }
 
 fn folders(
     roots: &FolderRoots<'_>,
+    map: &PathMap,
     folders: ImportedFolders,
     skipped: &mut Skipped,
 ) -> Vec<ConfigFolder> {
@@ -294,7 +346,7 @@ fn folders(
     .filter_map(|(kind, path)| {
         Some(ConfigFolder {
             kind,
-            at: look_up(roots.complete(path?)),
+            at: look_up(map, roots.complete(path?)),
         })
     })
     .collect();
@@ -317,7 +369,7 @@ fn folders(
         }
         found.push(ConfigFolder {
             kind: ImportFolderKind::Scripts,
-            at: look_up(path),
+            at: look_up(map, path),
         });
     }
     found
@@ -325,11 +377,13 @@ fn folders(
 
 fn categories(
     roots: &FolderRoots<'_>,
+    map: &PathMap,
     client: SourceClient,
     folders: &[ConfigFolder],
     categories: &[ImportedCategory],
     skipped: &mut Skipped,
 ) -> Vec<ConfigCategory> {
+    // Completed as the client has it, so a category's folder is mapped once.
     let complete = folders
         .iter()
         .find(|folder| folder.kind == ImportFolderKind::Complete)
@@ -352,7 +406,7 @@ fn categories(
                 name: category.name.clone(),
                 folder: folder
                     .clone()
-                    .map(|folder| look_up(roots.complete_category(complete, folder))),
+                    .map(|folder| look_up(map, roots.complete_category(complete, folder))),
             })
         })
         .collect()
@@ -427,7 +481,11 @@ fn storable_rate(rate: Option<u64>, skipped: &mut Skipped) -> Option<u64> {
     kept
 }
 
-fn torrent_changes(settings: TorrentSettings, skipped: &mut Skipped) -> Vec<TorrentChange> {
+fn torrent_changes(
+    map: &PathMap,
+    settings: TorrentSettings,
+    skipped: &mut Skipped,
+) -> Vec<TorrentChange> {
     // Every field is named, so a new one is placed here before this builds.
     let TorrentSettings {
         listen_port,
@@ -504,7 +562,7 @@ fn torrent_changes(settings: TorrentSettings, skipped: &mut Skipped) -> Vec<Torr
         inactive_seeding_minutes_limit.map(TorrentChange::InactiveSeedingMinutesLimit),
         limit_action.map(TorrentChange::LimitAction),
         limit_match.map(TorrentChange::LimitMatch),
-        temp_path.map(look_up).map(TorrentChange::TempPath),
+        temp_path.map(|path| TorrentChange::TempPath(look_up(map, path))),
         max_connections.map(TorrentChange::MaxConnections),
         max_uploads.map(TorrentChange::MaxUploads),
         dht.map(TorrentChange::Dht),

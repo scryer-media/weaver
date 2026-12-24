@@ -9,9 +9,14 @@ import {
   type ScriptSetup,
 } from "../src/next/data/first-run-scripts.ts";
 import {
+  canRoute,
+  NO_ROUTING,
+  readsAnswered,
+  routeRows,
   stepFrom,
   stepsFor,
   type FirstRunPlan,
+  type Routing,
 } from "../src/next/data/first-run-steps.ts";
 
 const SAVED: ScriptSetup = {
@@ -27,11 +32,21 @@ const SAVED: ScriptSetup = {
 
 const NOTHING = { directory: null, input: null };
 
+const SERVER = { kind: "SERVER" } as const;
+const TORRENTS = { kind: "TORRENT_DEFAULT" } as const;
+const RSS = { kind: "RSS" } as const;
+
+const ROUTING: Routing = {
+  proxies: [{ enabled: true }],
+  consumers: [SERVER, RSS, TORRENTS],
+};
+
 const PLAN: FirstRunPlan = {
   usenet: true,
   torrents: true,
   offersProfile: true,
   networking: "undecided",
+  routing: ROUTING,
   trackers: "undecided",
 };
 
@@ -119,6 +134,78 @@ test("each gate opens its own steps only", () => {
     "folders",
   ]);
   assert.equal(trackers.includes("networkConnection"), false);
+});
+
+test("the routes are walked only when they would list something", () => {
+  const both = { usenet: true, torrents: true };
+  const usenet = { usenet: true, torrents: false };
+  const torrents = { usenet: false, torrents: true };
+  assert.equal(canRoute(ROUTING, both), true);
+  for (const proxies of [[], [{ enabled: false }]]) {
+    assert.equal(canRoute({ ...ROUTING, proxies }, both), false);
+  }
+  const proxies = [{ enabled: false }, { enabled: true }];
+  assert.equal(canRoute({ ...ROUTING, proxies }, both), true);
+
+  // No usenet server is saved yet: the provider step picks its connection.
+  const noServer = { ...ROUTING, consumers: [TORRENTS, RSS] };
+  assert.equal(canRoute(noServer, usenet), false);
+  assert.equal(canRoute(noServer, torrents), true);
+  assert.equal(canRoute({ ...ROUTING, consumers: [SERVER] }, torrents), false);
+});
+
+test("the routes list the chosen interests' consumers, in order", () => {
+  const rows = (usenet: boolean, torrents: boolean) =>
+    routeRows(ROUTING, { usenet, torrents });
+  assert.deepEqual(rows(true, true), [SERVER, TORRENTS]);
+  assert.deepEqual(rows(true, false), [SERVER]);
+  assert.deepEqual(rows(false, true), [TORRENTS]);
+  assert.deepEqual(rows(false, false), []);
+});
+
+test("with nothing to route the walk goes past the routes, both ways", () => {
+  const cases = [
+    [{ usenet: true, torrents: true }, "provider"],
+    [{ usenet: false, torrents: true }, "trackers"],
+    [{ usenet: true, torrents: false }, "provider"],
+  ] as const;
+  for (const [interests, next] of cases) {
+    const plan: FirstRunPlan = { ...PLAN, ...interests, networking: "now" };
+    const without = stepsFor({ ...plan, routing: NO_ROUTING });
+    assert.equal(without.includes("networkRoutes"), false);
+    assert.equal(stepFrom(without, "networkConnection", 1), next);
+    assert.equal(stepFrom(without, next, -1), "networkConnection");
+
+    const routed = stepsFor(plan);
+    assert.equal(routed.length, without.length + 1);
+    assert.equal(stepFrom(routed, "networkConnection", 1), "networkRoutes");
+    assert.equal(stepFrom(routed, next, -1), "networkRoutes");
+  }
+});
+
+test("a connections read that failed or is under way holds the walk", () => {
+  const answered = { data: {}, error: undefined, fetching: false };
+  const failed = { data: undefined, error: new Error(), fetching: false };
+  assert.equal(readsAnswered([answered, answered]), true);
+  assert.equal(readsAnswered([answered, failed]), false);
+  assert.equal(readsAnswered([failed, answered]), false);
+  // A reread that failed keeps holding it, whatever was read before.
+  assert.equal(readsAnswered([{ ...failed, data: {} }]), false);
+  assert.equal(readsAnswered([{ ...failed, fetching: true }]), false);
+  assert.equal(readsAnswered([{ ...answered, fetching: true }]), false);
+  assert.equal(
+    readsAnswered([{ data: undefined, error: undefined, fetching: false }]),
+    false,
+  );
+});
+
+test("an enabled proxy does not open the routes past an untaken gate", () => {
+  for (const networking of ["undecided", "later"] as const) {
+    assert.equal(
+      stepsFor({ ...PLAN, networking }).includes("networkRoutes"),
+      false,
+    );
+  }
 });
 
 test("torrents are imported right after folders, and only with torrents on", () => {

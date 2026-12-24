@@ -1658,6 +1658,8 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2119,11 +2121,7 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.continue": "Συνέχεια",
   "next.firstRun.saving": "Αποθήκευση…",
   "next.firstRun.provider.title": "Συνδέστε τον πάροχο Usenet σας",
-  "next.firstRun.provider.body":
-    "Το Weaver κάνει λήψη από τους διακομιστές ειδήσεων του παρόχου σας. Η διεύθυνση του διακομιστή, η θύρα και τα στοιχεία σύνδεσης βρίσκονται στο email καλωσορίσματος ή στη σελίδα λογαριασμού του παρόχου σας.",
   "next.firstRun.provider.tls": "Κρυπτογραφημένη σύνδεση (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Σχεδόν κάθε πάροχος την προσφέρει. Η συνηθισμένη θύρα είναι 563 με TLS και 119 χωρίς.",
   "next.providers.certFingerprint": "Αποτύπωμα SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Το πιστοποιητικό αυτού του διακομιστή δεν καλύπτει το όνομα {{host}}. Έχει εκδοθεί για {{names}}. Εμπιστευτείτε το μόνο αν είστε βέβαιοι ότι είναι ο διακομιστής του παρόχου σας.",
@@ -2158,6 +2156,8 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

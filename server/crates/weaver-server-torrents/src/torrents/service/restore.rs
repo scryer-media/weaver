@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::disk_room::{PlaceBatch, StartHold};
+use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
 use super::file_work::Working;
 use super::intake::{Parsed, Resolving, parse};
 use super::live::Live;
@@ -1866,7 +1866,7 @@ impl TorrentService {
                 // store needs (`joining`), is judged once this session's
                 // check of its files ends.
                 if std::mem::take(&mut torrent.check_owed) {
-                    self.rejudge_after_check(torrent, &session, &handle);
+                    self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Lands);
                 }
                 // Its first check says whether it starts by itself.
                 if torrent.record.kept == KeptIntent::AwaitingCheck {

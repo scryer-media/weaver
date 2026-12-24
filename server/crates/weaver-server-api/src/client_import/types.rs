@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use async_graphql::{Enum, InputObject, SimpleObject};
+use weaver_server_import::path_map::{PathMapError, PathPair};
 use weaver_server_import::{SkipReason, SourceClient};
 
 use crate::post_processing::types::ScriptKindGql;
@@ -85,6 +86,26 @@ pub struct ClientConfigInput {
     pub config_base64: String,
     /// qBittorrent's `categories.json`, 4 MiB at most.
     pub categories_base64: Option<String>,
+    /// Where the client's folders are on this server, when they are elsewhere:
+    /// 64 pairs at most. A folder is under the pair that names the most of its
+    /// path; one under none is where the config says.
+    pub path_map: Option<Vec<ImportPathPairInput>>,
+}
+
+/// A folder as the other client saw it, and the same one on this server.
+#[derive(InputObject)]
+pub struct ImportPathPairInput {
+    pub from: String,
+    pub to: String,
+}
+
+impl From<ImportPathPairInput> for PathPair {
+    fn from(pair: ImportPathPairInput) -> Self {
+        Self {
+            from: pair.from,
+            to: pair.to,
+        }
+    }
 }
 
 /// What a config holds that Weaver can take. No password, script option or
@@ -121,6 +142,9 @@ pub struct ImportServerPreview {
 pub struct ImportFolderPreview {
     pub kind: ImportFolderKind,
     pub path: String,
+    /// Where `pathMap` puts it, which is what is looked for and saved. Null
+    /// when no pair is for it.
+    pub mapped_path: Option<String>,
     pub state: ImportFolderState,
 }
 
@@ -128,6 +152,9 @@ pub struct ImportFolderPreview {
 pub struct ImportCategoryPreview {
     pub name: String,
     pub folder: Option<String>,
+    /// Where `pathMap` puts the folder, which is what is looked for and saved.
+    /// Null when no pair is for it.
+    pub mapped_folder: Option<String>,
     /// Null when the category has no folder.
     pub folder_state: Option<ImportFolderState>,
     pub already_saved: bool,
@@ -213,6 +240,9 @@ pub struct ImportScriptPreview {
 pub struct ImportTorrentSettingPreview {
     pub setting: ImportTorrentSetting,
     pub value: String,
+    /// Where `pathMap` puts a value that is a folder, which is what is looked
+    /// for and saved. Null when no pair is for it.
+    pub mapped_path: Option<String>,
 }
 
 /// A torrent setting Weaver has too.
@@ -300,6 +330,29 @@ pub enum InvalidReason {
     TooManyScripts,
     TooManyScriptOptions,
     TooManySchedules,
+}
+
+/// What is wrong with a `pathMap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "ClientConfigPathMapReason")]
+pub enum PathMapReason {
+    TooManyPairs,
+    PathTooLong,
+    /// `from` is not a full path, or has a `..` in it.
+    From,
+    /// `to` is not a full path of this server, or has a `..` in it.
+    To,
+}
+
+impl From<PathMapError> for PathMapReason {
+    fn from(error: PathMapError) -> Self {
+        match error {
+            PathMapError::TooManyPairs => Self::TooManyPairs,
+            PathMapError::PathTooLong => Self::PathTooLong,
+            PathMapError::From => Self::From,
+            PathMapError::To => Self::To,
+        }
+    }
 }
 
 #[derive(Debug, SimpleObject)]

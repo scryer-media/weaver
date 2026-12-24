@@ -214,7 +214,7 @@ async fn a_saved_torrent_is_previewed_then_brought_over_once() {
             "mappedPath": here.to_string_lossy(),
             "pathState": "USABLE",
             "autoManaged": true,
-            "finalState": "STAYS",
+            "finalState": "NOT_KNOWN",
             "finalSourcePath": null,
             "finalMappedPath": null,
             "filesTotal": 1,
@@ -249,11 +249,11 @@ async fn a_saved_torrent_is_previewed_then_brought_over_once() {
     torrents.stop().await;
 }
 
-// One unfinished, in its download path or in another folder, is told with the
-// save path it goes to, and its row has that move. One that is finished, or in
-// its save path already, stays where it is.
+// One in its download path or in another folder, finished or not, is told with
+// the save path it goes to, and its row has that move. One in its save path
+// already stays where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unfinished_torrent_goes_to_its_save_path() {
+async fn a_torrent_goes_to_its_save_path() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open_in_memory().unwrap();
     let torrents = torrent_graphql::started(dir.path(), &db, None).await;
@@ -287,7 +287,7 @@ async fn an_unfinished_torrent_goes_to_its_save_path() {
             answer
         };
     // None of its pieces is there.
-    for name in ["one.mkv", "two.mkv", "three.mkv", "four.mkv"] {
+    for name in ["one.mkv", "two.mkv", "three.mkv", "four.mkv", "five.mkv"] {
         std::fs::write(here.join(format!("{name}.!qB")), [0; 20_000]).unwrap();
     }
     let at = "/downloads/tv";
@@ -319,9 +319,10 @@ async fn an_unfinished_torrent_goes_to_its_save_path() {
 
     for (name, completed, download, save, moves_to) in [
         ("one.mkv", 0, at, "/done/tv", Some(last.clone())),
-        ("two.mkv", 1_600_000_100, at, "/done/tv", None),
+        ("two.mkv", 1_600_000_100, at, "/done/tv", Some(last.clone())),
         ("three.mkv", 0, "/elsewhere", at, None),
         ("four.mkv", 0, "/elsewhere", "/done/tv", Some(last)),
+        ("five.mkv", 1_600_000_100, "/elsewhere", at, None),
     ] {
         let answer = send("apply", both, name, completed, download, save).await;
         assert_eq!(answer["outcome"], "ADDED", "{name}");
@@ -341,7 +342,7 @@ async fn an_unfinished_torrent_goes_to_its_save_path() {
     torrents.stop().await;
 }
 
-// An unfinished one that is managed automatically goes where qBittorrent's
+// One that is managed automatically goes where qBittorrent's
 // settings put it, and stays where it is when the request does not say.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_automatically_managed_torrent_goes_where_the_settings_put_it() {
@@ -416,6 +417,51 @@ async fn an_automatically_managed_torrent_goes_where_the_settings_put_it() {
         let record = db.get_torrent(job_id).unwrap().unwrap();
         assert_eq!(record.move_to, to, "{name}");
     }
+    torrents.stop().await;
+}
+
+// The name an operator gave a torrent in qBittorrent is the one it is previewed
+// by and the one it has here. Its files keep theirs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_given_in_qbittorrent_is_the_torrents_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let torrents = torrent_graphql::started(dir.path(), &db, None).await;
+    let app = router(db.clone(), Some(torrents.clone()));
+    let here = dir.path().join("here");
+    std::fs::create_dir(&here).unwrap();
+    let data = vec![5u8; 20_000];
+    std::fs::write(here.join("one.mkv"), &data).unwrap();
+    let info = info("one.mkv", &data);
+    let resume = resume(&Sha1::digest(&info), None);
+    let category = b"7:nowhere";
+    let at = resume
+        .windows(category.len())
+        .position(|part| part == category);
+    let (before, after) = resume.split_at(at.unwrap() + category.len());
+    let resume = [before, b"8:qBt-name12:My Own Name.", after].concat();
+    let torrent = torrent(&info);
+    let mut answers = Vec::new();
+    for mode in ["preview", "apply"] {
+        let request = asked(mode, &here);
+        let parts: [(&str, &[u8]); 3] = [
+            ("request", &request),
+            ("resume", &resume),
+            ("torrent", &torrent),
+        ];
+        let (status, answer, text) = sent(&app, TORRENT, &parts).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(answer["name"], "My Own Name.", "{mode}");
+        answers.push(answer);
+    }
+    let job_id = JobId(answers[1]["jobId"].as_u64().unwrap());
+    let view = torrents.torrent(job_id).await.unwrap();
+    assert_eq!(view.name, "My Own Name.");
+    assert_eq!(view.original_name, "one.mkv");
+    let record = db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(record.custom_name.as_deref(), Some("My Own Name."));
+    assert_eq!(std::fs::read(here.join("one.mkv")).unwrap(), data);
+    assert_eq!(std::fs::read_dir(&here).unwrap().count(), 1);
     torrents.stop().await;
 }
 

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "urql";
-import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
+import { FIRST_RUN_ROUTING_QUERY } from "@/graphql/networking";
 import {
   VPN_LINKED_ACCOUNTS_QUERY,
   VPN_PROVIDERS_QUERY,
 } from "@/graphql/vpn-accounts";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { ConsumerKind } from "@/lib/networking";
 import { proxyLabel } from "@/lib/proxies";
 import type { VpnAccount, VpnProvider } from "@/lib/vpn-accounts";
 import { firstRunIds } from "@/next/testids";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import type { ConnectionChoice } from "../../data/first-run-routes";
+import { readsAnswered, type Routing } from "../../data/first-run-steps";
 import {
   NextDataContext,
   useDnsProfileReads,
@@ -27,28 +29,33 @@ import { SavedList, SavedRow } from "./SavedList";
 /** Adds proxies and VPN accounts with the editors their settings page uses. */
 export function NetworkConnectionStep({
   onSaved,
+  onRouting,
   onBack,
   onContinue,
 }: {
   /** Proxies were saved here, with these ids. */
   onSaved: (ids: number[]) => void;
+  /** What can be routed, each time it is read. */
+  onRouting: (routing: Routing) => void;
   onBack: () => void;
   onContinue: () => void;
 }) {
   const t = useTranslate();
-  const [{ data, error }, reread] = useQuery<{
+  const [routingRead, reread] = useQuery<{
+    networkFlow: { consumers: { kind: ConsumerKind }[] };
     proxyProfiles: ConnectionChoice[];
   }>({
-    query: FIRST_RUN_CONNECTIONS_QUERY,
+    query: FIRST_RUN_ROUTING_QUERY,
     requestPolicy: "network-only",
   });
-  const [{ data: accountData, error: accountError }, rereadAccounts] =
-    useQuery<{
-      vpnProviderAccounts: Pick<VpnAccount, "id" | "label" | "provider">[];
-    }>({
-      query: VPN_LINKED_ACCOUNTS_QUERY,
-      requestPolicy: "network-only",
-    });
+  const [accountsRead, rereadAccounts] = useQuery<{
+    vpnProviderAccounts: Pick<VpnAccount, "id" | "label" | "provider">[];
+  }>({
+    query: VPN_LINKED_ACCOUNTS_QUERY,
+    requestPolicy: "network-only",
+  });
+  const { data, error } = routingRead;
+  const { data: accountData, error: accountError } = accountsRead;
   const [{ data: providerData }] = useQuery<{ vpnProviders: VpnProvider[] }>({
     query: VPN_PROVIDERS_QUERY,
   });
@@ -62,6 +69,15 @@ export function NetworkConnectionStep({
     (accountData !== undefined || accountError !== undefined);
   const held = proxies.length > 0 || accounts.length > 0;
   const failure = error ?? accountError;
+
+  useEffect(() => {
+    if (data !== undefined && error === undefined) {
+      onRouting({
+        proxies: data.proxyProfiles,
+        consumers: data.networkFlow.consumers,
+      });
+    }
+  }, [data, error, onRouting]);
 
   return (
     <StepBody
@@ -85,6 +101,8 @@ export function NetworkConnectionStep({
           ) : null}
           <PrimaryButton
             onClick={onContinue}
+            // What is saved decides which step comes next.
+            disabled={!readsAnswered([routingRead, accountsRead])}
             className="ml-auto"
             testId={firstRunIds.connectionsContinue}
           >
@@ -135,7 +153,22 @@ export function NetworkConnectionStep({
           </SecondaryButton>
         </div>
       ) : null}
-      {failure ? <ErrorLine>{failure.message}</ErrorLine> : null}
+      {failure ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <ErrorLine>{failure.message}</ErrorLine>
+          <SecondaryButton
+            icon="refresh"
+            onClick={() => {
+              if (error) reread({ requestPolicy: "network-only" });
+              if (accountError)
+                rereadAccounts({ requestPolicy: "network-only" });
+            }}
+            testId={firstRunIds.connectionsRetry}
+          >
+            {t("next.networking.retry")}
+          </SecondaryButton>
+        </div>
+      ) : null}
       {open === "proxy" ? (
         <DnsProfiles>
           <ProxyEditor

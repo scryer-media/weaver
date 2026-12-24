@@ -21,13 +21,16 @@ import {
 import {
   clientConfigInput,
   configRefusal,
+  folderLines,
   folderKindLabelKey,
   folderStateLabelKey,
   heldAfterPick,
   IMPORT_SECTIONS,
   importRefusalText,
   offeredFiles,
+  pathMapProblemKey,
   readConfigFile,
+  samePairs,
   scheduleActionLabelKey,
   scheduleDetail,
   scheduleLines,
@@ -50,6 +53,7 @@ import {
   type HeldFile,
   type HeldImport,
   type HeldImports,
+  type ImportFolderState,
   type ImportScriptState,
   type ImportSection,
   type ImportSlot,
@@ -59,14 +63,16 @@ import {
 import type { Interests } from "../data/first-run-steps";
 import { formatCount, formatRate } from "../data/format";
 import { scheduleDaysLabel } from "../data/schedule-options";
+import { sentPairs, type PathPair } from "../data/torrent-import";
 import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
 import {
   needsPasswordCheck,
   usePasswordCheck,
   type CheckedOutcome,
 } from "./PasswordCheckDialog";
+import { PathMap, usePathStyle, type MapRow } from "./TorrentImport";
 
-type ImportWork = "preview" | "apply";
+type ImportWork = "preview" | "map" | "apply";
 
 /** One slot's upload, as `useClientImports` puts the two together. */
 interface SlotImport extends Omit<ClientImportControl, "apply"> {
@@ -86,6 +92,8 @@ interface ClientImportControl {
   error: string | null;
   pickConfig: (file: File) => Promise<void>;
   pickCategories: (file: File) => Promise<void>;
+  /** Reads the upload again with its folders where the pairs put them. */
+  setPathMap: (pathMap: readonly PathPair[]) => Promise<void>;
   refresh: () => Promise<void>;
   apply: (sections: ImportSection[]) => Promise<void>;
   toggle: (section: ImportSection, checked: boolean) => void;
@@ -141,6 +149,9 @@ function useClientImport(
   const [pickError, setPickError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  /** The path mapping being read with; a later one takes its place. */
+  const mapping = useRef<readonly PathPair[] | null>(null);
+
   const { run, dialog } = usePasswordCheck();
 
   const read = async (file: File): Promise<HeldFile | null> => {
@@ -181,6 +192,7 @@ function useClientImport(
       held.config,
       held.categories,
       held.preview.client,
+      held.pathMap,
     );
     const result = await applyConfig({ input, sections });
     if (result.error) {
@@ -211,14 +223,18 @@ function useClientImport(
       setPickError(null);
       setError(null);
       const config = await read(picked);
+      const pathMap = held?.pathMap ?? [];
       const found =
         config === null
           ? null
-          : await preview(clientConfigInput(config, null), setPickError);
+          : await preview(
+              clientConfigInput(config, null, undefined, pathMap),
+              setPickError,
+            );
       const taken =
         config === null || found === null
           ? null
-          : takeConfig(slot, config, found);
+          : takeConfig(slot, config, found, pathMap);
       if (taken?.kind === "refused") {
         setPickError(t(refusalKey(taken.code)));
       }
@@ -237,11 +253,49 @@ function useClientImport(
         categories === null
           ? null
           : await preview(
-              clientConfigInput(held.config, categories),
+              clientConfigInput(
+                held.config,
+                categories,
+                undefined,
+                held.pathMap,
+              ),
               setPickError,
             );
       if (found !== null) {
         onHeld({ ...held, categories, preview: found });
+      }
+      setWorking(null);
+    },
+    setPathMap: async (pathMap) => {
+      if (
+        held === null ||
+        samePairs(pathMap, mapping.current ?? held.pathMap)
+      ) {
+        return;
+      }
+      mapping.current = pathMap;
+      setWorking("map");
+      setError(null);
+      const current = () => mapping.current === pathMap;
+      const found = await preview(
+        clientConfigInput(
+          held.config,
+          held.categories,
+          held.preview.client,
+          pathMap,
+        ),
+        (message) => {
+          if (current()) {
+            setError(message);
+          }
+        },
+      );
+      if (!current()) {
+        return;
+      }
+      mapping.current = null;
+      if (found !== null) {
+        onHeld({ ...held, pathMap, preview: found });
       }
       setWorking(null);
     },
@@ -252,7 +306,12 @@ function useClientImport(
       setWorking("preview");
       setError(null);
       const found = await preview(
-        clientConfigInput(held.config, held.categories, held.preview.client),
+        clientConfigInput(
+          held.config,
+          held.categories,
+          held.preview.client,
+          held.pathMap,
+        ),
         setError,
       );
       if (found !== null) {
@@ -365,6 +424,10 @@ function ImportSlotForm({
   const label = t(slotLabelKey(slot));
   const files = offeredFiles(slot);
   const sections = held === null ? [] : selectedSections(held, slot);
+  const pathStyle = usePathStyle();
+  const [pathMap, setPathMap] = useState<readonly MapRow[]>(() =>
+    (held?.pathMap ?? []).map((pair, key) => ({ ...pair, key })),
+  );
 
   return (
     <section
@@ -393,7 +456,24 @@ function ImportSlotForm({
           inputTestId={firstRunIds.importCategoriesInput}
         />
       ) : null}
-      {control.working === "preview" ? (
+      {held === null ? null : (
+        <FormField label={t("next.torrentImport.pathMap")}>
+          {/* The rows bring the settings page's own padding. */}
+          <div className="-mx-4 -my-3 sm:-mx-6">
+            <PathMap
+              rows={pathMap}
+              pathStyle={pathStyle}
+              problemKey={pathMapProblemKey}
+              disabled={busy && control.working !== "map"}
+              onChange={setPathMap}
+              onCommit={(rows) =>
+                void control.setPathMap(sentPairs(rows, pathStyle))
+              }
+            />
+          </div>
+        </FormField>
+      )}
+      {control.working === "preview" || control.working === "map" ? (
         <div role="status" className="flex items-center gap-3">
           <LoadingMark className="h-5" />
         </div>
@@ -599,17 +679,11 @@ function SectionItems({
     case "FOLDERS":
       return (
         <dl className="flex flex-col gap-1 text-[12px]">
-          {preview.folders.map((folder, index) => {
-            const mark = folderStateLabelKey(folder.state);
-            return (
-              <ValueLine key={index} label={t(folderKindLabelKey(folder.kind))}>
-                <span className="min-w-0 break-all">{folder.path}</span>
-                {mark === null ? null : (
-                  <StateChip label={t(mark)} tone="bad" />
-                )}
-              </ValueLine>
-            );
-          })}
+          {preview.folders.map(({ kind, path, mappedPath, state }, index) => (
+            <ValueLine key={index} label={t(folderKindLabelKey(kind))}>
+              <FolderCell written={path} mapped={mappedPath} state={state} />
+            </ValueLine>
+          ))}
         </dl>
       );
     case "CATEGORIES":
@@ -620,7 +694,15 @@ function SectionItems({
               key={index}
               name={category.name}
               saved={category.alreadySaved}
-            />
+            >
+              {category.folder === null ? null : (
+                <FolderCell
+                  written={category.folder}
+                  mapped={category.mappedFolder}
+                  state={category.folderState}
+                />
+              )}
+            </Item>
           ))}
         </ItemList>
       );
@@ -660,11 +742,12 @@ function SectionItems({
     case "TORRENT_SETTINGS":
       return (
         <dl className="flex flex-col gap-1 text-[12px]">
-          {preview.torrentSettings.map(({ setting, value }) => (
+          {preview.torrentSettings.map(({ setting, value, mappedPath }) => (
             <ValueLine key={setting} label={t(torrentSettingLabelKey(setting))}>
-              <span className="min-w-0 break-all">
-                {torrentSettingValue(t, setting, value)}
-              </span>
+              <FolderPath
+                written={torrentSettingValue(t, setting, value)}
+                mapped={mappedPath}
+              />
             </ValueLine>
           ))}
         </dl>
@@ -676,11 +759,59 @@ function ItemList({ children }: { children: ReactNode }) {
   return <ul className="flex flex-wrap gap-x-4 gap-y-1.5">{children}</ul>;
 }
 
-function Item({ name, saved }: { name: string; saved: boolean }) {
+/** Where a folder is, and under it as the config has it when that is elsewhere. */
+function FolderPath({
+  written,
+  mapped,
+}: {
+  written: string;
+  mapped: string | null;
+}) {
+  const lines = folderLines(written, mapped);
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className="break-all">{lines.path}</span>
+      {lines.written === null ? null : (
+        <span className="break-all text-wv-muted">{lines.written}</span>
+      )}
+    </span>
+  );
+}
+
+/** A folder's path, marked when it cannot be used. */
+function FolderCell({
+  written,
+  mapped,
+  state,
+}: {
+  written: string;
+  mapped: string | null;
+  state: ImportFolderState | null;
+}) {
+  const t = useTranslate();
+  const mark = state === null ? null : folderStateLabelKey(state);
+  return (
+    <>
+      <FolderPath written={written} mapped={mapped} />
+      {mark === null ? null : <StateChip label={t(mark)} tone="bad" />}
+    </>
+  );
+}
+
+function Item({
+  name,
+  saved,
+  children,
+}: {
+  name: string;
+  saved: boolean;
+  children?: ReactNode;
+}) {
   const t = useTranslate();
   return (
     <li className="flex min-w-0 items-center gap-2 font-wv-mono text-[12px] text-wv-muted">
       <span className="min-w-0 break-all">{name}</span>
+      {children}
       {saved ? (
         <StateChip label={t("next.firstRun.import.alreadyAdded")} tone="ok" />
       ) : null}

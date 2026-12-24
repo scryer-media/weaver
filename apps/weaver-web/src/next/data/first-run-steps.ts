@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { ConsumerKind } from "../../lib/networking.ts";
+
 export type FirstRunStep =
   | "interests"
   | "import"
@@ -25,6 +27,16 @@ export interface Interests {
 /** What was answered at a gate: whether the steps behind it are walked now. */
 export type GateChoice = "undecided" | "now" | "later";
 
+/** The saved proxies, and what could be routed through them. */
+export interface Routing<
+  C extends { kind: ConsumerKind } = { kind: ConsumerKind },
+> {
+  proxies: readonly { enabled: boolean }[];
+  consumers: readonly C[];
+}
+
+export const NO_ROUTING: Routing = { proxies: [], consumers: [] };
+
 /** Everything that decides which steps the walk has. */
 export interface FirstRunPlan extends Interests {
   /**
@@ -33,7 +45,63 @@ export interface FirstRunPlan extends Interests {
    */
   offersProfile: boolean;
   networking: GateChoice;
+  /** What was last read of what can be routed. */
+  routing: Routing;
   trackers: GateChoice;
+}
+
+/** Whether the setup offers a route for `kind`: each usenet server's, and the torrents' default. */
+function routeOffered(kind: ConsumerKind, interests: Interests): boolean {
+  switch (kind) {
+    case "SERVER":
+      return interests.usenet;
+    case "TORRENT_DEFAULT":
+      return interests.torrents;
+    case "SERVER_POSTING":
+    case "RSS":
+    case "OUTBOUND":
+    case "SIGN_IN":
+    case "CROSS_SEED_SEARCH":
+    case "TORRENT_CATEGORY":
+    case "TORRENT_TRACKER":
+      return false;
+  }
+}
+
+/**
+ * The consumers the routes step lists. Without an enabled proxy there are none;
+ * a linked VPN account carries nothing until a proxy is made from it.
+ */
+export function routeRows<C extends { kind: ConsumerKind }>(
+  { proxies, consumers }: Routing<C>,
+  interests: Interests,
+): readonly C[] {
+  return proxies.some(({ enabled }) => enabled)
+    ? consumers.filter(({ kind }) => routeOffered(kind, interests))
+    : [];
+}
+
+/** Whether the routes step would list anything. */
+export function canRoute(routing: Routing, interests: Interests): boolean {
+  return routeRows(routing, interests).length > 0;
+}
+
+/** A read the walk waits for, as the query holds it. */
+export interface StepRead {
+  data?: unknown;
+  error?: unknown;
+  fetching: boolean;
+}
+
+/**
+ * Whether every read has answered. A failed one has not: what it would have
+ * said decides which step comes next.
+ */
+export function readsAnswered(reads: readonly StepRead[]): boolean {
+  return reads.every(
+    ({ data, error, fetching }) =>
+      data !== undefined && error === undefined && !fetching,
+  );
 }
 
 function shows(step: FirstRunStep, plan: FirstRunPlan): boolean {
@@ -46,8 +114,9 @@ function shows(step: FirstRunStep, plan: FirstRunPlan): boolean {
     case "done":
       return true;
     case "networkConnection":
-    case "networkRoutes":
       return plan.networking === "now";
+    case "networkRoutes":
+      return plan.networking === "now" && canRoute(plan.routing, plan);
     case "provider":
       return plan.usenet;
     case "trackers":

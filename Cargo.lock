@@ -6850,6 +6850,7 @@ dependencies = [
  "weaver-nzb",
  "weaver-server-api",
  "weaver-server-core",
+ "weaver-server-import",
  "weaver-server-import-torrents",
  "weaver-server-oidc",
  "weaver-server-rules-jobs",
@@ -7385,6 +7386,7 @@ dependencies = [
 name = "weaver-server-import"
 version = "0.18.2"
 dependencies = [
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

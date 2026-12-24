@@ -12,13 +12,17 @@ import {
   clientConfigInput,
   clientSlot,
   configRefusal,
+  folderLines,
   heldAfterPick,
   heldForInterests,
+  heldPathMap,
   heldSavePaths,
   importRefusalText,
   offeredFiles,
+  pathMapProblemKey,
   pickedConfig,
   readConfigFile,
+  samePairs,
   scheduleActionLabelKey,
   scheduleDetail,
   scheduleLines,
@@ -60,10 +64,28 @@ const FULL: ClientConfigPreview = {
   ...EMPTY,
   servers: [{ host: "news.example.com", port: 563, alreadySaved: false }],
   folders: [
-    { kind: "COMPLETE", path: "/data/done", state: "USABLE" },
-    { kind: "WATCH", path: "/data/watch", state: "MISSING" },
+    {
+      kind: "COMPLETE",
+      path: "/data/done",
+      mappedPath: null,
+      state: "USABLE",
+    },
+    {
+      kind: "WATCH",
+      path: "/data/watch",
+      mappedPath: null,
+      state: "MISSING",
+    },
   ],
-  categories: [{ name: "linux", folder: null, alreadySaved: true }],
+  categories: [
+    {
+      name: "linux",
+      folder: null,
+      mappedFolder: null,
+      folderState: null,
+      alreadySaved: true,
+    },
+  ],
   limits: { downloadBytesPerSecond: 1024, uploadBytesPerSecond: null },
   schedules: [
     {
@@ -76,12 +98,13 @@ const FULL: ClientConfigPreview = {
     },
   ],
   scripts: [{ fileName: "notify.py", state: "FOUND" }],
-  torrentSettings: [{ setting: "DHT", value: "true" }],
+  torrentSettings: [{ setting: "DHT", value: "true", mappedPath: null }],
 };
 
 const HELD: HeldImport = {
   config: { name: "nzbget.conf", base64: "YQ==" },
   categories: null,
+  pathMap: [],
   preview: FULL,
   unchecked: [],
   outcomes: [],
@@ -146,12 +169,35 @@ test("the save paths are those of the torrents' slot's config", () => {
     heldSavePaths(
       torrents({
         folders: [
-          { kind: "INCOMPLETE", path: "/data/part", state: "USABLE" },
-          { kind: "COMPLETE", path: "/data/done", state: "MISSING" },
+          {
+            kind: "INCOMPLETE",
+            path: "/data/part",
+            mappedPath: null,
+            state: "USABLE",
+          },
+          // The torrents' own files name the folders as qBittorrent had them.
+          {
+            kind: "COMPLETE",
+            path: "/data/done",
+            mappedPath: "/srv/done",
+            state: "USABLE",
+          },
         ],
         categories: [
-          { name: "linux", folder: "/data/linux", alreadySaved: false },
-          { name: "other", folder: null, alreadySaved: true },
+          {
+            name: "linux",
+            folder: "/data/linux",
+            mappedFolder: "/srv/linux",
+            folderState: "USABLE",
+            alreadySaved: false,
+          },
+          {
+            name: "other",
+            folder: null,
+            mappedFolder: null,
+            folderState: null,
+            alreadySaved: true,
+          },
         ],
       }),
     ),
@@ -178,7 +224,14 @@ test("another file for a slot starts it over", () => {
   const preview: ClientConfigPreview = { ...EMPTY, client: "SABNZBD" };
   assert.deepEqual(takeConfig("usenet", config, preview), {
     kind: "held",
-    held: { config, categories: null, preview, unchecked: [], outcomes: [] },
+    held: {
+      config,
+      categories: null,
+      pathMap: [],
+      preview,
+      unchecked: [],
+      outcomes: [],
+    },
   });
 });
 
@@ -215,10 +268,55 @@ test("only a file the slot took replaces what it holds", () => {
   assert.deepEqual(heldAfterPick(used, take("SABNZBD")), {
     config,
     categories: null,
+    pathMap: [],
     preview: { ...EMPTY, client: "SABNZBD" },
     unchecked: [],
     outcomes: [],
   });
+});
+
+test("each slot keeps its own path mapping, over another file too", () => {
+  const usenet = [{ from: "/data", to: "/srv/usenet" }];
+  const torrents = [{ from: "/downloads", to: "/srv/torrents" }];
+  const held: HeldImports = {
+    usenet: { ...HELD, pathMap: usenet },
+    torrents: { ...HELD, pathMap: torrents },
+  };
+  // The torrents' own import starts with the torrents' slot's.
+  assert.equal(heldPathMap(held), torrents);
+  assert.deepEqual(heldPathMap({ ...held, torrents: null }), []);
+  const taken = takeConfig(
+    "usenet",
+    { name: "sabnzbd.ini", base64: "Yg==" },
+    { ...EMPTY, client: "SABNZBD" },
+    usenet,
+  );
+  assert.equal(heldAfterPick(held.usenet, taken)?.pathMap, usenet);
+  assert.equal(samePairs(usenet, [{ ...usenet[0]! }]), true);
+  assert.equal(samePairs(usenet, torrents), false);
+  assert.equal(samePairs(usenet, []), false);
+});
+
+test("a mapped folder shows where it is, with the config's path under it", () => {
+  assert.deepEqual(folderLines("/data/done", "/srv/done"), {
+    path: "/srv/done",
+    written: "/data/done",
+  });
+  assert.deepEqual(folderLines("/data/done", null), {
+    path: "/data/done",
+    written: null,
+  });
+});
+
+test("a pair that is no pair of folders is told of without naming one client", () => {
+  assert.match(
+    englishTranslate(pathMapProblemKey("FROM")),
+    /^Enter the client's folder/,
+  );
+  assert.match(
+    englishTranslate(pathMapProblemKey("TO")),
+    /^Enter the folder on this server/,
+  );
 });
 
 test("the other slot is read again after an import only when it holds a file", () => {
@@ -278,8 +376,18 @@ test("folders that cannot be used show but are not sent", () => {
   const preview: ClientConfigPreview = {
     ...EMPTY,
     folders: [
-      { kind: "COMPLETE", path: "/gone", state: "MISSING" },
-      { kind: "INCOMPLETE", path: "/file", state: "NOT_A_FOLDER" },
+      {
+        kind: "COMPLETE",
+        path: "/gone",
+        mappedPath: null,
+        state: "MISSING",
+      },
+      {
+        kind: "INCOMPLETE",
+        path: "/file",
+        mappedPath: null,
+        state: "NOT_A_FOLDER",
+      },
     ],
   };
   assert.equal(sectionHasItems(preview, "FOLDERS"), true);
@@ -446,6 +554,12 @@ test("the client and the categories file are sent only when there is one", () =>
     client: "QBITTORRENT",
     configBase64: "YQ==",
     categoriesBase64: "e30=",
+  });
+  const pathMap = [{ from: "/data", to: "/srv" }];
+  assert.deepEqual(clientConfigInput(HELD.config, null, "SABNZBD", pathMap), {
+    client: "SABNZBD",
+    configBase64: "YQ==",
+    pathMap,
   });
 });
 

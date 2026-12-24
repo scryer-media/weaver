@@ -440,6 +440,123 @@ async fn an_unfinished_torrent_moves_to_its_final_folder_with_its_last_piece() {
     service.stop().await;
 }
 
+// A finished torrent whose files are not where the other client would have them
+// goes there once its first check has found it whole. Its tracker hears nothing
+// of that, then a start from zero and a stop, and no script hears any of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_torrent_found_whole_moves_to_its_final_folder() {
+    let import = Import::new(MARKED).await;
+    let Rig {
+        service, db, dir, ..
+    } = &import.rig;
+    db.enable_queue_scripts_for_test(dir.path());
+    let foreign = import.dir.join("another.bin");
+    write(&foreign, b"another torrent's");
+    let last = dir.path().join("done/tv");
+    let last_text = last.to_string_lossy().into_owned();
+    let mut add = import.add(marked());
+    add.trackers = Vec::new();
+    add.final_dir = ImportFinal::MovesTo(last.clone());
+
+    // Its move waits until its tracker is one it can announce to.
+    let (reached, moving) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    service.inner.holds.moving.set(reached, released);
+    let job_id = import.checked(add).await;
+    moving.await.unwrap();
+    let (url, mut heard) = super::cross_seed::hearing_tracker().await;
+    tracked(service, job_id, &url).await;
+    release.send(()).unwrap();
+    let view = view_once(service, job_id, |view| {
+        view.files_dir.as_deref() == Some(last_text.as_str()) && view.state != TorrentState::Moving
+    })
+    .await;
+    assert_eq!(view.state, TorrentState::Paused);
+    assert_eq!(view.pieces.unwrap().have, 3);
+    assert!(heard.borrow().is_empty(), "the move is told to no tracker");
+
+    assert_eq!(named(&last), expected(&OWN));
+    for (name, (_, bytes)) in OWN.iter().zip(content()) {
+        assert_eq!(std::fs::read(last.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(named(&import.dir), ["another.bin"]);
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"another torrent's");
+    let record = db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(record.files_dir.as_deref(), Some(last_text.as_str()));
+    assert_eq!(record.save_path.as_deref(), Some(last_text.as_str()));
+    assert_eq!(record.move_to, None);
+    assert_eq!(record.completed_at_ms, Some(COMPLETED_MS));
+    assert_eq!(record.download_ends, 0);
+
+    service.resume(job_id).await.unwrap();
+    heard.wait_for(|heard| !heard.is_empty()).await.unwrap();
+    announces_answered(service, job_id).await;
+    service.stop().await;
+    let heard = heard.borrow().clone();
+    let lines: Vec<&str> = heard
+        .iter()
+        .map(|heard| heard.lines().next().unwrap())
+        .collect();
+    let [started, stopped] = lines[..] else {
+        panic!("{lines:?}");
+    };
+    for told in [
+        "event=started",
+        "&uploaded=0&",
+        "&downloaded=0&",
+        "&left=0&",
+    ] {
+        assert!(started.contains(told), "{told}: {started}");
+    }
+    assert!(stopped.contains("event=stopped"), "{stopped}");
+    db.admitted_so_far().await;
+    for event in [QueueEvent::TorrentAdded, QueueEvent::TorrentDownloaded] {
+        assert!(db.queued_script_events(event).is_empty(), "{event:?}");
+    }
+}
+
+// One its first check finds short stays, its move owed to the end of its
+// download. One whose move cannot be made stays too, saying why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_torrent_that_cannot_move_stays_where_it_is() {
+    for short in [true, false] {
+        let import = Import::new(OWN).await;
+        let Rig {
+            service, db, dir, ..
+        } = &import.rig;
+        let last = dir.path().join("done");
+        if short {
+            std::fs::remove_file(import.dir.join("set/b.bin")).unwrap();
+        } else {
+            write(&last, b"in the way");
+        }
+        let before = listing(&import.dir);
+        let mut add = import.own();
+        add.trackers = Vec::new();
+        add.final_dir = ImportFinal::MovesTo(last.clone());
+        let job_id = import.checked(add).await;
+        if !short {
+            // Why is shown as it seeds.
+            service.resume(job_id).await.unwrap();
+            view_once(service, job_id, |view| {
+                view.state == TorrentState::Seeding && view.detail.is_some()
+            })
+            .await;
+        }
+        assert_eq!(listing(&import.dir), before, "short: {short}");
+        assert_eq!(last.exists(), !short);
+        // It waits for any move under way.
+        service.stop().await;
+        assert_eq!(last.exists(), !short);
+        let record = db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(
+            record.move_to.as_deref(),
+            Some(last.to_string_lossy().as_ref())
+        );
+        assert_eq!(record.completed_at_ms.is_some(), !short);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_whose_final_folder_is_not_known_here_is_refused() {
     let import = Import::new(MARKED).await;

@@ -89,6 +89,23 @@ export const FIRST_RUN_CONNECTIONS_QUERY = gql`
     }
   }
 `;
+/** The saved proxies and what could be routed through them, which decide whether the setup asks for routes. */
+export const FIRST_RUN_ROUTING_QUERY = gql`
+  query FirstRunRouting {
+    networkFlow {
+      consumers {
+        kind
+      }
+    }
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
 /** The routes the first-run setup offers a saved proxy for. */
 export const FIRST_RUN_ROUTES_QUERY = gql`
   query FirstRunRoutes {

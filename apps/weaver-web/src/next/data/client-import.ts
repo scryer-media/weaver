@@ -10,6 +10,11 @@ import {
 import { toBase64 } from "../../lib/utils.ts";
 import type { Interests } from "./first-run-steps.ts";
 import { formatRate } from "./format.ts";
+import {
+  pairProblemKey,
+  type PairSide,
+  type PathPair,
+} from "./torrent-import.ts";
 
 /** Another client's config file, as the daemon reads it and as the setup keeps it. */
 
@@ -99,6 +104,7 @@ export const CLIENT_CONFIG_ERROR_CODES = [
   "CLIENT_CONFIG_NOT_RECOGNISED",
   "CLIENT_CONFIG_WRONG_CLIENT",
   "CLIENT_CONFIG_INVALID",
+  "CLIENT_CONFIG_PATH_MAP_INVALID",
 ] as const;
 
 export type ClientConfigErrorCode = (typeof CLIENT_CONFIG_ERROR_CODES)[number];
@@ -167,16 +173,29 @@ export interface ClientConfigPreview {
   folders: {
     kind: ImportFolderKind;
     path: string;
+    /** Where the path mapping puts it on this server; null when no pair is for it. */
+    mappedPath: string | null;
     state: ImportFolderState;
   }[];
-  categories: { name: string; folder: string | null; alreadySaved: boolean }[];
+  categories: {
+    name: string;
+    folder: string | null;
+    mappedFolder: string | null;
+    folderState: ImportFolderState | null;
+    alreadySaved: boolean;
+  }[];
   limits: {
     downloadBytesPerSecond: number | null;
     uploadBytesPerSecond: number | null;
   };
   schedules: ImportSchedule[];
   scripts: ImportScript[];
-  torrentSettings: { setting: ImportTorrentSetting; value: string }[];
+  torrentSettings: {
+    setting: ImportTorrentSetting;
+    value: string;
+    /** Where the path mapping puts a value that is a folder. */
+    mappedPath: string | null;
+  }[];
   skipped: { reason: ImportSkipReason; count: number }[];
 }
 
@@ -198,6 +217,7 @@ export interface ClientConfigInput {
   client?: ImportClient;
   configBase64: string;
   categoriesBase64?: string;
+  pathMap?: readonly PathPair[];
 }
 
 /** A picked file. Its content can hold passwords: it stays in memory and is never logged. */
@@ -210,6 +230,8 @@ export interface HeldFile {
 export interface HeldImport {
   config: HeldFile;
   categories: HeldFile | null;
+  /** Where the client's folders are on this server, as `preview` was asked with. */
+  pathMap: readonly PathPair[];
   preview: ClientConfigPreview;
   /** The sections taken out of the import; every other one is in it. */
   unchecked: readonly ImportSection[];
@@ -242,11 +264,13 @@ export function clientConfigInput(
   config: HeldFile,
   categories: HeldFile | null,
   client?: ImportClient,
+  pathMap: readonly PathPair[] = [],
 ): ClientConfigInput {
   return {
     ...(client === undefined ? null : { client }),
     configBase64: config.base64,
     ...(categories === null ? null : { categoriesBase64: categories.base64 }),
+    ...(pathMap.length === 0 ? null : { pathMap }),
   };
 }
 
@@ -347,6 +371,40 @@ export function savePathsOf(preview: ClientConfigPreview): SavePaths | null {
 export const heldSavePaths = ({ torrents }: HeldImports): SavePaths | null =>
   torrents === null ? null : savePathsOf(torrents.preview);
 
+/** The path mapping of the torrents' slot, for the torrents of the same client. */
+export const heldPathMap = ({ torrents }: HeldImports): readonly PathPair[] =>
+  torrents?.pathMap ?? [];
+
+/** Whether both lists map the same way. */
+export const samePairs = (
+  a: readonly PathPair[],
+  b: readonly PathPair[],
+): boolean =>
+  a.length === b.length &&
+  a.every(
+    ({ from, to }, index) => from === b[index]!.from && to === b[index]!.to,
+  );
+
+/** What is said of a pair the daemon would refuse, whichever client the slot takes. */
+export function pathMapProblemKey(side: PairSide): string {
+  switch (side) {
+    case "FROM":
+      return "next.firstRun.import.pathMapFrom";
+    case "TO":
+      return pairProblemKey(side);
+  }
+}
+
+/** A folder's lines: where it is on this server, and under it as the config has it when that is elsewhere. */
+export function folderLines(
+  written: string,
+  mapped: string | null,
+): { path: string; written: string | null } {
+  return mapped === null
+    ? { path: written, written: null }
+    : { path: mapped, written };
+}
+
 /** Tells a pick's `categories.json` from its `qBittorrent.conf`. */
 export function pickedConfig<T extends Pick<File, "name">>(
   files: readonly T[],
@@ -394,6 +452,7 @@ export function takeConfig(
   slot: ImportSlot,
   config: HeldFile,
   preview: ClientConfigPreview,
+  pathMap: readonly PathPair[] = [],
 ): SlotTake {
   return clientSlot(preview.client) === slot
     ? {
@@ -401,6 +460,7 @@ export function takeConfig(
         held: {
           config,
           categories: null,
+          pathMap,
           preview,
           unchecked: [],
           outcomes: [],
