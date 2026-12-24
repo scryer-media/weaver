@@ -83,7 +83,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from "../components/controls";
-import { Icon } from "../components/icons";
+import { Icon, type IconName } from "../components/icons";
 import { Menu } from "../components/Menu";
 import { TagEditor } from "../components/Tags";
 import { PhaseBars, useJobProgress } from "../components/PhaseBars";
@@ -287,6 +287,8 @@ const MORE_BELOW_SM = "hidden sm:flex";
 
 interface MoreAction {
   label: string;
+  /** The icon of the same action's button, where that has one. */
+  icon?: IconName;
   disabled: boolean;
   onSelect: () => void;
   testId?: string;
@@ -414,12 +416,17 @@ function HeaderMoreMenu({
               action.onSelect();
             }}
             className={cn(
-              "flex items-baseline px-3 py-[9px] text-left text-[12.5px] wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]",
+              "flex items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] wv-touch:min-h-12 wv-touch:px-4 wv-touch:text-[14px]",
               action.disabled
                 ? "cursor-default text-wv-disabled"
                 : "cursor-pointer text-wv-secondary hover:bg-wv-menu-hover",
             )}
           >
+            <span className="flex w-[15px] flex-none justify-center">
+              {action.icon === undefined ? null : (
+                <Icon name={action.icon} size={15} />
+              )}
+            </span>
             {action.label}
           </button>
         ))}
@@ -1181,6 +1188,7 @@ export function JobDetail({
     : [
         {
           label: t("next.job.downloadNzb"),
+          icon: "downloadFile",
           disabled: busy,
           onSelect: () => void downloadNzb(),
         },
@@ -1189,6 +1197,7 @@ export function JobDetail({
     ? [
         {
           label: t("next.completed.rerunScripts"),
+          icon: "postProcessing",
           disabled: busy,
           onSelect: rerunScripts,
         },
@@ -1209,6 +1218,7 @@ export function JobDetail({
           },
           {
             label: t("next.torrent.recheck"),
+            icon: "refresh",
             disabled: busy || torrent === null,
             onSelect: () => setConfirm("recheck"),
           },
@@ -1243,6 +1253,7 @@ export function JobDetail({
               : [
                   {
                     label: t("next.job.reprocess"),
+                    icon: "reprocess" as const,
                     disabled: busy,
                     onSelect: () => setRetryAction("reprocess"),
                   },
@@ -1251,6 +1262,7 @@ export function JobDetail({
               ? [
                   {
                     label: t("next.job.retryNoLimit"),
+                    icon: "reprocess" as const,
                     disabled: busy,
                     onSelect: () => setRetryAction("retryNoLimit"),
                   },
@@ -1348,6 +1360,7 @@ export function JobDetail({
               : t("next.torrent.force")}
           </SecondaryButton>
           <SecondaryButton
+            icon="refresh"
             size="compact"
             disabled={busy || torrent === null}
             className={MORE_BELOW_SM}
@@ -1578,6 +1591,7 @@ export function JobDetail({
       ? [
           {
             label: t("next.inspector.stopScripts"),
+            icon: "stopScripts",
             disabled: busy,
             onSelect: () => {
               void run(t("next.job.report.stoppedScripts"), () =>
@@ -1616,6 +1630,7 @@ export function JobDetail({
                   operation === "archiving"
                     ? t("next.historyArchive.pending")
                     : t("next.historyArchive.action"),
+                icon: "remove" as const,
                 disabled:
                   busy || (operation !== null && operation !== "archiveFailed"),
                 testId: jobIds.jobArchive,
@@ -1624,6 +1639,7 @@ export function JobDetail({
             ]),
         {
           label: t("next.job.deleteSaveFiles"),
+          icon: "remove",
           disabled: busy,
           onSelect: () => setConfirm("delete"),
         },

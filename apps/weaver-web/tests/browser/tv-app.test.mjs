@@ -353,6 +353,10 @@ test("a press on a line opens its actions, Back closes them onto the line", asyn
     "Category",
     "Remove",
   ]);
+  await page
+    .getByTestId("context-menu-item-recheck")
+    .locator("svg.lucide-refresh-cw")
+    .waitFor();
   await close();
 });
 
