@@ -17,6 +17,7 @@ import { refusalMessage } from "@/lib/refusal";
 import {
   shareDestInput,
   shareDestText,
+  shareFolderLabel,
   type ShareDestination,
   type SmbShare,
 } from "@/lib/smb-shares";
@@ -560,7 +561,11 @@ export function CategoriesPanel() {
           : [
               {
                 id: "shareFolder",
-                label: t("next.folders.folder"),
+                label: shareFolderLabel(
+                  t("next.folders.folder"),
+                  form.shareId,
+                  shares,
+                ),
                 control: {
                   kind: "text" as const,
                   value: form.shareFolder,

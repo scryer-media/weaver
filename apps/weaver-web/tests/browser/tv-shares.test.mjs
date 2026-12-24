@@ -536,8 +536,13 @@ test("a category is sent to this device or to one share, chosen with the arrows"
   const share = page.getByTestId("row-shareDest-4");
   assert.equal(await share.getAttribute("aria-checked"), "true");
   assert.equal(await share.innerText(), "Tower media\ntower.lan · media");
+  await walk(page, [["ArrowDown", "field-shareFolder"]]);
+  // Its folder is one on the share, told from the folder on this device.
+  assert.equal(
+    await page.getByTestId("field-shareFolder").getAttribute("aria-label"),
+    "Tower media · Folder",
+  );
   await walk(page, [
-    ["ArrowDown", "field-shareFolder"],
     ["ArrowUp", "row-shareDest-4"],
     ["ArrowUp", "row-shareDest-device"],
     ["ArrowUp", "field-name"],
@@ -630,6 +635,7 @@ test("any other browser keeps the table, its editor and its pickers", async () =
   await page.getByTestId("row-categories-7").click();
   await page.getByTestId("dialog-category").waitFor();
   await page.getByTestId("field-shareDest").waitFor();
+  await page.getByText("Tower media · Folder", { exact: true }).waitFor();
   assert.equal(
     await page.getByRole("radiogroup", { name: "Send to" }).count(),
     0,

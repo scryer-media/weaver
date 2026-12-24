@@ -296,6 +296,16 @@ export const shareDestInput = (
 ): ShareDestination | null =>
   shareId === "" ? null : { shareId: Number(shareId), folder: folder.trim() };
 
+/** What a field for the folder on a chosen share is called: the share's name, then `folder`, the word for one. */
+export const shareFolderLabel = (
+  folder: string,
+  shareId: string,
+  shares: readonly Pick<SmbShare, "id" | "name">[],
+): string =>
+  [shares.find((share) => String(share.id) === shareId)?.name, folder]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+
 /** The destination by its share's name, or its number while the shares are not read. */
 export const shareDestText = (
   { shareId, folder }: ShareDestination,

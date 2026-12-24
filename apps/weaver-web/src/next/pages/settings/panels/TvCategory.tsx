@@ -3,7 +3,7 @@
 
 import { useRef } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { sharePlace, type SmbShare } from "@/lib/smb-shares";
+import { shareFolderLabel, sharePlace, type SmbShare } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
 import {
   EditorSections,
@@ -142,7 +142,11 @@ export function TvCategoryScreen({
           {shareId === "" ? null : (
             <TvField
               testId={testIds.field("shareFolder")}
-              label={t("next.folders.folder")}
+              label={shareFolderLabel(
+                t("next.folders.folder"),
+                shareId,
+                shares,
+              )}
               value={folder}
               onChange={(shareFolder) => onChange({ shareFolder })}
             />
