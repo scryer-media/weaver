@@ -35,127 +35,9 @@ def command(pipe, action):
     return args
 
 
-def java_drops(identity, *, sizes=False):
-    # Count each dispatcher decision once. RED warnings also describe these
-    # drops. Never export raw logs or mistake absent tracing for zero loss.
-    script = r"""
-    set -eu
-    cd /tmp/interop
-    grep -qx 'logger.dropDuplicates=false' logger.config
-    grep -qx 'logger.record.net.i2p.router.tunnel.TunnelDispatcher=INFO' logger.config
-    test ! -f logs/log-1.txt
-    awk '
-      /Joining as (participant|OBEP|IBGW)/ { active++ }
-      /Drop .*part\. msg\./ {
-        if (/per-tunnel/) tunnel++; else shared++
-        if (/ IBGW /) gateway++
-        if (/ OBEP /) endpoint++
-        if (/ PARTICIPANT /) participant++
-        for (i=1; i<=NF-2; i++) {
-          if ($(i+2) ~ /^[0-9]+$/ && $(i+2) <= 512) {
-            if ($i == "IBGW") short_gateway++
-            if ($i == "OBEP") short_endpoint++
-          }
-        }
-      }
-      END {
-        if (!active || gateway+endpoint+participant != tunnel+shared) exit 1
-        print tunnel+0,shared+0,gateway+0,endpoint+0,participant+0,short_gateway+0,short_endpoint+0
-      }' logs/log-0.txt
-    """
-    counters = tuple(map(int, lab.podman("exec", "--user", "i2p", identity,
-                                        "sh", "-c", script).split()))
-    return counters if sizes else counters[:5]
-
-
-def java_timeline(identity, before, after):
-    """Group the measured dispatcher decisions by UTC second, without exporting raw logs."""
-    if os.environ.get("WEAVER_I2P_TRACE_WAVES") != "1":
-        return
-    first, last = sum(before[:2]), sum(after[:2])
-    require(0 <= first <= last, "Java counter reset")
-    if first == last:
-        return
-    # The stock lab logs 12-hour UTC with a narrow no-break space before
-    # AM/PM. Count the same decisions as java_drops and stop at its cut.
-    script = r"""
-    set -eu
-    cd /tmp/interop
-    test ! -f logs/log-1.txt
-    awk -v first="$1" -v last="$2" '
-      function flush() {
-        if (n) print stamp,gateway+0,endpoint+0,participant+0,shared+0
-        n=gateway=endpoint=participant=shared=0
-      }
-      /Drop .*part\. msg\./ {
-        if (++seen <= first) next
-        if ($4 !~ /^[0-9]+:[0-9][0-9]:[0-9][0-9].*(AM|PM)$/) exit 1
-        split($4,t,":")
-        s=((t[1]%12 + ($4 ~ /PM$/ ? 12 : 0))*60+t[2])*60+substr(t[3],1,2)
-        if (n && s != stamp) flush()
-        stamp=s
-        n++
-        if (/ IBGW /) gateway++
-        if (/ OBEP /) endpoint++
-        if (/ PARTICIPANT /) participant++
-        if (!/per-tunnel/) shared++
-        if (seen == last) exit
-      }
-      END { if (seen != last) exit 1; flush() }' logs/log-0.txt
-    """
-    raw = lab.podman("exec", "--user", "i2p", identity, "sh", "-c", script,
-                     "trace", str(first), str(last))
-    totals = [0] * 4
-    for row in raw.splitlines():
-        second, gateway, endpoint, participant, shared = map(int, row.split())
-        values = gateway, endpoint, participant, shared
-        totals = [x + y for x, y in zip(totals, values, strict=True)]
-        print(f"java_drop_utc_s={second} gateway={gateway} endpoint={endpoint} "
-              f"participant={participant} shared={shared}", file=sys.stderr)
-    require(totals == [after[i] - before[i] for i in (2, 3, 4, 1)], "Java trace mismatch")
-
-
-def east_snapshot(identity, *, since=None):
-    # Separate an echo sender's tunnel/lease changes from transit drops.
-    # Only return seconds and retry numbers. Logs also contain stream IDs.
-    trace = since is not None and os.environ.get("WEAVER_I2P_TRACE_WAVES") == "1"
-    script = r"""
-    /Streaming: No outbound tunnels in the pool/ {missing++}
-    /Streaming: Resend #[0-9]+,/ {
-      if (++retries <= skip || !trace) next
-      if ($1 !~ /^[0-9]+:[0-9][0-9]:[0-9][0-9]/) exit 1
-      split($1,t,":")
-      match($0,/Resend #[0-9]+,/)
-      print (t[1]*60+t[2])*60+substr(t[3],1,2),substr($0,RSTART+8,RLENGTH-9)+0
-    }
-    END {print missing+0,retries+0}
-    """
-    output = lab.podman("exec", identity, "awk", "-v", f"skip={since or 0}",
-                        "-v", f"trace={int(trace)}", script, "/tmp/interop/router.log")
-    *rows, last = output.splitlines()
-    missing, retries = map(int, last.split())
-    if since is not None:
-        require(retries >= since, "echo sender log rotated")
-    if trace:
-        require(len(rows) == retries - since, "incomplete echo retry trace")
-        for row in rows:
-            second, attempt = map(int, row.split())
-            print(f"echo_retry_utc_s={second} attempt={attempt}", file=sys.stderr)
-    return missing, retries
-
-
-def missing_outbound(identity):
-    return east_snapshot(identity)[0]
-
-
 def measure(role, identity):
     sample = host if role == "weaver" else lambda: hop(role, identity)
-    java = lab.owned("java")[0] if os.getenv("WEAVER_I2P_TRACE_DROPS") == "1" else None
-    east = lab.owned("east")[0] if java else None
     require(exact(sys.stdin.buffer, 1) == b"+", "missing warmup completion")
-    if java:
-        unavailable = missing_outbound(east)
-        before = java_drops(java)
     load_start = os.getloadavg()[0]
     threads, first = sample()
     start = time.monotonic()
@@ -164,16 +46,6 @@ def measure(role, identity):
     elapsed = time.monotonic() - start
     current, last = sample()
     load_end = os.getloadavg()[0]
-    if java:
-        after = java_drops(java)
-        missing = missing_outbound(east) - unavailable
-        require(missing >= 0, "echo peer log rotated")
-        print(f"origin={role} east_missing_outbound={missing}", file=sys.stderr)
-        delta = [b - a for a, b in zip(before, after, strict=True)]
-        require(len(delta) == 5 and min(delta) >= 0, "invalid Java drop counters")
-        fields = ("per_tunnel", "shared", "gateway", "endpoint", "participant")
-        print(f"origin={role} java_router_drops " + " ".join(
-            f"{key}={value}" for key, value in zip(fields, delta, strict=True)), file=sys.stderr)
     require(current == threads and first.keys() == last.keys(), "unstable sampling counters")
     if "uptime" in first:
         elapsed = last["uptime"] - first["uptime"]
