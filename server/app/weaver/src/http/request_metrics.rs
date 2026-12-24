@@ -51,10 +51,11 @@ pub(crate) enum RouteLabel {
     OauthRevoke,
     Static,
     Other,
+    SabnzbdApi,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -80,6 +81,7 @@ impl RouteLabel {
         Self::OauthRevoke,
         Self::Static,
         Self::Other,
+        Self::SabnzbdApi,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -109,6 +111,7 @@ impl RouteLabel {
             Self::OauthRevoke => "/oauth/revoke",
             Self::Static => "static",
             Self::Other => "other",
+            Self::SabnzbdApi => "/sabnzbd/api",
         }
     }
 
@@ -139,6 +142,7 @@ impl RouteLabel {
             Self::OauthRevoke => 22,
             Self::Static => 23,
             Self::Other => 24,
+            Self::SabnzbdApi => 25,
         }
     }
 
@@ -166,6 +170,8 @@ impl RouteLabel {
             "/jsonrpc" => return Self::JsonRpc,
             "/xmlrpc" => return Self::XmlRpc,
             "/metrics" => return Self::Metrics,
+            // One facade at two paths.
+            "/api" | "/sabnzbd/api" => return Self::SabnzbdApi,
             "/api/login" => return Self::Login,
             "/api/logout" => return Self::Logout,
             "/api/auth/status" => return Self::AuthStatus,
@@ -438,6 +444,44 @@ mod tests {
         assert_eq!(
             RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
             RouteLabel::TorrentImport
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sabnzbd_api_is_one_label_at_both_paths_and_never_shows_its_key() {
+        use tower::ServiceExt as _;
+
+        for base_url in ["", "/weaver"] {
+            let handle = HttpMetricsHandle::new(base_url.to_owned());
+            let tracked = handle.clone();
+            let app = axum::Router::new().fallback(|| async { "answered" }).layer(
+                axum::middleware::from_fn(move |request, next| {
+                    track_requests(tracked.clone(), request, next)
+                }),
+            );
+            for path in ["/api", "/sabnzbd/api"] {
+                let path = format!("{base_url}{path}");
+                assert_eq!(
+                    RouteLabel::classify(&path, base_url),
+                    RouteLabel::SabnzbdApi,
+                    "{path}"
+                );
+                let request = Request::builder()
+                    .uri(format!("{path}?mode=queue&apikey=secret-key"))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                app.clone().oneshot(request).await.unwrap();
+            }
+            let requests = handle.snapshot().requests;
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert_eq!(requests[0].route, "/sabnzbd/api");
+            assert_eq!(requests[0].count, 2);
+        }
+        // Only the exact paths are the facade's.
+        assert_eq!(RouteLabel::classify("/api/", ""), RouteLabel::Other);
+        assert_eq!(
+            RouteLabel::classify("/sabnzbd/api/secret-key", ""),
+            RouteLabel::Static
         );
     }
 
