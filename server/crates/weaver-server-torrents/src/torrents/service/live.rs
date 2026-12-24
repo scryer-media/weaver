@@ -253,7 +253,7 @@ pub struct Live {
     // store, while it is under way.
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
-    // started again: it is in error, stopped.
+    // started again: the words beside its stop, which its kept intent holds.
     pub(super) copy_error: Option<Arc<std::io::Error>>,
     // Why the move to its save folder, owed since it completed, failed: it
     // seeds from where it is, and the next start moves it.
@@ -1113,9 +1113,7 @@ impl Live {
         };
         // Stopped in its session for files it may not write: the store
         // knows which, where the session has words alone.
-        // A copy out of the side store that was refused for them stops it
-        // too.
-        let fault = (matches!(engine, Engine::Error(_)) || self.copy_error.is_some())
+        let fault = matches!(engine, Engine::Error(_))
             .then(|| self.store.as_ref()?.linked_fault())
             .flatten();
         let engine = match fault {
@@ -1123,12 +1121,6 @@ impl Live {
             None => self
                 .run_error
                 .clone()
-                .or_else(|| {
-                    let error = self.copy_error.as_ref()?;
-                    Some(format!(
-                        "could not copy a file's bytes out of the side store: {error}"
-                    ))
-                })
                 .or_else(|| self.restore_held.clone())
                 .map_or(engine, Engine::Error),
         };
@@ -1150,7 +1142,7 @@ impl Live {
             has_metadata: self.layout.is_some() || self.sealed.is_some(),
             fetch: self.fetching.as_ref().map(|fetch| *fetch.phase.borrow()),
             complete: self.complete(),
-            intent: self.record.intent(),
+            kept: self.record.kept,
             queued: self.queued,
             paused_by: self.paused_by,
             held: self.held.clone(),

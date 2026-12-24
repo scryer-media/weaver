@@ -504,7 +504,14 @@ impl TorrentJobSection {
             Some(StopCause::RestoreHeld | StopCause::Error | StopCause::Linked) => {
                 view.detail.as_deref().map(FailureVerdict::classify)
             }
-            Some(StopCause::Asked | StopCause::GoalMet | StopCause::TorrentsOff) | None => None,
+            Some(StopCause::CopyFailed) => Some(FailureVerdict::Disk),
+            Some(
+                StopCause::Asked
+                | StopCause::GoalMet
+                | StopCause::TorrentsOff
+                | StopCause::WoundDown,
+            )
+            | None => None,
         };
         section.fetch_phase = held.fetch.map(fetch_phase);
         section.scope = Some(scope(view.scope));
@@ -556,10 +563,11 @@ impl TorrentJobSection {
         section
     }
 
-    // The queue's word on the job, where it has one.
+    // The queue's word on the job, where it has one. A failure its stop
+    // names already stands: the queue has only the words of it.
     fn apply_live(&mut self, info: &JobInfo) {
         self.status = known_status(info.status.persisted_status());
-        if let Some(error) = info.error.as_deref() {
+        if let (None, Some(error)) = (self.failure, info.error.as_deref()) {
             self.failure = Some(FailureVerdict::classify(error));
         }
     }

@@ -648,7 +648,11 @@ async fn finishing_downloads_stops_many_seeds_in_one_pass_as_one_by_one_did() {
         for job_id in &old_ids {
             landings.extend(
                 old.service
-                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .stop_torrent(
+                        live.get_mut(job_id).unwrap(),
+                        KeptIntent::Intent(TorrentIntent::Stopped),
+                        now,
+                    )
                     .await,
             );
         }
@@ -722,7 +726,11 @@ async fn seeds_meeting_their_goals_stop_in_one_pass_as_one_by_one_did() {
         for job_id in &old_ids {
             landings.extend(
                 old.service
-                    .stop_torrent(live.get_mut(job_id).unwrap(), now)
+                    .stop_torrent(
+                        live.get_mut(job_id).unwrap(),
+                        KeptIntent::Intent(TorrentIntent::Stopped),
+                        now,
+                    )
                     .await,
             );
         }
@@ -1005,6 +1013,32 @@ async fn wind_down_ended(rig: &Rig, seeding: JobId) {
         .unwrap();
     let _turning = rig.service.inner.turning.lock().await;
     assert!(!rig.service.inner.sessions.on());
+}
+
+// A torrent a wind-down stopped short of its files goes on once torrents are
+// on: its row waits in the queue while the others wind down, with torrents
+// off, and after a restart with them off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_torrent_a_wind_down_stopped_reads_as_queued_until_it_resumes() {
+    let (rig, seeding, job_id) = wound_down_unfinished(set_clock()).await;
+    let waits = (TorrentState::Stopped, None, None, JobStatus::Queued);
+    assert_eq!(shown_off(&rig.service, job_id).await, waits);
+    wind_down_ended(&rig, seeding).await;
+    assert_eq!(shown_off(&rig.service, job_id).await, waits);
+
+    let again = restarted_off(&rig).await;
+    assert_eq!(shown_off(&again, job_id).await, waits);
+    assert_eq!(kept_state(&rig, job_id), "wound_down");
+
+    let mut on = again.settings();
+    on.torrent.enabled = true;
+    again.set_settings(on).await;
+    assert_eq!(kept_state(&rig, job_id), "resumed");
+    assert_ne!(
+        again.torrent(job_id).await.unwrap().state,
+        TorrentState::Stopped
+    );
+    again.stop().await;
 }
 
 // A seeding goal ends a seed. One read as met while torrents were off, on a

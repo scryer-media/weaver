@@ -3088,6 +3088,8 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Kysytään vertaisia seurantapalvelimilta, DHT:stä ja LSD:stä",
   "next.torrents.stated.FETCH_WAITING": "Ei vertaisia seurantapalvelimilta",
+  "next.torrents.stated.COPY_FAILED":
+    "Pysäytetty: tiedoston tietoja ei voitu kopioida",
   "next.torrents.stated.LINKED_FILES":
     "Pysäytetty: jakaa tiedostoja toisen torrentin kanssa",
   "next.torrents.stated.LISTED_FILES":
