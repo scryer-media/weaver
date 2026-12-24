@@ -58,6 +58,7 @@ const it: LocaleDictionary = {
   "status.postProcessing": "Post-elaborazione",
   "status.awaitingQueueScripts": "In attesa degli script di coda",
   "status.moving": "Spostamento in corso",
+  "status.sending": "Invio alla condivisione in corso",
   "status.complete": "Completato",
   "status.failed": "Fallito",
   "status.paused": "In pausa",
@@ -67,6 +68,7 @@ const it: LocaleDictionary = {
   "phase.repairing": "Riparazione in corso",
   "phase.extracting": "Estrazione in corso",
   "phase.moving": "Spostamento in corso",
+  "phase.sending": "Invio alla condivisione in corso",
 
   // Actions
   "action.pause": "Pausa",

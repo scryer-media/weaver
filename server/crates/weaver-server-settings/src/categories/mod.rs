@@ -12,6 +12,6 @@ pub mod service;
 pub use making::{CategoryWrites, Made, category_writes, make_category, remove_categories};
 pub use model::{
     CategoryConfig, CategoryValidationError, IncompleteFolder, IncompleteFolderError,
-    completion_parent, resolve_category, resolve_submission_category,
+    ShareDestination, completion_parent, resolve_category, resolve_submission_category,
     validate_category_path_component,
 };

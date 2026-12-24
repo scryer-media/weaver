@@ -12,6 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { useTouchLayout } from "./use-touch-layout";
 
@@ -105,7 +106,10 @@ export function Dialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0_/_0.55)] p-6 max-sm:items-end max-sm:p-0 max-sm:pt-6"
+      className={cn(
+        "fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0_/_0.55)] p-6 max-sm:items-end max-sm:p-0 max-sm:pt-6",
+        tvSafe("overlay"),
+      )}
       style={touch && keyboard > 0 ? { bottom: keyboard } : undefined}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) {

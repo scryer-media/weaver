@@ -15,6 +15,8 @@ use tower_http::limit::RequestBodyLimitLayer;
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::security::{HttpAuthority, RuntimeSecurityConfig};
 
+use super::setup_code::FirstSetup;
+
 pub(super) const NZBGET_RPC_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,21 +166,22 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             .as_deref()
             == Some("pending")
     {
-        if super::setup_code::setup_code_required(
-            security.http_bind_address,
-            !security.trusted_proxies.is_empty(),
-        ) {
-            let (challenge, code) = super::setup_code::SetupChallenge::generate();
-            crate::logging::announce_setup_code(&code);
-            #[cfg(target_os = "android")]
-            crate::android_host::setup_code(&code);
-            tracing::warn!(
-                "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
-            );
-            Some(challenge)
-        } else {
-            tracing::info!("first-time setup is open to a browser on this machine");
-            Some(super::setup_code::SetupChallenge::open())
+        match super::setup_code::first_setup(&security) {
+            FirstSetup::Code => {
+                let (challenge, code) = super::setup_code::SetupChallenge::generate();
+                crate::logging::announce_setup_code(&code);
+                #[cfg(target_os = "android")]
+                crate::android_host::setup_code(&code);
+                tracing::warn!(
+                    "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
+                );
+                Some(challenge)
+            }
+            FirstSetup::Open => {
+                tracing::info!("first-time setup is open to a browser on this machine");
+                Some(super::setup_code::SetupChallenge::open())
+            }
+            FirstSetup::NotOffered => None,
         }
     } else {
         None
@@ -197,13 +200,23 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
     };
     let job_torrents = super::jobs::JobTorrents(torrents.clone());
     let torrent_imports = super::torrent_import::TorrentImports::new(torrents.clone());
+    let gate_auth = Arc::new(request_auth.clone());
+    let gate_base_url = base_url_ext.clone();
+    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
+        super::pairing::refuse_other_devices(
+            Arc::clone(&gate_auth),
+            gate_base_url.clone(),
+            req,
+            next,
+        )
+    });
     let metrics_of_metadata = http_metrics.clone();
-    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone()).layer(
-        middleware::from_fn(move |req, next| {
+    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone())
+        .layer(other_devices_gate.clone())
+        .layer(middleware::from_fn(move |req, next| {
             let http_metrics = metrics_of_metadata.clone();
             async move { super::request_metrics::track_requests(http_metrics, req, next).await }
-        }),
-    );
+        }));
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -219,6 +232,24 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         rss.clone(),
         super::torrent_facade::Api::LATEST,
         Some(Arc::clone(&disk_space)),
+    );
+    let sabnzbd_context = super::sabnzbd::SabnzbdFacadeContext::new(
+        db.clone(),
+        handle.clone(),
+        pipeline_state.clone(),
+        config.clone(),
+        auth_cache.clone(),
+        api_key_cache.clone(),
+        session_token.clone(),
+        security.clone(),
+        rss.clone(),
+        watch_folder.clone(),
+        scheduled_resume.clone(),
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Complete),
+        super::sabnzbd::Api::LATEST,
+    )
+    .with_download_capacity(
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Intermediate),
     );
     let nzbget_context = super::nzbget::NzbgetFacadeContext::new(
         db.clone(),
@@ -264,11 +295,6 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         // the Host allowlist rather than opening an unguarded side door.
         .route("/healthz", get(super::health::healthz_handler))
         .route("/readyz", get(super::health::readyz_handler))
-        .merge(nzbget_rpc_routes)
-        .merge(super::torrent_facade::build_torrent_facade_routes(
-            torrent_availability,
-            torrent_facade,
-        ))
         .route("/graphql", post(super::graphql::graphql_handler))
         .route("/mcp", post(super::mcp::mcp_handler))
         .route(
@@ -302,6 +328,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         )
         .route("/api/auth/setup", post(super::auth::setup_handler))
         .route("/api/login", post(super::auth::login_handler))
+        .route("/api/pair", super::pairing::pair_route())
         .route(
             "/api/auth/verify",
             post(super::auth::verify_password_handler),
@@ -314,10 +341,23 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
         .merge(super::oidc::routes())
+        .merge(super::passkey::routes())
         .merge(super::oauth::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
         .layer(middleware::from_fn(super::auth::enforce_browser_csrf))
+        .layer(other_devices_gate.clone())
+        // The download-client APIs take an API key and nothing else, whoever
+        // is asking.
+        .merge(
+            nzbget_rpc_routes
+                .merge(super::sabnzbd::build_sabnzbd_routes(sabnzbd_context))
+                .merge(super::torrent_facade::build_torrent_facade_routes(
+                    torrent_availability,
+                    torrent_facade,
+                ))
+                .layer(middleware::from_fn(super::auth::enforce_browser_csrf)),
+        )
         .layer(Extension(handle))
         .layer(Extension(pipeline_state))
         .layer(Extension(mcp_state))
@@ -331,6 +371,19 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             schema
                 .data::<weaver_server_core::auth::oidc_sign_in::OidcSignIn>()
                 .cloned(),
+        ))
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::pairing::PairingService>()
+                .cloned(),
+        ))
+        // The ceremonies under way are shared with the settings that add
+        // passkeys.
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::Passkeys>()
+                .cloned()
+                .unwrap_or_default(),
         ))
         .layer(Extension(schema))
         .layer(Extension(backup))
@@ -377,7 +430,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         Router::new()
             .route(
                 &format!("{base_url}/"),
-                get(move || async move { axum::response::Redirect::permanent(&bare) }),
+                get(move || async move { axum::response::Redirect::permanent(&bare) })
+                    .layer(other_devices_gate),
             )
             .nest(&base_url, inner)
             .merge(oauth_metadata)

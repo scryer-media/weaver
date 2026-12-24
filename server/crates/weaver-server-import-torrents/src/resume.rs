@@ -37,6 +37,9 @@ enum Role {
     Skipped(SkipReason),
 }
 
+/// A torrent's v1 and v2 info hashes, each there or not.
+type InfoHashes = (Option<[u8; 20]>, Option<[u8; 32]>);
+
 /// The type of a setting's value, that of a list's items included.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -310,10 +313,7 @@ impl<'a> ResumeData<'a> {
     // libtorrent src/read_resume_data.cpp:99-113; the check of the pair is at
     // bencoderesumedatastorage.cpp:406. A hash the resume data does not have
     // is written as zeros.
-    fn info_hashes(
-        &self,
-        metainfo: Option<&Metainfo>,
-    ) -> Result<(Option<[u8; 20]>, Option<[u8; 32]>), Error> {
+    fn info_hashes(&self, metainfo: Option<&Metainfo>) -> Result<InfoHashes, Error> {
         let v1 = self.hash::<20>(ResumeKey::InfoHash)?;
         let v2 = self.hash::<32>(ResumeKey::InfoHash2)?;
         let Some(metainfo) = metainfo else {

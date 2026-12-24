@@ -34,6 +34,7 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
+import { useScriptsOffered } from "../../../data/use-scripts-offered";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
@@ -341,6 +342,7 @@ function reportLine(t: Translate, report: SyncReport): ReactNode {
 export function RssPanel() {
   const t = useTranslate();
   const torrents = useTorrentsShown();
+  const scripts = useScriptsOffered();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });
@@ -1006,13 +1008,19 @@ export function RssPanel() {
             onChange: (next) => patchFeed({ defaultCategory: next }),
           },
         },
-        {
-          id: "scriptInstanceIds",
-          label: t("next.rss.feedScripts"),
-          help: t("next.rss.feedScriptsHelp"),
-          keywords: feedForm.scriptInstanceIds.map(feedInstanceName).join(" "),
-          control: { kind: "custom", control: feedScripts },
-        },
+        ...(scripts
+          ? [
+              {
+                id: "scriptInstanceIds",
+                label: t("next.rss.feedScripts"),
+                help: t("next.rss.feedScriptsHelp"),
+                keywords: feedForm.scriptInstanceIds
+                  .map(feedInstanceName)
+                  .join(" "),
+                control: { kind: "custom" as const, control: feedScripts },
+              },
+            ]
+          : []),
         {
           id: "metadata",
           label: t("next.rss.defaultMetadata"),
@@ -1222,6 +1230,7 @@ export function RssPanel() {
           icon="refresh"
           onClick={() => void sync()}
           disabled={feeds.length === 0}
+          testId={settingsIds.rssPollAll}
         >
           {t("next.rss.pollAll")}
         </SecondaryButton>

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_jobs::jobs::share_send::OutputShare;
+
 // Serialized only to keep a torrent's row a removal could not write for want
 // of room on the torrent itself, which a start then writes.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -36,6 +38,10 @@ pub struct JobHistoryRow {
     // the entry), in epoch seconds. `None` while it is not archived. A job
     // that finishes again writes its row with `None`.
     pub archived_at: Option<i64>,
+    // Where on an SMB share the job's files are, for a job that was sent to
+    // one. `None` for a job whose files stayed on this machine.
+    #[serde(default)]
+    pub output_share: Option<OutputShare>,
 }
 
 #[derive(Debug, Clone)]

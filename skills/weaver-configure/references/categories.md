@@ -6,13 +6,14 @@ torrents.
 ## CategoryInput
 
 `addCategory(input)` and `updateCategory(id, input)` take the same input.
-This skill sends only `name`, `destDir` and `aliases`.
+This skill sends only `name`, `destDir`, `aliases` and `shareDest`.
 
 | Field | Type | Default | Left out on update | Meaning |
 |---|---|---|---|---|
 | `name` | String! | – | required | Trimmed; empty is refused. Unique, ignoring letter case. Without `destDir` it must be one safe folder name (below). |
 | `destDir` | String | null | **cleared** | The category's own folder. Empty = none. Not checked: Weaver trusts it as admin input. |
 | `aliases` | String! | `""` | → `""` | Comma-separated patterns, `*` and `?` wildcards, letter case ignored. |
+| `shareDest` | `{shareId, folder}` | null | kept | The SMB share its finished Usenet jobs are sent to (`shares.md`). null = they stay on Weaver's machine. |
 | `seeding`, `torrentRoute`, `unpack`, `uploadCap`, `contentLayout`, `incompleteDir`, `incompleteOff` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |
 
 Update replaces name, folder and aliases: send all three, from
@@ -50,6 +51,8 @@ under `Movies`.
 - `destDir` set: that folder.
 - `destDir` null: `<completed folder>/<name>`.
 - No category: the completed folder.
+- `shareDest` set: a finished Usenet job is then sent from that folder to the share
+  (`shares.md`).
 
 Changing `destDir` or `name` only changes the setting: no file already on
 disk is moved.

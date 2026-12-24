@@ -533,6 +533,11 @@ type Category {
 	global one; it wins over a folder.
 	"""
 	incompleteOff: Boolean!
+	"""
+	Where its finished Usenet jobs are sent; null keeps them on this
+	machine.
+	"""
+	shareDest: ShareDestination
 }
 
 input CategoryInput {
@@ -561,6 +566,11 @@ input CategoryInput {
 	keeps the category's choice; true wins over a folder.
 	"""
 	incompleteOff: Boolean
+	"""
+	Left out keeps where the category's jobs are sent; null keeps them on
+	this machine.
+	"""
+	shareDest: ShareDestinationInput
 }
 
 """
@@ -2508,6 +2518,11 @@ type HistoryItem {
 	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	completedAt: DateTime!
 	attention: QueueAttention
@@ -3179,6 +3194,11 @@ type Job {
 	"""
 	automaticCrossSeed: Boolean!
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: Float
 	"""
 	The category it is reported in to an app that watches one: the one
@@ -3333,6 +3353,7 @@ enum JobStatusGql {
 	QUEUED_EXTRACT
 	EXTRACTING
 	MOVING
+	SENDING
 	QUEUED_POST_PROCESSING
 	POST_PROCESSING
 	COMPLETE
@@ -3922,6 +3943,26 @@ type MutationRoot {
 	"""
 	revokeOauthApp(grantId: Int!): Boolean!
 	"""
+	Allow other devices to use the server the Android app runs, or refuse
+	them. Refusing applies at once; the server listens for them, or stops,
+	at the next start. Paired devices are kept either way.
+	"""
+	setOtherDevices(enabled: Boolean!): OtherDevices!
+	"""
+	Remove a paired device. Its access ends at once. False when there was
+	no such device.
+	"""
+	removePairedDevice(id: Int!): Boolean!
+	"""
+	Show a pairing code: the one that still works, or a new one. Only the
+	app that runs Weaver may ask, and only while other devices are allowed.
+	"""
+	openPairing: PairingState!
+	"""
+	Discard the pairing code on show.
+	"""
+	closePairing: Boolean!
+	"""
 	Remove the sign-in provider and end every session it signed in. False
 	when there was none.
 	"""
@@ -3931,6 +3972,49 @@ type MutationRoot {
 	provider and makes that account the only one that may sign in.
 	"""
 	startOidcSubjectLink: String!
+	"""
+	Make a one-time code secret that waits for `confirmOneTimeCodes`.
+	Sign-in stays as it is until then, and a second start replaces the
+	first.
+	"""
+	startOneTimeCodes: OneTimeCodeEnrolment!
+	"""
+	Turn one-time codes on with a code of the started secret. Returns the
+	recovery codes, which cannot be shown again.
+	"""
+	confirmOneTimeCodes(code: String!): [String!]!
+	"""
+	Replace every recovery code. Returns the new ones, which cannot be
+	shown again.
+	"""
+	regenerateRecoveryCodes: [String!]!
+	"""
+	Turn one-time codes off and delete the secret and the recovery codes.
+	False when there was nothing to delete.
+	"""
+	turnOffOneTimeCodes: Boolean!
+	"""
+	Start adding a passkey for the host of the page that asks.
+	"""
+	startPasskeyRegistration: PasskeyRegistration!
+	"""
+	Add the passkey the browser's authenticator made.
+	"""
+	finishPasskeyRegistration(		ceremony: String!,
+		"""
+		The browser's public key credential, bytes in base64url.
+		"""
+		credential: JSON!,		name: String!
+	): Passkey!
+	"""
+	Give a passkey another name.
+	"""
+	renamePasskey(id: Int!, name: String!): Passkey!
+	"""
+	Remove a passkey. Sessions it signed in go on. False when there was no
+	such passkey.
+	"""
+	removePasskey(id: Int!): Boolean!
 	previewRssFeed(id: Int!): [RssSeenItem!]!
 	"""
 	Add a new RSS feed.
@@ -4115,6 +4199,36 @@ type MutationRoot {
 	Makes one WireGuard proxy per chosen server of the account.
 	"""
 	createProxiesFromVpnServers(accountId: Int!, endpoints: [String!]!): [ProxyProfile!]!
+	"""
+	Save a new SMB share.
+	"""
+	addSmbShare(input: SmbShareInput!): SmbShare!
+	"""
+	Change a saved SMB share. A password left out keeps the saved one.
+	"""
+	updateSmbShare(id: Int!, input: SmbShareInput!): SmbShare!
+	"""
+	Delete a saved SMB share and its route. Refused while a category
+	sends its jobs there.
+	"""
+	deleteSmbShare(id: Int!): Boolean!
+	"""
+	Sign in to a saved SMB share over its route and ask how much room it
+	has.
+	"""
+	testSmbShare(id: Int!): SmbShareTestResult!
+	"""
+	Search the local network for SMB servers, for 4 seconds, on the route
+	saved for the search. Answers at once with the search it started, or
+	with the one already running.
+	"""
+	findSmbServers: SmbServerSearch!
+	"""
+	Sign in to a server and list its shares. A saved share's server is
+	reached on that share's route, any other on the route of the search
+	for servers. The password given is not stored.
+	"""
+	smbHostShares(input: SmbHostSharesInput!): SmbHostSharesResult!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -4730,6 +4844,30 @@ type MutationRoot {
 	when Weaver next starts, so a script running on it can finish.
 	"""
 	removeScriptRuntime(runtime: ScriptRuntimeName!): [ScriptRuntime!]!
+	"""
+	Add a webhook: at most 100 are kept.
+	"""
+	addWebhook(input: WebhookInput!): WebhookRow!
+	"""
+	Save a webhook. What it is still owed is sent as it now is, and
+	dropped when it is turned off.
+	"""
+	updateWebhook(id: Int!, input: WebhookInput!): WebhookRow!
+	"""
+	Turn a webhook on or off. One that is turned off is no longer owed
+	what it was not sent yet.
+	"""
+	setWebhookEnabled(id: Int!, enabled: Boolean!): WebhookRow!
+	"""
+	Remove a webhook, with what it is owed and the record of what it was
+	sent.
+	"""
+	removeWebhook(id: Int!): Boolean!
+	"""
+	Send a webhook a sample of `event` now, whether or not it is on, and
+	say how that went. It is tried once and not recorded.
+	"""
+	testWebhook(id: Int!, event: ScriptQueueEvent!): WebhookTestResult!
 }
 
 type NamedId {
@@ -4842,6 +4980,8 @@ enum NetworkConsumerKind {
 	TORRENT_TRACKER
 	SERVER_POSTING
 	SIGN_IN
+	SHARE
+	SHARE_DISCOVERY
 }
 
 """
@@ -5089,11 +5229,66 @@ type OidcSettings {
 	provider: OidcProviderSettings
 }
 
+"""
+What an authenticator app takes to make one-time codes. Shown once.
+"""
+type OneTimeCodeEnrolment {
+	"""
+	The `otpauth` address a QR code carries.
+	"""
+	authenticatorUrl: String!
+	"""
+	The same secret in base32, to type.
+	"""
+	secret: String!
+}
+
+"""
+One-time codes at password sign-in.
+"""
+type OneTimeCodeStatus {
+	"""
+	When they were turned on, in milliseconds since 1970. Null while off.
+	"""
+	enabledAt: Float
+	"""
+	Recovery codes not used yet.
+	"""
+	recoveryCodesLeft: Int!
+}
+
 enum OperatingSystemGql {
 	LINUX
 	MACOS
 	WINDOWS
 	UNKNOWN
+}
+
+"""
+Whether other devices may use this server, and the ones paired with it.
+"""
+type OtherDevices {
+	enabled: Boolean!
+	"""
+	The paired devices, newest first: at most 32.
+	"""
+	devices: [PairedDevice!]!
+}
+
+"""
+Where on an SMB share a job's files were sent.
+"""
+type OutputShare {
+	shareId: Int!
+	host: String!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	"""
+	The job's folder on the share, "/"-separated.
+	"""
+	path: String!
 }
 
 type P2pRung {
@@ -5120,6 +5315,91 @@ type P2pTestResult {
 	rungs: [P2pRung!]!
 	mappedPort: Int
 	exposure: TorrentExposure
+}
+
+"""
+A device paired with the Android app that runs this server.
+"""
+type PairedDevice {
+	id: Int!
+	platform: PairedDevicePlatform!
+	"""
+	When the device was paired, in milliseconds since 1970.
+	"""
+	pairedAt: Float!
+	"""
+	When the device last used Weaver, to about ten minutes, in
+	milliseconds since 1970.
+	"""
+	lastSeenAt: Float!
+}
+
+"""
+What kind of device is paired.
+"""
+enum PairedDevicePlatform {
+	ANDROID_PHONE
+	ANDROID_TABLET
+	IPHONE
+	IPAD
+	MAC
+	WINDOWS
+	LINUX
+	OTHER
+}
+
+"""
+The pairing code on show, or how long pairing stays paused.
+"""
+type PairingState {
+	"""
+	Six characters. Null while pairing is paused.
+	"""
+	code: String
+	"""
+	When the code stops working, in milliseconds since 1970.
+	"""
+	expiresAt: Float
+	"""
+	When pairing starts again after too many wrong codes, in milliseconds
+	since 1970.
+	"""
+	pausedUntil: Float
+}
+
+"""
+A passkey that signs in on one host.
+"""
+type Passkey {
+	id: Int!
+	name: String!
+	"""
+	The host it signs in on.
+	"""
+	host: String!
+	"""
+	When it was added, in milliseconds since 1970.
+	"""
+	addedAt: Float!
+	"""
+	When it last signed in, in milliseconds since 1970.
+	"""
+	lastUsedAt: Float
+}
+
+"""
+A passkey that waits for the browser's authenticator.
+"""
+type PasskeyRegistration {
+	"""
+	Sent back with the authenticator's answer, within five minutes.
+	"""
+	ceremony: String!
+	"""
+	The browser's `navigator.credentials.create` options, bytes in
+	base64url.
+	"""
+	options: JSON!
 }
 
 type PathOverride {
@@ -6036,6 +6316,28 @@ type QueryRoot {
 	"""
 	oidcSettings: OidcSettings!
 	"""
+	Whether password sign-in asks for a one-time code.
+	"""
+	oneTimeCodeStatus: OneTimeCodeStatus!
+	"""
+	The passkeys that sign in, newest first.
+	"""
+	passkeys(
+		"""
+		Passkeys per page: 50 when absent, at most 200.
+		"""
+		limit: Int,
+		"""
+		Passkeys to skip.
+		"""
+		offset: Int
+	): [Passkey!]!
+	"""
+	Whether the page that asks can add a passkey: passkeys need `https` on
+	a host name, or `localhost`.
+	"""
+	passkeysAvailable: Boolean!
+	"""
 	The apps linked with OAuth, newest first.
 	"""
 	oauthConnectedApps(
@@ -6048,6 +6350,10 @@ type QueryRoot {
 		"""
 		offset: Int
 	): [OauthConnectedApp!]!
+	"""
+	Whether other devices may use this server, and the ones paired with it.
+	"""
+	otherDevices: OtherDevices!
 	"""
 	The registered app that asks to be linked. Refused unless
 	`redirectUri` is one the app registered.
@@ -6477,6 +6783,41 @@ type QueryRoot {
 	"""
 	crossSeedIndexers: [CrossSeedIndexer!]!
 	"""
+	The webhooks, in the order they were added; at most 100 a page.
+	"""
+	webhooks(limit: Int! = 50, after: Int): WebhookPage!
+	"""
+	One webhook, as it is edited; null when it is gone.
+	"""
+	webhook(id: Int!): Webhook
+	"""
+	The name of every webhook: at most 100.
+	"""
+	webhookNames: [WebhookName!]!
+	"""
+	What a webhook is owed and was sent, latest first; at most 100 a
+	page. The latest 200 that ended are kept.
+	"""
+	webhookDeliveries(webhookId: Int!, limit: Int! = 25, before: Int): WebhookDeliveryPage!
+	"""
+	The events a webhook may be sent for, and what each says.
+	"""
+	webhookEventFacts: [WebhookEventFacts!]!
+	"""
+	The saved routes a webhook may be sent on.
+	"""
+	webhookRoutes: [WebhookRouteChoice!]!
+	"""
+	Fill a template from an event's sample, the one a test sends. A fact
+	none of `events` has is unknown.
+	"""
+	previewWebhookTemplate(field: WebhookTemplateField!, template: String!, contentType: WebhookContentType!, events: [ScriptQueueEvent!]!, sample: ScriptQueueEvent!): WebhookPreview!
+	"""
+	A fresh `signingSecret`: `whsec_` and 32 bytes from the system's
+	randomness in base64. Nothing is kept.
+	"""
+	newWebhookSecret: String!
+	"""
 	A fresh archive password: 32 letters and digits from the system's
 	randomness. Nothing is kept.
 	"""
@@ -6557,6 +6898,15 @@ type QueryRoot {
 	the last check found. Contacts nobody.
 	"""
 	scriptRuntimes: [ScriptRuntime!]!
+	"""
+	Every saved SMB share, by id.
+	"""
+	smbShares: [SmbShare!]!
+	"""
+	The search for SMB servers that is running, or the last one while
+	what it found is kept.
+	"""
+	smbServerSearch: SmbServerSearch!
 }
 
 type QueueAttention {
@@ -6765,6 +7115,11 @@ type QueueItem {
 	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files are being sent; null until the
+	send has made its folder there.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	attention: QueueAttention
 	"""
@@ -6903,6 +7258,7 @@ enum QueuePhase {
 	REPAIRING
 	EXTRACTING
 	MOVING
+	SENDING
 }
 
 type QueuePhaseProgress {
@@ -7027,6 +7383,9 @@ enum QueueWaitReason {
 	POST_PROCESSING_CAPACITY
 	DISK_SPACE
 	DISK_TOO_SMALL
+	SHARE_UNREACHABLE
+	SHARE_FULL
+	SHARE_BUSY
 }
 
 type QuotaDirectionUsage {
@@ -7766,6 +8125,7 @@ enum ScriptQueueEvent {
 	JOB_DOWNLOADED
 	JOB_DELETED
 	ROUTE_UP
+	JOB_FINISHED
 }
 
 type ScriptResultGql {
@@ -8723,6 +9083,261 @@ enum SettingLevel {
 	TRACKER_RULE
 	CATEGORY
 	GLOBAL
+}
+
+"""
+A folder on a saved SMB share.
+"""
+type ShareDestination {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String!
+}
+
+input ShareDestinationInput {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String! = ""
+}
+
+"""
+The server to list the shares of: a saved share's, with the account saved
+for it, or one that is not saved, with the account given.
+"""
+input SmbHostSharesInput {
+	"""
+	A saved share. No other field goes with it.
+	"""
+	shareId: Int
+	host: String
+	"""
+	445 when left out.
+	"""
+	port: Int
+	username: String
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+}
+
+"""
+The shares a server has.
+"""
+type SmbHostSharesResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The names of the server's disk shares, hidden ones left out; at most
+	1000. Empty unless the outcome is OK.
+	"""
+	shares: [String!]!
+}
+
+"""
+A server that answered a search. What it says of itself is not proven.
+"""
+type SmbServerFound {
+	"""
+	Names the server within its search.
+	"""
+	id: Int!
+	addresses: [String!]!
+	port: Int!
+	name: String
+	workgroup: String
+	domain: String
+	via: [SmbServerFoundVia!]!
+}
+
+"""
+How a server answered.
+"""
+enum SmbServerFoundVia {
+	MDNS
+	WS_DISCOVERY
+}
+
+"""
+The search for SMB servers on the local network. What it found is kept in
+memory for 10 minutes.
+"""
+type SmbServerSearch {
+	state: SmbServerSearchState!
+	"""
+	Null until the search is done.
+	"""
+	outcome: SmbServerSearchOutcome
+	"""
+	In the order they first answered.
+	"""
+	servers: [SmbServerFound!]!
+	"""
+	Answers of servers past the most a search holds.
+	"""
+	dropped: Int!
+}
+
+"""
+What a finished search for SMB servers came to.
+"""
+enum SmbServerSearchOutcome {
+	"""
+	The search asked and listened. It may have found nothing.
+	"""
+	OK
+	"""
+	The route of the search is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The route of the search leaves through a proxy, which reaches no
+	server by asking the local network.
+	"""
+	ROUTE_CANNOT_DISCOVER
+	"""
+	The system opened no socket for the search, or let none send.
+	"""
+	SOCKET_REFUSED
+}
+
+"""
+Where the search for SMB servers stands.
+"""
+enum SmbServerSearchState {
+	"""
+	No search was made, or what it found is no longer kept.
+	"""
+	IDLE
+	RUNNING
+	DONE
+}
+
+"""
+A saved SMB share. Its password is never answered, only whether there is
+one.
+"""
+type SmbShare {
+	id: Int!
+	name: String!
+	host: String!
+	port: Int!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String!
+	hasPassword: Boolean!
+	"""
+	Whether a connection the server does not encrypt is refused.
+	"""
+	requireEncryption: Boolean!
+	"""
+	Whether every file sent is read back and compared before its local
+	copy goes; otherwise only its size is compared.
+	"""
+	verifyUploads: Boolean!
+}
+
+"""
+An SMB share to save. On an update, an optional field left out keeps what
+is saved.
+"""
+input SmbShareInput {
+	name: String!
+	host: String!
+	"""
+	445 for a new share when left out.
+	"""
+	port: Int
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+	"""
+	Refuse a connection the server does not encrypt. Off for a new share
+	when left out.
+	"""
+	requireEncryption: Boolean
+	"""
+	Read every file sent back and compare it before its local copy goes.
+	On for a new share when left out.
+	"""
+	verifyUploads: Boolean
+}
+
+"""
+What a test of an SMB share came to.
+"""
+enum SmbShareTestOutcome {
+	"""
+	Signed in, and the share answered how much room it has.
+	"""
+	OK
+	"""
+	The route the share is reached on is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The server does not answer.
+	"""
+	SHARE_UNREACHABLE
+	"""
+	The share answered that it is full.
+	"""
+	SHARE_FULL
+	"""
+	The account's quota on the share is used up.
+	"""
+	QUOTA_FULL
+	SHARE_BUSY
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	ACCESS_DENIED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The server's answer has no meaning here.
+	"""
+	PROTOCOL_ERROR
+}
+
+type SmbShareTestResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The room the account has on the share; null unless the outcome is OK.
+	"""
+	freeBytes: Int
+	"""
+	The size of the share; null unless the outcome is OK.
+	"""
+	totalBytes: Int
 }
 
 type SpeedTestFailure {
@@ -12612,6 +13227,421 @@ enum WebProgressStage {
 	EXTRACTING
 	COMPLETED
 	FAILED
+}
+
+"""
+A webhook, as it is edited.
+"""
+type Webhook {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	Where it is sent: a template. Null when what is stored does not open
+	with this instance's key.
+	"""
+	address: String
+	route: WebhookRoute!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	headers: [WebhookHeader!]!
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	hasPassword: Boolean!
+	"""
+	Whether each message is signed.
+	"""
+	hasSigningSecret: Boolean!
+}
+
+"""
+What a webhook's body template writes.
+"""
+enum WebhookContentType {
+	JSON
+	FORM
+	TEXT
+}
+
+"""
+One event a webhook is owed or was sent.
+"""
+type WebhookDelivery {
+	"""
+	Changes once when the delivery ends.
+	"""
+	id: Int!
+	"""
+	When it was raised, and once it ended when that was, in milliseconds
+	since 1970.
+	"""
+	at: Int!
+	event: ScriptQueueEvent!
+	outcome: WebhookOutcome!
+	cause: WebhookFailure
+	httpStatus: Int
+	attempts: Int!
+	"""
+	How long the last try took; null where nothing was tried.
+	"""
+	durationMs: Int
+}
+
+"""
+A page of what a webhook is owed and was sent, latest first.
+"""
+type WebhookDeliveryPage {
+	deliveries: [WebhookDelivery!]!
+	"""
+	What to pass as `before` for the next page; null on the last.
+	"""
+	nextBefore: Int
+}
+
+"""
+An event a webhook may be sent for, and what it says.
+"""
+type WebhookEventFacts {
+	event: ScriptQueueEvent!
+	facts: [WebhookFact!]!
+}
+
+"""
+Something an event says, by the name a template asks for it with.
+"""
+type WebhookFact {
+	name: String!
+	kind: WebhookFactKind!
+}
+
+enum WebhookFactKind {
+	TEXT
+	LIST
+}
+
+"""
+Why a webhook was not delivered.
+"""
+enum WebhookFailure {
+	"""
+	The receiver answered with a status other than a 2xx.
+	"""
+	HTTP_STATUS
+	"""
+	The webhook's route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	NAME_UNRESOLVED
+	"""
+	The address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	The address, with the event's facts in it, is not one.
+	"""
+	BAD_ADDRESS
+	"""
+	The address or the body, with the event's facts in it, is too long.
+	"""
+	MESSAGE_TOO_LONG
+	"""
+	A stored secret does not open with this instance's key.
+	"""
+	SECRET_SEALED
+	"""
+	Too much was owed to the webhook already.
+	"""
+	QUEUE_FULL
+	"""
+	It was owed for longer than a delivery is kept trying.
+	"""
+	EXPIRED
+	"""
+	The message could not be written.
+	"""
+	INTERNAL
+}
+
+"""
+A header a webhook adds.
+"""
+type WebhookHeader {
+	name: String!
+	hasValue: Boolean!
+}
+
+"""
+A header a webhook is to add.
+"""
+input WebhookHeaderInput {
+	name: String!
+	"""
+	Plain text, not blank. Left out, the value stored under that name is kept.
+	"""
+	value: String
+}
+
+"""
+A webhook as it is saved.
+"""
+input WebhookInput {
+	name: String!
+	enabled: Boolean!
+	events: [ScriptQueueEvent!]!
+	method: WebhookMethod!
+	"""
+	An http or https address: a template past its host and port.
+	"""
+	address: String!
+	route: WebhookRouteInput!
+	"""
+	What the body template writes. The default message is JSON.
+	"""
+	contentType: WebhookContentType!
+	"""
+	Null sends the default message.
+	"""
+	bodyTemplate: String
+	"""
+	All of them: a stored one that is not here is removed.
+	"""
+	headers: [WebhookHeaderInput!]! = []
+	"""
+	The HTTP Basic user name.
+	"""
+	username: String
+	"""
+	The HTTP Basic password. Left out, the stored one is kept; null
+	removes it.
+	"""
+	password: String
+	"""
+	What each message is signed with, by the Standard Webhooks
+	convention: a key of 16 to 512 bytes in base64, padded or not, with
+	or without `whsec_` ahead of it. Left out, the stored one is kept;
+	null removes it.
+	"""
+	signingSecret: String
+}
+
+"""
+What a webhook was last sent, and how that went.
+"""
+type WebhookLastDelivery {
+	outcome: WebhookOutcome!
+	httpStatus: Int
+	"""
+	In milliseconds since 1970.
+	"""
+	at: Int!
+}
+
+"""
+How a webhook's request is made. A GET sends no body.
+"""
+enum WebhookMethod {
+	POST
+	PUT
+	GET
+}
+
+type WebhookName {
+	id: Int!
+	name: String!
+}
+
+"""
+Where a delivery stands.
+"""
+enum WebhookOutcome {
+	"""
+	Not sent yet.
+	"""
+	WAITING
+	"""
+	Its route could not carry it; it is sent once the route can.
+	"""
+	WAITING_FOR_ROUTE
+	"""
+	A try failed and another is due.
+	"""
+	RETRYING
+	DELIVERED
+	FAILED
+	"""
+	Too much was owed to the webhook already, so it was not sent.
+	"""
+	DROPPED
+}
+
+"""
+A page of webhooks, in the order they were added.
+"""
+type WebhookPage {
+	webhooks: [WebhookRow!]!
+	"""
+	What to pass as `after` for the next page; null on the last.
+	"""
+	nextAfter: Int
+}
+
+"""
+A template with an event's sample in it, or what is wrong with it: one
+of the two.
+"""
+type WebhookPreview {
+	text: String
+	problem: WebhookTemplateProblem
+}
+
+"""
+The saved route a webhook is sent on. While it is down nothing is sent,
+and no other route is taken.
+"""
+type WebhookRoute {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+A route a webhook may be sent on.
+"""
+type WebhookRouteChoice {
+	kind: WebhookRouteKind!
+	feedId: Int
+	"""
+	The feed's name, for the route of one.
+	"""
+	feedName: String
+}
+
+"""
+The saved route a webhook is to be sent on.
+"""
+input WebhookRouteInput {
+	kind: WebhookRouteKind!
+	"""
+	The feed, for the route of one.
+	"""
+	feedId: Int
+}
+
+"""
+The saved route a webhook is sent on.
+"""
+enum WebhookRouteKind {
+	"""
+	The one Weaver's own requests take.
+	"""
+	OUTBOUND
+	"""
+	The one searches for cross-seeds take.
+	"""
+	CROSS_SEED_SEARCH
+	"""
+	One RSS feed's.
+	"""
+	RSS_FEED
+}
+
+"""
+A webhook, as a list shows it.
+"""
+type WebhookRow {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	"""
+	The scheme, host and port it is sent to.
+	"""
+	destination: String!
+	events: [ScriptQueueEvent!]!
+	"""
+	Null for one that was sent nothing yet.
+	"""
+	lastDelivery: WebhookLastDelivery
+}
+
+"""
+The two parts of a webhook that are templates.
+"""
+enum WebhookTemplateField {
+	ADDRESS
+	BODY
+}
+
+"""
+What is wrong with a template.
+"""
+type WebhookTemplateProblem {
+	code: WebhookTemplateProblemCode!
+	"""
+	Where, in bytes of its UTF-8; null for the template as a whole.
+	"""
+	offset: Int
+	limit: Int
+	filter: String
+	name: String
+}
+
+enum WebhookTemplateProblemCode {
+	TOO_LONG
+	TOO_MANY_TOKENS
+	TOO_MANY_FILTERS
+	UNMATCHED_OPEN
+	UNMATCHED_CLOSE
+	EMPTY_NAME
+	BAD_PADDING
+	PADDING_TOO_WIDE
+	UNKNOWN_FILTER
+	BAD_FILTER_ARGUMENT
+	FILTER_ARGUMENT_TOO_LARGE
+	JSON_LIST_NOT_LAST
+	BAD_GUARD
+	NESTED_GROUP
+	GROUP_ALTERNATIVE
+	UNKNOWN_NAME
+	PADDING_ON_LIST
+	LIST_FILTER_ON_TEXT
+	JSON_LIST_OUTSIDE_JSON
+}
+
+enum WebhookTestOutcome {
+	DELIVERED
+	FAILED
+}
+
+"""
+How a test went.
+"""
+type WebhookTestResult {
+	outcome: WebhookTestOutcome!
+	"""
+	Null when it was delivered.
+	"""
+	cause: WebhookFailure
+	httpStatus: Int
+	durationMs: Int!
 }
 
 """

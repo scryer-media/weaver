@@ -1322,6 +1322,8 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
     };
 
     JobInfo {
+        send_wait: None,
+        output_share: row.output_share.clone(),
         job_id: JobId(row.job_id),
         protocol: row.protocol,
         job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -1381,6 +1383,7 @@ mod tests {
 
     fn history_row(job_id: u64, status: &str, completed_at: i64) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,

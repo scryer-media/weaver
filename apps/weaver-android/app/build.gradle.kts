@@ -73,6 +73,13 @@ if (weaverNativeDir != null) {
     require(unknown.isEmpty()) { "weaverNativeDir holds unsupported ABIs: ${unknown.map { it.name }}" }
 }
 
+// The certificates Scryer may be signed with to link itself to this app:
+// -Pweaver.linkCallerDigests=<sha256>[,<sha256>...], in hex. Empty recognises nobody.
+val linkCallerDigests: String = providers.gradleProperty("weaver.linkCallerDigests").orNull.orEmpty()
+    .split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    .onEach { require(Regex("[0-9a-f]{64}").matches(it)) { "weaver.linkCallerDigests holds $it, not a SHA-256 digest in hex" } }
+    .joinToString(",")
+
 android {
     namespace = "media.scryer.weaver"
     compileSdk = 36
@@ -111,8 +118,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "LINK_CALLER_DIGESTS", "\"$linkCallerDigests\"")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("String", "LINK_CALLER_DIGESTS", "\"$linkCallerDigests\"")
         }
     }
 

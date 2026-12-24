@@ -149,6 +149,7 @@ const LIVE_JOB_STATUS_TO_METRIC_LABEL: Record<string, JobStatusMetricLabel> = {
   QUEUED_EXTRACT: "queued_extract",
   EXTRACTING: "extracting",
   MOVING: "moving",
+  SENDING: "moving",
   FAILED: "failed",
   COMPLETE: "complete",
 };

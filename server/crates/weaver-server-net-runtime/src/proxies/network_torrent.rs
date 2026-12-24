@@ -768,11 +768,7 @@ impl NetworkRuntime {
         {
             control.record_received_bytes(received);
         }
-        if sent > 0
-            && let Some(policy) = &self.quota_policy
-        {
-            policy.record_egress_upload(egress_id, sent);
-        }
+        self.record_sent_bytes(egress_id, sent);
     }
 
     /// `tenant` runs on the leg at `position` of `consumer`'s route, and

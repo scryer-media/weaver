@@ -100,7 +100,7 @@ async fn delete_active_job_rows(tx: &mut SqlTx<'_>, id: i64) -> Result<(), State
 fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<SqlArg> {
     let (release_name, search_key) =
         history::attributes::history_search_columns(&history.name, &history.metadata);
-    vec![
+    let mut args = vec![
         SqlArg::I64(job_id.0 as i64),
         SqlArg::OptBytes(history.job_hash.clone()),
         SqlArg::I64(job_id.0 as i64),
@@ -128,7 +128,11 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
         SqlArg::I64(job_id.0 as i64),
         SqlArg::Text(history.protocol.as_str().to_string()),
         SqlArg::I64(job_id.0 as i64),
-    ]
+    ];
+    args.extend(history::persistence::output_share_args(
+        history.output_share.as_ref(),
+    ));
+    args
 }
 
 fn mark_submitted_password(metadata: &[(String, String)]) -> std::sync::Arc<[(String, String)]> {
@@ -188,7 +192,8 @@ pub async fn archive_job_sql(
                   failed_bytes, health, category, output_dir, nzb_path,
                   created_at, completed_at, release_name, search_key,
                   post_processing_summary, script_results_json, server_attribution, support_facts,
-                  protocol, archived_at, download_summary)
+                  protocol, archived_at, download_summary,
+                  output_share_id, output_share_host, output_share_name, output_share_path)
                  VALUES ({}, COALESCE({}, (SELECT nzb_hash FROM active_jobs WHERE job_id = {})),
                          {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
                          COALESCE({}, (SELECT nzb_path FROM active_jobs WHERE job_id = {})),
@@ -199,7 +204,8 @@ pub async fn archive_job_sql(
                          (SELECT support_facts FROM active_jobs WHERE job_id = {}),
                          {},
                          NULL,
-                         (SELECT download_summary FROM active_jobs WHERE job_id = {}))
+                         (SELECT download_summary FROM active_jobs WHERE job_id = {}),
+                         {}, {}, {}, {})
                  ON CONFLICT(job_id) DO UPDATE SET
                     job_hash = excluded.job_hash,
                     name = excluded.name,
@@ -225,6 +231,10 @@ pub async fn archive_job_sql(
                     support_facts =
                         COALESCE(excluded.support_facts, job_history.support_facts),
                     protocol = excluded.protocol,
+                    output_share_id = excluded.output_share_id,
+                    output_share_host = excluded.output_share_host,
+                    output_share_name = excluded.output_share_name,
+                    output_share_path = excluded.output_share_path,
                     -- A job that finishes again has its files again, so it is
                     -- no longer archived,
                     archived_at = NULL,
@@ -237,7 +247,8 @@ pub async fn archive_job_sql(
                  RETURNING job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
                     failed_bytes, health, category, output_dir, nzb_path,
-                    created_at, completed_at, server_attribution, protocol, archived_at",
+                    created_at, completed_at, server_attribution, protocol, archived_at,
+                    output_share_id, output_share_host, output_share_name, output_share_path",
                 &args,
             )
             .await?

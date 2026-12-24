@@ -556,6 +556,8 @@ impl RoutingPolicy {
                 | Consumer::Rss(_)
                 | Consumer::Outbound
                 | Consumer::SignIn
+                | Consumer::Share(_)
+                | Consumer::ShareDiscovery
                 | Consumer::Torrent(_) => true,
             },
             ..Self::default()
@@ -611,6 +613,11 @@ pub enum Consumer {
     CrossSeedSearch,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
+    // A saved SMB share.
+    Share(u32),
+    // The search for SMB servers on the local network, and a connection to a
+    // server found or typed in before a share on it is saved. There is one.
+    ShareDiscovery,
 }
 impl Consumer {
     pub fn key(self) -> String {
@@ -624,6 +631,8 @@ impl Consumer {
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
+            Self::Share(id) => format!("share:{id}"),
+            Self::ShareDiscovery => "share-discovery".into(),
         }
     }
 
@@ -805,6 +814,9 @@ impl Consumer {
         if key == "cross_seed_search" {
             return Some(Self::CrossSeedSearch);
         }
+        if key == "share-discovery" {
+            return Some(Self::ShareDiscovery);
+        }
         if key == "torrent:default" {
             return Some(Self::Torrent(TorrentScope::Default));
         }
@@ -819,6 +831,9 @@ impl Consumer {
         }
         if let Some(rest) = key.strip_prefix("post:") {
             return id(rest).map(Self::Post);
+        }
+        if let Some(rest) = key.strip_prefix("share:") {
+            return id(rest).map(Self::Share);
         }
         key.strip_prefix("rss:").and_then(id).map(Self::Rss)
     }

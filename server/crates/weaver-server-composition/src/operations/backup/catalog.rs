@@ -43,6 +43,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("weaver_internal_metadata", Ignore, Replace),
     table!("settings", Export, Replace),
     table!("servers", Export, Replace),
+    table!("smb_shares", Export, Replace),
     table!("proxy_profiles", Export, RequireEmpty),
     table!("proxy_routes", Export, RequireEmpty),
     table!("egress_interfaces", Export, Replace),
@@ -86,6 +87,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("auth_credentials", Export, Replace),
     // The sign-in provider is configuration; its secret travels sealed.
     table!("oidc_provider", Export, Replace),
+    // How the operator signs in is configuration: the one-time code secret
+    // travels sealed, the recovery codes as hashes.
+    table!("one_time_code", Export, Replace),
+    table!("one_time_recovery_codes", Export, Replace),
+    table!("passkeys", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),
@@ -96,8 +102,13 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("oauth_grants", ResetOnRestore, Replace),
     table!("oauth_codes", ResetOnRestore, Replace),
     table!("oauth_tokens", ResetOnRestore, Replace),
+    // Nor a paired device's, which would bring back a removed one.
+    table!("paired_devices", ResetOnRestore, Replace),
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
+    table!("webhooks", Export, RequireEmpty),
+    table!("webhook_headers", Export, RequireEmpty),
+    table!("webhook_events", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),
     table!("rss_feed_attributes", Export, RequireEmpty),
     table!("rss_rule_attributes", Export, RequireEmpty),
@@ -185,6 +196,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("graph_envelopes", ResetOnRestore, RequireEmpty),
     table!("graph_crypt", ResetOnRestore, RequireEmpty),
     table!("graph_holds", ResetOnRestore, RequireEmpty),
+    // A send in progress goes with its job's active rows.
+    table!("job_share_sends", ResetOnRestore, RequireEmpty),
     // A torrent's rows describe its files in storage, which a database
     // restore does not bring back.
     table!("torrents", ResetOnRestore, RequireEmpty),

@@ -179,24 +179,67 @@ pub(crate) fn recovery_covers(name: &str, stem: &str) -> bool {
     };
     let number = rest.trim_prefix(".part");
     let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
-    numbered || old_style(number).is_some_and(|before| before.is_empty() || before == "_")
+    numbered || Rar30Rev::of(number.trim_prefix("_")).is_some()
+}
+
+// What a RAR 3.0 recovery volume's name states, which nothing in the volume
+// does: the set's data volumes, its recovery volumes, and this one's place
+// among them, counted from one. Each is 1 to 255, with `data + recovery` and
+// `data + position - 1` at most 255, as RAR reads them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rar30Rev {
+    pub(crate) data: u32,
+    pub(crate) recovery: u32,
+    pub(crate) position: u32,
+}
+
+impl Rar30Rev {
+    // `<data>_<recovery>_<position>`, and nothing else.
+    fn of(numbers: &str) -> Option<Self> {
+        let mut parts = numbers.split('_');
+        let stated = Self {
+            data: rev_count(parts.next()?)?,
+            recovery: rev_count(parts.next()?)?,
+            position: rev_count(parts.next()?)?,
+        };
+        let fits = stated.data + stated.recovery <= 255 && stated.data + stated.position - 1 <= 255;
+        (parts.next().is_none() && fits).then_some(stated)
+    }
+}
+
+// What the recovery volume `name` of the set called `stem` states, when it
+// is named as RAR 3.0 named them. The set's name says where the data count
+// starts: `b713_2_1.rev` counts 13 volumes of `b7`, and 3 of `b71`.
+pub(crate) fn rar30_rev(name: &str, stem: &str) -> Option<Rar30Rev> {
+    let lower = name.to_ascii_lowercase();
+    let rest = lower.strip_suffix(".rev")?.strip_prefix(stem)?;
+    Rar30Rev::of(rest.trim_prefix(".part").trim_prefix("_"))
 }
 
 // A RAR 3.0 recovery volume's name ends, before `.rev`, in three numbers:
-// `<data>_<recovery>_<position>`, the set's data volumes, its recovery
-// volumes, and this one's place among them. Each is 1 to 255, with
-// `data + recovery` and `data + position - 1` at most 255, as RAR reads
-// them. The data count is the digits straight before the second-to-last
-// underscore. What comes before those digits is returned: the set's name,
-// with any underscore it ends in. `None` when the name is not of that form.
+// `<data>_<recovery>_<position>` (`Rar30Rev`). The data count is the digits
+// straight before the second-to-last underscore. What comes before those
+// digits is returned: the set's name, with any underscore it ends in. `None`
+// when the name is not of that form.
 fn old_style(stem: &str) -> Option<&str> {
-    let mut parts = stem.rsplitn(3, '_');
-    let position = rev_count(parts.next()?)?;
-    let recovery = rev_count(parts.next()?)?;
-    let head = parts.next()?;
+    let head = stem.rsplitn(3, '_').nth(2)?;
     let at = head.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
-    let data = rev_count(&head[at..])?;
-    (data + recovery <= 255 && data + position - 1 <= 255).then(|| &head[..at])
+    Rar30Rev::of(&stem[at..]).map(|_| &head[..at])
+}
+
+// Whether `name` is one RAR 3.0 gives a recovery volume of some set. The
+// name alone does not say where the set's own name ends (`rar30_rev`), so
+// each place it could end is tried: `b713_2_1.rev` fits `b7` and `b71`.
+pub(crate) fn rar30_named(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".rev") else {
+        return false;
+    };
+    let Some(head) = stem.rsplitn(3, '_').nth(2) else {
+        return false;
+    };
+    let digits = head.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+    (digits.max(1)..head.len()).any(|at| Rar30Rev::of(&stem[at..]).is_some())
 }
 
 fn rev_count(digits: &str) -> Option<u32> {
@@ -283,10 +326,55 @@ mod tests {
         assert!(!recovery_covers("archive.rev", "archive"));
         assert!(!recovery_covers("archive1.rev", "archive1"));
         assert!(!recovery_covers("other1.rev", "archive"));
+    }
+
+    // The set's own name says where a RAR 3.0 name's data count starts.
+    #[test]
+    fn a_rar_3_0_recovery_name_states_its_counts_and_place() {
+        let of =
+            |name, stem| rar30_rev(name, stem).map(|rev| (rev.data, rev.recovery, rev.position));
+        assert_eq!(of("lantern5_3_1.rev", "lantern"), Some((5, 3, 1)));
+        assert_eq!(of("Lantern_5_3_1.REV", "lantern"), Some((5, 3, 1)));
+        assert_eq!(of("lantern.part5_3_1.rev", "lantern"), Some((5, 3, 1)));
+        assert_eq!(of("b713_02_01.rev", "b7"), Some((13, 2, 1)));
+        assert_eq!(of("b713_02_01.rev", "b71"), Some((3, 2, 1)));
+        // A place past the set's count is stated all the same.
+        assert_eq!(of("lantern5_1_2.rev", "lantern"), Some((5, 1, 2)));
+        for other in [
+            "lantern5_3.rev",
+            "lantern5_3_1_1.rev",
+            "lantern0_3_1.rev",
+            "lantern5_3_0.rev",
+            "lantern200_56_1.rev",
+            "lantern200_1_57.rev",
+            "lantern.part1.rev",
+            "other5_3_1.rev",
+            "lantern5_3_1.rar",
+        ] {
+            assert_eq!(of(other, "lantern"), None, "{other}");
+        }
         assert_eq!(
             parse("archive.part2.rar").unwrap().stem(),
             parse("archive.r00").unwrap().stem()
         );
+    }
+
+    #[test]
+    fn a_rar_3_0_name_is_told_wherever_the_sets_own_name_may_end() {
+        for name in ["b713_02_01.rev", "Arc5_3_1.REV", "arc.part4_2_1.rev"] {
+            assert!(rar30_named(name), "{name}");
+        }
+        for name in [
+            "arc.part1.rev",
+            "arc3_1.rev",
+            "arc0_3_1.rev",
+            "arc200_100_1.rev",
+            "arc_3_1.rev",
+            "5_3_1.rev",
+            "arc5_3_1.rar",
+        ] {
+            assert!(!rar30_named(name), "{name}");
+        }
     }
 
     // RAR 3.0 wrote `<set><data>_<recovery>_<position>.rev`.

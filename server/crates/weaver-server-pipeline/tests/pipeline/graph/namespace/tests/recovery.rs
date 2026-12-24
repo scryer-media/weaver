@@ -445,15 +445,75 @@ fn failed_pending_custody_cannot_fall_back_to_an_older_derived_copy() {
     assert_eq!(durable, b"stale");
 }
 
+// What a repair set aside lands byte for byte when it is kept. Left, it
+// changes no member. The output goes with the repair either way.
+#[test]
+fn a_repairs_region_lands_when_kept_and_is_gone_when_left() {
+    for (held, lands) in [
+        (SetAside::Kept, &b"goOKgood"[..]),
+        (SetAside::Left, b"goXXgood"),
+    ] {
+        let mut job = Job::new(PLENTY).with_set(Some(Fix {
+            name: "video.mkv",
+            read: ByteRange { start: 0, end: 8 },
+            fix: (0, b"goOKgood"),
+        }));
+        job.par.lock().unwrap().aside = Some(held);
+        let member = damaged_member(&mut job);
+        job.close(member);
+        let set = job.set_node();
+        let mut lent = Inline::default();
+        job.writer
+            .repair(&mut job.tree, NodeId::ROOT, &[set], &mut lent)
+            .expect("lent");
+        let Ok([loan]) = <[Loan; 1]>::try_from(lent.0) else {
+            panic!("one loan");
+        };
+        let returned = loan.run(weaver_graph::Budget::default(), &Default::default());
+        let output = job.dir.path().join(format!(
+            "{}/graph-recovery-{}-{}.repaired",
+            weaver_graph::names::INTERNAL_DIR,
+            NodeId::ROOT.0,
+            set.0
+        ));
+        assert!(output.exists(), "set aside on disk");
+        assert_eq!(job.file("video.mkv"), b"goXXgood", "not applied yet");
+        let mut build = job.build();
+        job.writer
+            .returned(
+                &mut job.tree,
+                &mut build,
+                &Source,
+                &weaver_objects::Objects::default(),
+                returned,
+                &mut job.out,
+            )
+            .expect("returned");
+        assert_eq!(job.file("video.mkv"), lands);
+        assert!(!output.exists(), "the output goes with the repair");
+    }
+}
+
 // An output that refuses the repair's write fails the repair with that
 // refusal, and nothing it rebuilt reaches the member.
 #[test]
 fn a_repair_whose_output_refuses_a_write_fails_and_applies_nothing() {
+    refused_by_its_output(None);
+}
+
+// The same of a write set aside: the same error, and no ruling.
+#[test]
+fn a_repair_whose_output_refuses_a_region_fails_and_applies_nothing() {
+    refused_by_its_output(Some(SetAside::Kept));
+}
+
+fn refused_by_its_output(held: Option<SetAside>) {
     let mut job = Job::new(PLENTY).with_set(Some(Fix {
         name: "video.mkv",
         read: ByteRange { start: 0, end: 8 },
         fix: (1, b"OKOKOK"),
     }));
+    job.par.lock().unwrap().aside = held;
     let member = damaged_member(&mut job);
     job.close(member);
     let set = job.set_node();

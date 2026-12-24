@@ -1502,6 +1502,52 @@ fn unresolved_destination_and_bound_route_failures_have_distinct_evidence() {
     }
 }
 
+// A dial failed for its destination where the path was open, by the path's
+// own word or its proxy's; for the path where that was closed or silent.
+#[test]
+fn a_dial_tells_its_destinations_failure_from_its_paths() {
+    use crate::pipe::TimedOut;
+    let hop = |source| DialError::Hop { proxy: 7, source };
+    let destinations = [
+        DialError::destination(io::ErrorKind::ConnectionRefused.into()),
+        DialError::destination(io::ErrorKind::HostUnreachable.into()),
+        destination_timed_out(crate::DestinationWait::Connect),
+        hop(crate::HopFault::ProxyUnreachable {
+            protocol: crate::ProxyProtocol::Socks,
+            target: "receiver.test:443".into(),
+            reply: Reply::Socks(4),
+        }
+        .engine()),
+        DialError::Skipped(crate::Skip::NoCompatibleAddress),
+        DialError::Timeout {
+            stage: TimedOut::Member { member: 7 },
+        },
+    ];
+    for error in destinations {
+        assert!(error.is_destinations(), "{error:?}");
+    }
+    let paths = [
+        DialError::Egress(io::ErrorKind::HostUnreachable.into()),
+        DialError::Bind(io::ErrorKind::AddrNotAvailable.into()),
+        hop(crate::transport::hop_before(
+            "proxy.test",
+            1080,
+            Reply::Silent,
+        )),
+        DialError::Skipped(crate::Skip::LegRevoked),
+        DialError::SessionBudget,
+        DialError::Timeout {
+            stage: TimedOut::Stage("proxy 7".into()),
+        },
+        DialError::Timeout {
+            stage: TimedOut::Preparation { member: 7 },
+        },
+    ];
+    for error in paths {
+        assert!(!error.is_destinations(), "{error:?}");
+    }
+}
+
 #[test]
 fn session_budget_counts_probes_and_keeps_live_stream_reservations() {
     let budget = Arc::new(tokio::sync::Semaphore::new(1));
@@ -2947,6 +2993,8 @@ async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
         Purpose::TorrentHttp,
         Purpose::TorrentWebSeed,
         Purpose::Feed { feed: 1 },
+        Purpose::Share { share: 1 },
+        Purpose::ShareHost,
         Purpose::Probe,
         Purpose::Dns,
         Purpose::Datagram,

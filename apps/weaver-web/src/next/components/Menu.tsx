@@ -22,6 +22,7 @@ export function Menu({
   children,
   label,
   style,
+  listId,
   testId,
 }: {
   open: boolean;
@@ -31,6 +32,8 @@ export function Menu({
   style?: CSSProperties;
   children: ReactNode;
   label?: string;
+  /** The id of a list of suggestions, made of `MenuOption`s: focus stays in the field they are for. */
+  listId?: string;
   testId?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -70,7 +73,7 @@ export function Menu({
   // In the Android app Back shuts the menu as Escape does, and a remote's
   // focus starts on its first entry and goes back to its trigger.
   useBackDismiss(open, onDismiss);
-  useRemoteFocusScope(open, ref);
+  useRemoteFocusScope(open && listId === undefined, ref);
 
   if (!open) {
     return null;
@@ -79,7 +82,12 @@ export function Menu({
   return (
     <div
       ref={ref}
-      role="menu"
+      id={listId}
+      role={listId === undefined ? "menu" : "listbox"}
+      // A press in a list of suggestions does not take focus from the field.
+      onMouseDown={
+        listId === undefined ? undefined : (event) => event.preventDefault()
+      }
       data-testid={testId}
       aria-label={label}
       style={style}
@@ -92,6 +100,10 @@ export function Menu({
     </div>
   );
 }
+
+/** What every entry of a menu is drawn as. */
+const ENTRY =
+  "flex cursor-pointer items-baseline gap-5 px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]";
 
 export function MenuItem({
   selected,
@@ -117,9 +129,46 @@ export function MenuItem({
       aria-checked={action ? undefined : selected}
       onClick={onSelect}
       className={cn(
-        "flex cursor-pointer items-baseline gap-5 px-3 py-[9px] text-left text-[12.5px] hover:bg-wv-menu-hover wv-touch:min-h-12 wv-touch:items-center wv-touch:px-4 wv-touch:text-[14px]",
+        ENTRY,
         selected ? "bg-wv-selected text-wv-strong" : "text-wv-secondary",
         className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+/**
+ * A suggestion for a field that keeps focus: marked by the field's own keys,
+ * and out of the way of Tab.
+ */
+export function MenuOption({
+  id,
+  active,
+  onSelect,
+  children,
+  testId,
+}: {
+  id: string;
+  active: boolean;
+  onSelect: () => void;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="option"
+      tabIndex={-1}
+      data-testid={testId}
+      aria-selected={active}
+      onClick={onSelect}
+      className={cn(
+        ENTRY,
+        "flex-none",
+        active ? "bg-wv-selected text-wv-strong" : "text-wv-secondary",
       )}
     >
       {children}

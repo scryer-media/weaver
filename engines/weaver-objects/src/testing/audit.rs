@@ -9,9 +9,8 @@
 // and on a spinning disk, inside a pool of four.
 
 use std::cell::Cell;
-use std::path::PathBuf;
 
-use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{Aside, MemberAccess, RepairOutcome, SharedRead};
 use weaver_graph::{Budget, ByteRange, MemberId, Object, ObjectId, Recovery, Storage, VolumeIndex};
 
 use super::{Job, Store, par2_set, par3_set, payload};
@@ -74,12 +73,20 @@ impl MemberAccess for Counting<'_> {
         self.store.arrived(member, range, out);
     }
 
-    fn scratch(&mut self) -> Option<PathBuf> {
-        self.store.scratch()
+    fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        self.store.set_aside(length)
     }
 
-    fn scratch_failed(&mut self, error: std::io::Error) {
-        self.store.scratch_failed(error);
+    fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        self.store.write_aside(aside, offset, bytes)
+    }
+
+    fn read_aside(&mut self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        self.store.read_aside(aside, range, into)
+    }
+
+    fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        self.store.keep_aside(aside, member, length);
     }
 
     fn will_write(&mut self, bytes: u64) {

@@ -17,6 +17,10 @@ use super::{EgressBinding, EgressInterface};
 #[serde(rename_all = "camelCase")]
 pub struct InterfaceAddress {
     pub address: IpAddr,
+    /// How many leading bits of the address name its network; none when the
+    /// host did not say.
+    #[serde(default)]
+    pub prefix: Option<u8>,
     pub deprecated: bool,
     pub tentative: bool,
 }
@@ -24,6 +28,31 @@ pub struct InterfaceAddress {
 impl InterfaceAddress {
     pub fn usable(&self) -> bool {
         !self.deprecated && !self.tentative && weaver_tunnel::egress::usable_address(self.address)
+    }
+
+    /// Whether `other` is on the network this address is on. No address is
+    /// on a network whose prefix is not known.
+    pub fn shares_network(&self, other: IpAddr) -> bool {
+        let Some(prefix) = self.prefix.map(u32::from) else {
+            return false;
+        };
+        match (self.address, other) {
+            (IpAddr::V4(own), IpAddr::V4(other)) => {
+                prefix <= 32
+                    && (own.to_bits() ^ other.to_bits())
+                        .checked_shr(32 - prefix)
+                        .unwrap_or(0)
+                        == 0
+            }
+            (IpAddr::V6(own), IpAddr::V6(other)) => {
+                prefix <= 128
+                    && (own.to_bits() ^ other.to_bits())
+                        .checked_shr(128 - prefix)
+                        .unwrap_or(0)
+                        == 0
+            }
+            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => false,
+        }
     }
 }
 
@@ -55,6 +84,10 @@ impl InterfaceSource for SystemInterfaceSource {
         let flags = weaver_tunnel::egress::address_flags_many(&pairs);
         for (iface, (deprecated, tentative)) in discovered.into_iter().zip(flags) {
             let address = iface.ip();
+            let prefix = Some(match &iface.addr {
+                if_addrs::IfAddr::V4(own) => own.prefixlen,
+                if_addrs::IfAddr::V6(own) => own.prefixlen,
+            });
             let up = iface.is_oper_up();
             let entry =
                 interfaces
@@ -68,6 +101,7 @@ impl InterfaceSource for SystemInterfaceSource {
             entry.up |= up;
             entry.addresses.push(InterfaceAddress {
                 address,
+                prefix,
                 deprecated,
                 tentative,
             });

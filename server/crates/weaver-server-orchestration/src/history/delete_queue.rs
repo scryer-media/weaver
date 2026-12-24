@@ -215,6 +215,7 @@ mod tests {
 
     fn row(job_id: u64, status: &str, completed_at: i64) -> crate::JobHistoryRow {
         crate::JobHistoryRow {
+            output_share: None,
             job_id,
             job_hash: None,
             name: format!("retention-{job_id}"),

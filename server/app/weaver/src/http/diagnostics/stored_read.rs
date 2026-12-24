@@ -42,6 +42,7 @@ use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
+use weaver_server_core::shares::SharesPersistenceQueries;
 use weaver_server_rules_store::RulesStore;
 
 use super::archive::{ManifestStep, ManifestTable};
@@ -68,11 +69,13 @@ pub(super) const STEP_LOGIN: &str = "login";
 pub(super) const STEP_SIGN_IN_PROVIDER: &str = "sign-in provider";
 pub(super) const STEP_SCHEDULES: &str = "schedules";
 pub(super) const STEP_PROXIES: &str = "proxy profiles";
+pub(super) const STEP_SHARES: &str = "SMB shares";
 pub(super) const STEP_EGRESS: &str = "egress interfaces";
 pub(super) const STEP_POOLS: &str = "proxy pools";
 pub(super) const STEP_DNS_LISTS: &str = "DNS server lists";
 pub(super) const STEP_DNS_PROFILES: &str = "DNS profiles";
 pub(super) const STEP_FEEDS: &str = "RSS feeds";
+pub(super) const STEP_WEBHOOKS: &str = "webhooks";
 pub(super) const STEP_SCRIPT_DIR: &str = "scripts directory";
 pub(super) const STEP_SCRIPT_INSTANCES: &str = "script instances";
 pub(super) const STEP_RULES: &str = "rules";
@@ -84,18 +87,20 @@ pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
 pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
 
 // Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 20] = [
+pub(super) const STEPS: [&str; 22] = [
     STEP_SERVERS,
     STEP_CATEGORIES,
     STEP_LOGIN,
     STEP_SIGN_IN_PROVIDER,
     STEP_SCHEDULES,
     STEP_PROXIES,
+    STEP_SHARES,
     STEP_EGRESS,
     STEP_POOLS,
     STEP_DNS_LISTS,
     STEP_DNS_PROFILES,
     STEP_FEEDS,
+    STEP_WEBHOOKS,
     STEP_SCRIPT_DIR,
     STEP_SCRIPT_INSTANCES,
     STEP_RULES,
@@ -398,6 +403,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
+        STEP_SHARES,
+        || db.list_shares(),
+        |stored, value| {
+            stored.shares = value;
+        },
+    ))?;
+    go(read.one(
         STEP_EGRESS,
         || db.list_egress_interfaces(),
         |stored, value| {
@@ -430,6 +442,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         || db.list_rss_feeds(),
         |stored, value| {
             stored.feeds = value;
+        },
+    ))?;
+    go(read.one(
+        STEP_WEBHOOKS,
+        || weaver_server_core::webhooks::webhook_identities(db),
+        |stored, value| {
+            stored.webhooks = value;
         },
     ))?;
     go(read.one(

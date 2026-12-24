@@ -122,6 +122,16 @@
       "oracle": "browser"
     },
     {
+      "path": "/settings/webhooks/configuration",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/webhooks/deliveries",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
       "path": "/settings/schedules",
       "owner": "ui-settings-crud",
       "oracle": "browser"
@@ -469,6 +479,31 @@
     },
     {
       "name": "updateRssRule",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "addWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "updateWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "setWebhookEnabled",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "testWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "removeWebhook",
       "owner": "ui-ingress-automation",
       "oracle": "browser"
     },

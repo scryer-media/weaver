@@ -10,6 +10,10 @@ import {
   refusalMessage,
   refusalNamesSomething,
 } from "../src/lib/refusal.ts";
+import {
+  WEBHOOK_HEADER_PROBLEMS,
+  WEBHOOK_TEMPLATE_PROBLEMS,
+} from "../src/next/features/webhooks/types.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 
 const SENTENCES: Record<string, string> = {
@@ -96,6 +100,17 @@ test("a sentence repeats the numbers a refusal names", () => {
   assert.equal(
     refusalMessage(english, refused),
     "These routes need 3 WireGuard instances; this host allows 2.",
+  );
+});
+
+test("a feed whose route a webhook uses names the webhook", () => {
+  const refused = failed({
+    message: "the feed's route is used by webhook Chat",
+    extensions: { code: "FEED_ROUTE_IN_USE", params: { webhook: "Chat" } },
+  });
+  assert.equal(
+    refusalMessage(english, refused),
+    "The webhook Chat uses this feed's route.",
   );
 });
 
@@ -215,7 +230,11 @@ const UNWORDED = [
   "ROUTE_DIRECT_PATH_FALSE",
 ];
 // Values a refusal's params carry, spelled like codes but never refused with.
-const PARAM_VALUES = ["PROXY_NAME"];
+const PARAM_VALUES: readonly string[] = [
+  "PROXY_NAME",
+  ...WEBHOOK_TEMPLATE_PROBLEMS,
+  ...WEBHOOK_HEADER_PROBLEMS,
+];
 
 /** The error codes alone: the file also names each state and refusal of a torrent. */
 function torrentImportCodes(): string {
@@ -237,6 +256,7 @@ test("every code the daemon refuses with has a sentence here", () => {
     "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
     "../../../server/crates/weaver-server-api/src/script_runtimes.rs",
     "../../../server/crates/weaver-server-api/src/client_import/errors.rs",
+    "../../../server/crates/weaver-server-webhooks/src/refusal.rs",
   ]
     .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
     .concat(torrentImportCodes())

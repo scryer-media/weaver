@@ -268,7 +268,7 @@ test("a head is offered to one row only, in the schema's order", () => {
     outputs: [output({ head: "limit" }), output({ head: "pause" }), output()],
   });
   const names = (row: number) =>
-    availableHeads(before, schema, row).map((entry) => entry.name);
+    availableHeads(before, schema, row, true).map((entry) => entry.name);
   assert.deepEqual(names(0), [
     "limit",
     "priority",
@@ -288,6 +288,40 @@ test("a head is offered to one row only, in the schema's order", () => {
     "run_script",
     "remove",
   ]);
+});
+
+test("running a script is offered to a new output only where scripts are", () => {
+  const heads = (current: BuilderModel, row: number, offered: boolean) =>
+    availableHeads(current, schema, row, offered).map((entry) => entry.name);
+  const fresh = model();
+  assert.deepEqual(
+    heads(fresh, 0, true),
+    schema.heads.map((entry) => entry.name),
+  );
+  assert.deepEqual(
+    heads(fresh, 0, false),
+    schema.heads
+      .map((entry) => entry.name)
+      .filter((name) => name !== "run_script"),
+  );
+});
+
+test("an output that runs a script keeps its head where scripts are not offered", () => {
+  const run = output({ head: "run_script", value: "31" });
+  const stored = frozen(model({ outputs: [run] }));
+  assert.ok(
+    availableHeads(stored, schema, 0, false).some(
+      (entry) => entry.name === "run_script",
+    ),
+  );
+  assert.equal(headOf(schema, run)?.name, "run_script");
+  const added = addOutput(stored, schema, false);
+  assert.deepEqual(added.outputs, [run, output()]);
+  assert.ok(
+    !availableHeads(added, schema, 1, false).some(
+      (entry) => entry.name === "run_script",
+    ),
+  );
 });
 
 test("a head of another kind clears the value", () => {
@@ -318,12 +352,19 @@ test("an output's value changes its own row alone", () => {
 });
 
 test("outputs are added until every head is chosen", () => {
-  assert.equal(addOutput(model(), schema).outputs.length, 2);
+  assert.equal(addOutput(model(), schema, true).outputs.length, 2);
   const full = model({
     outputs: schema.heads.map((entry) => output({ head: entry.name })),
   });
-  assert.equal(everyHeadChosen(full, schema), true);
-  assert.equal(addOutput(full, schema), full);
+  assert.equal(everyHeadChosen(full, schema, true), true);
+  assert.equal(addOutput(full, schema, true), full);
+
+  const noScript = model({
+    outputs: full.outputs.filter((entry) => entry.head !== "run_script"),
+  });
+  assert.equal(everyHeadChosen(noScript, schema, true), false);
+  assert.equal(everyHeadChosen(noScript, schema, false), true);
+  assert.equal(addOutput(noScript, schema, false), noScript);
 });
 
 test("the last output is cleared rather than removed", () => {

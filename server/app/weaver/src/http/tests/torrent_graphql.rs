@@ -231,6 +231,7 @@ pub(super) async fn endpoint_over(
         torrent_create: None,
         rules: None,
         oidc_sign_in: None,
+        webhooks: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))

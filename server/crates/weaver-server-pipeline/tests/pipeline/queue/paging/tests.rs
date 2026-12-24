@@ -9,6 +9,8 @@ use crate::jobs::{JobUpdate, epoch_ms_now};
 
 fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> JobInfo {
     let mut job = state_only(&JobInfo {
+        send_wait: None,
+        output_share: None,
         job_id: JobId(id),
         protocol: Default::default(),
         job_hash: None,

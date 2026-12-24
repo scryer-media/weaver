@@ -45,6 +45,10 @@ impl Pipeline {
                 for job_id in std::mem::take(&mut self.moves_to_resume) {
                     self.resume_restored_move(job_id).await;
                 }
+                for job_id in std::mem::take(&mut self.sends_to_resume) {
+                    self.resume_share_send(job_id);
+                    self.report_job(job_id);
+                }
             }
             DbReply::NextUp {
                 job_id,

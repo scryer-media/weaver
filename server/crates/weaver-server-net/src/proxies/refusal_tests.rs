@@ -509,6 +509,13 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "proxy is used by server 3",
         ),
         (
+            R::FeedRouteInUse {
+                webhook: "Chat".into(),
+            },
+            "FEED_ROUTE_IN_USE",
+            "the feed's route is used by webhook Chat",
+        ),
+        (
             R::ProxyHostKeyNotSsh,
             "PROXY_HOST_KEY_NOT_SSH",
             "only SSH profiles have host-key trust",
@@ -766,9 +773,10 @@ fn slot(refusal: &R) -> usize {
         R::BuiltInRouterPathConflict => 120,
         R::I2pBootstrapDnsRequired => 121,
         R::SpeedTestOverI2p => 122,
+        R::FeedRouteInUse { .. } => 123,
     }
 }
-const SLOTS: usize = 123;
+const SLOTS: usize = 124;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
@@ -877,6 +885,7 @@ fn only_the_sentences_that_name_values_carry_them() {
                 assert_eq!(params, serde_json::json!({ "consumer": "torrent:default" }))
             }
             "PROXY_IN_POOL" => assert_eq!(params, serde_json::json!({ "poolId": 2 })),
+            "FEED_ROUTE_IN_USE" => assert_eq!(params, serde_json::json!({ "webhook": "Chat" })),
             "PROXY_IN_USE" => assert_eq!(params, serde_json::json!({ "consumer": "server:3" })),
             "DNS_LIST_IN_USE" => {
                 assert_eq!(params, serde_json::json!({ "profiles": ["Quad", "Home"] }))

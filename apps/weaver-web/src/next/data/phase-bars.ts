@@ -27,6 +27,7 @@ export const PHASE_ORDER: readonly JobPhase[] = [
   "REPAIRING",
   "EXTRACTING",
   "MOVING",
+  "SENDING",
 ];
 
 /**
@@ -178,6 +179,7 @@ const WORKING_STATUSES = new Set([
   "EXTRACTING",
   "POST_PROCESSING",
   "MOVING",
+  "SENDING",
   "FINALIZING",
 ]);
 
@@ -281,6 +283,7 @@ function withDownloadBar(
   const complete =
     (download?.progressPercent ?? 0) >= 100 ||
     status === "MOVING" ||
+    status === "SENDING" ||
     status === "FINALIZING" ||
     status === "POST_PROCESSING" ||
     status === "COMPLETE" ||

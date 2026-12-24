@@ -19,14 +19,23 @@ use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
 use super::confinement::Confinement;
+use super::deliveries::{DeliveryCause, HANDLER_FAULT_DELAY_MS};
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
-use super::executor::{execution_refusal, strict_security_enabled};
+use super::event_queue::{
+    Admission, AdmissionRule, Claim, Unsettled, admit_event, claim_delivery, settle_delivery,
+};
+use super::executor::strict_security_enabled;
+use super::handlers::{
+    ClaimedCall, ClaimedWork, EventHandler, HandlerKind, InstalledHandlers, RaisedEvent, Retry,
+    RunEnd, RuntimeClock, handlers,
+};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::listing::DiscoveredScript;
 use super::model::{
     PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
     ScriptStatus, vars,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
     JobExecutionContext, ManagedInterpreters, RunIdentity, execute_spec,
@@ -42,6 +51,9 @@ macro_rules! queued_job_sql {
         "SELECT job_id FROM active_jobs WHERE job_id = {} UNION ALL SELECT job_id FROM torrents WHERE job_id = {}"
     };
 }
+
+// The next queued script event of a job with none under way.
+const NEXT_SCRIPT_EVENT: &str = "SELECT run_id, payload FROM script_event_queue queued WHERE handler = 'script' AND state = 'queued' AND NOT EXISTS (SELECT 1 FROM script_event_queue started WHERE started.handler = 'script' AND started.state = 'started' AND started.job_id IS NOT DISTINCT FROM queued.job_id) ORDER BY priority DESC, seq LIMIT 1";
 
 type EventCancellations = BTreeMap<String, (Option<u64>, watch::Sender<bool>)>;
 type BackgroundRuns = BTreeMap<u64, (Option<u64>, watch::Sender<bool>)>;
@@ -221,6 +233,7 @@ impl<D: PostprocDatabase> Drop for BackgroundRun<D> {
 
 #[derive(Default)]
 pub struct ScriptRuntime {
+    offer: ScriptOffer,
     queue: tokio::sync::Mutex<()>,
     queue_wake: tokio::sync::Notify,
     changed: tokio::sync::Notify,
@@ -254,6 +267,9 @@ pub struct ScriptRuntime {
     managed_interpreters: std::sync::OnceLock<Arc<dyn ManagedInterpreters>>,
     pub trim: super::output::RetentionTrim,
     pub confinement: super::confinement::ConfinementState,
+    pub(super) handlers: InstalledHandlers,
+    pub(super) clock: RuntimeClock,
+    pub(super) unsettled: std::sync::Mutex<Unsettled>,
 }
 
 impl ScriptRuntime {
@@ -277,14 +293,15 @@ pub enum AdmissionHint {
     Possible,
 }
 
-// An event's admission: the run queued for it, none when nothing runs it.
+// An event's admission: the run queued for its scripts, none when it has none.
 pub(crate) type Admitted = tokio::sync::oneshot::Receiver<Result<Option<String>, StateError>>;
 
 pub struct QueueAdmission {
-    context: EventContext,
-    // The occurrence of a download end its owner numbers: 0 for a job's
-    // first, which is every NZB job's only one.
-    occurrence: u64,
+    raised: RaisedEvent,
+    // Which end of the job it tells, where the job's owner numbers them: 0
+    // for its first, which is an NZB job's only download end. None for what
+    // is told each time it is raised.
+    occurrence: Option<u64>,
     completion: Option<tokio::sync::oneshot::Sender<Result<Option<String>, StateError>>>,
 }
 
@@ -308,10 +325,30 @@ pub struct QueueClaimRegistration {
 }
 
 impl ScriptRuntime {
+    // A runtime with the platform's answer given, not looked up.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offering(offer: ScriptOffer) -> Self {
+        Self {
+            offer,
+            ..Self::default()
+        }
+    }
+
+    // Whether this server offers scripts.
+    pub fn offer(&self) -> ScriptOffer {
+        self.offer
+    }
+
     // A job gained a script, now visible to a look at which jobs hold one.
-    fn started(&self) {
+    pub(super) fn started(&self) {
         self.starts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    // A script event is about to be queued, or was found queued.
+    pub(super) fn saw_durable_script_event(&self) {
+        self.durable_events_seen
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -599,7 +636,7 @@ pub fn refresh_admission_hint<D: PostprocDatabase>(db: &D) -> Result<bool, State
         return Ok(false);
     }
     let settings = db.post_processing_settings()?;
-    let disabled = execution_refusal(&settings, strict_security_enabled()).is_some();
+    let disabled = launch_refusal(db, &settings).is_some();
     let hint =
         if disabled {
             AdmissionHint::Disabled
@@ -636,7 +673,8 @@ pub fn has_subscriber<D: PostprocDatabase>(
 // Run the event's instances in order. A scan script may move the download to
 // another category, so the instances are read again before each one. An
 // instance the event does not wait for is started at its place in the order
-// and left to finish on its own; it has no part in what this returns.
+// and left to finish on its own; it has no part in what this returns. An
+// event that is refused runs nothing and has no results.
 pub async fn run_event<D: PostprocDatabase>(
     db: &D,
     context: &mut EventContext,
@@ -644,10 +682,32 @@ pub async fn run_event<D: PostprocDatabase>(
     cancellation: Option<watch::Receiver<bool>>,
     supervisor_executable: Option<PathBuf>,
 ) -> Result<Vec<ScriptResult>, StateError> {
+    match launch_event(db, context, run_id, cancellation, supervisor_executable).await? {
+        EventRun::Ran(results) => Ok(results),
+        EventRun::Refused(_) => Ok(Vec::new()),
+    }
+}
+
+// What came of running an event's instances.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum EventRun {
+    Ran(Vec<ScriptResult>),
+    // Scripts may not run: nothing was started.
+    Refused(ExecutionRefusal),
+}
+
+// `run_event`, saying apart a refusal and an event that ran nothing.
+pub async fn launch_event<D: PostprocDatabase>(
+    db: &D,
+    context: &mut EventContext,
+    run_id: &str,
+    cancellation: Option<watch::Receiver<bool>>,
+    supervisor_executable: Option<PathBuf>,
+) -> Result<EventRun, StateError> {
     let settings = db.post_processing_settings()?;
-    if execution_refusal(&settings, strict_security_enabled()).is_some() {
+    if let Some(refusal) = launch_refusal(db, &settings) {
         super::run_metrics::record_refusal(super::run_metrics::RunKind::of(&context.event, false));
-        return Ok(Vec::new());
+        return Ok(EventRun::Refused(refusal));
     }
     let runtime = db.script_runtime().clone();
     let (cancel_tx, mut cancel_rx) = watch::channel(
@@ -677,7 +737,7 @@ pub async fn run_event<D: PostprocDatabase>(
         forwarding,
     };
     if *cancel_rx.borrow() {
-        return Ok(Vec::new());
+        return Ok(EventRun::Ran(Vec::new()));
     }
     let cancellation = Some(cancel_rx.clone());
     let mut root = db.post_processing_script_directory()?;
@@ -686,7 +746,7 @@ pub async fn run_event<D: PostprocDatabase>(
     let mut results = Vec::new();
     loop {
         let settings = db.post_processing_settings()?;
-        if execution_refusal(&settings, strict_security_enabled()).is_some() {
+        if launch_refusal(db, &settings).is_some() {
             break;
         }
         if let Some(job_id) = context.job_id {
@@ -778,7 +838,7 @@ pub async fn run_event<D: PostprocDatabase>(
         }
         results.push(run_entry(db, context, run, cancellation.clone()).await?);
     }
-    Ok(results)
+    Ok(EventRun::Ran(results))
 }
 
 // One instance of an event, ready to run. `script` is why it cannot, when
@@ -806,7 +866,7 @@ fn spawn_background_entry<D: PostprocDatabase>(db: &D, context: &EventContext, m
             return;
         };
         match db.post_processing_settings() {
-            Ok(settings) if execution_refusal(&settings, strict_security_enabled()).is_none() => {
+            Ok(settings) if launch_refusal(&db, &settings).is_none() => {
                 run.settings = settings;
             }
             _ => return,
@@ -1242,18 +1302,20 @@ pub fn apply_directive<D: PostprocDatabase>(
 pub trait PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries {
     fn invalidate_queue_script_admission(&self);
     fn queue_scripts_possible(&self) -> bool;
+    fn queue_events_possible(&self) -> bool;
     fn queue_barrier_possible(&self, job_id: u64) -> bool;
-    fn admit_queue_script_event(&self, context: EventContext, barrier: bool) -> Admitted;
+    fn admit_queue_script_event(&self, raised: impl Into<RaisedEvent>, barrier: bool) -> Admitted;
     fn admit_queue_script_events(
         &self,
-        context: EventContext,
+        raised: impl Into<RaisedEvent>,
         barrier: bool,
     ) -> (Admitted, Option<Admitted>);
     fn admit_download_end(
         &self,
-        context: EventContext,
+        raised: impl Into<RaisedEvent>,
         occurrence: u64,
     ) -> (Admitted, Option<Admitted>);
+    fn admit_numbered_finish(&self, raised: impl Into<RaisedEvent>, occurrence: u64) -> Admitted;
     fn jobs_with_live_script_events(
         &self,
         job_ids: &[u64],
@@ -1329,16 +1391,27 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     }
 
     fn queue_scripts_possible(&self) -> bool {
-        !matches!(
-            self.script_runtime()
-                .admission_hint
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .1,
-            Some(AdmissionHint::Disabled | AdmissionHint::NoConfiguredScripts)
-        )
+        match self.script_runtime().offer() {
+            ScriptOffer::NotOfferedOnPlatform => false,
+            ScriptOffer::Offered => !matches!(
+                self.script_runtime()
+                    .admission_hint
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .1,
+                Some(AdmissionHint::Disabled | AdmissionHint::NoConfiguredScripts)
+            ),
+        }
     }
 
+    // Whether anything could act on a queue event: what a raising site asks
+    // before it gathers what the event says.
+    fn queue_events_possible(&self) -> bool {
+        self.queue_scripts_possible() || self.script_runtime().handlers.any_possible()
+    }
+
+    // Whether a script could have an event of this job queued or running.
+    // Only scripts hold a job.
     fn queue_barrier_possible(&self, job_id: u64) -> bool {
         self.queue_scripts_possible()
             || self
@@ -1352,18 +1425,20 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     // the actor. Only one pending file notification per job is necessary.
     // A job's ADDED, DOWNLOADED or DELETED event brings its JOB_ twin, as
     // `admit_queue_script_events` says.
-    fn admit_queue_script_event(&self, context: EventContext, barrier: bool) -> Admitted {
-        self.admit_queue_script_events(context, barrier).0
+    fn admit_queue_script_event(&self, raised: impl Into<RaisedEvent>, barrier: bool) -> Admitted {
+        self.admit_queue_script_events(raised, barrier).0
     }
 
-    // Admit `context`, and right after it the generic event the job raises
+    // Admit `raised`, and right after it the generic event the job raises
     // beside it, if any: the admission of each, the generic one second.
     fn admit_queue_script_events(
         &self,
-        context: EventContext,
+        raised: impl Into<RaisedEvent>,
         barrier: bool,
     ) -> (Admitted, Option<Admitted>) {
-        self.admit_queue_script_events_at(context, barrier, 0)
+        let raised = raised.into();
+        let occurrence = only_occurrence(&raised);
+        self.admit_queue_script_events_at(raised, barrier, occurrence)
     }
 
     // A job's download end and its generic twin, as the job's owner numbers
@@ -1372,10 +1447,17 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     // occurrence runs nothing and returns the run of the first.
     fn admit_download_end(
         &self,
-        context: EventContext,
+        raised: impl Into<RaisedEvent>,
         occurrence: u64,
     ) -> (Admitted, Option<Admitted>) {
-        self.admit_queue_script_events_at(context, false, occurrence)
+        self.admit_queue_script_events_at(raised.into(), false, Some(occurrence))
+    }
+
+    // JOB_FINISHED of a job whose owner numbers its ends, `occurrence`, told
+    // once for each as its download's end is.
+    fn admit_numbered_finish(&self, raised: impl Into<RaisedEvent>, occurrence: u64) -> Admitted {
+        self.admit_queue_script_events_at(raised.into(), false, Some(occurrence))
+            .0
     }
 
     // Which of `job_ids` have a script event being admitted, queued, started
@@ -1411,7 +1493,8 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
                     datastore.read_exec(),
                     &format!(
                         "SELECT DISTINCT job_id FROM script_event_queue \
-                         WHERE job_id IN ({placeholders}) AND state IN ('queued', 'started')"
+                         WHERE job_id IN ({placeholders}) AND state IN ('queued', 'started') \
+                         AND handler = 'script'"
                     ),
                     &args,
                 )
@@ -1470,8 +1553,8 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         }
     }
 
-    // The run of the job's latest `event`, one of the names of its
-    // download's end, and that end's occurrence.
+    // The run of the job's latest `event` its owner numbered, and that end's
+    // occurrence.
     fn latest_download_end(
         &self,
         job_id: u64,
@@ -1479,7 +1562,7 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     ) -> Result<Option<(String, u64)>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id, occurrence FROM script_event_queue WHERE job_id = {} AND event = {} ORDER BY seq DESC LIMIT 1", &[SqlArg::I64(job_id as i64), SqlArg::Text(event.as_str().into())]).await?
+            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id, occurrence FROM script_event_queue WHERE job_id = {} AND event = {} AND handler = 'script' AND occurrence >= 0 ORDER BY seq DESC LIMIT 1", &[SqlArg::I64(job_id as i64), SqlArg::Text(event.as_str().into())]).await?
                 .map(|row| Ok((row.text("run_id")?, u64::try_from(row.i64("occurrence")?).unwrap_or_default()))).transpose()
         })
     }
@@ -1502,7 +1585,7 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT payload FROM script_event_queue WHERE event = {} ORDER BY seq",
+                "SELECT payload FROM script_event_queue WHERE event = {} AND handler = 'script' ORDER BY seq",
                 &[SqlArg::Text(event.as_str().into())],
             )
             .await?
@@ -1626,13 +1709,16 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         &self,
         supervisor: &std::path::Path,
     ) -> Option<EventContext> {
-        let (run_id, context, claim) = self.claim_script_event().unwrap()?;
-        run_queue_event(
+        let claim = self.claim_script_event().unwrap()?;
+        let context = claim.1.clone();
+        let (call, registration) = script_call(claim).unwrap();
+        let scripts =
+            super::handlers::ScriptHandler::new(self.clone(), Some(supervisor.to_path_buf()));
+        run_call(
             self.clone(),
-            run_id,
-            context.clone(),
-            claim,
-            Some(supervisor.to_path_buf()),
+            std::sync::Arc::new(scripts),
+            call,
+            Some(registration),
         )
         .await
         .unwrap();
@@ -1676,27 +1762,13 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
 pub trait PostProcessingEventsAdmitQueueScriptEventsAtLocalQueries {
     fn admit_queue_script_events_at(
         &self,
-        context: EventContext,
+        raised: RaisedEvent,
         barrier: bool,
-        occurrence: u64,
+        occurrence: Option<u64>,
     ) -> (Admitted, Option<Admitted>);
     fn jobs_with_scripts_held(&self) -> std::collections::HashSet<u64>;
     fn has_pending_script_admission(&self, job_id: u64) -> bool;
     fn cancel_event_scripts_where(&self, of: impl Fn(u64) -> bool);
-    fn enqueue_script_event_inner(
-        &self,
-        context: &EventContext,
-        now_ms: i64,
-        require_job: bool,
-        occurrence: u64,
-    ) -> Result<Option<String>, StateError>;
-    fn enqueue_script_event_row(
-        &self,
-        context: &EventContext,
-        now_ms: i64,
-        require_job: bool,
-        occurrence: u64,
-    ) -> Result<Option<String>, StateError>;
     fn claim_script_event(
         &self,
     ) -> Result<Option<(String, EventContext, QueueClaimRegistration)>, StateError>;
@@ -1713,9 +1785,9 @@ pub trait PostProcessingEventsAdmitQueueScriptEventsAtLocalQueries {
 impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueries for D {
     fn admit_queue_script_events_at(
         &self,
-        context: EventContext,
+        raised: RaisedEvent,
         barrier: bool,
-        occurrence: u64,
+        occurrence: Option<u64>,
     ) -> (Admitted, Option<Admitted>) {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let mut admissions = self
@@ -1724,29 +1796,30 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if !barrier
-            && context.event == ScriptEventLabel::Queue(QueueEvent::FileDownloaded)
+            && raised.context.event == ScriptEventLabel::Queue(QueueEvent::FileDownloaded)
             && admissions.pending.iter().any(|entry| {
-                entry.context.job_id == context.job_id && entry.context.event == context.event
+                entry.raised.context.job_id == raised.context.job_id
+                    && entry.raised.context.event == raised.context.event
             })
         {
             let _ = sender.send(Ok(None));
             return (receiver, None);
         }
-        let generic = match context.event {
+        let generic = match raised.context.event {
             ScriptEventLabel::Queue(event) => event.generic().map(|generic| {
                 let (sender, receiver) = tokio::sync::oneshot::channel();
-                (context.renamed(generic), sender, receiver)
+                (raised.renamed(generic), sender, receiver)
             }),
             _ => None,
         };
         admissions.pending.push_back(QueueAdmission {
-            context,
+            raised,
             occurrence,
             completion: Some(sender),
         });
-        let generic = generic.map(|(context, sender, receiver)| {
+        let generic = generic.map(|(raised, sender, receiver)| {
             admissions.pending.push_back(QueueAdmission {
-                context,
+                raised,
                 occurrence,
                 completion: Some(sender),
             });
@@ -1780,7 +1853,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
                 admissions
                     .pending
                     .iter()
-                    .filter_map(|entry| entry.context.job_id),
+                    .filter_map(|entry| entry.raised.context.job_id),
             );
         }
         held.extend(
@@ -1812,7 +1885,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
             || admissions
                 .pending
                 .iter()
-                .any(|entry| entry.context.job_id == Some(job_id))
+                .any(|entry| entry.raised.context.job_id == Some(job_id))
     }
 
     // Signal every run, queued, running or fire-and-forget, of a job `of`
@@ -1846,92 +1919,27 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
         }
     }
 
-    fn enqueue_script_event_inner(
-        &self,
-        context: &EventContext,
-        now_ms: i64,
-        require_job: bool,
-        occurrence: u64,
-    ) -> Result<Option<String>, StateError> {
-        let queued = self.enqueue_script_event_row(context, now_ms, require_job, occurrence);
-        if matches!(queued, Ok(Some(_))) {
-            self.script_runtime().started();
-        }
-        queued
-    }
-
-    fn enqueue_script_event_row(
-        &self,
-        context: &EventContext,
-        now_ms: i64,
-        require_job: bool,
-        occurrence: u64,
-    ) -> Result<Option<String>, StateError> {
-        let occurrence = i64::try_from(occurrence)
-            .map_err(|_| StateError::Database("a download end's occurrence is too large".into()))?;
-        let ScriptEventLabel::Queue(event) = context.event else {
-            return Err(StateError::Database("only queue events are durable".into()));
-        };
-        if !has_subscriber(self, context)? {
-            return Ok(None);
-        }
-        self.script_runtime()
-            .durable_events_seen
-            .store(true, std::sync::atomic::Ordering::Release);
-        let interval = self
-            .post_processing_settings()?
-            .event_scripts
-            .file_downloaded_event_interval;
-        if event == QueueEvent::FileDownloaded && interval < 0 {
-            return Ok(None);
-        }
-        let payload = serde_json::to_string(context)
-            .map_err(|error| StateError::Database(error.to_string()))?;
-        let job_id = context.job_id.map(|id| id as i64);
-        let datastore = self.datastore();
-        self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "enqueue_script_event", |tx| {
-                let payload = payload.clone();
-                Box::pin(async move {
-                    let lock = match tx {
-                        weaver_server_db::persistence::sql_runtime::SqlTx::Postgres(_) => "SELECT next_seq FROM script_output_state WHERE singleton = 1 FOR UPDATE",
-                        weaver_server_db::persistence::sql_runtime::SqlTx::Sqlite(_) => "SELECT next_seq FROM script_output_state WHERE singleton = 1",
-                    };
-                    tx.fetch_optional(lock, &[]).await?.ok_or_else(|| StateError::Database("script sequence is missing".into()))?;
-                    if require_job && let Some(job_id) = job_id
-                        && tx.fetch_optional(concat!(queued_job_sql!(), " UNION ALL SELECT job_id FROM job_history WHERE job_id = {} LIMIT 1"), &[SqlArg::I64(job_id), SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?.is_none() {
-                        return Ok(None);
-                    }
-                    if event == QueueEvent::FileDownloaded
-                        && tx.fetch_optional("SELECT run_id FROM script_event_queue WHERE job_id IS NOT DISTINCT FROM {} AND event = {} AND (state = 'queued' OR created_at > {}) LIMIT 1", &[SqlArg::OptI64(job_id), SqlArg::Text(event.as_str().into()), SqlArg::I64(if interval == 0 { i64::MAX } else { now_ms.saturating_sub(interval.saturating_mul(1000)) })]).await?.is_some() { return Ok(None); }
-                    let seq = tx.fetch_optional("UPDATE script_output_state SET next_seq = next_seq + 1 WHERE singleton = 1 RETURNING next_seq", &[]).await?.ok_or_else(|| StateError::Database("script sequence is missing".into()))?.i64("next_seq")?;
-                    // A download's end drops the job's events still queued,
-                    // all but the other names of that same end.
-                    if event.downloaded() {
-                        tx.execute("DELETE FROM script_event_queue WHERE job_id IS NOT DISTINCT FROM {} AND state = 'queued' AND (event = {} OR event NOT IN ('NZB_DOWNLOADED', 'TORRENT_DOWNLOADED', 'JOB_DOWNLOADED'))", &[SqlArg::OptI64(job_id), SqlArg::Text(event.as_str().into())]).await?;
-                    }
-                    let run_id = format!("script-event-{seq}");
-                    tx.execute("INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, created_at, occurrence) VALUES ({}, {}, {}, {}, {}, 'queued', {}, {}, {})", &[SqlArg::Text(run_id.clone()), SqlArg::OptI64(job_id), SqlArg::Text(event.as_str().into()), SqlArg::I32(event as i32), SqlArg::I64(seq), SqlArg::Text(payload), SqlArg::I64(now_ms), SqlArg::I64(occurrence)]).await?;
-                    Ok(Some(run_id))
-                })
-            }).await
-        })
-    }
-
     fn claim_script_event(
         &self,
     ) -> Result<Option<(String, EventContext, QueueClaimRegistration)>, StateError> {
         let datastore = self.datastore();
         let runtime = self.script_runtime().clone();
         let result = self.run_sql_blocking(async move {
+            // Looked for first, so a queue with nothing to claim is not written.
+            if SqlRuntime::fetch_optional(datastore.read_exec(), NEXT_SCRIPT_EVENT, &[])
+                .await?
+                .is_none()
+            {
+                return Ok(None);
+            }
             SqlRuntime::run_in_transaction(&datastore, "claim_script_event", |tx| {
                 let runtime = runtime.clone();
                 Box::pin(async move {
                 tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
                 loop {
-                // A download with an event under way waits for it to end:
-                // its events run one at a time.
-                let Some(row) = tx.fetch_optional("SELECT run_id, payload FROM script_event_queue queued WHERE state = 'queued' AND NOT EXISTS (SELECT 1 FROM script_event_queue started WHERE started.state = 'started' AND started.job_id IS NOT DISTINCT FROM queued.job_id) ORDER BY priority DESC, seq LIMIT 1", &[]).await? else { return Ok(None); };
+                // Looked for again: a download with an event under way waits
+                // for it to end, as its events run one at a time.
+                let Some(row) = tx.fetch_optional(NEXT_SCRIPT_EVENT, &[]).await? else { return Ok(None); };
                 let run_id = row.text("run_id")?;
                 let context: EventContext = match serde_json::from_str(&row.text("payload")?) {
                     Ok(context) => context,
@@ -2008,7 +2016,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
                         tx.execute("UPDATE script_event_queue SET payload = {} WHERE run_id = {}", &[SqlArg::Text(serde_json::json!({"script_event_error": error}).to_string()), SqlArg::Text(run_id.clone())]).await?;
                     }
                     tx.execute("UPDATE script_event_queue SET state = 'done' WHERE run_id = {}", &[SqlArg::Text(run_id.clone())]).await?;
-                    tx.execute("DELETE FROM script_event_queue WHERE run_id IN (SELECT older.run_id FROM script_event_queue older JOIN script_event_queue latest ON older.job_id IS NOT DISTINCT FROM latest.job_id AND older.event = latest.event WHERE latest.run_id = {} AND older.seq < latest.seq AND older.state IN ('done', 'interrupted') LIMIT 128)", &[SqlArg::Text(run_id)]).await?;
+                    tx.execute("DELETE FROM script_event_queue WHERE run_id IN (SELECT older.run_id FROM script_event_queue older JOIN script_event_queue latest ON older.job_id IS NOT DISTINCT FROM latest.job_id AND older.event = latest.event AND older.handler = latest.handler WHERE latest.run_id = {} AND older.seq < latest.seq AND older.state IN ('done', 'interrupted') LIMIT 128)", &[SqlArg::Text(run_id)]).await?;
                     Ok(())
                 })
             }).await
@@ -2040,6 +2048,7 @@ pub trait PostProcessingEventsCancelEventScriptsQueries {
     fn cancel_event_scripts(&self, job_id: u64);
     fn cancel_background_scripts(&self, job_id: u64) -> bool;
     fn background_scripts_settled(&self) -> impl std::future::Future<Output = ()> + Send;
+    #[cfg(any(test, feature = "test-support"))]
     fn enqueue_script_event(
         &self,
         context: &EventContext,
@@ -2101,18 +2110,27 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
             settled.await;
         }
     }
+
+    // Queue `context` as it is, for a job Weaver may not have.
+    #[cfg(any(test, feature = "test-support"))]
     fn enqueue_script_event(
         &self,
         context: &EventContext,
         now_ms: i64,
     ) -> Result<Option<String>, StateError> {
-        self.enqueue_script_event_inner(context, now_ms, false, 0)
+        admit_event(
+            self,
+            context.clone().into(),
+            now_ms,
+            AdmissionRule::Unchecked,
+        )
+        .script_run
     }
 
     fn queue_script_count(&self) -> Result<u64, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            Ok(SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT COUNT(*) AS count FROM script_event_queue WHERE state IN ('queued', 'started')", &[]).await?.map(|row| row.i64("count")).transpose()?.unwrap_or(0) as u64)
+            Ok(SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT COUNT(*) AS count FROM script_event_queue WHERE handler = 'script' AND state IN ('queued', 'started')", &[]).await?.map(|row| row.i64("count")).transpose()?.unwrap_or(0) as u64)
         })
     }
 
@@ -2120,8 +2138,11 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
         let datastore = self.datastore();
         let seen = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "recover_script_events", |tx| Box::pin(async move {
-                tx.execute("UPDATE script_event_queue SET state = 'interrupted' WHERE state = 'started'", &[]).await?;
-                Ok(tx.fetch_optional("SELECT run_id FROM script_event_queue LIMIT 1", &[]).await?.is_some())
+                // A script cut off is never run again. Any other call is owed
+                // until it is known to have been made.
+                tx.execute("UPDATE script_event_queue SET state = 'interrupted' WHERE handler = 'script' AND state = 'started'", &[]).await?;
+                tx.execute("UPDATE script_event_queue SET state = 'queued' WHERE handler <> 'script' AND state = 'started'", &[]).await?;
+                Ok(tx.fetch_optional("SELECT run_id FROM script_event_queue WHERE handler = 'script' LIMIT 1", &[]).await?.is_some())
             })).await
         })?;
         self.script_runtime()
@@ -2155,7 +2176,7 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
     ) -> Result<Option<(String, bool)>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id, state FROM script_event_queue WHERE job_id = {} AND event = {} ORDER BY seq DESC LIMIT 1", &[SqlArg::I64(job_id as i64), SqlArg::Text(event.as_str().into())]).await?
+            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id, state FROM script_event_queue WHERE job_id = {} AND event = {} AND handler = 'script' ORDER BY seq DESC LIMIT 1", &[SqlArg::I64(job_id as i64), SqlArg::Text(event.as_str().into())]).await?
                 .map(|row| Ok((row.text("run_id")?, matches!(row.text("state")?.as_str(), "done" | "interrupted")))).transpose()
         })
     }
@@ -2224,7 +2245,7 @@ async fn wait_for_job_events_inner<D: PostprocDatabase>(
         let pending = tokio::task::spawn_blocking(move || {
         let datastore = worker_db.datastore();
         worker_db.run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id FROM script_event_queue WHERE job_id = {} AND state IN ('queued', 'started') ORDER BY seq LIMIT 1", &[SqlArg::I64(job_id as i64)]).await?.map(|row| row.text("run_id")).transpose()
+            SqlRuntime::fetch_optional(datastore.read_exec(), "SELECT run_id FROM script_event_queue WHERE job_id = {} AND handler = 'script' AND state IN ('queued', 'started') ORDER BY seq LIMIT 1", &[SqlArg::I64(job_id as i64)]).await?.map(|row| row.text("run_id")).transpose()
         })
         }).await.map_err(|error| StateError::Database(error.to_string()))??;
         let Some(run_id) = pending.or_else(|| db.active_script_run_for_job(job_id)) else {
@@ -2246,6 +2267,15 @@ async fn wait_for_job_events_inner<D: PostprocDatabase>(
     }
 }
 
+// The occurrence of an event raised without one: a download's end is the
+// job's only one, and nothing else is numbered.
+fn only_occurrence(raised: &RaisedEvent) -> Option<u64> {
+    match raised.context.event {
+        ScriptEventLabel::Queue(event) if event.downloaded() => Some(0),
+        _ => None,
+    }
+}
+
 pub async fn drain_admissions<D: PostprocDatabase>(db: D) {
     loop {
         let admission = {
@@ -2260,35 +2290,37 @@ pub async fn drain_admissions<D: PostprocDatabase>(db: D) {
                 db.notify_script_events_changed();
                 return;
             };
-            admissions.active_job = admission.context.job_id;
+            admissions.active_job = admission.raised.context.job_id;
             admission
         };
         let worker_db = db.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            if let ScriptEventLabel::Queue(event) = admission.context.event
-                && event.downloaded()
-                && let Some(job_id) = admission.context.job_id
-                && let Some((run_id, latest)) = worker_db.latest_download_end(job_id, event)?
-                && admission.occurrence <= latest
-            {
-                return Ok(Some(run_id));
-            }
-            worker_db.enqueue_script_event_inner(
-                &admission.context,
-                chrono::Utc::now().timestamp_millis(),
-                true,
-                admission.occurrence,
-            )
+        let admitted = tokio::task::spawn_blocking(move || {
+            let occurrence = admission
+                .occurrence
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| StateError::Database("a job end's occurrence is too large".into()))?;
+            Ok(admit_event(
+                &worker_db,
+                admission.raised,
+                worker_db.script_runtime().clock.get().now_ms(),
+                AdmissionRule::Raised { occurrence },
+            ))
         })
         .await
         .unwrap_or_else(|error| {
             Err(StateError::Database(format!(
                 "queue script admission task failed: {error}"
             )))
+        })
+        .unwrap_or_else(|error| Admission {
+            script_run: Err(error),
+            queued: false,
         });
-        if matches!(&result, Ok(Some(_))) {
+        if admitted.queued {
             wake_queue(db.clone());
         }
+        let result = admitted.script_run;
         if let Err(error) = &result {
             tracing::warn!(%error, "could not admit queue script event");
         }
@@ -2302,6 +2334,27 @@ pub async fn drain_admissions<D: PostprocDatabase>(db: D) {
             .active_job = None;
         db.notify_script_events_changed();
     }
+}
+
+// Raise `raised` from a blocking thread, admitted before this returns: for a
+// site that is not on the pipeline's thread and whose caller is to know the
+// event was taken.
+pub fn raise_queue_event<D: PostprocDatabase>(
+    db: &D,
+    raised: impl Into<RaisedEvent>,
+) -> Result<(), StateError> {
+    let raised = raised.into();
+    let occurrence = only_occurrence(&raised).map(|_| 0);
+    let admitted = admit_event(
+        db,
+        raised,
+        db.script_runtime().clock.get().now_ms(),
+        AdmissionRule::Raised { occurrence },
+    );
+    if admitted.queued {
+        wake_queue(db.clone());
+    }
+    admitted.script_run.map(|_| ())
 }
 
 pub async fn drain_queue<D: PostprocDatabase>(db: D) -> Result<(), StateError> {
@@ -2322,150 +2375,222 @@ pub async fn drain_queue<D: PostprocDatabase>(db: D) -> Result<(), StateError> {
         .await
         .map_err(|error| StateError::Database(error.to_string()))??;
     }
+    // Deliveries whose end could not be written are settled the same way.
+    let unsettled = db
+        .script_runtime()
+        .unsettled
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    for (run_id, end) in unsettled {
+        settle(&db, run_id, end).await?;
+    }
     // Events of different downloads run side by side, as many at once as the
     // concurrency setting allows. One download's events still run one at a
     // time, in the order the claim picks them: a claim passes over a download
-    // that has an event under way. Once something has failed nothing more is
-    // claimed, and the runs under way are seen to their end before this
-    // returns, so none is cut off part way.
+    // that has an event under way. The calls of each other handler run beside
+    // them, bounded by that handler's own limit. Once something has failed
+    // nothing more is claimed, and the runs under way are seen to their end
+    // before this returns, so none is cut off part way.
     let mut running = tokio::task::JoinSet::new();
+    let mut calls = std::collections::HashMap::<tokio::task::Id, (HandlerKind, String, u32)>::new();
+    let clock = db.script_runtime().clock.get();
     let mut failure = None;
     loop {
         let woken = db.script_runtime().queue_wake.notified();
         tokio::pin!(woken);
         woken.as_mut().enable();
-        while failure.is_none() {
-            let limit = match db.post_processing_settings() {
-                Ok(settings) => usize::from(settings.concurrency).max(1),
-                Err(error) => {
-                    failure = Some(error);
+        let mut next_due: Option<i64> = None;
+        for handler in handlers(&db) {
+            let kind = handler.kind();
+            while failure.is_none() {
+                let limit = match handler.concurrency() {
+                    Ok(limit) => limit,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                };
+                if calls.values().filter(|(of, ..)| *of == kind).count() >= limit {
                     break;
                 }
-            };
-            if running.len() >= limit {
-                break;
-            }
-            let worker_db = db.clone();
-            let claimed = tokio::task::spawn_blocking(move || worker_db.claim_script_event())
-                .await
-                .map_err(|error| StateError::Database(error.to_string()))
-                .and_then(std::convert::identity);
-            match claimed {
-                Ok(Some((run_id, context, claim))) => {
-                    running.spawn(run_queue_event(db.clone(), run_id, context, claim, None));
+                let worker_db = db.clone();
+                let now_ms = clock.now_ms();
+                let claimed =
+                    tokio::task::spawn_blocking(move || claim_call(&worker_db, kind, now_ms))
+                        .await
+                        .map_err(|error| StateError::Database(error.to_string()))
+                        .and_then(std::convert::identity);
+                match claimed {
+                    Ok(Claim::Ready((call, registration))) => {
+                        let (run_id, attempts) = (call.run_id.clone(), call.attempts());
+                        let task = running.spawn(run_call(
+                            db.clone(),
+                            handler.clone(),
+                            call,
+                            registration,
+                        ));
+                        calls.insert(task.id(), (kind, run_id, attempts));
+                    }
+                    Ok(Claim::DueAt(due)) => {
+                        next_due = Some(next_due.map_or(due, |earlier| earlier.min(due)));
+                        break;
+                    }
+                    Ok(Claim::Idle) => break,
+                    Err(error) => failure = Some(error),
                 }
-                Ok(None) => break,
-                Err(error) => failure = Some(error),
             }
         }
-        if running.is_empty() {
+        if failure.is_some() {
+            next_due = None;
+        }
+        if running.is_empty() && next_due.is_none() {
             break;
         }
+        let due = async {
+            match next_due {
+                Some(due) => clock.until(due).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
-            joined = running.join_next() => match joined {
-                Some(Ok(Ok(()))) | None => {}
-                Some(Ok(Err(error))) => {
+            Some(joined) = running.join_next_with_id() => {
+                let (task, ended) = match joined {
+                    Ok((task, ended)) => (task, ended),
+                    Err(error) => (error.id(), Err(StateError::Database(error.to_string()))),
+                };
+                let call = calls.remove(&task);
+                if let Err(error) = ended {
+                    if let Some((HandlerKind::Webhook, run_id, attempts)) = call {
+                        keep_unsettled(&db, run_id, attempts, clock.now_ms());
+                    }
                     failure.get_or_insert(error);
-                }
-                Some(Err(error)) => {
-                    failure.get_or_insert(StateError::Database(error.to_string()));
                 }
             },
             () = &mut woken => {}
+            () = due => {}
         }
     }
     failure.map_or(Ok(()), Err)
 }
 
-// Run one claimed queue event and record that it is over. A job no longer
-// in the queue runs only the events raised as or after it leaves:
-// NZB_DELETED, TORRENT_DELETED, JOB_DELETED, NZB_MARKED, TORRENT_MARKED,
-// SEEDING_STOPPED for a torrent that failed or was removed while seeding, and
-// SEEDING_FINISHED for a torrent its seeding goal removed.
-async fn run_queue_event<D: PostprocDatabase>(
-    db: D,
+// The next call `kind`'s handler may make.
+fn claim_call<D: PostprocDatabase>(
+    db: &D,
+    kind: HandlerKind,
+    now_ms: i64,
+) -> Result<Claim<(ClaimedCall, Option<QueueClaimRegistration>)>, StateError> {
+    match kind {
+        HandlerKind::Script => match db.claim_script_event()? {
+            Some(claim) => {
+                let (call, registration) = script_call(claim)?;
+                Ok(Claim::Ready((call, Some(registration))))
+            }
+            None => Ok(Claim::Idle),
+        },
+        HandlerKind::Webhook => Ok(match claim_delivery(db, now_ms)? {
+            Claim::Ready(call) => Claim::Ready((call, None)),
+            Claim::DueAt(due) => Claim::DueAt(due),
+            Claim::Idle => Claim::Idle,
+        }),
+    }
+}
+
+fn script_call(
+    (run_id, context, registration): (String, EventContext, QueueClaimRegistration),
+) -> Result<(ClaimedCall, QueueClaimRegistration), StateError> {
+    let ScriptEventLabel::Queue(event) = context.event else {
+        return Err(StateError::Database("only queue events are durable".into()));
+    };
+    Ok((
+        ClaimedCall {
+            run_id,
+            job_id: context.job_id,
+            event,
+            work: ClaimedWork::Scripts {
+                context: Box::new(context),
+                cancellation: registration.cancellation.clone(),
+            },
+        },
+        registration,
+    ))
+}
+
+fn handler_fault(attempts: u32, now_ms: i64) -> RunEnd {
+    RunEnd::Retry(Retry {
+        due_at_ms: now_ms.saturating_add(HANDLER_FAULT_DELAY_MS),
+        attempts,
+        cause: DeliveryCause::Internal,
+        status_code: None,
+    })
+}
+
+// The end of a delivery that did not get to say how it ended.
+fn keep_unsettled<D: PostprocDatabase>(db: &D, run_id: String, attempts: u32, now_ms: i64) {
+    db.script_runtime()
+        .unsettled
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(run_id)
+        .or_insert(handler_fault(attempts, now_ms));
+}
+
+async fn settle<D: PostprocDatabase>(
+    db: &D,
     run_id: String,
-    mut context: EventContext,
-    claim: QueueClaimRegistration,
-    supervisor_executable: Option<PathBuf>,
+    end: RunEnd,
 ) -> Result<(), StateError> {
-    let execution: Result<(), StateError> = async {
-        let deleted = if let Some(job_id) = context.job_id {
+    let worker_db = db.clone();
+    tokio::task::spawn_blocking(move || settle_delivery(&worker_db, &run_id, end))
+        .await
+        .map_err(|error| StateError::Database(error.to_string()))?
+}
+
+// Have `handler` make one claimed call, and record how it ended.
+async fn run_call<D: PostprocDatabase>(
+    db: D,
+    handler: std::sync::Arc<dyn EventHandler>,
+    call: ClaimedCall,
+    registration: Option<QueueClaimRegistration>,
+) -> Result<(), StateError> {
+    let run_id = call.run_id.clone();
+    let attempts = call.attempts();
+    let ended = handler.run(call).await;
+    match handler.kind() {
+        HandlerKind::Script => {
+            let error = ended.err().map(|error| error.to_string());
             let worker_db = db.clone();
             tokio::task::spawn_blocking(move || {
-                let datastore = worker_db.datastore();
-                worker_db.run_sql_blocking_read(async move {
-                    Ok(SqlRuntime::fetch_optional(
-                        datastore.read_exec(),
-                        concat!(queued_job_sql!(), " LIMIT 1"),
-                        &[SqlArg::I64(job_id as i64), SqlArg::I64(job_id as i64)],
-                    )
-                    .await?
-                    .is_none())
-                })
+                worker_db.finish_script_event_with_error(&run_id, error)
             })
             .await
-            .map_err(|error| StateError::Database(error.to_string()))??
-        } else {
-            false
-        };
-        let allow_deleted = matches!(
-            context.event,
-            ScriptEventLabel::Queue(
-                QueueEvent::NzbDeleted
-                    | QueueEvent::TorrentDeleted
-                    | QueueEvent::JobDeleted
-                    | QueueEvent::NzbMarked
-                    | QueueEvent::TorrentMarked
-                    | QueueEvent::SeedingStopped
-                    | QueueEvent::SeedingFinished
-            )
-        );
-        if !deleted || allow_deleted {
-            run_event(
-                &db,
-                &mut context,
-                &run_id,
-                Some(claim.cancellation.clone()),
-                supervisor_executable,
-            )
-            .await?;
+            .map_err(|error| StateError::Database(error.to_string()))??;
         }
-        Ok(())
-    }
-    .await;
-    let error = execution.err().map(|error| error.to_string());
-    if let Some(error) = &error {
-        tracing::warn!(%run_id, %error, "queue script run failed");
-        // Keep the failure on the job's timeline; the job itself carries on.
-        if let Some(job_id) = context.job_id {
-            let worker_db = db.clone();
-            let message = format!("{}: scripts could not run: {error}", context.event);
-            let recorded = tokio::task::spawn_blocking(move || {
-                worker_db.insert_job_event(
-                    job_id,
-                    chrono::Utc::now().timestamp_millis(),
-                    "ScriptWarning",
-                    &message,
-                    None,
-                )
-            })
-            .await;
-            if !matches!(recorded, Ok(Ok(()))) {
-                tracing::warn!(%run_id, ?recorded, "could not record the queue script failure");
-            }
+        HandlerKind::Webhook => {
+            let end = ended.unwrap_or_else(|error| {
+                tracing::warn!(%run_id, %error, "a delivery could not be made");
+                handler_fault(attempts, db.script_runtime().clock.get().now_ms())
+            });
+            settle(&db, run_id, end).await?;
         }
     }
-    let worker_db = db.clone();
-    tokio::task::spawn_blocking(move || match error {
-        Some(error) => worker_db.finish_script_event_with_error(&run_id, Some(error)),
-        None => worker_db.finish_script_event(&run_id),
-    })
-    .await
-    .map_err(|error| StateError::Database(error.to_string()))??;
-    drop(claim);
+    drop(registration);
     db.script_runtime().changed.notify_waiters();
     Ok(())
+}
+
+// Whether the job is still in the queue, blocking.
+pub(super) fn job_is_queued<D: PostprocDatabase>(db: &D, job_id: u64) -> Result<bool, StateError> {
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        Ok(SqlRuntime::fetch_optional(
+            datastore.read_exec(),
+            concat!(queued_job_sql!(), " LIMIT 1"),
+            &[SqlArg::I64(job_id as i64), SqlArg::I64(job_id as i64)],
+        )
+        .await?
+        .is_some())
+    })
 }
 
 pub fn wake_queue<D: PostprocDatabase>(db: D) {

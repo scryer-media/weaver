@@ -1,0 +1,29 @@
+# Read. A template filled from an event's sample, or what is wrong with it.
+# Sends nothing. field: ADDRESS or BODY. events: those the webhook is for.
+# problem.offset is in bytes of the template. Scope: ADMIN.
+# Variables: {"field": "BODY", "template": "{{\"text\":\"{name}\"}}",
+#   "contentType": "JSON", "events": ["JOB_FINISHED"], "sample": "JOB_FINISHED"}
+query PreviewWebhookTemplate(
+  $field: WebhookTemplateField!
+  $template: String!
+  $contentType: WebhookContentType!
+  $events: [ScriptQueueEvent!]!
+  $sample: ScriptQueueEvent!
+) {
+  previewWebhookTemplate(
+    field: $field
+    template: $template
+    contentType: $contentType
+    events: $events
+    sample: $sample
+  ) {
+    text
+    problem {
+      code
+      offset
+      limit
+      filter
+      name
+    }
+  }
+}

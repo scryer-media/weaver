@@ -64,6 +64,7 @@ weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
 weaver-server-script-runtimes = { path = "../weaver-server-script-runtimes" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
+weaver-server-webhooks = { path = "../weaver-server-webhooks" }
 weaver-torrent = { workspace = true }
 zstd = { workspace = true }
 

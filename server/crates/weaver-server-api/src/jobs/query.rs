@@ -758,7 +758,7 @@ async fn history_torrent_output_files(
             let root = PathBuf::from(&listed.root);
             let length = |rel: &str| {
                 let meta = std::fs::symlink_metadata(root.join(rel)).ok()?;
-                meta.is_file().then(|| meta.len())
+                meta.is_file().then_some(meta.len())
             };
             let more = listed.files.len() > limit;
             listed.files.truncate(limit);

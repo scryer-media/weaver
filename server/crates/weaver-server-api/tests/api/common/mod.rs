@@ -177,6 +177,26 @@ impl TestHarness {
             Some(enabled),
             false,
             None,
+            Default::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but over a database told whether scripts are
+    // offered, in place of asking the platform.
+    pub async fn new_offering_scripts(
+        offer: weaver_server_core::post_processing::offer::ScriptOffer,
+    ) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            offer,
         )
         .await
     }
@@ -193,6 +213,7 @@ impl TestHarness {
             None,
             true,
             None,
+            Default::default(),
         )
         .await
     }
@@ -209,6 +230,7 @@ impl TestHarness {
             Some(false),
             true,
             None,
+            Default::default(),
         )
         .await
     }
@@ -234,6 +256,7 @@ impl TestHarness {
                 source,
                 installed,
             }),
+            Default::default(),
         )
         .await
     }
@@ -254,10 +277,12 @@ impl TestHarness {
             None,
             false,
             None,
+            Default::default(),
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn build(
         spawn_history_delete_worker: bool,
         security: weaver_server_core::security::RuntimeSecurityConfig,
@@ -267,9 +292,11 @@ impl TestHarness {
         posting_enabled: Option<bool>,
         with_rules: bool,
         script_runtime_setup: Option<ScriptRuntimeSetup>,
+        script_offer: weaver_server_core::post_processing::offer::ScriptOffer,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
-        let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
+        let mut db = Database::open_in_memory_offering_scripts(script_offer)
+            .expect("failed to open in-memory DB");
         db.set_encryption_key(
             weaver_server_core::persistence::encryption::EncryptionKey::generate(),
         );
@@ -392,7 +419,7 @@ impl TestHarness {
                 tempdir.path(),
                 weaver_server_core::application_upgrade::collect_installation_assessment(),
                 None,
-                proxies,
+                proxies.clone(),
             );
         let log_buffer =
             weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity();
@@ -445,6 +472,10 @@ impl TestHarness {
             )
             .expect("rules")
         });
+        let webhooks = Arc::new(
+            weaver_server_core::webhooks::WebhookService::start(db.clone(), proxies.clone())
+                .unwrap(),
+        );
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -507,6 +538,7 @@ impl TestHarness {
             torrent_create: torrent_create.clone(),
             rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
             oidc_sign_in: Some(oidc_sign_in),
+            webhooks: Some(webhooks),
         });
 
         Self {

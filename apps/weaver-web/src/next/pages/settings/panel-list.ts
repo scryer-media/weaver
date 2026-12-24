@@ -3,7 +3,6 @@
 
 import type { IconName } from "../../components/icons";
 import type { PanelListItem } from "../../shell/rail-blocks";
-import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
 
 /**
  * The settings panels, in rail order, apart from what each draws: the rail,
@@ -13,16 +12,26 @@ import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
  * `SETTINGS_MOVED`), so existing bookmarks keep working.
  */
 
-export type PanelGroup = "networking" | "torrents" | "scripts";
+export type PanelGroup = "networking" | "torrents" | "scripts" | "webhooks";
 
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
   PanelGroup,
-  { label: string; icon: IconName }
+  {
+    label: string;
+    icon: IconName;
+    /** The TV app gives the group's pages the whole screen, with no rail and no list of panels. */
+    tvWholeScreen?: true;
+  }
 > = {
-  networking: { label: "settings.networking", icon: "networking" },
+  networking: {
+    label: "settings.networking",
+    icon: "networking",
+    tvWholeScreen: true,
+  },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
+  webhooks: { label: "next.webhooks.title", icon: "webhooks" },
 };
 
 export interface PanelEntry {
@@ -39,6 +48,16 @@ export interface PanelEntry {
   icon: IconName;
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
+  /** A screen of the TV app, which no other browser has. */
+  tvOnly?: true;
+}
+
+/** What the server has that some panels are there for. */
+export interface PanelsFor {
+  /** The server has torrents, turned on or not. */
+  torrents: boolean;
+  /** The server offers scripts. */
+  scripts: boolean;
 }
 
 export const PANEL_ENTRIES = [
@@ -53,6 +72,11 @@ export const PANEL_ENTRIES = [
     note: "next.settings.panel.serversNote",
     tag: "count:providers",
     icon: "providers",
+  },
+  {
+    slug: "shares",
+    label: "next.settings.panel.shares",
+    icon: "shares",
   },
   {
     slug: "security",
@@ -167,6 +191,20 @@ export const PANEL_ENTRIES = [
     icon: "scriptRuns",
   },
   {
+    slug: "webhooks/configuration",
+    group: "webhooks",
+    label: "next.settings.panel.scriptsConfiguration",
+    tag: "beta",
+    icon: "webhooks",
+  },
+  {
+    slug: "webhooks/deliveries",
+    group: "webhooks",
+    label: "next.webhooks.deliveries",
+    tag: "beta",
+    icon: "scriptRuns",
+  },
+  {
     slug: "watch-folder",
     label: "next.settings.panel.watchFolder",
     icon: "watchFolder",
@@ -175,6 +213,12 @@ export const PANEL_ENTRIES = [
     slug: "backup",
     label: "next.settings.panel.backup",
     icon: "backup",
+  },
+  {
+    slug: "devices",
+    label: "next.settings.panel.devices",
+    icon: "devices",
+    tvOnly: true,
   },
 ] as const satisfies readonly PanelEntry[];
 
@@ -194,22 +238,26 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
   ["torrents", "torrents/general"],
+  ["webhooks", "webhooks/configuration"],
 ];
 
 /**
- * The panels there are: every one while the server has torrents, and all
- * but the torrents' own while it lacks them or has not said. The rail, the
- * search and a direct visit all go by this list, so a panel left out of it
- * is, to each of them, a panel that does not exist.
+ * The panels there are: all but the torrents' own while the server lacks
+ * torrents or has not said, and all but the Scripts group's on a server that
+ * offers no scripts. The rail, the search and a direct visit all go by this
+ * list, so a panel left out of it is, to each of them, a panel that does not
+ * exist. The TV app's own are there only in it (`tv`).
  */
 export function availablePanels<T extends PanelEntry>(
   panels: readonly T[],
-  torrentsAvailable: boolean,
+  server: PanelsFor,
+  tv = false,
 ): T[] {
-  return withoutTorrentOnly(
-    panels,
-    torrentsAvailable,
-    (panel) => panel.torrentOnly === true,
+  return panels.filter(
+    (panel) =>
+      (tv || panel.tvOnly !== true) &&
+      (server.torrents || panel.torrentOnly !== true) &&
+      (server.scripts || panel.group !== "scripts"),
   );
 }
 

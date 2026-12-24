@@ -155,7 +155,6 @@ impl NamespaceWriter {
             repaired: Repaired::new(&self.working_dir, parent, node)?,
             found: Vec::new(),
             diagnostics: Vec::new(),
-            scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
             vouched: BTreeSet::new(),

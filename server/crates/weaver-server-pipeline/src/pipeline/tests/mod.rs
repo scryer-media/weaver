@@ -79,6 +79,7 @@ pub mod queue_fixture;
 pub mod queue_scale_fixture;
 pub mod rename_fixture;
 pub mod script_fixture;
+pub mod share_send_fixture;
 pub mod stall_fixture;
 pub mod stall_liveness_fixture;
 pub mod terminal_fixture;
@@ -403,6 +404,8 @@ fn minimal_job_state(job_id: JobId, name: &str, working_dir: PathBuf) -> JobStat
 
 pub fn finished_job_info(job_id: JobId) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: Some([0; 32]),
@@ -450,6 +453,7 @@ pub fn history_row_with_output_dir(
     output_dir: PathBuf,
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: None,

@@ -503,7 +503,8 @@ async fn a_request_that_cannot_be_read_is_answered_by_code() {
         .collect();
     let many = serde_json::json!({ "mode": "preview", "savePaths": { "categories": categories } })
         .to_string();
-    let cases: [(&[(&str, &[u8])], StatusCode, serde_json::Value); 7] = [
+    type Parts<'a> = &'a [(&'a str, &'a [u8])];
+    let cases: [(Parts, StatusCode, serde_json::Value); 7] = [
         (
             &[("request", &long)],
             StatusCode::PAYLOAD_TOO_LARGE,

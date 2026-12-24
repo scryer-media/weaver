@@ -14,6 +14,7 @@ mod pipeline {
         mod post_processing_pause;
         mod provider_scheduling;
         mod server_attribution;
+        mod share_send;
         mod terminal_settlement;
         mod direct_store {
             mod scenarios {

@@ -6,6 +6,8 @@ use crate::pipeline::graph::root::phase::RootPhase;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::events::{EventContext, wait_for_event, wait_for_job_events};
+use crate::post_processing::facts::{DeletionReason, JobFacts};
+use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::model::{PipelineOutcome, QueueEvent, ScriptEventLabel};
@@ -79,6 +81,18 @@ impl SharedPipelineState {
     }
 }
 
+fn job_facts(job_id: JobId, spec: &crate::JobSpec, downloaded: u64) -> JobFacts {
+    JobFacts {
+        job_id: job_id.0,
+        name: spec.name.clone(),
+        category: spec.category.clone(),
+        protocol: crate::jobs::Protocol::Nzb,
+        size: spec.total_bytes,
+        downloaded,
+        tags: Vec::new(),
+    }
+}
+
 impl Pipeline {
     pub(crate) fn queue_script_context(
         &self,
@@ -120,13 +134,22 @@ impl Pipeline {
         EventContext::from_job(&job, event)
     }
 
+    // `event` as the job raises it now, with what it says of the job.
+    pub(crate) fn raised_event(&self, job_id: JobId, event: QueueEvent) -> Option<RaisedEvent> {
+        let context = self.queue_script_context(job_id, event)?;
+        let state = self.jobs.get(&job_id)?;
+        let job = job_facts(job_id, &state.spec, state.downloaded_bytes);
+        Some(RaisedEvent::of_job(context, job, None))
+    }
+
+    // `deleted` is why, for a deletion.
     pub(crate) fn raise_queue_script_event(
         &self,
         job_id: JobId,
         event: QueueEvent,
-        delete_status: Option<&str>,
+        deleted: Option<DeletionReason>,
     ) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
         if event == QueueEvent::FileDownloaded
@@ -142,15 +165,13 @@ impl Pipeline {
         {
             return;
         }
-        let Some(mut context) = self.queue_script_context(job_id, event) else {
+        let Some(mut raised) = self.raised_event(job_id, event) else {
             return;
         };
-        if let Some(status) = delete_status {
-            context
-                .env
-                .insert("NZBNA_DELETESTATUS".into(), status.into());
+        if let Some(reason) = deleted {
+            raised = raised.deleted(reason);
         }
-        drop(self.db.admit_queue_script_event(context, false));
+        drop(self.db.admit_queue_script_event(raised, false));
     }
 
     // Raise the event for a job's arrival, and keep the job from downloading
@@ -161,13 +182,13 @@ impl Pipeline {
     // a provisional hold. A script that could not run decides nothing.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(crate) fn raise_added_script_event(&mut self, job_id: JobId) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
-        let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbAdded) else {
+        let Some(raised) = self.raised_event(job_id, QueueEvent::NzbAdded) else {
             return;
         };
-        self.raise_added_script_context(job_id, context);
+        self.raise_added(job_id, raised);
     }
 
     // The arrival event for an add, raised as the add is taken in, whether
@@ -177,24 +198,25 @@ impl Pipeline {
         job_id: JobId,
         add: &crate::pipeline::queue::PreparedAdd,
     ) {
-        if !self.db.queue_scripts_possible() {
+        if !self.db.queue_events_possible() {
             return;
         }
         let context =
             self.script_context_of(job_id, &add.spec, &add.working_dir, 0, QueueEvent::NzbAdded);
-        self.raise_added_script_context(job_id, context);
+        let job = job_facts(job_id, &add.spec, 0);
+        self.raise_added(job_id, RaisedEvent::of_job(context, job, None));
     }
 
     // NZB_ADDED and JOB_ADDED each hold the job while a script of theirs
     // that blocks runs.
-    fn raise_added_script_context(&mut self, job_id: JobId, context: EventContext) {
+    fn raise_added(&mut self, job_id: JobId, raised: RaisedEvent) {
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         ADDED_SCRIPT_RAISES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let events = [
-            context.event.clone(),
+            raised.context.event.clone(),
             ScriptEventLabel::Queue(QueueEvent::JobAdded),
         ];
-        let category = context.category.clone();
+        let category = raised.context.category.clone();
         let cached_blocks = events
             .iter()
             .map(|event| {
@@ -203,8 +225,8 @@ impl Pipeline {
                     .map(|instances| instances.iter().any(|instance| instance.blocking))
             })
             .try_fold(false, |blocks, event| Some(blocks || event?));
-        let (own, generic) = self.db.admit_queue_script_events(context, false);
-        if cached_blocks == Some(false) {
+        let (own, generic) = self.db.admit_queue_script_events(raised, false);
+        if cached_blocks == Some(false) || !self.db.queue_scripts_possible() {
             return;
         }
         self.added_script_holds.insert(job_id);
@@ -295,13 +317,18 @@ impl Pipeline {
         if self.queue_scripts_completed.contains(&job_id) {
             return false;
         }
-        if self.jobs.contains_key(&job_id) && !self.db.queue_barrier_possible(job_id.0) {
+        // The pass yields until the event is stored, and past that only for
+        // scripts.
+        if self.jobs.contains_key(&job_id)
+            && !self.db.queue_events_possible()
+            && !self.db.queue_barrier_possible(job_id.0)
+        {
             return false;
         }
-        let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbDownloaded) else {
+        let Some(raised) = self.raised_event(job_id, QueueEvent::NzbDownloaded) else {
             return false;
         };
-        let (own, generic) = self.db.admit_queue_script_events(context, true);
+        let (own, generic) = self.db.admit_queue_script_events(raised, true);
         self.queue_script_waiters.insert(job_id);
         let db = self.db.clone();
         let sender = self.terminal_post_processing_done_tx.clone();

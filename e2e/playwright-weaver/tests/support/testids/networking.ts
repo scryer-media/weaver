@@ -49,6 +49,8 @@ export const networkIds = {
 
   // The route flow: the diagram, and each box's state keyed by what it stands for.
   flowDiagram: "flow-diagram",
+  /** The box of a way out, by its id, or of a consumer, by its key, that opens its editor. */
+  flowBox: (kind: "egress" | "endpoint", key: number | string) => `flow-box-${kind}-${key}`,
   flowEgress: (egressId: number, state: string) => `flow-egress-${egressId}-${state}`,
   flowLeg: (position: number, state: string) => `flow-leg-${position}-${state}`,
   flowRung: (leg: number, rung: number, state: string) => `flow-rung-${leg}-${rung}-${state}`,

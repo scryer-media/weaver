@@ -63,6 +63,10 @@ pub struct HistoryItem {
     pub rss_link: Vec<(String, String)>,
     pub client_request_id: Option<String>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files were sent; null when they stay
+    /// on this machine.
+    #[serde(default)]
+    pub output_share: Option<crate::jobs::types::OutputShareGql>,
     pub created_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
@@ -826,6 +830,7 @@ fn history_item_from_display(
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(metadata),
         client_request_id,
         output_dir: row.output_dir.clone(),
+        output_share: row.output_share.as_ref().map(Into::into),
         created_at: secs_to_datetime(row.created_at),
         completed_at: secs_to_datetime(row.completed_at),
         attention: attention_for_history_row(row, state),

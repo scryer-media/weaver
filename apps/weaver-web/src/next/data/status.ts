@@ -76,6 +76,9 @@ export function statusDetail(
       ) ?? waitReasonDetail(t, job.downloadWaitReason)
     );
   }
+  if (job.status === "SENDING" && job.waitReason) {
+    return waitReasonDetail(t, job.waitReason);
+  }
   const disk = diskDetail(t, job, diskVolumes);
   if (disk) {
     return disk;

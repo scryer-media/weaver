@@ -216,6 +216,7 @@ const nextData: NextData = {
   pausedClasses: [],
   torrents: torrentsStateFrom(presence),
   torrentPresence: presence,
+  scriptsOffered: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

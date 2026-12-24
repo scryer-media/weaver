@@ -203,7 +203,7 @@ pub enum SocketClass {
     // for them, and past those in what they hold, as a speed test's session
     // beside the routes' does while it lives.
     TorrentSession,
-    // Name lookups, probes, feeds, other outbound HTTP, the torrent
+    // Name lookups, probes, feeds, other outbound HTTP, SMB shares, the torrent
     // sessions' trackers and metainfo, and the carriers a proxy's session
     // shares: off the split, so a torrent's own peers never starve its
     // announces.
@@ -229,7 +229,9 @@ impl SocketClass {
             | Purpose::Dns
             | Purpose::TorrentHttp
             | Purpose::Feed { .. }
-            | Purpose::Outbound => Self::Reserve,
+            | Purpose::Outbound
+            | Purpose::Share { .. }
+            | Purpose::ShareHost => Self::Reserve,
         }
     }
 

@@ -20,6 +20,8 @@ fn staging_removals_are_counted() {
 
 fn downloading(id: u64) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(id),
         job_hash: None,

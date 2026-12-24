@@ -181,10 +181,10 @@ fn split_key(content: &str) -> Option<(&str, &str)> {
 }
 
 /// Triple-quoted text, on this line or up to the line that closes it.
-fn read_multiline<'a>(
+fn read_multiline(
     first: &str,
     quote: &str,
-    lines: &mut dyn Iterator<Item = &'a str>,
+    lines: &mut dyn Iterator<Item = &str>,
 ) -> Option<String> {
     let closes = |tail: &str| {
         let tail = tail.trim_start();

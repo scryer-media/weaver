@@ -135,7 +135,9 @@ impl From<&weaver_server_core::JobStatus> for QueueItemState {
             weaver_server_core::JobStatus::Verifying => Self::Verifying,
             weaver_server_core::JobStatus::Repairing => Self::Repairing,
             weaver_server_core::JobStatus::Extracting => Self::Extracting,
-            weaver_server_core::JobStatus::Moving => Self::Finalizing,
+            weaver_server_core::JobStatus::Moving | weaver_server_core::JobStatus::Sending => {
+                Self::Finalizing
+            }
             weaver_server_core::JobStatus::PostProcessing => Self::PostProcessing,
             weaver_server_core::JobStatus::Complete => Self::Completed,
             // Clients see a partial delivery as failed until they model it.
@@ -234,7 +236,9 @@ impl From<weaver_server_core::PostState> for QueuePostState {
             weaver_server_core::PostState::WaitingForVolumes => Self::WaitingForVolumes,
             weaver_server_core::PostState::AwaitingRepair => Self::AwaitingRepair,
             weaver_server_core::PostState::Verifying => Self::Verifying,
-            weaver_server_core::PostState::Finalizing => Self::Finalizing,
+            weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+                Self::Finalizing
+            }
             weaver_server_core::PostState::QueuedPostProcessing => Self::QueuedPostProcessing,
             weaver_server_core::PostState::PostProcessing => Self::PostProcessing,
             weaver_server_core::PostState::Completed => Self::Completed,
@@ -253,6 +257,47 @@ pub enum QueueWaitReason {
     // The job has more to fetch than its disk holds above the reserve even
     // empty: it never starts there, and never fails for it.
     DiskTooSmall,
+    // The SMB share the job is being sent to does not answer, or its route
+    // is down.
+    ShareUnreachable,
+    // The share, or the account's quota on it, has no room for the job.
+    ShareFull,
+    // Something else on the server holds a file the send needs.
+    ShareBusy,
+}
+
+impl From<weaver_server_core::jobs::share_send::SendWait> for QueueWaitReason {
+    fn from(wait: weaver_server_core::jobs::share_send::SendWait) -> Self {
+        use weaver_server_core::jobs::share_send::SendWait;
+        match wait {
+            SendWait::ShareUnreachable | SendWait::RouteDown => Self::ShareUnreachable,
+            SendWait::ShareFull | SendWait::QuotaFull => Self::ShareFull,
+            SendWait::ShareBusy => Self::ShareBusy,
+        }
+    }
+}
+
+/// Where on an SMB share a job's files were sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "OutputShare")]
+pub struct OutputShareGql {
+    pub share_id: u32,
+    pub host: String,
+    /// The name of the share on the server.
+    pub share: String,
+    /// The job's folder on the share, "/"-separated.
+    pub path: String,
+}
+
+impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql {
+    fn from(output: &weaver_server_core::jobs::share_send::OutputShare) -> Self {
+        Self {
+            share_id: output.share_id,
+            host: output.host.clone(),
+            share: output.share.clone(),
+            path: output.path.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
@@ -276,6 +321,7 @@ pub enum QueuePhase {
     Repairing,
     Extracting,
     Moving,
+    Sending,
 }
 
 impl From<weaver_server_core::JobPhase> for QueuePhase {
@@ -285,6 +331,7 @@ impl From<weaver_server_core::JobPhase> for QueuePhase {
             weaver_server_core::JobPhase::Repairing => Self::Repairing,
             weaver_server_core::JobPhase::Extracting => Self::Extracting,
             weaver_server_core::JobPhase::Moving => Self::Moving,
+            weaver_server_core::JobPhase::Sending => Self::Sending,
         }
     }
 }
@@ -423,6 +470,10 @@ pub struct QueueItem {
     pub rss_link: Vec<(String, String)>,
     pub client_request_id: Option<String>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files are being sent; null until the
+    /// send has made its folder there.
+    #[serde(default)]
+    pub output_share: Option<OutputShareGql>,
     pub created_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
     /// Compact durable duplicate state loaded with queue lists. It omits source
@@ -1496,6 +1547,9 @@ pub struct Job {
     #[graphql(skip)]
     pub rss_link: Vec<(String, String)>,
     pub output_dir: Option<String>,
+    /// Where on an SMB share the job's files were sent; null when they stay
+    /// on this machine.
+    pub output_share: Option<OutputShareGql>,
     pub created_at: Option<f64>,
 }
 
@@ -1566,6 +1620,7 @@ impl From<&weaver_server_core::JobInfo> for Job {
                 .collect(),
             rss_link: weaver_server_core::history::attributes::rss_link_pairs(&info.metadata),
             output_dir: info.output_dir.clone(),
+            output_share: info.output_share.as_ref().map(Into::into),
             created_at: Some(info.created_at_epoch_ms),
         }
     }
@@ -1586,6 +1641,7 @@ pub enum JobStatusGql {
     QueuedExtract,
     Extracting,
     Moving,
+    Sending,
     QueuedPostProcessing,
     PostProcessing,
     Complete,
@@ -1610,6 +1666,7 @@ impl From<&weaver_server_core::JobStatus> for JobStatusGql {
             weaver_server_core::JobStatus::QueuedExtract => Self::QueuedExtract,
             weaver_server_core::JobStatus::Extracting => Self::Extracting,
             weaver_server_core::JobStatus::Moving => Self::Moving,
+            weaver_server_core::JobStatus::Sending => Self::Sending,
             weaver_server_core::JobStatus::QueuedPostProcessing => Self::QueuedPostProcessing,
             weaver_server_core::JobStatus::PostProcessing => Self::PostProcessing,
             weaver_server_core::JobStatus::Complete => Self::Complete,
@@ -1883,6 +1940,7 @@ fn queue_item_from_display(
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(&info.metadata),
         client_request_id,
         output_dir: info.output_dir.clone(),
+        output_share: info.output_share.as_ref().map(Into::into),
         created_at: ms_to_datetime(info.created_at_epoch_ms as i64),
         attention: attention_for_live_job(info, state),
         duplicate_summary: None,
@@ -1939,6 +1997,7 @@ pub fn queue_item_from_submission(
         ),
         client_request_id,
         output_dir: None,
+        output_share: None,
         created_at: ms_to_datetime(submitted.created_at_epoch_ms as i64),
         attention: None,
         duplicate_summary: None,
@@ -2249,9 +2308,13 @@ pub(crate) fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
-// What the job waits for: room on a disk, which holds it in any phase,
-// else the capacity its post-processing state queues it for.
+// What the job waits for: the share it is sent to, else room on a disk, which
+// holds it in any phase, else the capacity its post-processing state queues
+// it for.
 fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason> {
+    if let Some(wait) = info.send_wait {
+        return Some(wait.into());
+    }
     if info.download_wait_reason.as_deref()
         == Some(weaver_server_core::jobs::handle::DISK_SPACE_WAIT_REASON)
     {
@@ -2385,7 +2448,9 @@ fn resolve_queue_item_state(
     // reads "Moving". Download accounting keeps the overlap projection.
     if include_finalization_states {
         match info.post_state {
-            weaver_server_core::PostState::Finalizing => return QueueItemState::Finalizing,
+            weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+                return QueueItemState::Finalizing;
+            }
             weaver_server_core::PostState::PostProcessing => {
                 return QueueItemState::PostProcessing;
             }
@@ -2437,7 +2502,9 @@ fn resolve_queue_item_state(
         | weaver_server_core::PostState::AwaitingRepair => QueueItemState::Verifying,
         weaver_server_core::PostState::Repairing => QueueItemState::Repairing,
         weaver_server_core::PostState::Extracting => QueueItemState::Extracting,
-        weaver_server_core::PostState::Finalizing => QueueItemState::Finalizing,
+        weaver_server_core::PostState::Finalizing | weaver_server_core::PostState::Sending => {
+            QueueItemState::Finalizing
+        }
         weaver_server_core::PostState::PostProcessing => QueueItemState::PostProcessing,
         weaver_server_core::PostState::Completed => QueueItemState::Completed,
         weaver_server_core::PostState::Failed => QueueItemState::Failed,

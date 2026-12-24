@@ -44,6 +44,11 @@ pub enum StateError {
     // A torrent's row that cannot be written as asked.
     #[error("{0}")]
     Torrent(TorrentStoreFault),
+
+    // The system's random source gave nothing, so what was to be drawn from
+    // it was not made.
+    #[error("the system's random source failed: {0}")]
+    NoRandomBytes(getrandom::Error),
 }
 
 // Why a torrent's row cannot be written as asked, by cause.
@@ -109,7 +114,8 @@ impl StateError {
             | Self::Conflict(_)
             | Self::I2p(_)
             | Self::Network(_)
-            | Self::Torrent(_) => None,
+            | Self::Torrent(_)
+            | Self::NoRandomBytes(_) => None,
         }
     }
 }
@@ -144,7 +150,8 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Refused(_)
                 | StateError::I2p(_)
                 | StateError::Network(_)
-                | StateError::Torrent(_) => false,
+                | StateError::Torrent(_)
+                | StateError::NoRandomBytes(_) => false,
             },
         }
     }

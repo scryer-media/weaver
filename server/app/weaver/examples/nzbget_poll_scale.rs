@@ -54,6 +54,8 @@ fn job(id: u64) -> JobInfo {
         JobStatus::Queued
     };
     JobInfo {
+        send_wait: None,
+        output_share: None,
         job_id: JobId(id),
         protocol: Default::default(),
         job_hash: None,

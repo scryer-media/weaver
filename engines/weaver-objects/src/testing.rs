@@ -11,11 +11,11 @@ pub(crate) mod measure;
 pub(crate) mod replay;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use weaver_graph::recovery::{MemberAccess, SharedRead};
+use weaver_graph::recovery::{Aside, MemberAccess, SharedRead};
 use weaver_graph::{
     Beside, ByteRange, Delivery, Emit, MemberId, Namespace, Object, ObjectId, Placement,
     Provenance, Segment, Standing, VolumeIndex,
@@ -327,6 +327,8 @@ pub(crate) struct Store {
     // Ranges of members that never arrived, in offset order: a read across
     // one fails, as the namespace's would, and a repair over one fills it.
     pub(crate) holes: BTreeMap<MemberId, Vec<ByteRange>>,
+    // Volumes an article of which failed its own check.
+    pub(crate) damaged_volumes: BTreeSet<VolumeIndex>,
     pub(crate) reads: usize,
     // The bytes of members read back.
     pub(crate) read_bytes: u64,
@@ -334,11 +336,14 @@ pub(crate) struct Store {
     // The bytes of volumes read back.
     pub(crate) volume_read_bytes: u64,
     pub(crate) writes: usize,
-    // A directory lent for work on files, as a namespace that keeps them
-    // lends one.
-    pub(crate) scratch: Option<PathBuf>,
-    // What kind of failure each refused write in that directory was.
-    pub(crate) scratch_failures: Vec<std::io::ErrorKind>,
+    // What repairs set aside, for a namespace that keeps it: none keeps
+    // nothing.
+    pub(crate) aside: Option<Vec<u8>>,
+    // How many writes set aside are taken before one is refused, and every
+    // one after it: none refuses none.
+    pub(crate) aside_takes: Option<usize>,
+    // Whether what was set aside reads back.
+    pub(crate) aside_unread: bool,
     // How many bytes the repairs said they write in all.
     pub(crate) will_write: u64,
     // Members the namespace has no room to rebuild.
@@ -450,12 +455,43 @@ impl MemberAccess for Store {
         self.found.push((member, range));
     }
 
-    fn scratch(&mut self) -> Option<PathBuf> {
-        self.scratch.clone()
+    fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        let kept = self.aside.as_mut()?;
+        let region = ByteRange::at(kept.len() as u64, length);
+        kept.resize(region.end as usize, 0);
+        Some(Aside::over(region))
     }
 
-    fn scratch_failed(&mut self, error: std::io::Error) {
-        self.scratch_failures.push(error.kind());
+    fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        match &mut self.aside_takes {
+            Some(0) => return false,
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        let at = aside.within(ByteRange::at(offset, bytes.len() as u64));
+        let (Some(at), Some(kept)) = (at, self.aside.as_mut()) else {
+            return false;
+        };
+        kept[at.start as usize..at.end as usize].copy_from_slice(bytes);
+        true
+    }
+
+    fn read_aside(&mut self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        let (Some(at), Some(kept), false) =
+            (aside.within(range), self.aside.as_ref(), self.aside_unread)
+        else {
+            return false;
+        };
+        into.extend_from_slice(&kept[at.start as usize..at.end as usize]);
+        true
+    }
+
+    fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        let at = aside.within(ByteRange::new(0, length));
+        if let (Some(at), Some(kept)) = (at, self.aside.as_ref()) {
+            let bytes = kept[at.start as usize..at.end as usize].to_vec();
+            self.write_repaired(member, 0, &bytes);
+        }
     }
 
     fn will_write(&mut self, bytes: u64) {
@@ -495,6 +531,10 @@ impl MemberAccess for Store {
         if start < range.end {
             out.push(ByteRange::new(start, range.end));
         }
+    }
+
+    fn volume_damaged(&self, volume: VolumeIndex, _range: ByteRange) -> bool {
+        self.damaged_volumes.contains(&volume)
     }
 
     fn read_volume(&mut self, volume: VolumeIndex, range: ByteRange, into: &mut Vec<u8>) -> bool {

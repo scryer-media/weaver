@@ -39,6 +39,7 @@ pub async fn report_interrupted_terminal_post_processing(pipeline: &Pipeline, id
                 result: Ok(crate::post_processing::executor::JobPostProcessingReport {
                     summary: crate::post_processing::model::PostProcessingSummary::Interrupted,
                     results: Vec::new(),
+                    refused: None,
                 }),
             },
         ))

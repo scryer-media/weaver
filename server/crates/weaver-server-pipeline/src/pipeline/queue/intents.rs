@@ -199,7 +199,8 @@ fn set_row_paused(
         && ((!matches!(
             job.download_state,
             DownloadState::Queued | DownloadState::Downloading
-        ) && !extracting_with_download_work)
+        ) && !extracting_with_download_work
+            && job.status != JobStatus::Sending)
             || job.status == JobStatus::AwaitingQueueScripts)
     {
         return Err(SchedulerError::Conflict(format!(
