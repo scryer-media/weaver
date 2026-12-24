@@ -24,6 +24,7 @@ use super::tests::{
     announce_of, answer_with_a_peer, http_listener, identity, next_announce, no_vote, op,
     protocols, query_param, reach_all, reach_but, read_announce, respond, start, the_peer, v1_hash,
 };
+use super::upkeep_tests::table_once;
 use super::{
     AnnounceOk, StoppedAnnounces, ToldPorts, Tracker, TrackerComms, TrackerSetup, TrackerTask,
     UdpTrackerResolveResult, udp_tracker_to_socket_addrs,
@@ -742,6 +743,63 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
         stopped.wait_idle().await;
         token.cancel();
     }
+}
+
+#[cfg(not(feature = "e2e-local-trackers"))]
+#[tokio::test]
+async fn a_refused_tracker_named_by_the_operator_keeps_its_place_and_hears_one_started() {
+    // The torrent's tracker is on loopback, so it is refused and backs off.
+    // Named by the operator in the same place, only who named it changes:
+    // it still backs off, and asked again it hears `started` once.
+    let (tracker, url) = http_listener().await;
+    let named = |named_by| Tracker {
+        url: url.clone(),
+        named_by,
+        host: None,
+    };
+    let token = CancellationToken::new();
+    let stopped = StoppedAnnounces::default();
+    let TrackerTask { mut peers, status } = start_through(
+        vec![vec![named(NamedBy::Torrent)]],
+        Wired::new(&url),
+        Names(Vec::new()),
+        &token,
+        &stopped,
+    );
+    let e = refusal_of(&status, &mut peers, &url).await;
+    assert!(e.contains("not public"), "{e}");
+    let next = || {
+        let runs = status.runs();
+        let list = runs[0].list.lock();
+        assert_eq!(list.entries.len(), 1);
+        let entry = &list.entries[0];
+        (entry.fails, entry.next_announce)
+    };
+    let refused = next();
+    assert_eq!(refused.0, 1);
+
+    status.replace(AnnounceTiers {
+        tiers: vec![vec![named(NamedBy::Operator)]],
+        ..Default::default()
+    });
+    assert_eq!(next(), refused);
+
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        assert!(status.reannounce(Duration::ZERO, None, true));
+        let query = tokio::select! {
+            _ = peers.next() => panic!("the tracker sent peers"),
+            query = next_announce(&tracker) => query,
+        };
+        events.push(query_param(&query, "event").map(str::to_owned));
+        table_once(&status, &mut peers, |t| !t[0].in_flight && t[0].fails == 0).await;
+    }
+    assert_eq!(events, [Some("started".to_owned()), None]);
+    drop(peers);
+    let last = next_announce(&tracker).await;
+    assert_eq!(query_param(&last, "event"), Some("stopped"));
+    stopped.wait_idle().await;
+    token.cancel();
 }
 
 #[cfg(not(feature = "e2e-local-trackers"))]
