@@ -4502,8 +4502,6 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "A szabály szövege túl nagy.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "A szabály olyan mezőt olvas, amely ezen a kiszolgálón nincs.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "A szabály olyan műveletet állít be, amely ezen a kiszolgálón nincs.",
   "next.refusal.RULE_NAME_TAKEN": "Egy másik szabálynak már ez a neve.",
   "next.refusal.RULE_NAME_INVALID": "A név nem használható.",
   "next.refusal.RULE_LIMIT_REACHED": "Nem adható hozzá több szabály.",

@@ -4530,8 +4530,6 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Il testo della regola è troppo grande.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "La regola legge un campo che questo server non ha.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "La regola imposta un'azione che questo server non ha.",
   "next.refusal.RULE_NAME_TAKEN": "Un'altra regola ha questo nome.",
   "next.refusal.RULE_NAME_INVALID": "Il nome non può essere usato.",
   "next.refusal.RULE_LIMIT_REACHED": "Non è possibile aggiungere altre regole.",

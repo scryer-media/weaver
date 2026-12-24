@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use weaver_rules::job::JobFact;
 use weaver_rules::{Observation, Scalar};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_rules::{Changed, FactMask, JobSource};
@@ -74,10 +75,10 @@ async fn torrents_are_given_a_few_at_a_time_and_then_only_when_they_move() {
     // Moved twice before it is asked for, it is given once, as it stands.
     put(snapshot, &like, first, 1);
     put(snapshot, &like, first, 2);
-    let changed = source.changed_since(revision, only("uploaded_bytes"), 2);
+    let changed = source.changed_since(revision, only(JobFact::UploadedBytes), 2);
     assert_eq!(ids(&changed.jobs), [first]);
     let latest = Observation::Known(Scalar::Uint(2));
-    assert_fact(&changed.jobs[0], "uploaded_bytes", latest);
+    assert_fact(&changed.jobs[0], JobFact::UploadedBytes, latest);
 
     // From the start, every torrent is given again.
     let (_, given, _) = drain(&source, 0, 2);
@@ -182,9 +183,9 @@ async fn a_torrent_gives_the_hosts_and_states_of_its_trackers_alone() {
 
     let list = |text: &str| Observation::Known(Scalar::TextList([text.into()].into()));
     for (name, value) in [
-        ("tracker_hosts", list("tracker.test")),
+        (JobFact::TrackerHosts, list("tracker.test")),
         // None has answered, which is a state of its own.
-        ("tracker_statuses", list("not_contacted")),
+        (JobFact::TrackerStatuses, list("not_contacted")),
     ] {
         let jobs = source.facts_of(&[rule_id(id)], only(name));
         assert_fact(&jobs[0], name, value);

@@ -4490,8 +4490,6 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.RULE_FORM_TOO_LARGE": "Образац је превелик.",
   "next.refusal.RULE_TEXT_TOO_LARGE": "Текст правила је превелик.",
   "next.refusal.RULE_FIELD_UNKNOWN": "Правило чита поље које овај сервер нема.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Правило поставља радњу коју овај сервер нема.",
   "next.refusal.RULE_NAME_TAKEN": "Друго правило има овај назив.",
   "next.refusal.RULE_NAME_INVALID": "Назив не може да се користи.",
   "next.refusal.RULE_LIMIT_REACHED": "Не може се додати више правила.",

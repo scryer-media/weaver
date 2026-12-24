@@ -4559,8 +4559,6 @@ export const nextFr: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Le texte de la règle est trop long.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "La règle lit un champ que ce serveur n'a pas.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "La règle définit une action que ce serveur n'a pas.",
   "next.refusal.RULE_NAME_TAKEN": "Une autre règle porte ce nom.",
   "next.refusal.RULE_NAME_INVALID": "Ce nom ne peut pas être utilisé.",
   "next.refusal.RULE_LIMIT_REACHED": "Aucune autre règle ne peut être ajoutée.",

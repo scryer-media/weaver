@@ -2,9 +2,8 @@
 # source: a model or a rego text, one of them. refusal says what is wrong;
 # rows count from 0, lines and columns from 1. Scope: ADMIN.
 # Variables: {"source": {"model": {"join": "ALL",
-#   "conditions": [{"section": "SUBJECT", "name": "private",
-#     "comparison": "IS_TRUE"}],
-#   "outputs": [{"name": "add_tags", "values": ["private"]}]}}}
+#   "conditions": [{"field": "PRIVATE", "comparison": "IS_TRUE"}],
+#   "outputs": [{"name": "ADD_TAGS", "values": ["private"]}]}}}
 mutation CheckRule($source: RuleSourceInput!) {
   checkRule(source: $source) {
     passed

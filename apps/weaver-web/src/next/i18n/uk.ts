@@ -4603,8 +4603,6 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Текст правила завеликий.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Правило читає поле, якого немає на цьому сервері.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Правило задає дію, якої немає на цьому сервері.",
   "next.refusal.RULE_NAME_TAKEN": "Цю назву вже має інше правило.",
   "next.refusal.RULE_NAME_INVALID": "Цю назву не можна використати.",
   "next.refusal.RULE_LIMIT_REACHED": "Більше правил додати не можна.",

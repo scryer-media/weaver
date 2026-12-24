@@ -10,8 +10,12 @@ import type {
   HeadKind,
   OperandKind,
   RowProblem,
+  RuleEntry,
+  RuleFactName,
+  RuleFieldName,
   RuleJoin,
-  RuleSection,
+  RuleOutputName,
+  RuleTemplateId,
   ScalarKind,
   ScriptJob,
 } from "../features/rules/builder-model.ts";
@@ -36,6 +40,7 @@ import type {
   TryOutcome,
   UnknownReason,
 } from "../features/rules/rules-model.ts";
+import type { ScriptKind } from "./script-instances.ts";
 
 /** What the rules API answers, read into what the screens show. */
 
@@ -175,9 +180,82 @@ export const readTryOutcome = reader<TryOutcome["kind"]>("RuleTryOutcome", {
   REFUSED: true,
 });
 export const readJoin = reader<RuleJoin>("RuleJoin", { ALL: true, ANY: true });
-export const readSection = reader<RuleSection>("RuleSection", {
-  SUBJECT: true,
-  FACTS: true,
+export const readFieldName = reader<RuleFieldName>("RuleFieldName", {
+  KIND: true,
+  NAME: true,
+  CATEGORY: true,
+  TAGS: true,
+  STATE: true,
+  PRIVATE: true,
+  SIZE_BYTES: true,
+  PROGRESS_PERCENT: true,
+  AGE_HOURS: true,
+});
+export const readFactName = reader<RuleFactName>("RuleFactName", {
+  RATIO: true,
+  UPLOADED_BYTES: true,
+  DOWNLOADED_BYTES: true,
+  RUN_UPLOADED_BYTES: true,
+  RUN_DOWNLOADED_BYTES: true,
+  WASTED_BYTES: true,
+  HAVE_BYTES: true,
+  WANTED_BYTES: true,
+  REMAINING_BYTES: true,
+  UPLOAD_BPS: true,
+  DOWNLOAD_BPS: true,
+  UPLOAD_AVG_BPS: true,
+  DOWNLOAD_AVG_BPS: true,
+  ETA_SECONDS: true,
+  UPLOAD_LIMIT: true,
+  DOWNLOAD_LIMIT: true,
+  PEERS: true,
+  PEERS_SEEDING: true,
+  PEERS_LEECHING: true,
+  MAX_PEERS: true,
+  SWARM_SEEDS: true,
+  SWARM_LEECHERS: true,
+  ACTIVE_HOURS: true,
+  SEEDING_HOURS: true,
+  CONSECUTIVE_SEEDING_HOURS: true,
+  IDLE_HOURS: true,
+  COMPLETED_HOURS: true,
+  LAST_SEEN_COMPLETE_HOURS: true,
+  SEEDING_GOAL_MET: true,
+  FORCED: true,
+  CROSS_SEED: true,
+  SOURCE: true,
+  VERSION: true,
+  INFOHASH: true,
+  ORIGINAL_NAME: true,
+  COMMENT: true,
+  CREATED_BY: true,
+  TRACKER_HOSTS: true,
+  TRACKER_STATUSES: true,
+  TRACKER_RULE: true,
+  QUEUE_POSITION: true,
+  PAUSED_BY: true,
+  STORAGE_DIR: true,
+  DISK_FREE_BYTES: true,
+  HEALTH: true,
+  FAILED_BYTES: true,
+  TOTAL_FILES: true,
+  COMPLETED_FILES: true,
+  REMAINING_PAR_FILES: true,
+  HAS_PASSWORD: true,
+  TOTAL_ARTICLES: true,
+  POSTED_ARTICLES: true,
+  ACCEPTED_ARTICLES: true,
+  FAILED_TRIES: true,
+  REPOSTS: true,
+  PROFILE: true,
+  ERROR_CODE: true,
+});
+export const readTemplateId = reader<RuleTemplateId>("RuleTemplateId", {
+  TAG_PRIVATE: true,
+  LIMIT_UPLOAD_AFTER_RATIO: true,
+  STOP_IDLE_SEEDS: true,
+  PAUSE_STALLED: true,
+  TAG_FAILED_UPLOADS: true,
 });
 export const readComparison = reader<Comparison>("RuleComparison", {
   IS_TRUE: true,
@@ -212,6 +290,16 @@ export const readValueKind = reader<ScalarKind>("RuleValueKind", {
   FLOAT: true,
   TEXT: true,
   TEXT_LIST: true,
+});
+export const readOutputName = reader<RuleOutputName>("RuleOutputName", {
+  ADD_TAGS: true,
+  REMOVE_TAGS: true,
+  SET_UPLOAD_LIMIT: true,
+  SET_DOWNLOAD_LIMIT: true,
+  PAUSE: true,
+  RESUME: true,
+  STOP_SEEDING: true,
+  RUN_SCRIPT: true,
 });
 export const readOutputKind = reader<HeadKind>("RuleOutputKind", {
   FLAG: true,
@@ -257,15 +345,15 @@ export type ApiRuleStanding = Omit<ApiRuleRow, "health" | "held"> & {
   };
   held: { reason: string; count: number }[];
 };
+/** What a condition reads: exactly one is set. */
+export type ApiEntry = { field: string | null; fact: string | null };
 export type ApiModel = {
   join: string;
-  conditions: {
-    section: string;
-    name: string;
+  conditions: (ApiEntry & {
     comparison: string;
     value: string;
     values: string[];
-  }[];
+  })[];
   outputs: { name: string; value: string; values: string[] }[];
 };
 export type ApiForm = { model: ApiModel | null; missing: string | null };
@@ -299,13 +387,11 @@ export type ApiSaveResult = {
   refusal: ApiRefusal | null;
 };
 export type ApiSchema = {
-  fields: {
-    section: string;
-    name: string;
+  fields: (ApiEntry & {
     kind: string;
     choices: string[];
     comparisons: { comparison: string; operand: string }[];
-  }[];
+  })[];
   outputs: {
     name: string;
     kind: string;
@@ -326,7 +412,7 @@ export type ApiRuleForm = {
     id: string;
     name: string;
     enabled: boolean;
-    trigger: string;
+    trigger: ScriptKind;
   }[];
 };
 export type ApiCandidate = {
@@ -401,7 +487,7 @@ function toDiagnostics(diagnostics: readonly ApiDiagnostic[]) {
 export function toFailure(failure: ApiFailure): JudgeFailure {
   return {
     kind: readFailureKind(failure.kind),
-    output: failure.output,
+    output: failure.output === null ? null : readOutputName(failure.output),
     outputProblem:
       failure.outputProblem === null
         ? null
@@ -427,18 +513,24 @@ export function toStanding(rule: ApiRuleStanding): RuleStanding {
   };
 }
 
+function toEntry({ field, fact }: ApiEntry): RuleEntry {
+  if (field !== null) {
+    return { section: "SUBJECT", name: readFieldName(field) };
+  }
+  return { section: "FACTS", name: readFactName(fact ?? "") };
+}
+
 export function toModel(model: ApiModel): BuilderModel {
   return {
     join: readJoin(model.join),
     conditions: model.conditions.map((condition) => ({
-      section: readSection(condition.section),
-      name: condition.name,
+      entry: toEntry(condition),
       comparison: readComparison(condition.comparison),
       value: condition.value,
       values: condition.values,
     })),
     outputs: model.outputs.map(({ name, value, values }) => ({
-      head: name,
+      head: readOutputName(name),
       value,
       values,
     })),
@@ -534,8 +626,7 @@ export function toSaved({ rule, refusal }: ApiSaveResult): RuleSaved {
 export function toSchema(schema: ApiSchema): BuilderSchema {
   return {
     fields: schema.fields.map((field) => ({
-      section: readSection(field.section),
-      name: field.name,
+      entry: toEntry(field),
       kind: readValueKind(field.kind),
       choices: field.choices,
       comparisons: field.comparisons.map(({ comparison, operand }) => ({
@@ -544,7 +635,7 @@ export function toSchema(schema: ApiSchema): BuilderSchema {
       })),
     })),
     heads: schema.outputs.map((output) => ({
-      name: output.name,
+      name: readOutputName(output.name),
       kind: readOutputKind(output.kind),
       // A large number written out in full, without an exponent.
       max: output.max === null ? null : BigInt(output.max).toString(),
@@ -561,20 +652,20 @@ export function toSchema(schema: ApiSchema): BuilderSchema {
 /** What a rule's form is made from. */
 export type RuleFormParts = {
   schema: BuilderSchema;
-  templates: readonly { id: string; model: BuilderModel }[];
+  templates: readonly { id: RuleTemplateId; model: BuilderModel }[];
   scriptJobs: readonly ScriptJob[];
   /** How many of a rule's texts are kept, the one in force with them. */
   keptRevisions: number;
 };
 
 /** The trigger of a script job that rules run. */
-const RULE_TRIGGER = "RULE";
+const RULE_TRIGGER: ScriptKind = "RULE";
 
 export function toFormParts(form: ApiRuleForm): RuleFormParts {
   return {
     schema: toSchema(form.ruleSchema),
     templates: form.ruleTemplates.map(({ id, model }) => ({
-      id,
+      id: readTemplateId(id),
       model: toModel(model),
     })),
     scriptJobs: form.scriptInstances
@@ -638,7 +729,7 @@ function outcomeOf(result: ApiTryResult): TryOutcome {
       return {
         kind,
         facts: result.unknownFacts.map(({ name, reason }) => ({
-          name,
+          name: readFactName(name),
           reason: readUnknownReason(reason),
         })),
       };
@@ -675,40 +766,54 @@ export function toEnableCounts(counts: ApiEnableCounts): CountedMatches {
 
 /* ------------------------------------------------------------------- inputs */
 
+/** What a condition reads, as the API takes it. */
+type ReadInput = { field: RuleFieldName } | { fact: RuleFactName };
+
+function readInput(entry: RuleEntry): ReadInput {
+  switch (entry.section) {
+    case "SUBJECT":
+      return { field: entry.name };
+    case "FACTS":
+      return { fact: entry.name };
+    default: {
+      const unhandled: never = entry;
+      return unhandled;
+    }
+  }
+}
+
 export type RuleSourceInput =
   | { rego: string }
   | {
       model: {
         join: RuleJoin;
-        conditions: {
-          section: RuleSection;
-          name: string;
+        conditions: (ReadInput & {
           comparison: Comparison;
           value: string;
           values: string[];
-        }[];
-        outputs: { name: string; value: string; values: string[] }[];
+        })[];
+        outputs: { name: RuleOutputName; value: string; values: string[] }[];
       };
     };
 
 /** The form as the API takes it; null while a condition is unfinished. */
 export function modelSource(model: BuilderModel): RuleSourceInput | null {
   const conditions = model.conditions.flatMap(
-    ({ section, name, comparison, value, values }) =>
-      section === "" || comparison === ""
+    ({ entry, comparison, value, values }) =>
+      entry === null || comparison === ""
         ? []
-        : [{ section, name, comparison, value, values }],
+        : [{ ...readInput(entry), comparison, value, values }],
   );
-  return conditions.length === model.conditions.length
+  const outputs = model.outputs.flatMap(({ head, value, values }) =>
+    head === "" ? [] : [{ name: head, value, values }],
+  );
+  return conditions.length === model.conditions.length &&
+    outputs.length === model.outputs.length
     ? {
         model: {
           join: model.join,
           conditions,
-          outputs: model.outputs.map(({ head, value, values }) => ({
-            name: head,
-            value,
-            values,
-          })),
+          outputs,
         },
       }
     : null;
@@ -724,7 +829,6 @@ export type RuleErrorCode =
   | "RULE_FORM_TOO_LARGE"
   | "RULE_TEXT_TOO_LARGE"
   | "RULE_FIELD_UNKNOWN"
-  | "RULE_OUTPUT_UNKNOWN"
   | "RULE_NAME_TAKEN"
   | "RULE_NAME_INVALID"
   | "RULE_LIMIT_REACHED"
@@ -743,7 +847,6 @@ const readErrorCode = reader<RuleErrorCode>("error code", {
   RULE_FORM_TOO_LARGE: true,
   RULE_TEXT_TOO_LARGE: true,
   RULE_FIELD_UNKNOWN: true,
-  RULE_OUTPUT_UNKNOWN: true,
   RULE_NAME_TAKEN: true,
   RULE_NAME_INVALID: true,
   RULE_LIMIT_REACHED: true,
@@ -868,7 +971,7 @@ export type RulesPlace =
   | { kind: "actions" }
   | { kind: "start" }
   /** Null for a rule that starts from nothing. */
-  | { kind: "new"; template: string | null }
+  | { kind: "new"; template: RuleTemplateId | null }
   | { kind: "rule"; id: number; tab: RuleTab };
 
 const TABS: Readonly<Record<RuleTab, true>> = {
@@ -882,6 +985,12 @@ function isTab(value: string | null): value is RuleTab {
   return value !== null && Object.hasOwn(TABS, value);
 }
 
+/** The template an address names; null for one there is not. */
+function templateNamed(value: string): RuleTemplateId | null {
+  const read = readAnswer(() => readTemplateId(value));
+  return read.ok ? read.value : null;
+}
+
 export function rulesPlace(query: URLSearchParams): RulesPlace {
   const rule = query.get("rule");
   const view = query.get("view");
@@ -892,7 +1001,7 @@ export function rulesPlace(query: URLSearchParams): RulesPlace {
     const template = query.get("template");
     return template === null
       ? { kind: "start" }
-      : { kind: "new", template: template === "" ? null : template };
+      : { kind: "new", template: templateNamed(template) };
   }
   const id = Number(rule);
   return Number.isSafeInteger(id) && id > 0

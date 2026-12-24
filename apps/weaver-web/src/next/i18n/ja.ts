@@ -4487,8 +4487,6 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "ルールのテキストが大きすぎます。",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "ルールはこのサーバーにないフィールドを読み取ります。",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "ルールはこのサーバーにない動作を設定します。",
   "next.refusal.RULE_NAME_TAKEN": "同じ名前のルールがあります。",
   "next.refusal.RULE_NAME_INVALID": "この名前は使えません。",
   "next.refusal.RULE_LIMIT_REACHED": "これ以上ルールを追加できません。",

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use weaver_rules::job::{Job, JobDecision, Unmeasured};
+use weaver_rules::job::{Job, JobDecision, JobFact, JobHead, Unmeasured};
 use weaver_rules::{Failure, Judged, Outcome, OutputProblem, OutputProblemKind};
 use weaver_server_rules_store::{
     Candidate, CandidateState, JobId, Revision, RuleId, RuleMode, RuleRow,
@@ -74,7 +74,7 @@ pub(crate) struct Standing {
     mode: RuleMode,
     pub(crate) matches: u32,
     pub(crate) held: BTreeMap<Unmeasured, u32>,
-    pub(crate) failing: Option<(Failure, u32)>,
+    pub(crate) failing: Option<(Failure<JobHead>, u32)>,
 }
 
 impl Standing {
@@ -89,7 +89,7 @@ impl Standing {
     }
 
     // An outcome counts once for each reason it was held for.
-    fn hold(&mut self, unknown: &[(&'static str, Unmeasured)]) {
+    fn hold(&mut self, unknown: &[(JobFact, Unmeasured)]) {
         let reasons: BTreeSet<Unmeasured> = unknown.iter().map(|(_, reason)| *reason).collect();
         for reason in reasons {
             let count = self.held.entry(reason).or_default();
@@ -97,7 +97,7 @@ impl Standing {
         }
     }
 
-    fn fail(&mut self, failure: Failure) {
+    fn fail(&mut self, failure: Failure<JobHead>) {
         let count = self.failing.map_or(0, |(_, count)| count);
         self.failing = Some((failure, count.saturating_add(1)));
     }
@@ -170,14 +170,14 @@ pub(crate) fn too_much(matches: usize, baseline: usize, total: usize) -> bool {
 }
 
 // The record of actions takes no text with a NUL byte, so neither does a job.
-fn unrecordable(decision: &JobDecision) -> Option<Failure> {
+fn unrecordable(decision: &JobDecision) -> Option<Failure<JobHead>> {
     let nul = |text: &str| text.contains('\0');
     let head = if decision.add_tags.iter().any(|tag| nul(tag)) {
-        "add_tags"
+        JobHead::AddTags
     } else if decision.remove_tags.iter().any(|tag| nul(tag)) {
-        "remove_tags"
+        JobHead::RemoveTags
     } else if decision.run_script.as_deref().is_some_and(nul) {
-        "run_script"
+        JobHead::RunScript
     } else {
         return None;
     };
@@ -539,7 +539,7 @@ impl Ledger {
         None
     }
 
-    fn fail(&mut self, rule: RuleId, failure: Failure) {
+    fn fail(&mut self, rule: RuleId, failure: Failure<JobHead>) {
         if let Some(standing) = self.standing.get_mut(&rule) {
             standing.fail(failure);
         }

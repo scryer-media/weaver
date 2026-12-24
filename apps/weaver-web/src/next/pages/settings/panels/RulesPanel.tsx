@@ -17,7 +17,7 @@ import {
 import type { RulesClient } from "@/next/data/rules-client";
 import { useVisibleInterval } from "@/next/data/timers";
 import { newDraft } from "@/next/features/rules/rule-draft";
-import { labelOr } from "@/next/features/rules/rule-labels";
+import { templateLabel } from "@/next/features/rules/rule-labels";
 import { RuleEditing } from "@/next/features/rules/RuleEditing";
 import { RuleActivity } from "@/next/features/rules/RuleHistory";
 import { RuleEnableDialog } from "@/next/features/rules/RuleModeControl";
@@ -307,9 +307,7 @@ function RulesView({
       const template =
         parts.templates.find(({ id }) => id === place.template) ?? null;
       const start = newDraft(
-        template === null
-          ? ""
-          : labelOr(t, `next.rules.template.${template.id}`, template.id),
+        template === null ? "" : templateLabel(t, template.id),
         template?.model ?? null,
       );
       return (

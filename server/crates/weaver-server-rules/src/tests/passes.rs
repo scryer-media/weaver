@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::time::Duration;
 
-use weaver_rules::job::{Job, RateLimit, Unmeasured};
+use weaver_rules::job::{Job, JobFact, JobField, JobHead, RateLimit, Unmeasured};
 use weaver_rules::{Failure, Family, Limits, Observation, OutputProblemKind, Scalar};
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
 use weaver_server_rules_store::{
@@ -242,19 +242,19 @@ async fn a_rule_does_not_repeat_what_a_person_undid() {
     let id = bench.add_enabled("hold", rego).await;
     bench
         .jobs()
-        .set(1, &[size(200), text("state", "downloading")]);
+        .set(1, &[size(200), text(JobField::State, "downloading")]);
     bench.settle().await;
     assert_eq!(bench.actions.all(), [planned(id, 1, Action::Pause)]);
-    bench.jobs().set(1, &[text("state", "paused")]);
+    bench.jobs().set(1, &[text(JobField::State, "paused")]);
     bench.settle().await;
-    bench.jobs().set(1, &[text("state", "downloading")]);
+    bench.jobs().set(1, &[text(JobField::State, "downloading")]);
     bench.settle().await;
     assert_eq!(bench.actions.all().len(), 1);
     assert_eq!(bench.pairs(id).await, [(1, Acted)]);
 }
 
 // A change of a job, and the rules it has judged.
-type Case<'c> = (&'c [(&'static str, Entry)], &'c [RuleId]);
+type Case<'c> = (&'c [Entry], &'c [RuleId]);
 
 #[tokio::test]
 async fn only_a_change_a_rule_reads_judges_it() {
@@ -264,15 +264,15 @@ async fn only_a_change_a_rule_reads_judges_it() {
         .add("upload", "pause if input.facts.uploaded_bytes > 1000000000")
         .await
         .id;
-    let uploaded = |bytes| fact("uploaded_bytes", Scalar::Uint(bytes));
+    let uploaded = |bytes| fact(JobFact::UploadedBytes, Scalar::Uint(bytes));
     bench
         .jobs()
-        .set(1, &[size(1), uploaded(1), text("name", "one")]);
+        .set(1, &[size(1), uploaded(1), text(JobField::Name, "one")]);
     bench.settle().await;
     bench.take_judged();
 
     let cases: [Case<'_>; 4] = [
-        (&[text("name", "two")], &[]),
+        (&[text(JobField::Name, "two")], &[]),
         (&[uploaded(2)], &[]),
         (&[uploaded(20 << 20)], &[by_upload]),
         (&[size(2)], &[by_size]),
@@ -562,9 +562,10 @@ async fn ten_thousand_jobs_and_twenty_rules_settle() {
     }
     bench.settle().await;
     for job in 0..JOBS {
-        bench
-            .jobs()
-            .put(job, &[size(job), fact("uploaded_bytes", Scalar::Uint(1))]);
+        bench.jobs().put(
+            job,
+            &[size(job), fact(JobFact::UploadedBytes, Scalar::Uint(1))],
+        );
     }
     bench.jobs().ring();
     bench.settle().await;
@@ -581,7 +582,7 @@ async fn ten_thousand_jobs_and_twenty_rules_settle() {
     for job in 0..PASS_JOBS as u64 {
         bench
             .jobs()
-            .put(job, &[fact("uploaded_bytes", Scalar::Uint(2))]);
+            .put(job, &[fact(JobFact::UploadedBytes, Scalar::Uint(2))]);
     }
     bench.jobs().ring();
     bench.settle().await;
@@ -719,7 +720,7 @@ async fn a_rule_held_by_an_unknown_fact_is_counted_and_writes_nothing() {
         .add("seeds", "pause if input.facts.swarm_seeds > 5")
         .await
         .id;
-    let seeds = |value| ("swarm_seeds", Entry::Fact(value));
+    let seeds = |value| Entry::Fact(JobFact::SwarmSeeds, value);
     bench
         .jobs()
         .set(1, &[seeds(Observation::Known(Scalar::Uint(6)))]);
@@ -754,7 +755,9 @@ async fn a_rule_out_of_time_is_tried_three_times_and_then_let_be() {
     let id = bench.add("slow", &rego).await.id;
     // A turn is judged anew when the rules change during it.
     bench.settle().await;
-    bench.jobs().set(1, &[size(200), text("name", "one")]);
+    bench
+        .jobs()
+        .set(1, &[size(200), text(JobField::Name, "one")]);
     bench.settle().await;
     assert_eq!(bench.take_judged(), vec![(JobId(1), id); 3]);
     let failing = |count| Health::Failing {
@@ -764,7 +767,7 @@ async fn a_rule_out_of_time_is_tried_three_times_and_then_let_be() {
     let health = async || bench.service.list().await.unwrap().remove(0).health;
     assert_eq!(health().await, failing(1));
 
-    bench.jobs().set(1, &[text("name", "two")]);
+    bench.jobs().set(1, &[text(JobField::Name, "two")]);
     bench.settle().await;
     assert_eq!(bench.take_judged(), []);
     bench.jobs().set(1, &[size(201)]);
@@ -813,7 +816,7 @@ async fn a_failure_is_counted_and_leaves_a_match_as_it_is() {
     };
     assert_eq!(
         (problem.head, problem.kind),
-        ("add_tags", OutputProblemKind::Refused)
+        (JobHead::AddTags, OutputProblemKind::Refused)
     );
 }
 
@@ -969,8 +972,11 @@ async fn counts_outlast_a_change_of_another_rule() {
         .add("seeds", "pause if input.facts.swarm_seeds > 5")
         .await
         .id;
-    let unknown = Entry::Fact(Observation::Unknown(Unmeasured::NoTrackerAnswer));
-    bench.jobs().set(1, &[size(0), ("swarm_seeds", unknown)]);
+    let unknown = Entry::Fact(
+        JobFact::SwarmSeeds,
+        Observation::Unknown(Unmeasured::NoTrackerAnswer),
+    );
+    bench.jobs().set(1, &[size(0), unknown]);
     bench.settle().await;
     let counts = async || {
         let views = bench.service.list().await.unwrap();
@@ -1002,8 +1008,8 @@ async fn counts_outlast_a_change_of_another_rule() {
 
 const OLD: &str = "add_tags := [\"old\"] if input.job.age_hours > 48";
 
-fn age(hours: u64) -> (&'static str, Entry) {
-    ("age_hours", Entry::Field(Scalar::Uint(hours)))
+fn age(hours: u64) -> Entry {
+    Entry::Field(JobField::AgeHours, Scalar::Uint(hours))
 }
 
 #[tokio::test]

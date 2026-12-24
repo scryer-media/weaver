@@ -63,7 +63,7 @@ async fn a_request_of_each_size() {
                 .iter()
                 .map(|id| {
                     let mut facts = JobFacts::new(JobId(*id));
-                    facts.field("size_bytes", Scalar::Uint(*id));
+                    facts.field(weaver_rules::job::JobField::SizeBytes, Scalar::Uint(*id));
                     (facts.to_input(), wanted.clone())
                 })
                 .collect();

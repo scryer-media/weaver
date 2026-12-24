@@ -85,7 +85,7 @@ function Outcome({
             <Row
               key={name}
               id={name}
-              label={fieldLabel(t, "FACTS", name)}
+              label={fieldLabel(t, { section: "FACTS", name })}
               value={t(`next.rules.reason.${reason}`)}
             />
           ))}

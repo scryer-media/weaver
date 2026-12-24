@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::advance;
+use weaver_rules::job::{JobFact, JobField};
 use weaver_rules::{Observation, Scalar};
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
@@ -16,7 +17,7 @@ use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
 use weaver_server_rules::{FactMask, JobFacts, JobSource};
 use weaver_server_settings::tags::TagsQueries;
 
-use super::{NOT_READ, assert_fact, gone, ids, info, known_to_tags, only, queue_of};
+use super::{NOT_READ, assert_fact, gone, ids, info, known_to_tags, only, only_field, queue_of};
 use crate::queue::LAP_EVERY;
 use crate::{QueueSource, rule_id};
 
@@ -107,13 +108,13 @@ async fn a_change_of_the_queue_or_of_a_tag_rings_and_begins_a_lap() {
     known_to_tags(&db, 1);
     let source = source(&state, &db).await;
     let mut bell = source.subscribe();
-    let lap = source.changed_since(0, only("tags"), 9);
+    let lap = source.changed_since(0, only_field(JobField::Tags), 9);
     assert_tags(&lap.jobs[0], &[]);
 
     state.publish_jobs(vec![info(1), info(2), info(3)]);
     advance(LAP_EVERY).await;
     assert!(rang(&mut bell).await);
-    let lap = source.changed_since(lap.revision, only("tags"), 9);
+    let lap = source.changed_since(lap.revision, only_field(JobField::Tags), 9);
     assert_eq!(ids(&lap.jobs), [1, 2, 3]);
 
     let tagger = db.clone();
@@ -123,7 +124,7 @@ async fn a_change_of_the_queue_or_of_a_tag_rings_and_begins_a_lap() {
         .unwrap();
     advance(LAP_EVERY).await;
     assert!(rang(&mut bell).await);
-    let lap = source.changed_since(lap.revision, only("tags"), 9);
+    let lap = source.changed_since(lap.revision, only_field(JobField::Tags), 9);
     assert_tags(&lap.jobs[0], &["kept"]);
     assert_tags(&lap.jobs[1], &[]);
 }
@@ -207,7 +208,7 @@ async fn the_time_runs_from_the_start_of_the_lap() {
 fn assert_tags(job: &JobFacts, tags: &[&str]) {
     let mut expected = JobFacts::new(job.id);
     let tags = tags.iter().map(|tag| Arc::from(*tag)).collect();
-    expected.field("tags", Scalar::TextList(tags));
+    expected.field(JobField::Tags, Scalar::TextList(tags));
     assert_eq!(format!("{job:?}"), format!("{expected:?}"));
 }
 
@@ -284,25 +285,29 @@ async fn figures_a_row_does_not_state_are_unknown() {
     }
     let db = Database::open_in_memory().unwrap();
     let source = source(&state, &db).await;
-    let read = |id: u64, name: &'static str| {
+    let read = |id: u64, name: JobFact| {
         let mut jobs = source.facts_of(&[rule_id(JobId(id))], only(name));
         jobs.remove(0)
     };
     let none = || Observation::Known(Scalar::Uint(0));
     for (name, stated) in [
-        ("downloaded_bytes", none()),
-        ("have_bytes", none()),
-        ("remaining_bytes", none()),
-        ("failed_bytes", none()),
-        ("health", Observation::Known(Scalar::Uint(1000))),
-        ("completed_files", none()),
+        (JobFact::DownloadedBytes, none()),
+        (JobFact::HaveBytes, none()),
+        (JobFact::RemainingBytes, none()),
+        (JobFact::FailedBytes, none()),
+        (JobFact::Health, Observation::Known(Scalar::Uint(1000))),
+        (JobFact::CompletedFiles, none()),
     ] {
         assert_fact(&read(1, name), name, NOT_READ);
         assert_fact(&read(2, name), name, NOT_READ);
         // It never started, so it holds nothing.
         assert_fact(&read(3, name), name, stated);
     }
-    for name in ["wanted_bytes", "total_files", "remaining_par_files"] {
+    for name in [
+        JobFact::WantedBytes,
+        JobFact::TotalFiles,
+        JobFact::RemainingParFiles,
+    ] {
         assert_fact(&read(1, name), name, NOT_READ);
         assert_fact(&read(2, name), name, none());
         assert_fact(&read(3, name), name, none());

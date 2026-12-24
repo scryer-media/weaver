@@ -11,7 +11,7 @@ use std::thread;
 
 use tokio::sync::oneshot;
 use weaver_rules::builder::{self, EncodeError, Model, Problems};
-use weaver_rules::job::{Job, JobDecision, Unmeasured};
+use weaver_rules::job::{Job, JobDecision, JobFact, JobHead, Unmeasured};
 use weaver_rules::{
     Checked, Diagnostic, Engine, Evaluator, Failure, Input, Judged, Limits, MIN_STACK_BYTES,
     Outcome, Refused, Revision, RuleId, RuleSource, check,
@@ -23,7 +23,7 @@ use crate::ruleset::{engine_id, engine_revision};
 /// A rule as it is given to be kept or tried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewSource {
-    Model(Model),
+    Model(Model<Job>),
     Rego(String),
 }
 
@@ -33,8 +33,8 @@ pub enum TryOutcome {
     NoMatch,
     Decided(JobDecision),
     /// It reads these facts, which are unknown.
-    Held(Vec<(&'static str, Unmeasured)>),
-    Failed(Failure),
+    Held(Vec<(JobFact, Unmeasured)>),
+    Failed(Failure<JobHead>),
     NoSuchJob,
 }
 
@@ -49,7 +49,7 @@ const NEW_RULE_AGAIN: RuleId = RuleId(u32::MAX);
 #[derive(Debug)]
 pub(crate) struct Prepared {
     pub(crate) rego: String,
-    pub(crate) checked: Checked,
+    pub(crate) checked: Checked<Job>,
     pub(crate) model: Option<Vec<u8>>,
 }
 
@@ -86,7 +86,7 @@ enum Request {
         reply: oneshot::Sender<Result<Prepared, Rejected>>,
     },
     Write {
-        model: Model,
+        model: Model<Job>,
         reply: oneshot::Sender<Result<String, Rejected>>,
     },
     Try {
@@ -160,7 +160,7 @@ impl Judge {
 
     pub(crate) async fn write(
         &self,
-        model: Model,
+        model: Model<Job>,
     ) -> Result<Result<String, Rejected>, JudgeStopped> {
         self.ask(|reply| Request::Write { model, reply }).await
     }
@@ -238,7 +238,7 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
 }
 
 // A form as the text of a rule and as it is stored.
-fn write(id: RuleId, model: &Model) -> Result<(String, Vec<u8>), Rejected> {
+fn write(id: RuleId, model: &Model<Job>) -> Result<(String, Vec<u8>), Rejected> {
     let rego = builder::write::<Job>(id, model).map_err(Rejected::Form)?;
     let model = builder::encode(model).map_err(Rejected::FormTooLarge)?;
     Ok((rego, model))

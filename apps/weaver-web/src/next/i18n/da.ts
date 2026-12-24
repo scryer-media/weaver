@@ -4428,8 +4428,6 @@ export const nextDa: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Regelteksten er for stor.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Reglen læser et felt, som denne server ikke har.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Reglen angiver en handling, som denne server ikke har.",
   "next.refusal.RULE_NAME_TAKEN": "En anden regel har dette navn.",
   "next.refusal.RULE_NAME_INVALID": "Navnet kan ikke bruges.",
   "next.refusal.RULE_LIMIT_REACHED": "Der kan ikke tilføjes flere regler.",

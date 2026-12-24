@@ -710,254 +710,565 @@ enum Need {
     Admin,
 }
 
-// The groups qBittorrent 5.3.0 registers (`WebApplication::sessionStart`).
-const GROUPS: [&str; 10] = [
-    "app",
-    "auth",
-    "clientdata",
-    "log",
-    "rss",
-    "search",
-    "sync",
-    "torrentcreator",
-    "torrents",
-    "transfer",
-];
+// The actions of one group of the WebUI API, read once from the request's
+// path.
+macro_rules! actions {
+    ($(#[$about:meta])* $kind:ident { $($action:ident $($text:literal)|+,)+ }) => {
+        $(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum $kind {
+            $($action,)+
+        }
 
-// Every action of qBittorrent 5.3.0 outside `auth`, by what it needs.
-fn need(group: &str, action: &str) -> Option<Need> {
-    use Need::{Admin, Control, Read};
-    Some(match (group, action) {
-        (
-            "app",
-            "webapiVersion"
-            | "version"
-            | "buildInfo"
-            | "processInfo"
-            | "preferences"
-            | "defaultSavePath"
-            | "getFreeSpaceAtPath"
-            | "cookies"
-            | "networkInterfaceList"
-            | "networkInterfaceAddressList",
-        ) => Read,
-        ("app", "getDirectoryContent") => Admin,
-        (
-            "app",
-            "shutdown" | "setPreferences" | "sendTestEmail" | "setCookies" | "rotateAPIKey"
-            | "deleteAPIKey",
-        ) => Control,
-        ("clientdata", "load") => Read,
-        ("clientdata", "store") => Control,
-        ("log", "main" | "peers") => Read,
-        ("rss", "items" | "rules" | "matchingArticles" | "exportRules") => Read,
-        (
-            "rss",
-            "addFolder"
-            | "addFeed"
-            | "setFeedURL"
-            | "setFeedRefreshInterval"
-            | "removeItem"
-            | "moveItem"
-            | "markAsRead"
-            | "refreshItem"
-            | "setRule"
-            | "importRules"
-            | "renameRule"
-            | "cloneRule"
-            | "removeRule",
-        ) => Admin,
-        ("search", "status" | "results" | "plugins") => Read,
-        (
-            "search",
-            "start" | "stop" | "delete" | "downloadTorrent" | "installPlugin" | "uninstallPlugin"
-            | "enablePlugin" | "updatePlugins",
-        ) => Control,
-        ("sync", "maindata" | "torrentPeers") => Read,
-        ("torrentcreator", "status") => Read,
-        // The made .torrent names its trackers and any passkey in them.
-        ("torrentcreator", "addTask" | "deleteTask" | "torrentFile") => Control,
-        (
-            "torrents",
-            "count" | "info" | "properties" | "trackers" | "webseeds" | "files" | "pieceHashes"
-            | "pieceStates" | "pieceAvailability" | "uploadLimit" | "downloadLimit" | "categories"
-            | "tags" | "SSLParameters" | "downloadFile",
-        ) => Read,
-        // The metainfo as added, with its trackers' URLs and any passkey
-        // in them.
-        (
-            "torrents",
-            "export"
-            | "add"
-            | "addWebSeeds"
-            | "editWebSeed"
-            | "removeWebSeeds"
-            | "addTrackers"
-            | "editTracker"
-            | "removeTrackers"
-            | "addPeers"
-            | "stop"
-            | "start"
-            | "filePrio"
-            | "setUploadLimit"
-            | "setDownloadLimit"
-            | "setShareLimits"
-            | "toggleSequentialDownload"
-            | "toggleFirstLastPiecePrio"
-            | "setSuperSeeding"
-            | "setForceStart"
-            | "delete"
-            | "increasePrio"
-            | "decreasePrio"
-            | "topPrio"
-            | "bottomPrio"
-            | "setLocation"
-            | "setSavePath"
-            | "setDownloadPath"
-            | "rename"
-            | "setComment"
-            | "setAutoManagement"
-            | "recheck"
-            | "reannounce"
-            | "setCategory"
-            | "createCategory"
-            | "editCategory"
-            | "removeCategories"
-            | "addTags"
-            | "setTags"
-            | "removeTags"
-            | "createTags"
-            | "deleteTags"
-            | "renameFile"
-            | "renameFolder"
-            | "setSSLParameters"
-            | "fetchMetadata"
-            | "parseMetadata"
-            | "saveMetadata",
-        ) => Control,
-        (
-            "transfer",
-            "info" | "uploadLimit" | "downloadLimit" | "getSpeedLimits" | "speedLimitsMode",
-        ) => Read,
-        (
-            "transfer",
-            "setUploadLimit"
-            | "setDownloadLimit"
-            | "setSpeedLimits"
-            | "toggleSpeedLimitsMode"
-            | "setSpeedLimitsMode"
-            | "banPeers"
-            | "pauseSession"
-            | "resumeSession",
-        ) => Control,
-        _ => return None,
-    })
+        impl $kind {
+            fn named(name: &str) -> Option<Self> {
+                match name {
+                    $($($text)|+ => Some(Self::$action),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-// Every action qBittorrent 5.3.0 takes only as a POST
-// (`WebApplication::m_allowedMethod`, src/webui/webapplication.h:153-238):
-// the ones that change something.
-fn post_only(group: &str, action: &str) -> bool {
-    matches!(
-        (group, action),
-        (
-            "app",
-            "deleteAPIKey"
-                | "rotateAPIKey"
-                | "sendTestEmail"
-                | "setCookies"
-                | "setPreferences"
-                | "shutdown"
-        ) | ("auth", "login" | "logout")
-            | ("clientdata", "store")
-            | (
-                "rss",
-                "addFeed"
-                    | "addFolder"
-                    | "cloneRule"
-                    | "importRules"
-                    | "markAsRead"
-                    | "moveItem"
-                    | "refreshItem"
-                    | "removeItem"
-                    | "removeRule"
-                    | "renameRule"
-                    | "setFeedRefreshInterval"
-                    | "setFeedURL"
-                    | "setRule"
-            )
-            | (
-                "search",
-                "delete"
-                    | "downloadTorrent"
-                    | "enablePlugin"
-                    | "installPlugin"
-                    | "start"
-                    | "stop"
-                    | "uninstallPlugin"
-                    | "updatePlugins"
-            )
-            | ("torrentcreator", "addTask" | "deleteTask")
-            | (
-                "torrents",
-                "add"
-                    | "addPeers"
-                    | "addTags"
-                    | "addTrackers"
-                    | "addWebSeeds"
-                    | "bottomPrio"
-                    | "createCategory"
-                    | "createTags"
-                    | "decreasePrio"
-                    | "delete"
-                    | "deleteTags"
-                    | "editCategory"
-                    | "editTracker"
-                    | "editWebSeed"
-                    | "fetchMetadata"
-                    | "filePrio"
-                    | "increasePrio"
-                    | "parseMetadata"
-                    | "reannounce"
-                    | "recheck"
-                    | "removeCategories"
-                    | "removeTags"
-                    | "removeTrackers"
-                    | "removeWebSeeds"
-                    | "rename"
-                    | "renameFile"
-                    | "renameFolder"
-                    | "setAutoManagement"
-                    | "setCategory"
-                    | "setComment"
-                    | "setDownloadLimit"
-                    | "setDownloadPath"
-                    | "setForceStart"
-                    | "setLocation"
-                    | "setSavePath"
-                    | "setShareLimits"
-                    | "setSSLParameters"
-                    | "setSuperSeeding"
-                    | "setTags"
-                    | "setUploadLimit"
-                    | "start"
-                    | "stop"
-                    | "toggleFirstLastPiecePrio"
-                    | "toggleSequentialDownload"
-                    | "topPrio"
-            )
-            | (
-                "transfer",
-                "banPeers"
-                    | "pauseSession"
-                    | "resumeSession"
-                    | "setDownloadLimit"
-                    | "setSpeedLimits"
-                    | "setSpeedLimitsMode"
-                    | "setUploadLimit"
-                    | "toggleSpeedLimitsMode"
-            )
-    )
+// Every group and action qBittorrent 5.3.0 registers
+// (`WebApplication::sessionStart`).
+actions! { AuthAction {
+    Login "login",
+    Logout "logout",
+} }
+
+actions! { AppAction {
+    WebapiVersion "webapiVersion",
+    Version "version",
+    BuildInfo "buildInfo",
+    ProcessInfo "processInfo",
+    Preferences "preferences",
+    DefaultSavePath "defaultSavePath",
+    GetFreeSpaceAtPath "getFreeSpaceAtPath",
+    Cookies "cookies",
+    NetworkInterfaceList "networkInterfaceList",
+    NetworkInterfaceAddressList "networkInterfaceAddressList",
+    GetDirectoryContent "getDirectoryContent",
+    Shutdown "shutdown",
+    SetPreferences "setPreferences",
+    SendTestEmail "sendTestEmail",
+    SetCookies "setCookies",
+    RotateApiKey "rotateAPIKey",
+    DeleteApiKey "deleteAPIKey",
+} }
+
+actions! { ClientDataAction {
+    Load "load",
+    Store "store",
+} }
+
+actions! { LogAction {
+    Main "main",
+    Peers "peers",
+} }
+
+actions! { RssAction {
+    Items "items",
+    Rules "rules",
+    MatchingArticles "matchingArticles",
+    ExportRules "exportRules",
+    AddFolder "addFolder",
+    AddFeed "addFeed",
+    SetFeedUrl "setFeedURL",
+    SetFeedRefreshInterval "setFeedRefreshInterval",
+    RemoveItem "removeItem",
+    MoveItem "moveItem",
+    MarkAsRead "markAsRead",
+    RefreshItem "refreshItem",
+    SetRule "setRule",
+    ImportRules "importRules",
+    RenameRule "renameRule",
+    CloneRule "cloneRule",
+    RemoveRule "removeRule",
+} }
+
+actions! { SearchAction {
+    Status "status",
+    Results "results",
+    Plugins "plugins",
+    Start "start",
+    Stop "stop",
+    Delete "delete",
+    DownloadTorrent "downloadTorrent",
+    InstallPlugin "installPlugin",
+    UninstallPlugin "uninstallPlugin",
+    EnablePlugin "enablePlugin",
+    UpdatePlugins "updatePlugins",
+} }
+
+actions! { SyncAction {
+    Maindata "maindata",
+    TorrentPeers "torrentPeers",
+} }
+
+actions! { TorrentCreatorAction {
+    Status "status",
+    AddTask "addTask",
+    DeleteTask "deleteTask",
+    TorrentFile "torrentFile",
+} }
+
+// `pause` and `resume` are `stop` and `start` as clients written for 4.x still
+// send them.
+actions! { TorrentsAction {
+    Count "count",
+    Info "info",
+    Properties "properties",
+    Trackers "trackers",
+    Webseeds "webseeds",
+    Files "files",
+    PieceHashes "pieceHashes",
+    PieceStates "pieceStates",
+    PieceAvailability "pieceAvailability",
+    UploadLimit "uploadLimit",
+    DownloadLimit "downloadLimit",
+    Categories "categories",
+    Tags "tags",
+    SslParameters "SSLParameters",
+    DownloadFile "downloadFile",
+    Export "export",
+    Add "add",
+    AddWebSeeds "addWebSeeds",
+    EditWebSeed "editWebSeed",
+    RemoveWebSeeds "removeWebSeeds",
+    AddTrackers "addTrackers",
+    EditTracker "editTracker",
+    RemoveTrackers "removeTrackers",
+    AddPeers "addPeers",
+    Stop "stop" | "pause",
+    Start "start" | "resume",
+    FilePrio "filePrio",
+    SetUploadLimit "setUploadLimit",
+    SetDownloadLimit "setDownloadLimit",
+    SetShareLimits "setShareLimits",
+    ToggleSequentialDownload "toggleSequentialDownload",
+    ToggleFirstLastPiecePrio "toggleFirstLastPiecePrio",
+    SetSuperSeeding "setSuperSeeding",
+    SetForceStart "setForceStart",
+    Delete "delete",
+    IncreasePrio "increasePrio",
+    DecreasePrio "decreasePrio",
+    TopPrio "topPrio",
+    BottomPrio "bottomPrio",
+    SetLocation "setLocation",
+    SetSavePath "setSavePath",
+    SetDownloadPath "setDownloadPath",
+    Rename "rename",
+    SetComment "setComment",
+    SetAutoManagement "setAutoManagement",
+    Recheck "recheck",
+    Reannounce "reannounce",
+    SetCategory "setCategory",
+    CreateCategory "createCategory",
+    EditCategory "editCategory",
+    RemoveCategories "removeCategories",
+    AddTags "addTags",
+    SetTags "setTags",
+    RemoveTags "removeTags",
+    CreateTags "createTags",
+    DeleteTags "deleteTags",
+    RenameFile "renameFile",
+    RenameFolder "renameFolder",
+    SetSslParameters "setSSLParameters",
+    FetchMetadata "fetchMetadata",
+    ParseMetadata "parseMetadata",
+    SaveMetadata "saveMetadata",
+} }
+
+actions! { TransferAction {
+    Info "info",
+    UploadLimit "uploadLimit",
+    DownloadLimit "downloadLimit",
+    GetSpeedLimits "getSpeedLimits",
+    SpeedLimitsMode "speedLimitsMode",
+    SetUploadLimit "setUploadLimit",
+    SetDownloadLimit "setDownloadLimit",
+    SetSpeedLimits "setSpeedLimits",
+    ToggleSpeedLimitsMode "toggleSpeedLimitsMode",
+    SetSpeedLimitsMode "setSpeedLimitsMode",
+    BanPeers "banPeers",
+    PauseSession "pauseSession",
+    ResumeSession "resumeSession",
+} }
+
+// An action outside `auth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApiAction {
+    App(AppAction),
+    ClientData(ClientDataAction),
+    Log(LogAction),
+    Rss(RssAction),
+    Search(SearchAction),
+    Sync(SyncAction),
+    TorrentCreator(TorrentCreatorAction),
+    Torrents(TorrentsAction),
+    Transfer(TransferAction),
+}
+
+// What qBittorrent does not have: the group, or the action in a group it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoEndpoint {
+    Group,
+    Action,
+}
+
+impl NoEndpoint {
+    // An unknown group is the server's 404, an unknown action in a known
+    // group the API's.
+    fn answer(self, api: Api) -> Response {
+        match self {
+            Self::Group => text(StatusCode::NOT_FOUND, "Not Found"),
+            Self::Action => api.no_action(),
+        }
+    }
+}
+
+// What a request asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Auth(Result<AuthAction, NoEndpoint>),
+    Api(Result<ApiAction, NoEndpoint>),
+}
+
+impl Asked {
+    fn of(group: &str, action: &str) -> Self {
+        let found = match group {
+            "auth" => {
+                return Self::Auth(AuthAction::named(action).ok_or(NoEndpoint::Action));
+            }
+            "app" => AppAction::named(action).map(ApiAction::App),
+            "clientdata" => ClientDataAction::named(action).map(ApiAction::ClientData),
+            "log" => LogAction::named(action).map(ApiAction::Log),
+            "rss" => RssAction::named(action).map(ApiAction::Rss),
+            "search" => SearchAction::named(action).map(ApiAction::Search),
+            "sync" => SyncAction::named(action).map(ApiAction::Sync),
+            "torrentcreator" => TorrentCreatorAction::named(action).map(ApiAction::TorrentCreator),
+            "torrents" => TorrentsAction::named(action).map(ApiAction::Torrents),
+            "transfer" => TransferAction::named(action).map(ApiAction::Transfer),
+            _ => return Self::Api(Err(NoEndpoint::Group)),
+        };
+        Self::Api(found.ok_or(NoEndpoint::Action))
+    }
+
+    // Whether qBittorrent 5.3.0 takes it only as a POST
+    // (`WebApplication::m_allowedMethod`, src/webui/webapplication.h:153-238).
+    fn post_only(self) -> bool {
+        match self {
+            Self::Auth(Ok(AuthAction::Login | AuthAction::Logout)) => true,
+            Self::Api(Ok(action)) => action.changes(),
+            Self::Auth(Err(_)) | Self::Api(Err(_)) => false,
+        }
+    }
+}
+
+impl ApiAction {
+    fn need(self) -> Need {
+        use Need::{Admin, Control, Read};
+        match self {
+            Self::App(action) => match action {
+                AppAction::WebapiVersion
+                | AppAction::Version
+                | AppAction::BuildInfo
+                | AppAction::ProcessInfo
+                | AppAction::Preferences
+                | AppAction::DefaultSavePath
+                | AppAction::GetFreeSpaceAtPath
+                | AppAction::Cookies
+                | AppAction::NetworkInterfaceList
+                | AppAction::NetworkInterfaceAddressList => Read,
+                AppAction::GetDirectoryContent => Admin,
+                AppAction::Shutdown
+                | AppAction::SetPreferences
+                | AppAction::SendTestEmail
+                | AppAction::SetCookies
+                | AppAction::RotateApiKey
+                | AppAction::DeleteApiKey => Control,
+            },
+            Self::ClientData(action) => match action {
+                ClientDataAction::Load => Read,
+                ClientDataAction::Store => Control,
+            },
+            Self::Log(action) => match action {
+                LogAction::Main | LogAction::Peers => Read,
+            },
+            Self::Rss(action) => match action {
+                RssAction::Items
+                | RssAction::Rules
+                | RssAction::MatchingArticles
+                | RssAction::ExportRules => Read,
+                RssAction::AddFolder
+                | RssAction::AddFeed
+                | RssAction::SetFeedUrl
+                | RssAction::SetFeedRefreshInterval
+                | RssAction::RemoveItem
+                | RssAction::MoveItem
+                | RssAction::MarkAsRead
+                | RssAction::RefreshItem
+                | RssAction::SetRule
+                | RssAction::ImportRules
+                | RssAction::RenameRule
+                | RssAction::CloneRule
+                | RssAction::RemoveRule => Admin,
+            },
+            Self::Search(action) => match action {
+                SearchAction::Status | SearchAction::Results | SearchAction::Plugins => Read,
+                SearchAction::Start
+                | SearchAction::Stop
+                | SearchAction::Delete
+                | SearchAction::DownloadTorrent
+                | SearchAction::InstallPlugin
+                | SearchAction::UninstallPlugin
+                | SearchAction::EnablePlugin
+                | SearchAction::UpdatePlugins => Control,
+            },
+            Self::Sync(action) => match action {
+                SyncAction::Maindata | SyncAction::TorrentPeers => Read,
+            },
+            Self::TorrentCreator(action) => match action {
+                TorrentCreatorAction::Status => Read,
+                // The made .torrent names its trackers and any passkey in
+                // them.
+                TorrentCreatorAction::AddTask
+                | TorrentCreatorAction::DeleteTask
+                | TorrentCreatorAction::TorrentFile => Control,
+            },
+            Self::Torrents(action) => match action {
+                TorrentsAction::Count
+                | TorrentsAction::Info
+                | TorrentsAction::Properties
+                | TorrentsAction::Trackers
+                | TorrentsAction::Webseeds
+                | TorrentsAction::Files
+                | TorrentsAction::PieceHashes
+                | TorrentsAction::PieceStates
+                | TorrentsAction::PieceAvailability
+                | TorrentsAction::UploadLimit
+                | TorrentsAction::DownloadLimit
+                | TorrentsAction::Categories
+                | TorrentsAction::Tags
+                | TorrentsAction::SslParameters
+                | TorrentsAction::DownloadFile => Read,
+                // `export` is the metainfo as added, with its trackers' URLs
+                // and any passkey in them.
+                TorrentsAction::Export
+                | TorrentsAction::Add
+                | TorrentsAction::AddWebSeeds
+                | TorrentsAction::EditWebSeed
+                | TorrentsAction::RemoveWebSeeds
+                | TorrentsAction::AddTrackers
+                | TorrentsAction::EditTracker
+                | TorrentsAction::RemoveTrackers
+                | TorrentsAction::AddPeers
+                | TorrentsAction::Stop
+                | TorrentsAction::Start
+                | TorrentsAction::FilePrio
+                | TorrentsAction::SetUploadLimit
+                | TorrentsAction::SetDownloadLimit
+                | TorrentsAction::SetShareLimits
+                | TorrentsAction::ToggleSequentialDownload
+                | TorrentsAction::ToggleFirstLastPiecePrio
+                | TorrentsAction::SetSuperSeeding
+                | TorrentsAction::SetForceStart
+                | TorrentsAction::Delete
+                | TorrentsAction::IncreasePrio
+                | TorrentsAction::DecreasePrio
+                | TorrentsAction::TopPrio
+                | TorrentsAction::BottomPrio
+                | TorrentsAction::SetLocation
+                | TorrentsAction::SetSavePath
+                | TorrentsAction::SetDownloadPath
+                | TorrentsAction::Rename
+                | TorrentsAction::SetComment
+                | TorrentsAction::SetAutoManagement
+                | TorrentsAction::Recheck
+                | TorrentsAction::Reannounce
+                | TorrentsAction::SetCategory
+                | TorrentsAction::CreateCategory
+                | TorrentsAction::EditCategory
+                | TorrentsAction::RemoveCategories
+                | TorrentsAction::AddTags
+                | TorrentsAction::SetTags
+                | TorrentsAction::RemoveTags
+                | TorrentsAction::CreateTags
+                | TorrentsAction::DeleteTags
+                | TorrentsAction::RenameFile
+                | TorrentsAction::RenameFolder
+                | TorrentsAction::SetSslParameters
+                | TorrentsAction::FetchMetadata
+                | TorrentsAction::ParseMetadata
+                | TorrentsAction::SaveMetadata => Control,
+            },
+            Self::Transfer(action) => match action {
+                TransferAction::Info
+                | TransferAction::UploadLimit
+                | TransferAction::DownloadLimit
+                | TransferAction::GetSpeedLimits
+                | TransferAction::SpeedLimitsMode => Read,
+                TransferAction::SetUploadLimit
+                | TransferAction::SetDownloadLimit
+                | TransferAction::SetSpeedLimits
+                | TransferAction::ToggleSpeedLimitsMode
+                | TransferAction::SetSpeedLimitsMode
+                | TransferAction::BanPeers
+                | TransferAction::PauseSession
+                | TransferAction::ResumeSession => Control,
+            },
+        }
+    }
+
+    // Whether it changes something.
+    fn changes(self) -> bool {
+        match self {
+            Self::App(action) => match action {
+                AppAction::Shutdown
+                | AppAction::SetPreferences
+                | AppAction::SendTestEmail
+                | AppAction::SetCookies
+                | AppAction::RotateApiKey
+                | AppAction::DeleteApiKey => true,
+                AppAction::WebapiVersion
+                | AppAction::Version
+                | AppAction::BuildInfo
+                | AppAction::ProcessInfo
+                | AppAction::Preferences
+                | AppAction::DefaultSavePath
+                | AppAction::GetFreeSpaceAtPath
+                | AppAction::Cookies
+                | AppAction::NetworkInterfaceList
+                | AppAction::NetworkInterfaceAddressList
+                | AppAction::GetDirectoryContent => false,
+            },
+            Self::ClientData(action) => match action {
+                ClientDataAction::Store => true,
+                ClientDataAction::Load => false,
+            },
+            Self::Log(action) => match action {
+                LogAction::Main | LogAction::Peers => false,
+            },
+            Self::Rss(action) => match action {
+                RssAction::AddFolder
+                | RssAction::AddFeed
+                | RssAction::SetFeedUrl
+                | RssAction::SetFeedRefreshInterval
+                | RssAction::RemoveItem
+                | RssAction::MoveItem
+                | RssAction::MarkAsRead
+                | RssAction::RefreshItem
+                | RssAction::SetRule
+                | RssAction::ImportRules
+                | RssAction::RenameRule
+                | RssAction::CloneRule
+                | RssAction::RemoveRule => true,
+                RssAction::Items
+                | RssAction::Rules
+                | RssAction::MatchingArticles
+                | RssAction::ExportRules => false,
+            },
+            Self::Search(action) => match action {
+                SearchAction::Start
+                | SearchAction::Stop
+                | SearchAction::Delete
+                | SearchAction::DownloadTorrent
+                | SearchAction::InstallPlugin
+                | SearchAction::UninstallPlugin
+                | SearchAction::EnablePlugin
+                | SearchAction::UpdatePlugins => true,
+                SearchAction::Status | SearchAction::Results | SearchAction::Plugins => false,
+            },
+            Self::Sync(action) => match action {
+                SyncAction::Maindata | SyncAction::TorrentPeers => false,
+            },
+            Self::TorrentCreator(action) => match action {
+                TorrentCreatorAction::AddTask | TorrentCreatorAction::DeleteTask => true,
+                TorrentCreatorAction::Status | TorrentCreatorAction::TorrentFile => false,
+            },
+            Self::Torrents(action) => match action {
+                TorrentsAction::Add
+                | TorrentsAction::AddWebSeeds
+                | TorrentsAction::EditWebSeed
+                | TorrentsAction::RemoveWebSeeds
+                | TorrentsAction::AddTrackers
+                | TorrentsAction::EditTracker
+                | TorrentsAction::RemoveTrackers
+                | TorrentsAction::AddPeers
+                | TorrentsAction::Stop
+                | TorrentsAction::Start
+                | TorrentsAction::FilePrio
+                | TorrentsAction::SetUploadLimit
+                | TorrentsAction::SetDownloadLimit
+                | TorrentsAction::SetShareLimits
+                | TorrentsAction::ToggleSequentialDownload
+                | TorrentsAction::ToggleFirstLastPiecePrio
+                | TorrentsAction::SetSuperSeeding
+                | TorrentsAction::SetForceStart
+                | TorrentsAction::Delete
+                | TorrentsAction::IncreasePrio
+                | TorrentsAction::DecreasePrio
+                | TorrentsAction::TopPrio
+                | TorrentsAction::BottomPrio
+                | TorrentsAction::SetLocation
+                | TorrentsAction::SetSavePath
+                | TorrentsAction::SetDownloadPath
+                | TorrentsAction::Rename
+                | TorrentsAction::SetComment
+                | TorrentsAction::SetAutoManagement
+                | TorrentsAction::Recheck
+                | TorrentsAction::Reannounce
+                | TorrentsAction::SetCategory
+                | TorrentsAction::CreateCategory
+                | TorrentsAction::EditCategory
+                | TorrentsAction::RemoveCategories
+                | TorrentsAction::AddTags
+                | TorrentsAction::SetTags
+                | TorrentsAction::RemoveTags
+                | TorrentsAction::CreateTags
+                | TorrentsAction::DeleteTags
+                | TorrentsAction::RenameFile
+                | TorrentsAction::RenameFolder
+                | TorrentsAction::SetSslParameters
+                | TorrentsAction::FetchMetadata
+                | TorrentsAction::ParseMetadata => true,
+                TorrentsAction::Count
+                | TorrentsAction::Info
+                | TorrentsAction::Properties
+                | TorrentsAction::Trackers
+                | TorrentsAction::Webseeds
+                | TorrentsAction::Files
+                | TorrentsAction::PieceHashes
+                | TorrentsAction::PieceStates
+                | TorrentsAction::PieceAvailability
+                | TorrentsAction::UploadLimit
+                | TorrentsAction::DownloadLimit
+                | TorrentsAction::Categories
+                | TorrentsAction::Tags
+                | TorrentsAction::SslParameters
+                | TorrentsAction::DownloadFile
+                | TorrentsAction::Export
+                | TorrentsAction::SaveMetadata => false,
+            },
+            Self::Transfer(action) => match action {
+                TransferAction::SetUploadLimit
+                | TransferAction::SetDownloadLimit
+                | TransferAction::SetSpeedLimits
+                | TransferAction::ToggleSpeedLimitsMode
+                | TransferAction::SetSpeedLimitsMode
+                | TransferAction::BanPeers
+                | TransferAction::PauseSession
+                | TransferAction::ResumeSession => true,
+                TransferAction::Info
+                | TransferAction::UploadLimit
+                | TransferAction::DownloadLimit
+                | TransferAction::GetSpeedLimits
+                | TransferAction::SpeedLimitsMode => false,
+            },
+        }
+    }
 }
 
 // Whether `method` may ask for the action: a POST for one that changes
@@ -965,21 +1276,11 @@ fn post_only(group: &str, action: &str) -> bool {
 // `WebApplication::processRequest`, src/webui/webapplication.cpp:344-359).
 // A change by GET could come from a page's image or link, which carries no
 // header that shows where it came from.
-fn method_allowed(method: &Method, group: &str, action: &str) -> bool {
-    if post_only(group, action) {
+fn method_allowed(method: &Method, asked: Asked) -> bool {
+    if asked.post_only() {
         return method == Method::POST;
     }
     matches!(*method, Method::GET | Method::POST | Method::HEAD)
-}
-
-// An action qBittorrent does not have: an unknown group is the server's
-// 404, an unknown action in a known group the API's.
-fn no_endpoint(api: Api, group: &str) -> Response {
-    if GROUPS.contains(&group) {
-        api.no_action()
-    } else {
-        text(StatusCode::NOT_FOUND, "Not Found")
-    }
 }
 
 async fn handle(
@@ -989,47 +1290,51 @@ async fn handle(
     axum::extract::Path((group, action)): axum::extract::Path<(String, String)>,
     request: Request,
 ) -> Response {
-    let action = current_action(&group, action);
-    if !method_allowed(request.method(), &group, &action) {
+    let asked = Asked::of(&group, &action);
+    if !method_allowed(request.method(), asked) {
         return text(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
     }
-    if group == "auth" {
-        // A request sent with an API key may not log in or out (qBittorrent
-        // `WebApplication::processRequest`).
-        if bearer(request.headers()) {
-            return forbidden();
-        }
-        return match action.as_str() {
-            "login" => {
-                let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
-                let client_id = login_client_id(&ctx.inner.security, request.headers(), peer);
-                match Params::read(request).await {
-                    Ok(params) => login(&ctx, &login_limiter, &client_id, &params).await,
-                    Err(response) => *response,
-                }
+    let asked = match asked {
+        Asked::Api(asked) => asked,
+        Asked::Auth(asked) => {
+            // A request sent with an API key may not log in or out (qBittorrent
+            // `WebApplication::processRequest`).
+            if bearer(request.headers()) {
+                return forbidden();
             }
-            "logout" => {
-                if let Some(sid) = cookie(request.headers(), "SID") {
-                    if !same_origin_request(request.headers()) {
-                        return forbidden();
+            return match asked {
+                Ok(AuthAction::Login) => {
+                    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+                    let client_id = login_client_id(&ctx.inner.security, request.headers(), peer);
+                    match Params::read(request).await {
+                        Ok(params) => login(&ctx, &login_limiter, &client_id, &params).await,
+                        Err(response) => *response,
                     }
-                    ctx.end_session(&sid);
                 }
-                ok()
-            }
-            _ => no_endpoint(ctx.api(), &group),
-        };
-    }
+                Ok(AuthAction::Logout) => {
+                    if let Some(sid) = cookie(request.headers(), "SID") {
+                        if !same_origin_request(request.headers()) {
+                            return forbidden();
+                        }
+                        ctx.end_session(&sid);
+                    }
+                    ok()
+                }
+                Err(missing) => missing.answer(ctx.api()),
+            };
+        }
+    };
     // The caller is known before any of the body is read.
     let Ok(caller) = ctx.caller(request.headers()).await else {
         return forbidden();
     };
-    let Some(need) = need(&group, &action) else {
-        return no_endpoint(ctx.api(), &group);
+    let asked = match asked {
+        Ok(asked) => asked,
+        Err(missing) => return missing.answer(ctx.api()),
     };
     let may_change = caller.may_change(request.headers());
     let Caller { scope, client, .. } = caller;
-    let allowed = match need {
+    let allowed = match asked.need() {
         Need::Read => scope.can_read(),
         Need::Control => may_change,
         Need::Admin => scope.is_admin() && may_change,
@@ -1041,30 +1346,22 @@ async fn handle(
         Ok(params) => params,
         Err(response) => return *response,
     };
-    match group.as_str() {
-        "app" => app(&ctx, &action, &params, scope).await,
-        "torrents" => torrents(&ctx, &action, params, scope).await,
-        "transfer" => transfer_action(&ctx, &action, &params).await,
-        "sync" if action == "maindata" => maindata(&ctx, scope, client, &params).await,
-        "sync" => torrent_peers(&ctx, &params).await,
-        "rss" => rss(&ctx, &action, &params, scope).await,
+    match asked {
+        ApiAction::App(action) => app(&ctx, action, &params, scope).await,
+        ApiAction::Torrents(action) => torrents(&ctx, action, params, scope).await,
+        ApiAction::Transfer(action) => transfer_action(&ctx, action, &params).await,
+        ApiAction::Sync(SyncAction::Maindata) => maindata(&ctx, scope, client, &params).await,
+        ApiAction::Sync(SyncAction::TorrentPeers) => torrent_peers(&ctx, &params).await,
+        ApiAction::Rss(action) => rss(&ctx, action, &params, scope).await,
         // Weaver keeps no log the client's shape fits.
-        "log" => axum::Json(json!([])).into_response(),
+        ApiAction::Log(LogAction::Main | LogAction::Peers) => axum::Json(json!([])).into_response(),
         // Nothing of the client's WebUI is kept.
-        "clientdata" if action == "load" => axum::Json(json!({})).into_response(),
-        "clientdata" => unavailable("Client data"),
-        "search" => unavailable("Search"),
-        _ => creator::torrent_creator(&ctx, &action, &params, scope).await,
-    }
-}
-
-// An action by its 5.x name: `torrents/pause` and `torrents/resume`, as
-// clients written for 4.x still send them, are `stop` and `start`.
-fn current_action(group: &str, action: String) -> String {
-    match (group, action.as_str()) {
-        ("torrents", "pause") => "stop".to_owned(),
-        ("torrents", "resume") => "start".to_owned(),
-        _ => action,
+        ApiAction::ClientData(ClientDataAction::Load) => axum::Json(json!({})).into_response(),
+        ApiAction::ClientData(ClientDataAction::Store) => unavailable("Client data"),
+        ApiAction::Search(_) => unavailable("Search"),
+        ApiAction::TorrentCreator(action) => {
+            creator::torrent_creator(&ctx, action, &params, scope).await
+        }
     }
 }
 
@@ -1133,21 +1430,23 @@ async fn login(
 // The `app` group (qBittorrent `AppController`).
 async fn app(
     ctx: &TorrentFacadeContext,
-    action: &str,
+    action: AppAction,
     params: &Params,
     scope: CallerScope,
 ) -> Response {
     match action {
-        "version" => text(StatusCode::OK, QBT_VERSION),
-        "webapiVersion" => text(StatusCode::OK, ctx.api().version()),
-        "buildInfo" => axum::Json(json!({
+        AppAction::Version => text(StatusCode::OK, QBT_VERSION),
+        AppAction::WebapiVersion => text(StatusCode::OK, ctx.api().version()),
+        AppAction::BuildInfo => axum::Json(json!({
             "qt": "", "libtorrent": "", "boost": "", "openssl": "", "zlib": "",
             "bitness": 64,
             "platform": platform(),
         }))
         .into_response(),
-        "processInfo" => axum::Json(json!({ "launch_time": ctx.inner.launched })).into_response(),
-        "preferences" => {
+        AppAction::ProcessInfo => {
+            axum::Json(json!({ "launch_time": ctx.inner.launched })).into_response()
+        }
+        AppAction::Preferences => {
             let config = ctx.inner.config.read().await;
             let mut dht = false;
             if let Some(torrents) = ctx.inner.torrents.as_ref() {
@@ -1174,21 +1473,22 @@ async fn app(
             }
             axum::Json(preferences).into_response()
         }
-        "setPreferences" => set_preferences(ctx, params, scope).await,
-        "defaultSavePath" => text(StatusCode::OK, ctx.inner.config.read().await.complete_dir()),
-        "getFreeSpaceAtPath" => free_space(ctx, params).await,
-        "getDirectoryContent" => directory_content(params).await,
+        AppAction::SetPreferences => set_preferences(ctx, params, scope).await,
+        AppAction::DefaultSavePath => {
+            text(StatusCode::OK, ctx.inner.config.read().await.complete_dir())
+        }
+        AppAction::GetFreeSpaceAtPath => free_space(ctx, params).await,
+        AppAction::GetDirectoryContent => directory_content(params).await,
         // Weaver keeps no cookies: a url is fetched with the cookie its add
         // names.
-        "cookies" => axum::Json(json!([])).into_response(),
-        "setCookies" => set_cookies(params),
-        "networkInterfaceList" => interface_list().await,
-        "networkInterfaceAddressList" => interface_addresses(params).await,
+        AppAction::Cookies => axum::Json(json!([])).into_response(),
+        AppAction::SetCookies => set_cookies(params),
+        AppAction::NetworkInterfaceList => interface_list().await,
+        AppAction::NetworkInterfaceAddressList => interface_addresses(params).await,
         // Weaver's process and its API keys are its own to manage.
-        "shutdown" => unavailable("Shutting down"),
-        "sendTestEmail" => unavailable("Email"),
-        "rotateAPIKey" | "deleteAPIKey" => unavailable("The client's API key"),
-        _ => no_endpoint(ctx.api(), "app"),
+        AppAction::Shutdown => unavailable("Shutting down"),
+        AppAction::SendTestEmail => unavailable("Email"),
+        AppAction::RotateApiKey | AppAction::DeleteApiKey => unavailable("The client's API key"),
     }
 }
 
@@ -1202,106 +1502,125 @@ fn platform() -> &'static str {
 // The parameters each `torrents` action requires (qBittorrent
 // `TorrentsController`). `setShareLimits` takes mode and action as
 // optional, as the clients that predate them send none.
-fn torrents_required(action: &str) -> &'static [&'static str] {
+fn torrents_required(action: TorrentsAction) -> &'static [&'static str] {
     match action {
-        "properties" | "trackers" | "webseeds" | "files" | "export" => &["hash"],
-        "addTrackers" | "removeTrackers" => &["hash", "urls"],
-        "addWebSeeds" | "removeWebSeeds" => &["hash", "urls"],
-        "editWebSeed" => &["hash", "origUrl", "newUrl"],
-        "filePrio" => &["hash", "id", "priority"],
-        "stop"
-        | "start"
-        | "uploadLimit"
-        | "downloadLimit"
-        | "toggleSequentialDownload"
-        | "toggleFirstLastPiecePrio"
-        | "increasePrio"
-        | "decreasePrio"
-        | "topPrio"
-        | "bottomPrio"
-        | "recheck"
-        | "reannounce"
-        | "removeTags" => &["hashes"],
-        "setUploadLimit" | "setDownloadLimit" => &["hashes", "limit"],
+        TorrentsAction::Properties
+        | TorrentsAction::Trackers
+        | TorrentsAction::Webseeds
+        | TorrentsAction::Files
+        | TorrentsAction::Export => &["hash"],
+        TorrentsAction::AddTrackers | TorrentsAction::RemoveTrackers => &["hash", "urls"],
+        TorrentsAction::AddWebSeeds | TorrentsAction::RemoveWebSeeds => &["hash", "urls"],
+        TorrentsAction::EditWebSeed => &["hash", "origUrl", "newUrl"],
+        TorrentsAction::FilePrio => &["hash", "id", "priority"],
+        TorrentsAction::Stop
+        | TorrentsAction::Start
+        | TorrentsAction::UploadLimit
+        | TorrentsAction::DownloadLimit
+        | TorrentsAction::ToggleSequentialDownload
+        | TorrentsAction::ToggleFirstLastPiecePrio
+        | TorrentsAction::IncreasePrio
+        | TorrentsAction::DecreasePrio
+        | TorrentsAction::TopPrio
+        | TorrentsAction::BottomPrio
+        | TorrentsAction::Recheck
+        | TorrentsAction::Reannounce
+        | TorrentsAction::RemoveTags => &["hashes"],
+        TorrentsAction::SetUploadLimit | TorrentsAction::SetDownloadLimit => &["hashes", "limit"],
         // Sonarr and Radarr send no inactive limit, which predates 4.6;
         // without it the limit is left as it is.
-        "setShareLimits" => &["hashes", "ratioLimit", "seedingTimeLimit"],
-        "setSuperSeeding" | "setForceStart" => &["hashes", "value"],
-        "addPeers" => &["hashes", "peers"],
+        TorrentsAction::SetShareLimits => &["hashes", "ratioLimit", "seedingTimeLimit"],
+        TorrentsAction::SetSuperSeeding | TorrentsAction::SetForceStart => &["hashes", "value"],
+        TorrentsAction::AddPeers => &["hashes", "peers"],
         // Sonarr and Radarr send `deleteFiles` only to delete the data;
         // without it the files are kept, as `delete` reads it.
-        "delete" => &["hashes"],
-        "setLocation" => &["hashes", "location"],
-        "setSavePath" | "setDownloadPath" => &["id", "path"],
-        "setAutoManagement" => &["hashes", "enable"],
-        "setCategory" => &["hashes", "category"],
-        "createCategory" | "editCategory" => &["category"],
-        "removeCategories" => &["categories"],
-        "addTags" | "setTags" => &["hashes", "tags"],
-        "createTags" | "deleteTags" => &["tags"],
-        "rename" => &["hash", "name"],
-        "renameFile" | "renameFolder" => &["hash", "oldPath", "newPath"],
-        _ => &[],
+        TorrentsAction::Delete => &["hashes"],
+        TorrentsAction::SetLocation => &["hashes", "location"],
+        TorrentsAction::SetSavePath | TorrentsAction::SetDownloadPath => &["id", "path"],
+        TorrentsAction::SetAutoManagement => &["hashes", "enable"],
+        TorrentsAction::SetCategory => &["hashes", "category"],
+        TorrentsAction::CreateCategory | TorrentsAction::EditCategory => &["category"],
+        TorrentsAction::RemoveCategories => &["categories"],
+        TorrentsAction::AddTags | TorrentsAction::SetTags => &["hashes", "tags"],
+        TorrentsAction::CreateTags | TorrentsAction::DeleteTags => &["tags"],
+        TorrentsAction::Rename => &["hash", "name"],
+        TorrentsAction::RenameFile | TorrentsAction::RenameFolder => {
+            &["hash", "oldPath", "newPath"]
+        }
+        TorrentsAction::Count
+        | TorrentsAction::Info
+        | TorrentsAction::PieceHashes
+        | TorrentsAction::PieceStates
+        | TorrentsAction::PieceAvailability
+        | TorrentsAction::Categories
+        | TorrentsAction::Tags
+        | TorrentsAction::SslParameters
+        | TorrentsAction::DownloadFile
+        | TorrentsAction::Add
+        | TorrentsAction::EditTracker
+        | TorrentsAction::SetComment
+        | TorrentsAction::SetSslParameters
+        | TorrentsAction::FetchMetadata
+        | TorrentsAction::ParseMetadata
+        | TorrentsAction::SaveMetadata => &[],
     }
 }
 
 // The `torrents` group (qBittorrent `TorrentsController`).
 async fn torrents(
     ctx: &TorrentFacadeContext,
-    action: &str,
-    params: Params,
+    action: TorrentsAction,
+    sent: Params,
     scope: CallerScope,
 ) -> Response {
-    if let Err(response) = require(&params, torrents_required(action)) {
+    let params = &sent;
+    if let Err(response) = require(params, torrents_required(action)) {
         return *response;
     }
-    if action == "add" {
-        return add(ctx, params, scope).await;
-    }
-    let params = &params;
     match action {
-        "count" => text(StatusCode::OK, found!(ctx.count().await).to_string()),
-        "info" => torrents_info(ctx, params, scope).await,
-        "properties" => properties(ctx, params).await,
-        "trackers" => trackers(ctx, params, scope).await,
-        "webseeds" => web_seeds(ctx, params, scope).await,
-        "files" => files(ctx, params).await,
-        "export" => export(ctx, params, scope).await,
-        "delete" => delete(ctx, params).await,
+        TorrentsAction::Add => add(ctx, sent, scope).await,
+        TorrentsAction::Count => text(StatusCode::OK, found!(ctx.count().await).to_string()),
+        TorrentsAction::Info => torrents_info(ctx, params, scope).await,
+        TorrentsAction::Properties => properties(ctx, params).await,
+        TorrentsAction::Trackers => trackers(ctx, params, scope).await,
+        TorrentsAction::Webseeds => web_seeds(ctx, params, scope).await,
+        TorrentsAction::Files => files(ctx, params).await,
+        TorrentsAction::Export => export(ctx, params, scope).await,
+        TorrentsAction::Delete => delete(ctx, params).await,
         // Every torrent at once is one hold, which leaves each torrent's
         // own stop or start standing; named torrents are each stopped.
-        "stop" if names_all(params) => held(
+        TorrentsAction::Stop if names_all(params) => held(
             ctx.inner
                 .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
-        "start" if names_all(params) => held(
+        TorrentsAction::Start if names_all(params) => held(
             ctx.inner
                 .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         ),
-        "stop" => act_each(ctx, params, |_| QueueAction::Pause).await,
-        "start" => act_each(ctx, params, |_| QueueAction::Resume).await,
-        "setForceStart" => {
+        TorrentsAction::Stop => act_each(ctx, params, |_| QueueAction::Pause).await,
+        TorrentsAction::Start => act_each(ctx, params, |_| QueueAction::Resume).await,
+        TorrentsAction::SetForceStart => {
             let forced = params.flag("value").unwrap_or(false);
             set_each(ctx, params, |_| TorrentSetting::Forced(forced)).await
         }
-        "filePrio" => file_prio(ctx, params).await,
-        "toggleSequentialDownload" => {
+        TorrentsAction::FilePrio => file_prio(ctx, params).await,
+        TorrentsAction::ToggleSequentialDownload => {
             set_each(ctx, params, |view| {
                 TorrentSetting::Sequential(!view.sequential)
             })
             .await
         }
-        "toggleFirstLastPiecePrio" => {
+        TorrentsAction::ToggleFirstLastPiecePrio => {
             set_each(ctx, params, |view| {
                 TorrentSetting::FirstLastPieceFirst(!view.first_last_piece_first)
             })
             .await
         }
-        "setCategory" => {
+        TorrentsAction::SetCategory => {
             let category = match params.get("category").map(str::trim) {
                 Some(name) if !name.is_empty() => FieldUpdate::Set(name.to_owned()),
                 _ => FieldUpdate::Clear,
@@ -1314,77 +1633,106 @@ async fn torrents(
             })
             .await
         }
-        "recheck" => recheck(ctx, params).await,
-        "reannounce" => reannounce(ctx, params).await,
-        "categories" => axum::Json(categories(&*ctx.inner.config.read().await)).into_response(),
-        "createCategory" => create_category(ctx, params, scope).await,
-        "editCategory" => edit_category(ctx, params, scope).await,
-        "removeCategories" => remove_categories(ctx, params).await,
-        "setShareLimits" => set_share_limits(ctx, params).await,
-        "uploadLimit" => rate_limits(ctx, params, |view| view.upload_limit).await,
-        "downloadLimit" => rate_limits(ctx, params, |view| view.download_limit).await,
-        "setUploadLimit" => set_rate_limit(ctx, params, Direction::Upload).await,
-        "setDownloadLimit" => set_rate_limit(ctx, params, Direction::Download).await,
+        TorrentsAction::Recheck => recheck(ctx, params).await,
+        TorrentsAction::Reannounce => reannounce(ctx, params).await,
+        TorrentsAction::Categories => {
+            axum::Json(categories(&*ctx.inner.config.read().await)).into_response()
+        }
+        TorrentsAction::CreateCategory => create_category(ctx, params, scope).await,
+        TorrentsAction::EditCategory => edit_category(ctx, params, scope).await,
+        TorrentsAction::RemoveCategories => remove_categories(ctx, params).await,
+        TorrentsAction::SetShareLimits => set_share_limits(ctx, params).await,
+        TorrentsAction::UploadLimit => rate_limits(ctx, params, |view| view.upload_limit).await,
+        TorrentsAction::DownloadLimit => rate_limits(ctx, params, |view| view.download_limit).await,
+        TorrentsAction::SetUploadLimit => set_rate_limit(ctx, params, Direction::Upload).await,
+        TorrentsAction::SetDownloadLimit => set_rate_limit(ctx, params, Direction::Download).await,
         // qBittorrent `increasePrioAction` and the others: up is toward the
         // front of the download queue.
-        "increasePrio" => move_in_queue(ctx, params, QueueMoveTarget::Offset(-1)).await,
-        "decreasePrio" => move_in_queue(ctx, params, QueueMoveTarget::Offset(1)).await,
-        "topPrio" => move_in_queue(ctx, params, QueueMoveTarget::Top).await,
-        "bottomPrio" => move_in_queue(ctx, params, QueueMoveTarget::Bottom).await,
-        "setLocation" => set_location(ctx, params, "hashes", "location", scope).await,
-        "setSavePath" => set_location(ctx, params, "id", "path", scope).await,
+        TorrentsAction::IncreasePrio => {
+            move_in_queue(ctx, params, QueueMoveTarget::Offset(-1)).await
+        }
+        TorrentsAction::DecreasePrio => {
+            move_in_queue(ctx, params, QueueMoveTarget::Offset(1)).await
+        }
+        TorrentsAction::TopPrio => move_in_queue(ctx, params, QueueMoveTarget::Top).await,
+        TorrentsAction::BottomPrio => move_in_queue(ctx, params, QueueMoveTarget::Bottom).await,
+        TorrentsAction::SetLocation => set_location(ctx, params, "hashes", "location", scope).await,
+        TorrentsAction::SetSavePath => set_location(ctx, params, "id", "path", scope).await,
         // A torrent is written where it is saved: no download path is
         // all a client can ask.
-        "setDownloadPath" if params.get("path").unwrap_or_default().is_empty() => ok(),
-        "setDownloadPath" => unavailable("A download path"),
-        "setAutoManagement" if params.flag("enable") == Some(true) => {
+        TorrentsAction::SetDownloadPath if params.get("path").unwrap_or_default().is_empty() => {
+            ok()
+        }
+        TorrentsAction::SetDownloadPath => unavailable("A download path"),
+        TorrentsAction::SetAutoManagement if params.flag("enable") == Some(true) => {
             unavailable("Automatic torrent management")
         }
-        "setSuperSeeding" => {
+        TorrentsAction::SetSuperSeeding => {
             let on = params.flag("value").unwrap_or(false);
             set_each(ctx, params, |_| TorrentSetting::SuperSeeding(on)).await
         }
-        "setAutoManagement" => ok(),
-        "addTrackers" => ctx.api().without_result(add_trackers(ctx, params).await),
-        "editTracker" => ctx.api().edited_tracker(edit_tracker(ctx, params).await),
-        "removeTrackers" => ctx.api().without_result(remove_trackers(ctx, params).await),
-        "addTags" | "setTags" | "removeTags" => tag_torrents(ctx, action, params).await,
-        "createTags" | "deleteTags" => make_tags(ctx, action, params).await,
-        "tags" => match made_tags(ctx).await {
+        TorrentsAction::SetAutoManagement => ok(),
+        TorrentsAction::AddTrackers => ctx.api().without_result(add_trackers(ctx, params).await),
+        TorrentsAction::EditTracker => ctx.api().edited_tracker(edit_tracker(ctx, params).await),
+        TorrentsAction::RemoveTrackers => {
+            ctx.api().without_result(remove_trackers(ctx, params).await)
+        }
+        TorrentsAction::AddTags => tag_torrents(ctx, TagChange::Add, params).await,
+        TorrentsAction::SetTags => tag_torrents(ctx, TagChange::Set, params).await,
+        TorrentsAction::RemoveTags => tag_torrents(ctx, TagChange::Remove, params).await,
+
+        TorrentsAction::CreateTags => make_tags(ctx, TagListChange::Create, params).await,
+        TorrentsAction::DeleteTags => make_tags(ctx, TagListChange::Delete, params).await,
+
+        TorrentsAction::Tags => match made_tags(ctx).await {
             Ok(tags) => axum::Json(json!(tags)).into_response(),
             Err(error) => internal(error),
         },
-        "addWebSeeds" => ctx
+        TorrentsAction::AddWebSeeds => ctx
             .api()
             .without_result(edit_web_seeds(ctx, params, true).await),
-        "editWebSeed" => ctx.api().without_result(edit_web_seed(ctx, params).await),
-        "removeWebSeeds" => ctx
+        TorrentsAction::EditWebSeed => ctx.api().without_result(edit_web_seed(ctx, params).await),
+        TorrentsAction::RemoveWebSeeds => ctx
             .api()
             .without_result(edit_web_seeds(ctx, params, false).await),
-        "addPeers" => add_peers(ctx, params).await,
-        "pieceHashes" | "pieceStates" | "pieceAvailability" => unavailable("Piece detail"),
-        "rename" => rename(ctx, params).await,
-        "renameFile" => rename_file(ctx, params).await,
-        "renameFolder" => rename_folder(ctx, params, scope).await,
-        "setComment" => unavailable("Editing a comment"),
-        "SSLParameters" | "setSSLParameters" => unavailable("SSL torrents"),
-        "fetchMetadata" | "parseMetadata" | "saveMetadata" => {
-            unavailable("Reading metadata before adding")
+        TorrentsAction::AddPeers => add_peers(ctx, params).await,
+        TorrentsAction::PieceHashes
+        | TorrentsAction::PieceStates
+        | TorrentsAction::PieceAvailability => unavailable("Piece detail"),
+        TorrentsAction::Rename => rename(ctx, params).await,
+        TorrentsAction::RenameFile => rename_file(ctx, params).await,
+        TorrentsAction::RenameFolder => rename_folder(ctx, params, scope).await,
+        TorrentsAction::SetComment => unavailable("Editing a comment"),
+        TorrentsAction::SslParameters | TorrentsAction::SetSslParameters => {
+            unavailable("SSL torrents")
         }
-        "downloadFile" => unavailable("Downloading one file"),
-        _ => no_endpoint(ctx.api(), "torrents"),
+        TorrentsAction::FetchMetadata
+        | TorrentsAction::ParseMetadata
+        | TorrentsAction::SaveMetadata => unavailable("Reading metadata before adding"),
+        TorrentsAction::DownloadFile => unavailable("Downloading one file"),
     }
 }
 
 // The `transfer` group (qBittorrent `TransferController`). Weaver has one
 // set of global limits: the alternative limits are 0, none, and stay off.
-async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Params) -> Response {
+async fn transfer_action(
+    ctx: &TorrentFacadeContext,
+    action: TransferAction,
+    params: &Params,
+) -> Response {
     let required: &[&str] = match action {
-        "setUploadLimit" | "setDownloadLimit" => &["limit"],
-        "setSpeedLimits" => &["up_limit", "dl_limit", "alt_up_limit", "alt_dl_limit"],
-        "setSpeedLimitsMode" => &["mode"],
-        "banPeers" => &["peers"],
-        _ => &[],
+        TransferAction::SetUploadLimit | TransferAction::SetDownloadLimit => &["limit"],
+        TransferAction::SetSpeedLimits => &["up_limit", "dl_limit", "alt_up_limit", "alt_dl_limit"],
+        TransferAction::SetSpeedLimitsMode => &["mode"],
+        TransferAction::BanPeers => &["peers"],
+        TransferAction::Info
+        | TransferAction::UploadLimit
+        | TransferAction::DownloadLimit
+        | TransferAction::GetSpeedLimits
+        | TransferAction::SpeedLimitsMode
+        | TransferAction::ToggleSpeedLimitsMode
+        | TransferAction::PauseSession
+        | TransferAction::ResumeSession => &[],
     };
     if let Err(response) = require(params, required) {
         return *response;
@@ -1403,7 +1751,7 @@ async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Para
         u64::try_from(limit).ok().filter(|limit| *limit > 0)
     };
     match action {
-        "info" => {
+        TransferAction::Info => {
             let sums = match ctx.sums() {
                 Ok(sums) => sums,
                 Err(why) => return not_ready(why),
@@ -1416,46 +1764,51 @@ async fn transfer_action(ctx: &TorrentFacadeContext, action: &str, params: &Para
             ))
             .into_response()
         }
-        "uploadLimit" => text(StatusCode::OK, reading(bandwidth.upload_bps).to_string()),
-        "downloadLimit" => text(StatusCode::OK, reading(bandwidth.download_bps).to_string()),
-        "setUploadLimit" => save_rates(ctx, None, Some(taken("limit"))).await,
-        "setDownloadLimit" => save_rates(ctx, Some(taken("limit")), None).await,
-        "getSpeedLimits" => axum::Json(json!({
+        TransferAction::UploadLimit => {
+            text(StatusCode::OK, reading(bandwidth.upload_bps).to_string())
+        }
+        TransferAction::DownloadLimit => {
+            text(StatusCode::OK, reading(bandwidth.download_bps).to_string())
+        }
+        TransferAction::SetUploadLimit => save_rates(ctx, None, Some(taken("limit"))).await,
+        TransferAction::SetDownloadLimit => save_rates(ctx, Some(taken("limit")), None).await,
+        TransferAction::GetSpeedLimits => axum::Json(json!({
             "up_limit": reading(bandwidth.upload_bps),
             "dl_limit": reading(bandwidth.download_bps),
             "alt_up_limit": 0,
             "alt_dl_limit": 0,
         }))
         .into_response(),
-        "setSpeedLimits" if taken("alt_up_limit").is_some() || taken("alt_dl_limit").is_some() => {
+        TransferAction::SetSpeedLimits
+            if taken("alt_up_limit").is_some() || taken("alt_dl_limit").is_some() =>
+        {
             unavailable("Alternative speed limits")
         }
-        "setSpeedLimits" => ctx.api().without_result(
+        TransferAction::SetSpeedLimits => ctx.api().without_result(
             save_rates(ctx, Some(taken("dl_limit")), Some(taken("up_limit"))).await,
         ),
-        "speedLimitsMode" => text(StatusCode::OK, "0"),
-        "setSpeedLimitsMode" => {
+        TransferAction::SpeedLimitsMode => text(StatusCode::OK, "0"),
+        TransferAction::SetSpeedLimitsMode => {
             match params.get("mode").unwrap_or_default().trim().parse::<i64>() {
                 Ok(0) => ok(),
                 Ok(_) => unavailable("Alternative speed limits"),
                 Err(_) => text(StatusCode::BAD_REQUEST, "'mode': invalid argument"),
             }
         }
-        "toggleSpeedLimitsMode" => unavailable("Alternative speed limits"),
-        "banPeers" => ban_peers(ctx, params).await,
-        "pauseSession" => ctx.api().without_result(held(
+        TransferAction::ToggleSpeedLimitsMode => unavailable("Alternative speed limits"),
+        TransferAction::BanPeers => ban_peers(ctx, params).await,
+        TransferAction::PauseSession => ctx.api().without_result(held(
             ctx.inner
                 .scheduled_resume
                 .pause_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
-        "resumeSession" => ctx.api().without_result(held(
+        TransferAction::ResumeSession => ctx.api().without_result(held(
             ctx.inner
                 .scheduled_resume
                 .resume_class(weaver_server_core::torrents::CLASS)
                 .await,
         )),
-        _ => no_endpoint(ctx.api(), "transfer"),
     }
 }
 
@@ -3745,10 +4098,25 @@ async fn change_tags(
     }
 }
 
+// What a request does with the tags of torrents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagChange {
+    Add,
+    Set,
+    Remove,
+}
+
+// What a request does with the tags there are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagListChange {
+    Create,
+    Delete,
+}
+
 // qBittorrent `addTagsAction`, `setTagsAction` and `removeTagsAction` on the
 // torrents `hashes` names, unknown ones skipped. Adding or setting a tag
 // makes it; removing no tag takes every tag off.
-async fn tag_torrents(ctx: &TorrentFacadeContext, action: &str, params: &Params) -> Response {
+async fn tag_torrents(ctx: &TorrentFacadeContext, change: TagChange, params: &Params) -> Response {
     let named = params.get("tags").unwrap_or_default();
     let tags = split_tags(named);
     let any_named = named.split(',').any(|part| !part.is_empty());
@@ -3756,22 +4124,22 @@ async fn tag_torrents(ctx: &TorrentFacadeContext, action: &str, params: &Params)
         .iter()
         .map(|view| view.job_id)
         .collect();
-    let changed = match action {
-        "addTags" => {
+    let changed = match change {
+        TagChange::Add => {
             change_tags(ctx, move |db| {
                 db.add_job_tags(&jobs, tags.iter().map(String::as_str))
             })
             .await
         }
-        "setTags" => {
+        TagChange::Set => {
             change_tags(ctx, move |db| {
                 db.set_job_tags(&jobs, tags.iter().map(String::as_str))
             })
             .await
         }
         // A list that names only tags that are not tags removes nothing.
-        _ if any_named && tags.is_empty() => Ok(()),
-        _ => {
+        TagChange::Remove if any_named && tags.is_empty() => Ok(()),
+        TagChange::Remove => {
             change_tags(ctx, move |db| {
                 db.remove_job_tags(&jobs, tags.iter().map(String::as_str))
             })
@@ -3779,25 +4147,28 @@ async fn tag_torrents(ctx: &TorrentFacadeContext, action: &str, params: &Params)
         }
     };
     match changed {
-        Ok(()) if action == "setTags" => ctx.api().no_result(),
+        Ok(()) if change == TagChange::Set => ctx.api().no_result(),
         Ok(()) => ok(),
         Err(response) => *response,
     }
 }
 
 // qBittorrent `createTagsAction` and `deleteTagsAction`.
-async fn make_tags(ctx: &TorrentFacadeContext, action: &str, params: &Params) -> Response {
+async fn make_tags(ctx: &TorrentFacadeContext, change: TagListChange, params: &Params) -> Response {
     let tags = split_tags(params.get("tags").unwrap_or_default());
-    let changed = if action == "createTags" {
-        change_tags(ctx, move |db| {
-            db.create_tags(tags.iter().map(String::as_str))
-        })
-        .await
-    } else {
-        change_tags(ctx, move |db| {
-            db.delete_tags(tags.iter().map(String::as_str))
-        })
-        .await
+    let changed = match change {
+        TagListChange::Create => {
+            change_tags(ctx, move |db| {
+                db.create_tags(tags.iter().map(String::as_str))
+            })
+            .await
+        }
+        TagListChange::Delete => {
+            change_tags(ctx, move |db| {
+                db.delete_tags(tags.iter().map(String::as_str))
+            })
+            .await
+        }
     };
     match changed {
         Ok(()) => ok(),
@@ -5614,27 +5985,35 @@ const RSS_REFRESH_SECS: u32 = 900;
 // reads as read.
 async fn rss(
     ctx: &TorrentFacadeContext,
-    action: &str,
+    action: RssAction,
     params: &Params,
     scope: CallerScope,
 ) -> Response {
     let required: &[&str] = match action {
-        "addFolder" | "removeItem" => &["path"],
-        "addFeed" | "setFeedURL" => &["url", "path"],
-        "setFeedRefreshInterval" => &["path", "refreshInterval"],
-        "moveItem" => &["itemPath", "destPath"],
-        "markAsRead" | "refreshItem" => &["itemPath"],
-        _ => &[],
+        RssAction::AddFolder | RssAction::RemoveItem => &["path"],
+        RssAction::AddFeed | RssAction::SetFeedUrl => &["url", "path"],
+        RssAction::SetFeedRefreshInterval => &["path", "refreshInterval"],
+        RssAction::MoveItem => &["itemPath", "destPath"],
+        RssAction::MarkAsRead | RssAction::RefreshItem => &["itemPath"],
+        RssAction::Items
+        | RssAction::Rules
+        | RssAction::MatchingArticles
+        | RssAction::ExportRules
+        | RssAction::SetRule
+        | RssAction::ImportRules
+        | RssAction::RenameRule
+        | RssAction::CloneRule
+        | RssAction::RemoveRule => &[],
     };
     if let Err(response) = require(params, required) {
         return *response;
     }
     let get = |name: &str| params.get(name).unwrap_or_default();
     match action {
-        "items" => rss_items(ctx, params.flag("withData").unwrap_or(false), scope).await,
-        "addFolder" => unavailable("RSS folders"),
-        "addFeed" => add_feed(ctx, get("url"), get("path"), get("refreshInterval")).await,
-        "setFeedURL" => {
+        RssAction::Items => rss_items(ctx, params.flag("withData").unwrap_or(false), scope).await,
+        RssAction::AddFolder => unavailable("RSS folders"),
+        RssAction::AddFeed => add_feed(ctx, get("url"), get("path"), get("refreshInterval")).await,
+        RssAction::SetFeedUrl => {
             let url = get("url").trim().to_owned();
             edit_feed(ctx, get("path"), move |feed, feeds| {
                 feed_url(&url)?;
@@ -5642,17 +6021,16 @@ async fn rss(
                     .iter()
                     .any(|other| other.id != feed.id && other.url == url)
                 {
-                    return Err(format!(
-                        "RSS feed with given URL already exists: {}.",
-                        redacted_tracker_url(&url)
-                    ));
+                    return Err(FeedRefusal::UrlTaken {
+                        shown: redacted_tracker_url(&url),
+                    });
                 }
                 feed.url = url;
                 Ok(())
             })
             .await
         }
-        "setFeedRefreshInterval" => match get("refreshInterval").trim().parse::<i64>() {
+        RssAction::SetFeedRefreshInterval => match get("refreshInterval").trim().parse::<i64>() {
             Ok(secs) if secs >= 0 => {
                 let secs = refresh_secs(secs);
                 ctx.api().without_result(
@@ -5665,10 +6043,10 @@ async fn rss(
             }
             _ => text(StatusCode::BAD_REQUEST, "Invalid 'refreshInterval' value"),
         },
-        "removeItem" => remove_feed(ctx, get("path")).await,
-        "moveItem" => move_feed(ctx, get("itemPath"), get("destPath")).await,
-        "markAsRead" => ok(),
-        "refreshItem" => {
+        RssAction::RemoveItem => remove_feed(ctx, get("path")).await,
+        RssAction::MoveItem => move_feed(ctx, get("itemPath"), get("destPath")).await,
+        RssAction::MarkAsRead => ok(),
+        RssAction::RefreshItem => {
             let path = get("itemPath");
             if path.is_empty() {
                 ctx.inner.rss.request_background_sync();
@@ -5684,9 +6062,14 @@ async fn rss(
         }
         // Weaver's rules belong to one feed each and match by pattern; the
         // client's are named and span feeds.
-        "rules" | "setRule" | "renameRule" | "cloneRule" | "removeRule" | "matchingArticles"
-        | "exportRules" | "importRules" => unavailable("The client's RSS download rules"),
-        _ => no_endpoint(ctx.api(), "rss"),
+        RssAction::Rules
+        | RssAction::SetRule
+        | RssAction::RenameRule
+        | RssAction::CloneRule
+        | RssAction::RemoveRule
+        | RssAction::MatchingArticles
+        | RssAction::ExportRules
+        | RssAction::ImportRules => unavailable("The client's RSS download rules"),
     }
 }
 
@@ -5699,14 +6082,46 @@ fn refresh_secs(secs: i64) -> u32 {
     }
 }
 
+// Why the feeds were left as they are. A url is held as it may be shown.
+#[derive(Clone, Debug, PartialEq)]
+enum FeedRefusal {
+    InvalidUrl { shown: String },
+    UrlTaken { shown: String },
+    PathTaken { path: String },
+    // No feed to edit.
+    NoFeed { path: String },
+    // No item to move or to remove.
+    NoItem { path: String },
+    // The store's own, as for a feed a webhook is sent on the route of.
+    Store(weaver_server_core::Refusal),
+}
+
+impl FeedRefusal {
+    // Each as qBittorrent words it, with its 409.
+    fn answer(self) -> Response {
+        let why = match self {
+            Self::InvalidUrl { shown } => format!("Invalid RSS feed URL: {shown}."),
+            Self::UrlTaken { shown } => {
+                format!("RSS feed with given URL already exists: {shown}.")
+            }
+            Self::PathTaken { path } => {
+                format!("RSS item with given path already exists: {path}.")
+            }
+            Self::NoFeed { path } => format!("Feed doesn't exist: {path}."),
+            Self::NoItem { path } => format!("Item doesn't exist: {path}."),
+            Self::Store(refusal) => refusal.message,
+        };
+        text(StatusCode::CONFLICT, why)
+    }
+}
+
 // A feed's url, which Weaver fetches over http or https.
-fn feed_url(url: &str) -> Result<(), String> {
+fn feed_url(url: &str) -> Result<(), FeedRefusal> {
     match reqwest::Url::parse(url) {
         Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
-        _ => Err(format!(
-            "Invalid RSS feed URL: {}.",
-            redacted_tracker_url(url)
-        )),
+        _ => Err(FeedRefusal::InvalidUrl {
+            shown: redacted_tracker_url(url),
+        }),
     }
 }
 
@@ -5823,7 +6238,7 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
 // is read through, and have the runtime read them again.
 async fn feeds_changed<T>(
     ctx: &TorrentFacadeContext,
-    change: impl FnOnce(&Database) -> Result<Result<T, String>, weaver_server_core::StateError>
+    change: impl FnOnce(&Database) -> Result<Result<T, FeedRefusal>, weaver_server_core::StateError>
     + Send
     + 'static,
 ) -> Result<T, Box<Response>>
@@ -5838,7 +6253,7 @@ where
     let db = ctx.inner.db.clone();
     let changed = match tokio::task::spawn_blocking(move || change(&db)).await {
         Ok(Ok(Ok(changed))) => changed,
-        Ok(Ok(Err(refusal))) => return Err(text(StatusCode::CONFLICT, refusal).into()),
+        Ok(Ok(Err(refusal))) => return Err(refusal.answer().into()),
         Ok(Err(error)) => return Err(internal(error).into()),
         Err(error) => return Err(internal(error).into()),
     };
@@ -5866,10 +6281,9 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
         }
         let feeds = db.list_rss_feeds()?;
         if feeds.iter().any(|feed| feed.url == url) {
-            return Ok(Err(format!(
-                "RSS feed with given URL already exists: {}.",
-                redacted_tracker_url(&url)
-            )));
+            return Ok(Err(FeedRefusal::UrlTaken {
+                shown: redacted_tracker_url(&url),
+            }));
         }
         let id = db.next_rss_feed_id()?;
         let name = if path.is_empty() {
@@ -5880,9 +6294,7 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
             }
         } else {
             if feeds.iter().any(|feed| feed.name == path) {
-                return Ok(Err(format!(
-                    "RSS item with given path already exists: {path}."
-                )));
+                return Ok(Err(FeedRefusal::PathTaken { path }));
             }
             path
         };
@@ -5917,13 +6329,13 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
 async fn edit_feed(
     ctx: &TorrentFacadeContext,
     path: &str,
-    edit: impl FnOnce(&mut RssFeedRow, &[RssFeedRow]) -> Result<(), String> + Send + 'static,
+    edit: impl FnOnce(&mut RssFeedRow, &[RssFeedRow]) -> Result<(), FeedRefusal> + Send + 'static,
 ) -> Response {
     let path = path.to_owned();
     let edited = feeds_changed(ctx, move |db| {
         let feeds = db.list_rss_feeds()?;
         let Some(mut feed) = feeds.iter().find(|feed| feed.name == path).cloned() else {
-            return Ok(Err(format!("Feed doesn't exist: {path}.")));
+            return Ok(Err(FeedRefusal::NoFeed { path }));
         };
         if let Err(refusal) = edit(&mut feed, &feeds) {
             return Ok(Err(refusal));
@@ -5949,12 +6361,14 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
             .into_iter()
             .find(|feed| feed.name == path)
         else {
-            return Ok(Err(format!("Item doesn't exist: {path}.")));
+            return Ok(Err(FeedRefusal::NoItem { path }));
         };
         match db.delete_rss_feed(feed.id) {
             Ok(_) => Ok(Ok(())),
             // A webhook is sent on its route.
-            Err(weaver_server_core::StateError::Refused(refusal)) => Ok(Err(refusal.message)),
+            Err(weaver_server_core::StateError::Refused(refusal)) => {
+                Ok(Err(FeedRefusal::Store(refusal)))
+            }
             Err(error) => Err(error),
         }
     })
@@ -5983,15 +6397,13 @@ async fn move_feed(ctx: &TorrentFacadeContext, from: &str, to: &str) -> Response
     let moved = feeds_changed(ctx, move |db| {
         let feeds = db.list_rss_feeds()?;
         let Some(mut feed) = feeds.iter().find(|feed| feed.name == from).cloned() else {
-            return Ok(Err(format!("Item doesn't exist: {from}.")));
+            return Ok(Err(FeedRefusal::NoItem { path: from }));
         };
         if feeds
             .iter()
             .any(|other| other.id != feed.id && other.name == to)
         {
-            return Ok(Err(format!(
-                "RSS item with given path already exists: {to}."
-            )));
+            return Ok(Err(FeedRefusal::PathTaken { path: to }));
         }
         feed.name = to;
         db.update_rss_feed_with_routing(&feed, None).map(Ok)

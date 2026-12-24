@@ -4589,8 +4589,6 @@ export const nextEl: LocaleDictionary = {
     "Το κείμενο του κανόνα είναι πολύ μεγάλο.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Ο κανόνας διαβάζει πεδίο που δεν έχει αυτός ο διακομιστής.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Ο κανόνας ορίζει ενέργεια που δεν έχει αυτός ο διακομιστής.",
   "next.refusal.RULE_NAME_TAKEN": "Άλλος κανόνας έχει αυτό το όνομα.",
   "next.refusal.RULE_NAME_INVALID": "Το όνομα δεν μπορεί να χρησιμοποιηθεί.",
   "next.refusal.RULE_LIMIT_REACHED": "Δεν μπορούν να προστεθούν άλλοι κανόνες.",
