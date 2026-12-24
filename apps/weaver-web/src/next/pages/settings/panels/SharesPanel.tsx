@@ -7,8 +7,10 @@ import { SMB_SHARES_QUERY } from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
-  foundHost,
+  foundAddress,
   outcomeKey,
+  sharePlace,
+  smbAddress,
   type SmbServerFound,
   type SmbShare,
 } from "@/lib/smb-shares";
@@ -93,11 +95,11 @@ export function SharesPanel() {
         setEditing(shares.find((share) => String(share.id) === id) ?? null),
       rows: shares.map((share) => ({
         id: String(share.id),
-        searchText: `${share.name} ${share.host} ${share.share}`,
+        searchText: `${share.name} ${smbAddress(share)} ${share.share}`,
         touch: {
           name: share.name,
           lines: [
-            `${share.host}:${share.port} · ${share.share}`,
+            sharePlace(share),
             `${t("next.shares.encryption")}: ${onOff(share.requireEncryption)} · ${t("next.shares.verify")}: ${onOff(share.verifyUploads)}`,
           ],
         },
@@ -105,9 +107,8 @@ export function SharesPanel() {
           <Cell key="name" title={share.name}>
             {share.name}
           </Cell>,
-          <Cell key="host" mono title={share.host}>
-            {share.host}
-            <span className="text-[11px] text-wv-faint">:{share.port}</span>
+          <Cell key="host" mono title={smbAddress(share)}>
+            {smbAddress(share)}
           </Cell>,
           <Cell key="share" mono className="text-wv-secondary">
             {share.share}
@@ -205,6 +206,7 @@ function ShareEditor({
     form,
     patch,
     error,
+    addressProblem,
     busy,
     testing,
     result,
@@ -235,6 +237,7 @@ function ShareEditor({
           ) : undefined
         }
         error={error}
+        errorCode={addressProblem}
         busy={busy}
         onSave={() => void save()}
         onDismiss={() => onClose(false)}
@@ -275,8 +278,9 @@ function ShareEditor({
                       <TextField
                         testId={testIds.field("shareHost")}
                         label={t("next.providers.host")}
-                        value={form.host}
-                        onChange={(host) => patch({ host })}
+                        value={form.address}
+                        invalid={addressProblem !== null}
+                        onChange={(address) => patch({ address })}
                         className="min-w-0 flex-[1_1_180px]"
                       />
                       <SecondaryButton
@@ -288,17 +292,6 @@ function ShareEditor({
                       </SecondaryButton>
                     </div>
                   ),
-                },
-              },
-              {
-                id: "sharePort",
-                label: t("next.providers.port"),
-                control: {
-                  kind: "number",
-                  value: form.port,
-                  min: 1,
-                  max: 65535,
-                  onChange: (port) => patch({ port }),
                 },
               },
               {
@@ -415,7 +408,7 @@ function ShareEditor({
         <FindServersDialog
           onDismiss={() => setPicking(null)}
           onChoose={(server) => {
-            patch({ host: foundHost(server), port: server.port });
+            patch({ address: foundAddress(server) });
             setPicking(null);
           }}
         />

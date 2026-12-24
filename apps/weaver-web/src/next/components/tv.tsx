@@ -15,7 +15,7 @@ import { androidApp } from "@/lib/android-bridge";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
-import { NumberField, TextField } from "./controls";
+import { TextField } from "./controls";
 import { useUnsavedQuestion } from "./unsaved-question";
 
 /**
@@ -274,6 +274,7 @@ export function TvField({
   type,
   placeholder,
   secret,
+  invalid,
   testId,
   className,
 }: {
@@ -284,6 +285,8 @@ export function TvField({
   type?: "text" | "password";
   placeholder?: string;
   secret?: boolean;
+  /** Marks what is typed as refused. */
+  invalid?: boolean;
   testId?: string;
   className?: string;
 }) {
@@ -300,49 +303,11 @@ export function TvField({
         type={type}
         placeholder={placeholder}
         secret={secret}
+        invalid={invalid}
         testId={testId}
         className={cn(
           "h-15 w-full border-wv-card-line px-5",
           TEXT,
-          ROUND_FIELD,
-        )}
-      />
-    </div>
-  );
-}
-
-/** A whole number, drawn as the other fields are. */
-export function TvNumberField({
-  label,
-  value,
-  min,
-  max,
-  onChange,
-  testId,
-  className,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (next: number) => void;
-  testId?: string;
-  className?: string;
-}) {
-  return (
-    <div className={cn("flex min-w-0 flex-none flex-col gap-2", className)}>
-      <span aria-hidden="true" className={cn("text-wv-muted", TEXT_LABEL)}>
-        {label}
-      </span>
-      <NumberField
-        label={label}
-        value={value}
-        min={min}
-        max={max}
-        onChange={onChange}
-        testId={testId}
-        className={cn(
-          "h-15 w-full border-wv-card-line [&>input]:rounded-[inherit] [&>input]:px-5 [&>input]:text-[length:calc(var(--spacing)*5)]",
           ROUND_FIELD,
         )}
       />

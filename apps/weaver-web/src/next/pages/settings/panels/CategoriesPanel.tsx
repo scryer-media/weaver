@@ -172,7 +172,7 @@ export function CategoriesPanel() {
   const tv = onTv();
   const [{ data: shareData }] = useQuery<{
     smbShares: (Pick<SmbShare, "id" | "name"> &
-      Partial<Pick<SmbShare, "host" | "share">>)[];
+      Partial<Pick<SmbShare, "host" | "port" | "share">>)[];
   }>({
     query: tv ? SMB_SHARES_QUERY : SMB_SHARE_NAMES_QUERY,
     requestPolicy: "cache-and-network",
