@@ -965,6 +965,73 @@ test("text past the last control is read with the focus on the area it is in, ne
   await close();
 });
 
+/** What a page reports, where it stands, checked and put away with the remote. */
+async function reported(page) {
+  const report = page.getByTestId("shell-snackbar");
+  await report.waitFor();
+  const at = await report.evaluate((report) => {
+    const box = (element) => element.getBoundingClientRect().toJSON();
+    const words = document.createRange();
+    words.selectNodeContents(report.querySelector("span"));
+    const around = report.closest('[data-remote-region="page"]');
+    return {
+      page: box(around),
+      report: box(report),
+      words: box(words),
+      close: box(report.querySelector("button")),
+      // The rows of a list pass under it; what a page offers to do does not.
+      pressed: [...around.querySelectorAll("button, a")]
+        .filter((control) => !report.contains(control))
+        .filter((control) => !control.closest('[data-testid^="queue-row"]'))
+        .map(box),
+    };
+  });
+  assert.equal(Math.round(at.page.right - at.report.right), 32);
+  assert.ok(
+    at.report.top >= 18 && at.report.top < 200,
+    `it starts ${at.report.top}px down`,
+  );
+  assert.ok(
+    at.close.left - at.words.right < 24,
+    `${at.close.left - at.words.right}px is left empty in it`,
+  );
+  assert.deepEqual(
+    at.pressed.filter(
+      (control) =>
+        control.left < at.report.right &&
+        control.right > at.report.left &&
+        control.top < at.report.bottom &&
+        control.bottom > at.report.top,
+    ),
+    [],
+  );
+  await report.getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Enter");
+  await report.waitFor({ state: "detached" });
+}
+
+test("what a page reports stands at its top right, as wide as its words, clear of every action", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    for (const name of ["UpdateJobs", "PauseJob"])
+      window.androidFixture.refuse(name, "INTERNAL");
+  });
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("context-menu-item-top").focus();
+  await page.keyboard.press("Enter");
+  await reported(page);
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("tv-lead").waitFor();
+  await page.getByRole("button", { name: "Pause", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await reported(page);
+  await close();
+});
+
 /** Today, yesterday and 40 days ago, as the daemon names a day. */
 const days = (page) =>
   page.evaluate(() =>
