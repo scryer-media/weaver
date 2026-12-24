@@ -3045,6 +3045,8 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frågar spårare, DHT och LSD efter jämlikar",
   "next.torrents.stated.FETCH_WAITING": "Inga jämlikar från spårarna",
+  "next.torrents.stated.COPY_FAILED":
+    "Stoppad: det gick inte att kopiera data från en fil",
   "next.torrents.stated.LINKED_FILES":
     "Stoppad: delar filer med en annan torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -4887,9 +4889,12 @@ export const nextSv: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Kontots kvot är slut",
   "next.shares.outcome.SHARE_BUSY": "Resursen är upptagen",
   "next.shares.outcome.SIGN_IN_REFUSED": "Servern nekade inloggningen",
+  "next.shares.outcome.SESSION_REFUSED": "Servern nekade sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontot får inte använda resursen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Servern erbjuder ingen kryptering",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Servern kräver kryptering, och det kräver ett konto",
   "next.shares.outcome.SHARE_NOT_FOUND": "Servern har ingen sådan resurs",
   "next.shares.outcome.TAMPERED":
     "Serverns svar klarar inte signaturkontrollen",

@@ -3099,6 +3099,8 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Trackers, DHT en LSD om peers vragen",
   "next.torrents.stated.FETCH_WAITING": "Geen peers van trackers",
+  "next.torrents.stated.COPY_FAILED":
+    "Gestopt: gegevens van een bestand konden niet worden gekopieerd",
   "next.torrents.stated.LINKED_FILES":
     "Gestopt: deelt bestanden met een andere torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -4973,10 +4975,13 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Het quotum van het account is op",
   "next.shares.outcome.SHARE_BUSY": "De share is bezet",
   "next.shares.outcome.SIGN_IN_REFUSED": "De server weigerde de aanmelding",
+  "next.shares.outcome.SESSION_REFUSED": "De server weigerde de sessie",
   "next.shares.outcome.ACCESS_DENIED":
     "Het account mag de share niet gebruiken",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "De server biedt geen versleuteling",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "De server eist versleuteling, en daarvoor is een account nodig",
   "next.shares.outcome.SHARE_NOT_FOUND": "De server heeft deze share niet",
   "next.shares.outcome.TAMPERED":
     "De antwoorden van de server doorstaan de handtekeningcontrole niet",

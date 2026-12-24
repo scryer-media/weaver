@@ -658,6 +658,7 @@ fn held_torrent(
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: Some(TorrentRouteReason::LegDown),
@@ -820,6 +821,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         }),
         downloaded_bytes: 2048,
         uploaded_bytes: 512,
+        start: Default::default(),
         hash_failed_bytes: 1024,
         redundant_bytes: 1024,
         active_seconds: 120,
@@ -884,6 +886,70 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         fetches: vec![(FetchOutcome::Resolved, 0)],
         check: Default::default(),
     }
+}
+
+// A stop for a fault is the torrent's failure, by the words it stopped
+// with; a stop for anything else is none.
+#[test]
+fn only_a_stop_for_a_fault_is_a_failure() {
+    use crate::torrents::TorrentState;
+    use crate::torrents::status::StopCause;
+
+    let words = "disk full";
+    let (_, hash) = sentinel_torrent();
+    for (stop_cause, detail, failure) in [
+        (StopCause::Error, Some(words), true),
+        (StopCause::RestoreHeld, Some(words), true),
+        (StopCause::Linked, Some(words), true),
+        (StopCause::GoalMet, None, false),
+        (StopCause::Asked, None, false),
+        (StopCause::TorrentsOff, None, false),
+        (StopCause::WoundDown, None, false),
+    ] {
+        let mut held = held_torrent(None, hash);
+        held.view.state = TorrentState::Stopped;
+        held.view.stop_cause = Some(stop_cause);
+        held.view.detail = detail.map(str::to_owned);
+        let section = super::torrent::TorrentJobSection::from_held(&held, NOW as i64 * 1000);
+        assert_eq!(
+            section.failure,
+            failure.then(|| FailureVerdict::classify(words)),
+            "{stop_cause:?}"
+        );
+    }
+}
+
+// A copy that failed is the disk's failure by its cause, whatever words it
+// failed with, in the torrent's view and in the queue's row beside it.
+#[test]
+fn a_failed_copy_is_a_disk_failure_whatever_its_words() {
+    use crate::torrents::TorrentState;
+    use crate::torrents::status::{Stated, StopCause};
+
+    let words = "a tracker's script was cancelled";
+    assert_ne!(FailureVerdict::classify(words), FailureVerdict::Disk);
+    let (_, hash) = sentinel_torrent();
+    let db = Database::open_in_memory().unwrap();
+    let mut held = held_torrent(None, hash);
+    held.view.state = TorrentState::Stopped;
+    held.view.stop_cause = Some(StopCause::CopyFailed);
+    held.view.stated = Some(Stated::CopyFailed);
+    held.view.detail = Some(words.to_owned());
+    let status = crate::torrents::service::views::job_status(&held.view);
+    assert_eq!(
+        status,
+        crate::jobs::JobStatus::Failed {
+            error: words.to_owned()
+        }
+    );
+    let live =
+        crate::torrents::service::report(held.view.clone(), status, NOW as i64 * 1000).job_info();
+    assert_eq!(live.error.as_deref(), Some(words));
+    let report =
+        build_job_support_report(&db, Some(live), Some(held), 31, &ENVIRONMENT, NOW).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    assert_eq!(json["job"]["failure"], "disk");
+    assert_eq!(json["job"]["why"], "copy_failed");
 }
 
 #[test]

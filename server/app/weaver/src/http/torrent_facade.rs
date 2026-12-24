@@ -70,6 +70,7 @@ use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, ClockFields, ListError, NotReady, Placement,
     RowParts, TorrentService, TorrentSetting, TorrentSettings, TorrentView,
 };
+use weaver_server_core::torrents::status::StopCause;
 use weaver_server_core::torrents::web_seed_without_secrets;
 use weaver_server_core::torrents::{
     ContentLayout, Encryption, FilePriority, NamedBy, PeerInfo, PeerSourceFlag, TorrentState,
@@ -1487,13 +1488,20 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
         TorrentState::Moving => "moving",
         // qBittorrent serialize_torrent.cpp:50.
         TorrentState::FilesMissing => "missingFiles",
-        // A stop with words of its own, an error, is a failure; a met goal is
-        // stated, with none. A stop with neither is Weaver's own hold.
-        TorrentState::Stopped if view.detail.is_some() => "error",
-        TorrentState::Stopped if view.stated == Some(status::Stated::GoalMet) => {
-            side("stoppedDL", "stoppedUP")
-        }
-        TorrentState::Stopped => side("queuedDL", "queuedUP"),
+        // A stop for a fault is a failure. A stop for neither a fault nor a
+        // met goal is Weaver's own hold.
+        TorrentState::Stopped => match view.stop_cause {
+            Some(
+                StopCause::CopyFailed
+                | StopCause::RestoreHeld
+                | StopCause::Error
+                | StopCause::Linked,
+            ) => "error",
+            Some(StopCause::GoalMet) => side("stoppedDL", "stoppedUP"),
+            Some(StopCause::Asked | StopCause::TorrentsOff | StopCause::WoundDown) | None => {
+                side("queuedDL", "queuedUP")
+            }
+        },
     }
 }
 

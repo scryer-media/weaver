@@ -3161,6 +3161,8 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Se cer parteneri de la trackere, DHT și LSD",
   "next.torrents.stated.FETCH_WAITING": "Niciun partener de la trackere",
+  "next.torrents.stated.COPY_FAILED":
+    "Oprit: datele unui fișier nu au putut fi copiate",
   "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
   "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
   "next.torrents.stated.LISTERS_UNKNOWN":
@@ -5043,8 +5045,11 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Cota contului este epuizată",
   "next.shares.outcome.SHARE_BUSY": "Partajarea este ocupată",
   "next.shares.outcome.SIGN_IN_REFUSED": "Serverul a refuzat autentificarea",
+  "next.shares.outcome.SESSION_REFUSED": "Serverul a refuzat sesiunea",
   "next.shares.outcome.ACCESS_DENIED": "Contul nu poate folosi partajarea",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Serverul nu oferă criptare",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serverul cere criptare, pentru care este nevoie de un cont",
   "next.shares.outcome.SHARE_NOT_FOUND": "Serverul nu are această partajare",
   "next.shares.outcome.TAMPERED":
     "Răspunsurile serverului nu trec verificarea semnăturii",

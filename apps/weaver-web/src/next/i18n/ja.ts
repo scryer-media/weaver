@@ -3065,6 +3065,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "トラッカー、DHT、LSD にピアを問い合わせ中",
   "next.torrents.stated.FETCH_WAITING": "トラッカーからピアなし",
+  "next.torrents.stated.COPY_FAILED":
+    "停止: ファイルのデータをコピーできませんでした",
   "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
   "next.torrents.stated.LISTED_FILES":
     "停止: 他のトレントに同じファイルがあります",
@@ -4938,9 +4940,12 @@ export const nextJa: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "アカウントの割り当て容量がいっぱいです",
   "next.shares.outcome.SHARE_BUSY": "共有がビジーです",
   "next.shares.outcome.SIGN_IN_REFUSED": "サーバーがサインインを拒否しました",
+  "next.shares.outcome.SESSION_REFUSED": "サーバーがセッションを拒否しました",
   "next.shares.outcome.ACCESS_DENIED": "このアカウントは共有を使用できません",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "サーバーが暗号化に対応していません",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "サーバーが暗号化を要求しており、それにはアカウントが必要です",
   "next.shares.outcome.SHARE_NOT_FOUND": "サーバーにその共有はありません",
   "next.shares.outcome.TAMPERED": "サーバーの応答が署名の検証に失敗しました",
   "next.shares.outcome.PROTOCOL_ERROR": "サーバーがSMBプロトコルに違反しました",

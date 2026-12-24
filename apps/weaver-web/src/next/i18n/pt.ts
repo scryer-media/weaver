@@ -3098,6 +3098,8 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Pedindo pares a rastreadores, DHT e LSD",
   "next.torrents.stated.FETCH_WAITING": "Nenhum par dos rastreadores",
+  "next.torrents.stated.COPY_FAILED":
+    "Parado: não foi possível copiar os dados de um ficheiro",
   "next.torrents.stated.LINKED_FILES":
     "Parado: partilha ficheiros com outro torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -4979,10 +4981,13 @@ export const nextPt: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "A cota da conta está esgotada",
   "next.shares.outcome.SHARE_BUSY": "O compartilhamento está ocupado",
   "next.shares.outcome.SIGN_IN_REFUSED": "O servidor recusou o login",
+  "next.shares.outcome.SESSION_REFUSED": "O servidor recusou a sessão",
   "next.shares.outcome.ACCESS_DENIED":
     "A conta não pode usar o compartilhamento",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "O servidor não oferece criptografia",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "O servidor exige criptografia, que requer uma conta",
   "next.shares.outcome.SHARE_NOT_FOUND":
     "O servidor não tem esse compartilhamento",
   "next.shares.outcome.TAMPERED":

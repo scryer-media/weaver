@@ -3075,6 +3075,8 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Dotaz na peery u trackerů, v DHT a LSD",
   "next.torrents.stated.FETCH_WAITING": "Od trackerů žádní peeři",
+  "next.torrents.stated.COPY_FAILED":
+    "Zastaveno: data souboru se nepodařilo zkopírovat",
   "next.torrents.stated.LINKED_FILES":
     "Zastaveno: soubory sdílí s jiným torrentem",
   "next.torrents.stated.LISTED_FILES":
@@ -4939,8 +4941,11 @@ export const nextCs: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Kvóta účtu je vyčerpaná",
   "next.shares.outcome.SHARE_BUSY": "Sdílená složka je zaneprázdněná",
   "next.shares.outcome.SIGN_IN_REFUSED": "Server odmítl přihlášení",
+  "next.shares.outcome.SESSION_REFUSED": "Server odmítl relaci",
   "next.shares.outcome.ACCESS_DENIED": "Účet nesmí sdílenou složku používat",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Server nenabízí šifrování",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Server vyžaduje šifrování, k němuž je potřeba účet",
   "next.shares.outcome.SHARE_NOT_FOUND": "Server takovou sdílenou složku nemá",
   "next.shares.outcome.TAMPERED": "Odpovědi serveru neprošly kontrolou podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Server porušil protokol SMB",

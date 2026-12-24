@@ -141,6 +141,24 @@ async fn a_saved_shares_server_is_asked_with_its_saved_account_on_its_route() {
     );
     assert_eq!(asked.password, PASSWORD);
 
+    // As are the other ways a server turns the account away.
+    type Answers = fn() -> Result<Vec<String>, ShareError>;
+    let refusals: [(Answers, &str); 2] = [
+        (|| Err(ShareError::SessionRefused), "SESSION_REFUSED"),
+        (
+            || Err(ShareError::EncryptionRequired),
+            "ENCRYPTION_REQUIRED",
+        ),
+    ];
+    for (answers, outcome) in refusals {
+        let response = list(&h, &Lister::new(answers), &format!("shareId: {id}")).await;
+        assert_no_errors(&response);
+        assert_eq!(
+            response_data(&response)["smbHostShares"],
+            json!({ "outcome": outcome, "shares": [] })
+        );
+    }
+
     // The saved password goes to no other server.
     for (input, refused) in [
         (

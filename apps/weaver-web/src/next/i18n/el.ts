@@ -3149,6 +3149,8 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Αναζήτηση peer από tracker, DHT και LSD",
   "next.torrents.stated.FETCH_WAITING": "Κανένα peer από tracker",
+  "next.torrents.stated.COPY_FAILED":
+    "Σταμάτησε: αδύνατη η αντιγραφή δεδομένων αρχείου",
   "next.torrents.stated.LINKED_FILES":
     "Σταμάτησε: κοινά αρχεία με άλλο torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -5051,10 +5053,13 @@ export const nextEl: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY":
     "Ο κοινόχρηστος φάκελος είναι απασχολημένος",
   "next.shares.outcome.SIGN_IN_REFUSED": "Ο διακομιστής απέρριψε τη σύνδεση",
+  "next.shares.outcome.SESSION_REFUSED": "Ο διακομιστής απέρριψε τη συνεδρία",
   "next.shares.outcome.ACCESS_DENIED":
     "Ο λογαριασμός δεν επιτρέπεται να χρησιμοποιήσει τον κοινόχρηστο φάκελο",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Ο διακομιστής δεν προσφέρει κρυπτογράφηση",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Ο διακομιστής απαιτεί κρυπτογράφηση, για την οποία χρειάζεται λογαριασμός",
   "next.shares.outcome.SHARE_NOT_FOUND":
     "Ο διακομιστής δεν έχει τέτοιον κοινόχρηστο φάκελο",
   "next.shares.outcome.TAMPERED":

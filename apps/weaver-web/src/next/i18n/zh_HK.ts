@@ -2839,6 +2839,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.torrents.stated.FETCH_TRACKERS": "正在向追蹤器尋找同路人",
   "next.torrents.stated.FETCH_DISCOVERY": "正在向追蹤器、DHT 及 LSD 尋找同路人",
   "next.torrents.stated.FETCH_WAITING": "追蹤器未提供任何同路人",
+  "next.torrents.stated.COPY_FAILED": "已停止：無法複製檔案的資料",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
   "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
   "next.torrents.stated.LISTERS_UNKNOWN":
@@ -4549,8 +4550,10 @@ export const nextZhHk: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "帳戶配額已滿",
   "next.shares.outcome.SHARE_BUSY": "共用忙碌中",
   "next.shares.outcome.SIGN_IN_REFUSED": "伺服器拒絕登入",
+  "next.shares.outcome.SESSION_REFUSED": "伺服器拒絕了工作階段",
   "next.shares.outcome.ACCESS_DENIED": "此帳戶不可使用此共用",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "伺服器不提供加密",
+  "next.shares.outcome.ENCRYPTION_REQUIRED": "伺服器要求加密，而加密需要帳戶",
   "next.shares.outcome.SHARE_NOT_FOUND": "伺服器上沒有此共用",
   "next.shares.outcome.TAMPERED": "伺服器的回應未通過簽署檢查",
   "next.shares.outcome.PROTOCOL_ERROR": "伺服器違反了 SMB 通訊協定",

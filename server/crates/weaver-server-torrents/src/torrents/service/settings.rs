@@ -759,6 +759,14 @@ impl TorrentService {
     // session, held off.
     pub async fn run(&self, on: bool) {
         if on {
+            // Those whose jobs are yet to come back are the restore pass's
+            // from here, no longer held off: each shows its restore, and
+            // joins its route as its job is back.
+            for torrent in self.inner.live.lock().await.values_mut() {
+                if torrent.awaits_restore() && torrent.held.as_ref().is_some_and(Held::off) {
+                    torrent.held = self.inner.sessions.off().map(Held::RouteDown);
+                }
+            }
             // While the stored torrents are still being read no tick runs:
             // the load starts it once the last is in, as the sessions
             // stand then. A load whose page failed runs the tick: the

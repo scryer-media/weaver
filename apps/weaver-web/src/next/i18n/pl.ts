@@ -3191,6 +3191,8 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Odpytywanie trackerów, DHT i LSD o peery",
   "next.torrents.stated.FETCH_WAITING": "Brak peerów z trackerów",
+  "next.torrents.stated.COPY_FAILED":
+    "Zatrzymano: nie udało się skopiować danych pliku",
   "next.torrents.stated.LINKED_FILES":
     "Zatrzymano: pliki wspólne z innym torrentem",
   "next.torrents.stated.LISTED_FILES":
@@ -5078,9 +5080,12 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Limit konta jest wyczerpany",
   "next.shares.outcome.SHARE_BUSY": "Udział jest zajęty",
   "next.shares.outcome.SIGN_IN_REFUSED": "Serwer odrzucił logowanie",
+  "next.shares.outcome.SESSION_REFUSED": "Serwer odrzucił sesję",
   "next.shares.outcome.ACCESS_DENIED": "Konto nie może korzystać z udziału",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serwer nie oferuje szyfrowania",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serwer wymaga szyfrowania, a do tego potrzebne jest konto",
   "next.shares.outcome.SHARE_NOT_FOUND": "Serwer nie ma takiego udziału",
   "next.shares.outcome.TAMPERED":
     "Odpowiedzi serwera nie przechodzą kontroli podpisu",

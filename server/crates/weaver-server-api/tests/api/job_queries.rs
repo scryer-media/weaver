@@ -1973,6 +1973,113 @@ async fn an_open_job_page_sees_the_entry_archived() {
     assert!(!owned.exists());
 }
 
+// `job` out of the queue's rows and among the finished jobs it remembers, as
+// the pipeline leaves an NZB job it finished.
+fn finish(h: &TestHarness, job: &weaver_server_core::JobInfo) {
+    h.shared_state.publish_jobs(Vec::new());
+    h.shared_state.load_history(vec![job.clone()]);
+}
+
+// A job that just finished, which the queue still remembers without a row
+// for it, reads as history: from the entry, never as a queue item.
+#[tokio::test]
+async fn a_just_finished_job_page_is_its_history_entry() {
+    use weaver_server_core::{JobId, JobStatus, Protocol};
+
+    let h = TestHarness::new().await;
+    let template = h.submit_test_nzb("just-finished-template").await;
+    let mut job = h.handle.get_job(JobId(template)).unwrap();
+    for (id, protocol) in [(900_101, Protocol::Nzb), (900_102, Protocol::Torrent)] {
+        job.job_id = JobId(id);
+        job.protocol = protocol;
+        job.status = JobStatus::Complete;
+        match protocol {
+            Protocol::Nzb => h.shared_state.publish_jobs(vec![job.clone()]),
+            Protocol::Torrent => h.handle.publish_owned_job(protocol, job.clone()),
+        }
+        let mut row = sample_history_row(id, "just-finished", "complete", 1_700_000_001);
+        row.protocol = protocol;
+        h.insert_history_row(&row);
+        let query = format!(
+            "{{ queueItem(id: {id}) {{ id }}
+                 jobDetailSnapshot(jobId: {id}) {{
+                     queueItem {{ id }} historyItem {{ id }} jobTimeline {{ endedAt }} }}
+                 jobTimeline(jobId: {id}) {{ endedAt }} }}"
+        );
+
+        // In the queue, its page is the queue's.
+        let response = h.execute(&query).await;
+        assert_no_errors(&response);
+        let data = response_data(&response);
+        assert_eq!(data["queueItem"]["id"].as_u64(), Some(id));
+        let page = &data["jobDetailSnapshot"];
+        assert_eq!(page["queueItem"]["id"].as_u64(), Some(id));
+        assert!(page["historyItem"].is_null());
+
+        match protocol {
+            Protocol::Nzb => finish(&h, &job),
+            Protocol::Torrent => h.handle.retire_job(job.clone()).await.unwrap(),
+        }
+        assert!(h.handle.get_job(JobId(id)).is_ok());
+        let response = h.execute(&query).await;
+        assert_no_errors(&response);
+        let data = response_data(&response);
+        assert!(data["queueItem"].is_null());
+        let page = &data["jobDetailSnapshot"];
+        assert!(page["queueItem"].is_null(), "{protocol:?}: {page}");
+        assert_eq!(page["historyItem"]["id"].as_u64(), Some(id));
+        // No event said when it ended; its entry does.
+        assert!(!data["jobTimeline"]["endedAt"].is_null(), "{data}");
+        assert_eq!(page["jobTimeline"], data["jobTimeline"]);
+    }
+}
+
+// The open page of a job that just finished sees its entry archived, though
+// the queue still remembers the job.
+#[tokio::test(start_paused = true)]
+async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
+    use tokio_stream::StreamExt;
+    use weaver_server_core::{JobId, JobStatus};
+
+    let h = TestHarness::new().await;
+    let template = h.submit_test_nzb("just-archived-template").await;
+    let mut job = h.handle.get_job(JobId(template)).unwrap();
+    job.job_id = JobId(900_103);
+    job.status = JobStatus::Complete;
+    finish(&h, &job);
+    let mut row = sample_history_row(900_103, "just-archived", "complete", 1_700_000_001);
+    row.output_dir = None;
+    row.nzb_path = None;
+    h.insert_history_row(&row);
+
+    let request = async_graphql::Request::new(
+        "subscription { jobDetailUpdates(jobId: 900103) {
+             queueItem { id } historyItem { id archivedAt } } }",
+    )
+    .data(weaver_server_api::auth::CallerScope::Read);
+    let mut stream = h.schema.execute_stream(request);
+    let first = stream.next().await.expect("stream should stay open");
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let first = first.data.into_json().unwrap();
+    let page = &first["jobDetailUpdates"];
+    assert!(page["queueItem"].is_null());
+    assert_eq!(page["historyItem"]["id"].as_u64(), Some(900_103));
+    assert!(page["historyItem"]["archivedAt"].is_null());
+
+    let resp = h
+        .execute("mutation { archiveHistory(ids: [900103]) { results { id outcome } } }")
+        .await;
+    assert_no_errors(&resp);
+    loop {
+        let next = stream.next().await.expect("stream should stay open");
+        assert!(next.errors.is_empty(), "{:?}", next.errors);
+        let next = next.data.into_json().unwrap();
+        if next["jobDetailUpdates"]["historyItem"]["archivedAt"].is_string() {
+            break;
+        }
+    }
+}
+
 // The request only queues the work: each distinct id is answered in the
 // order given, nothing on disk is touched before the worker runs, and the
 // accepted entries show the queued archive.

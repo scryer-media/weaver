@@ -19,6 +19,7 @@ mod input;
 pub mod job;
 mod limits;
 mod output;
+mod patterns;
 mod references;
 mod rule;
 mod scan;

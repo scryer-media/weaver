@@ -299,6 +299,27 @@ impl Pipeline {
         self.split_sampled = Some((now, usenet));
     }
 
+    // The global download limit shared between usenet and torrents by the
+    // split in force, from what each moved at over the split's last tick.
+    fn shared_download(&self) -> crate::bandwidth::SplitRates {
+        crate::bandwidth::split_rates(
+            self.global_rate(crate::bandwidth::Direction::Download),
+            self.split_in_force(),
+            self.split_tick.given,
+            self.split_tick.used,
+        )
+    }
+
+    /// The rates the torrents start at, before they are seated in the queue
+    /// and the pipeline gives them theirs: their share of the global
+    /// download limit, and the global upload limit.
+    pub fn torrent_start_rates(&self) -> crate::bandwidth::ClassRates {
+        crate::bandwidth::ClassRates {
+            download: self.shared_download().torrent,
+            upload: self.global_rate(crate::bandwidth::Direction::Upload),
+        }
+    }
+
     // Put the global rates in force: the download rate shared between
     // usenet and torrents by the split in force from what each moved at over
     // the split's last tick, and the upload rate, all of it the torrents'
@@ -315,12 +336,7 @@ impl Pipeline {
             .cloned();
         let torrents = torrents.as_deref().and_then(|class| class.rate());
         let rates = match &torrents {
-            Some(_) => crate::bandwidth::split_rates(
-                cap,
-                split,
-                self.split_tick.given,
-                self.split_tick.used,
-            ),
+            Some(_) => self.shared_download(),
             // With no torrent side there is nothing to share: usenet is held
             // to the limit itself.
             None => crate::bandwidth::SplitRates {

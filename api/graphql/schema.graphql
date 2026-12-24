@@ -9309,11 +9309,20 @@ enum SmbShareTestOutcome {
 	The user name or password was refused, or none is saved.
 	"""
 	SIGN_IN_REFUSED
+	"""
+	The server refused the session: it accepted the account, or does not say.
+	"""
+	SESSION_REFUSED
 	ACCESS_DENIED
 	"""
 	Encryption is required and the server does not offer it.
 	"""
 	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
 	"""
 	The server has no share of that name.
 	"""
@@ -11716,6 +11725,11 @@ enum TorrentStateReason {
 	Fetching its metadata, with no peers named that may serve it.
 	"""
 	FETCH_WAITING
+	"""
+	Stopped, as the bytes of a file it wants could not be copied to that
+	file. `stateDetail` says why.
+	"""
+	COPY_FAILED
 	"""
 	Stopped, as its files are another torrent's too, which it never
 	writes: one no longer matches it, or a piece would have to be

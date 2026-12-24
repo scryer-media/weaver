@@ -3134,6 +3134,8 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frage Tracker, DHT und LSD nach Peers",
   "next.torrents.stated.FETCH_WAITING": "Keine Peers von Trackern",
+  "next.torrents.stated.COPY_FAILED":
+    "Angehalten: Daten einer Datei konnten nicht kopiert werden",
   "next.torrents.stated.LINKED_FILES":
     "Angehalten: teilt Dateien mit einem anderen Torrent",
   "next.torrents.stated.LISTED_FILES":
@@ -5033,10 +5035,13 @@ export const nextDe: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY": "Die Freigabe ist ausgelastet",
   "next.shares.outcome.SIGN_IN_REFUSED":
     "Der Server hat die Anmeldung abgelehnt",
+  "next.shares.outcome.SESSION_REFUSED": "Der Server hat die Sitzung abgelehnt",
   "next.shares.outcome.ACCESS_DENIED":
     "Das Konto darf die Freigabe nicht nutzen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Der Server bietet keine Verschlüsselung an",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Der Server verlangt Verschlüsselung, und dafür ist ein Konto nötig",
   "next.shares.outcome.SHARE_NOT_FOUND": "Der Server hat keine solche Freigabe",
   "next.shares.outcome.TAMPERED":
     "Die Antworten des Servers bestehen die Signaturprüfung nicht",

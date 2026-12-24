@@ -16,7 +16,7 @@ use crate::persistence::Database;
 use crate::post_processing::facts::DeletionReason;
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
-use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
+use crate::torrents::metrics::{FetchOutcome, LedgerTotals, TorrentEvent};
 use crate::torrents::model::{HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
@@ -124,6 +124,10 @@ impl TorrentService {
             self.stop_tee(torrent.record.job_id, &tee).await;
         }
         self.detach_for_good(torrent).await;
+        super::locked(&self.inner.published_at).left(
+            torrent.record.job_id,
+            Some(LedgerTotals::of(&torrent.counters)),
+        );
         if let Some(store) = store {
             store.forget().await;
         }

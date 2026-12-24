@@ -58,6 +58,8 @@ pub(crate) enum Finding {
     Alias(Path),
     UnsupportedBuiltin(String),
     DynamicPattern,
+    /// A regular expression, written out.
+    Pattern(String),
     TooDeep(TooDeep),
 }
 
@@ -174,7 +176,9 @@ impl<'m> Walker<'m> {
                 Finding::UnsupportedBuiltin(name)
             } else if builtins::takes_pattern(&name) {
                 match call.first.map(step) {
-                    Some(Step::Name(pattern)) if !builtins::pattern_too_deep(&pattern) => continue,
+                    Some(Step::Name(pattern)) if !builtins::pattern_too_deep(&pattern) => {
+                        Finding::Pattern(pattern)
+                    }
                     Some(Step::Name(_)) => Finding::TooDeep(TooDeep::Pattern),
                     Some(Step::Computed) | None => Finding::DynamicPattern,
                 }
