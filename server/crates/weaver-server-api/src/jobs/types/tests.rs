@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_core::JobStatus;
+use weaver_server_core::jobs::feed_verdict::FeedStop;
 use weaver_server_core::jobs::ids::JobId;
 
 fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
@@ -144,6 +145,8 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -596,13 +599,113 @@ fn job_status_gql_maps_checking_to_verifying() {
 
 #[test]
 fn queue_item_surfaces_unhealthy_attention() {
+    let stops = [
+        FeedStop::Health {
+            health: 700,
+            critical: 850,
+            sampled: None,
+        },
+        FeedStop::FirstArticles {
+            missing: 10,
+            total: 12,
+        },
+    ];
+    for stop in stops {
+        for state in [
+            weaver_server_core::DownloadState::Downloading,
+            weaver_server_core::DownloadState::Queued,
+        ] {
+            let mut job = base_job(JobStatus::Downloading);
+            job.download_state = state;
+            job.failed_bytes = 1234;
+            job.health = 700;
+            job.feed_stop = Some(stop.clone());
+            let item = queue_item_from_job(&job);
+            let attention = item.attention.expect("attention should exist");
+            assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+            assert_eq!(
+                attention.message,
+                "1234 bytes are currently missing or unhealthy for this item"
+            );
+            assert_eq!(attention.lost_bytes, Some(1234));
+        }
+    }
+}
+
+// What recovery may still cover asks nothing of the operator, waiting or
+// downloading: the item's failed bytes and health already say it.
+#[test]
+fn a_loss_recovery_can_cover_raises_no_attention() {
+    for state in [
+        weaver_server_core::DownloadState::Downloading,
+        weaver_server_core::DownloadState::Queued,
+    ] {
+        let mut job = base_job(JobStatus::Downloading);
+        job.download_state = state;
+        job.failed_bytes = 100;
+        for (health, critical) in [(900, None), (900, Some(850)), (850, Some(850))] {
+            job.health = health;
+            job.critical_health = critical;
+            let item = queue_item_from_job(&job);
+            assert_eq!(item.attention, None, "{health} {critical:?}");
+            assert_eq!(item.failed_bytes, 100);
+        }
+    }
+}
+
+// A loss past what recovery covers asks for attention though the feed never
+// gave the post up.
+#[test]
+fn a_loss_past_recovery_raises_attention_with_no_stop() {
     let mut job = base_job(JobStatus::Downloading);
-    job.failed_bytes = 1234;
-    job.health = 875;
-    let item = queue_item_from_job(&job);
-    let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "UNHEALTHY_ARTICLES");
-    assert!(attention.message.contains("1234"));
+    job.failed_bytes = 151;
+    job.health = 849;
+    job.critical_health = Some(850);
+    let attention = queue_item_from_job(&job).attention.expect("attention");
+    assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+    assert_eq!(attention.lost_bytes, Some(151));
+}
+
+// The code is typed inside the server and answers with the released word.
+#[tokio::test]
+async fn attention_answers_its_released_codes() {
+    struct Query(QueueAttention);
+    #[async_graphql::Object]
+    impl Query {
+        async fn attention(&self) -> &QueueAttention {
+            &self.0
+        }
+    }
+    for (code, word) in [
+        (AttentionCode::JobFailed, "JOB_FAILED"),
+        (AttentionCode::Attention, "ATTENTION"),
+        (AttentionCode::Cancelled, "CANCELLED"),
+        (AttentionCode::WaitingForVolumes, "WAITING_FOR_VOLUMES"),
+        (AttentionCode::AwaitingRepair, "AWAITING_REPAIR"),
+        (AttentionCode::UnhealthyArticles, "UNHEALTHY_ARTICLES"),
+    ] {
+        let schema = async_graphql::Schema::new(
+            Query(QueueAttention {
+                code,
+                message: "words".to_string(),
+                lost_bytes: None,
+            }),
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        );
+        let answer = schema
+            .execute("{ attention { code message lostBytes } }")
+            .await
+            .into_result()
+            .unwrap();
+        assert_eq!(
+            answer.data.into_json().unwrap(),
+            serde_json::json!({
+                "attention": { "code": word, "message": "words", "lostBytes": null }
+            })
+        );
+        assert_eq!(serde_json::to_value(code).unwrap(), word);
+    }
 }
 
 #[test]
@@ -624,7 +727,7 @@ fn queue_item_exposes_waiting_post_state_attention() {
     assert_eq!(item.state, QueueItemState::Downloading);
     assert_eq!(item.post_state, QueuePostState::WaitingForVolumes);
     let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "WAITING_FOR_VOLUMES");
+    assert_eq!(attention.code, AttentionCode::WaitingForVolumes);
 }
 
 #[test]
@@ -820,6 +923,8 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
     let mut job = base_job(JobStatus::Sending);
     let item = queue_item_from_job(&job);
     assert_eq!(item.state, QueueItemState::Finalizing);
+    assert_eq!(item.post_state, QueuePostState::Finalizing);
+    assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
     assert_eq!(item.wait_reason, None);
     assert_eq!(item.output_share, None);
     assert_eq!(Job::from(&job).status, JobStatusGql::Sending);
@@ -843,6 +948,7 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
         job.send_wait = Some(wait);
         let item = queue_item_from_job(&job);
         assert_eq!(item.state, QueueItemState::Finalizing);
+        assert_eq!(item.delivery_stage, Some(QueueDeliveryStage::Sending));
         assert_eq!(item.wait_reason, Some(reason));
         assert_eq!(item.output_share.as_ref().unwrap().path, "tv/Sample");
         assert_eq!(item.download_wait_reason, None);
@@ -852,7 +958,35 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
             let row = inner.jobs.first().unwrap();
             queue_item_from_job(&row.view(&inner.globals).list_info())
         });
+        assert_eq!(listed.state, item.state);
+        assert_eq!(listed.delivery_stage, item.delivery_stage);
         assert_eq!(listed.wait_reason, item.wait_reason);
         assert_eq!(listed.output_share, item.output_share);
     }
+}
+
+// A move to the complete folder is the other half of `FINALIZING`, and no
+// other state has a delivery stage, one that ended or a paused send included.
+#[test]
+fn only_a_job_being_delivered_has_a_delivery_stage() {
+    let moving = queue_item_from_job(&base_job(JobStatus::Moving));
+    assert_eq!(moving.state, QueueItemState::Finalizing);
+    assert_eq!(moving.delivery_stage, Some(QueueDeliveryStage::Moving));
+    for status in [
+        JobStatus::Queued,
+        JobStatus::Downloading,
+        JobStatus::Extracting,
+        JobStatus::PostProcessing,
+        JobStatus::Complete,
+        JobStatus::Paused,
+        JobStatus::Seeding,
+    ] {
+        let item = queue_item_from_job(&base_job(status));
+        assert_eq!(item.delivery_stage, None, "{:?}", item.state);
+    }
+    let mut paused = base_job(JobStatus::Sending);
+    paused.run_state = weaver_server_core::RunState::Paused;
+    let item = queue_item_from_job(&paused);
+    assert_eq!(item.state, QueueItemState::Paused);
+    assert_eq!(item.delivery_stage, None);
 }

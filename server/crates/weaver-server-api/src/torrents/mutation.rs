@@ -461,8 +461,8 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
-    /// Add `urls` as one tier after the torrent's last; the ones it lists
-    /// already are left out.
+    /// Add `urls` as one tier after the torrent's last. One it lists already
+    /// stays where it is and counts as yours, so it may be at any address.
     #[graphql(guard = "ControlGuard")]
     async fn add_torrent_trackers(
         &self,
@@ -513,9 +513,10 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
-    /// Add `urls` to the torrent's web seeds; the ones it lists already are
-    /// left out. Each is percent-decoded and must parse with an http,
-    /// https or ftp scheme, else nothing is added (INVALID_INPUT).
+    /// Add `urls` to the torrent's web seeds. One it lists already stays
+    /// where it is and counts as yours, so it may be at any address. Each is
+    /// percent-decoded and must parse with an http, https or ftp scheme,
+    /// else nothing is added (INVALID_INPUT).
     #[graphql(guard = "ControlGuard")]
     async fn add_torrent_web_seeds(
         &self,

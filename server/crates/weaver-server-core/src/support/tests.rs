@@ -198,6 +198,8 @@ fn live_info(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: vec![TerminalDiscard {
             file_index: 1,
             filename: format!("{SENTINEL}.par2"),

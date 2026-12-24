@@ -79,6 +79,8 @@ impl JobReport {
             phase_progress: self.phase_progress,
             failed_bytes: 0,
             health: WHOLE,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 
-use async_graphql::{Enum, InputObject, SimpleObject, Upload};
+use async_graphql::{ComplexObject, Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -277,6 +277,28 @@ impl From<weaver_server_core::jobs::share_send::SendWait> for QueueWaitReason {
     }
 }
 
+/// Which part of its delivery a finished job is in.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+pub enum QueueDeliveryStage {
+    /// Its files are moved to the complete folder.
+    Moving,
+    /// Its files are sent to an SMB share, or wait for the share.
+    Sending,
+}
+
+impl QueueDeliveryStage {
+    // The stage of a row that reads as `state`: only `FINALIZING` is a
+    // delivery, and a send alone is told apart from it.
+    fn of(info: &weaver_server_core::JobInfo, state: QueueItemState) -> Option<Self> {
+        if state != QueueItemState::Finalizing {
+            return None;
+        }
+        let sending = info.post_state == weaver_server_core::PostState::Sending
+            || info.status == weaver_server_core::JobStatus::Sending;
+        Some(if sending { Self::Sending } else { Self::Moving })
+    }
+}
+
 /// Where on an SMB share a job's files were sent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "OutputShare")]
@@ -296,6 +318,32 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
             host: output.host.clone(),
             share: output.share.clone(),
             path: output.path.clone(),
+        }
+    }
+}
+
+/// What an attention object says of its item. `as_str` is its one conversion
+/// to the released `code`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttentionCode {
+    JobFailed,
+    Attention,
+    Cancelled,
+    WaitingForVolumes,
+    AwaitingRepair,
+    UnhealthyArticles,
+}
+
+impl AttentionCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::JobFailed => "JOB_FAILED",
+            Self::Attention => "ATTENTION",
+            Self::Cancelled => "CANCELLED",
+            Self::WaitingForVolumes => "WAITING_FOR_VOLUMES",
+            Self::AwaitingRepair => "AWAITING_REPAIR",
+            Self::UnhealthyArticles => "UNHEALTHY_ARTICLES",
         }
     }
 }
@@ -420,9 +468,21 @@ impl From<&weaver_server_core::jobs::share_send::ShareSendFailure> for ShareSend
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(complex)]
 pub struct QueueAttention {
-    pub code: String,
+    #[graphql(skip)]
+    pub code: AttentionCode,
     pub message: String,
+    /// The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+    #[serde(default)]
+    pub lost_bytes: Option<u64>,
+}
+
+#[ComplexObject]
+impl QueueAttention {
+    async fn code(&self) -> &'static str {
+        self.code.as_str()
+    }
 }
 
 /// Kind of manual queue move. Offset carries its distance in the mutation's
@@ -528,6 +588,11 @@ pub struct QueueItem {
     pub download_state: QueueDownloadState,
     #[serde(default = "default_queue_post_state")]
     pub post_state: QueuePostState,
+    /// Whether a `FINALIZING` job is moved to the complete folder or sent to
+    /// an SMB share, `SENDING` too while the share keeps it waiting
+    /// (`waitReason`); null in every other state.
+    #[serde(default)]
+    pub delivery_stage: Option<QueueDeliveryStage>,
     pub wait_reason: Option<QueueWaitReason>,
     pub download_wait_reason: Option<String>,
     pub download_retry_at_epoch_ms: Option<f64>,
@@ -2030,6 +2095,7 @@ fn queue_item_from_display(
         outcome: JobOutcome::of(&info.status),
         download_state: QueueDownloadState::from(info.download_state),
         post_state: QueuePostState::from(info.post_state),
+        delivery_stage: QueueDeliveryStage::of(info, state),
         wait_reason: wait_reason_for(info),
         download_wait_reason: info.download_wait_reason.clone(),
         download_retry_at_epoch_ms: info.download_retry_at_epoch_ms,
@@ -2093,6 +2159,7 @@ pub fn queue_item_from_submission(
         outcome: None,
         download_state: QueueDownloadState::Queued,
         post_state: QueuePostState::Idle,
+        delivery_stage: None,
         wait_reason: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -2680,38 +2747,47 @@ fn attention_for_live_job(
     if let Some(error) = &info.error {
         return Some(QueueAttention {
             code: match state {
-                QueueItemState::Failed => "JOB_FAILED".to_string(),
-                _ => "ATTENTION".to_string(),
+                QueueItemState::Failed => AttentionCode::JobFailed,
+                _ => AttentionCode::Attention,
             },
             message: error.clone(),
+            lost_bytes: None,
         });
     }
 
     match info.post_state {
         weaver_server_core::PostState::WaitingForVolumes => {
             return Some(QueueAttention {
-                code: "WAITING_FOR_VOLUMES".to_string(),
+                code: AttentionCode::WaitingForVolumes,
                 message: "Waiting for additional archive volumes before extraction can continue"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         weaver_server_core::PostState::AwaitingRepair => {
             return Some(QueueAttention {
-                code: "AWAITING_REPAIR".to_string(),
+                code: AttentionCode::AwaitingRepair,
                 message: "Waiting for verification or repair before extraction can resume"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         _ => {}
     }
 
-    if info.failed_bytes > 0 && state != QueueItemState::Completed {
+    // A loss recovery may still cover is no reason to act: only one past it,
+    // or one the feed gave the post up over, is.
+    let past_recovery = info
+        .critical_health
+        .is_some_and(|critical| info.health < critical);
+    if (past_recovery || info.feed_stop.is_some()) && state != QueueItemState::Completed {
         return Some(QueueAttention {
-            code: "UNHEALTHY_ARTICLES".to_string(),
+            code: AttentionCode::UnhealthyArticles,
             message: format!(
                 "{} bytes are currently missing or unhealthy for this item",
                 info.failed_bytes
             ),
+            lost_bytes: Some(info.failed_bytes),
         });
     }
 

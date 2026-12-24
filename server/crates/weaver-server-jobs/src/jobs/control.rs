@@ -656,6 +656,14 @@ pub struct JobInfo {
     // counter, which knows nothing of the repairs and discards that answered
     // its misses.
     pub health: u32,
+    // The health below which the job's recovery cannot make its losses whole.
+    // `None` until the job has lost an article, and for a torrent.
+    #[serde(default)]
+    pub critical_health: Option<u32>,
+    // Why the feed gave the post up, once its loss is past what recovery can
+    // make whole. `None` while recovery may cover what is lost.
+    #[serde(default)]
+    pub feed_stop: Option<crate::jobs::feed_verdict::FeedStop>,
     // Files the settlement dropped from the delivery, with the bytes each one
     // took out of the accounting. Empty for every job that discarded nothing.
     #[serde(default)]
@@ -734,6 +742,23 @@ pub struct JobInfo {
     pub created_at_epoch_ms: f64,
 }
 
+// How far a finished job's download got, from 0 to 1: what it brought of
+// the bytes it was out to bring, which are the post's less the optional
+// recovery it never had to fetch.
+pub fn ended_progress(
+    total_bytes: u64,
+    downloaded_bytes: u64,
+    optional_recovery_bytes: u64,
+    optional_recovery_downloaded_bytes: u64,
+) -> f64 {
+    let left = optional_recovery_bytes.saturating_sub(optional_recovery_downloaded_bytes);
+    let wanted = total_bytes.saturating_sub(left);
+    if wanted == 0 {
+        return 0.0;
+    }
+    (downloaded_bytes as f64 / wanted as f64).clamp(0.0, 1.0)
+}
+
 impl std::fmt::Debug for JobInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Destructured whole, so a new field is a compile error here rather
@@ -757,6 +782,8 @@ impl std::fmt::Debug for JobInfo {
             phase_progress,
             failed_bytes,
             health,
+            critical_health,
+            feed_stop,
             terminal_discards,
             total_files,
             completed_files,
@@ -802,6 +829,8 @@ impl std::fmt::Debug for JobInfo {
             .field("phase_progress", phase_progress)
             .field("failed_bytes", failed_bytes)
             .field("health", health)
+            .field("critical_health", critical_health)
+            .field("feed_stop", feed_stop)
             .field("terminal_discards", terminal_discards)
             .field("total_files", total_files)
             .field("completed_files", completed_files)

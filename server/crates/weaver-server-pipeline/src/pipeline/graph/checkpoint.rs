@@ -1545,7 +1545,7 @@ impl Pending {
                                 tracing::info!(
                                     job_id = job_id.0,
                                     stamp,
-                                    abandoned_files = verdict.abandoned_files.len(),
+                                    abandoned_files = verdict.abandoned_files().count(),
                                     "server feed verdict committed with checkpoint refusals"
                                 );
                             }

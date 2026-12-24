@@ -235,7 +235,15 @@ impl Pipeline {
             fetching_repair_data: false,
             post_state,
             run_state,
-            progress: Self::effective_progress(state),
+            progress: state
+                .assembly_progress()
+                .max(crate::jobs::handle::ended_progress(
+                    total,
+                    Self::effective_downloaded_bytes(state),
+                    optional_recovery_bytes,
+                    optional_recovery_downloaded_bytes,
+                ))
+                .clamp(0.0, 1.0),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -243,6 +251,8 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes,
             health,
+            critical_health: self.critical_health(state),
+            feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards,
             total_files: state.total_file_count() as u32,
             completed_files: self.completed_file_count(state),

@@ -249,7 +249,7 @@ async fn run_dead_post_refused(
             }
         }
     }
-    run.reason = pipeline.dead_post_reason(job_id).cloned();
+    run.reason = pipeline.dead_post_reason(job_id);
     run.lost = pipeline.lost_articles();
     (run.missing, run.unservable) = pipeline.missing_and_unservable_counts();
     run.cause = pipeline.terminal_cause(job_id);

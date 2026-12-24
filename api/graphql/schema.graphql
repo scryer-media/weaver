@@ -4732,8 +4732,8 @@ type MutationRoot {
 	"""
 	setTorrentRateLimits(id: Int!, uploadBps: Int, downloadBps: Int): Torrent!
 	"""
-	Add `urls` as one tier after the torrent's last; the ones it lists
-	already are left out.
+	Add `urls` as one tier after the torrent's last. One it lists already
+	stays where it is and counts as yours, so it may be at any address.
 	"""
 	addTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -4745,9 +4745,10 @@ type MutationRoot {
 	"""
 	removeTorrentTrackers(id: Int!, urls: [String!]!): Torrent!
 	"""
-	Add `urls` to the torrent's web seeds; the ones it lists already are
-	left out. Each is percent-decoded and must parse with an http,
-	https or ftp scheme, else nothing is added (INVALID_INPUT).
+	Add `urls` to the torrent's web seeds. One it lists already stays
+	where it is and counts as yours, so it may be at any address. Each is
+	percent-decoded and must parse with an http, https or ftp scheme,
+	else nothing is added (INVALID_INPUT).
 	"""
 	addTorrentWebSeeds(id: Int!, urls: [String!]!): Torrent!
 	"""
@@ -6916,8 +6917,12 @@ type QueryRoot {
 }
 
 type QueueAttention {
-	code: String!
 	message: String!
+	"""
+	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+	"""
+	lostBytes: Int
+	code: String!
 }
 
 """
@@ -6976,6 +6981,20 @@ type QueueCommandResult {
 	message: String
 	item: QueueItem
 	globalState: GlobalQueueState
+}
+
+"""
+Which part of its delivery a finished job is in.
+"""
+enum QueueDeliveryStage {
+	"""
+	Its files are moved to the complete folder.
+	"""
+	MOVING
+	"""
+	Its files are sent to an SMB share, or wait for the share.
+	"""
+	SENDING
 }
 
 """
@@ -7067,6 +7086,12 @@ type QueueItem {
 	outcome: JobOutcome
 	downloadState: QueueDownloadState!
 	postState: QueuePostState!
+	"""
+	Whether a `FINALIZING` job is moved to the complete folder or sent to
+	an SMB share, `SENDING` too while the share keeps it waiting
+	(`waitReason`); null in every other state.
+	"""
+	deliveryStage: QueueDeliveryStage
 	waitReason: QueueWaitReason
 	downloadWaitReason: String
 	downloadRetryAtEpochMs: Float
