@@ -1359,8 +1359,8 @@ async fn handle(
         ApiAction::ClientData(ClientDataAction::Load) => axum::Json(json!({})).into_response(),
         ApiAction::ClientData(ClientDataAction::Store) => unavailable("Client data"),
         ApiAction::Search(_) => unavailable("Search"),
-        ApiAction::TorrentCreator(_) => {
-            creator::torrent_creator(&ctx, &action, &params, scope).await
+        ApiAction::TorrentCreator(action) => {
+            creator::torrent_creator(&ctx, action, &params, scope).await
         }
     }
 }

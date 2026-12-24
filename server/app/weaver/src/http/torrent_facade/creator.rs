@@ -22,7 +22,10 @@ use weaver_server_core::torrents::{
     redacted_tracker_url, web_seed_without_secrets, without_web_seed_secrets,
 };
 
-use super::{Params, TorrentFacadeContext, internal, ok, percent_decoded, require, text};
+use super::{
+    Params, TorrentCreatorAction, TorrentFacadeContext, internal, ok, percent_decoded, require,
+    text,
+};
 
 /// qBittorrent's text for a task whose .torrent was made but whose seeding
 /// could not be added (`TorrentCreationTask`).
@@ -30,7 +33,7 @@ const SEEDING_FAILED: &str = "Failed to start seeding.";
 
 pub(super) async fn torrent_creator(
     ctx: &TorrentFacadeContext,
-    action: &str,
+    action: TorrentCreatorAction,
     params: &Params,
     scope: CallerScope,
 ) -> Response {
@@ -38,11 +41,10 @@ pub(super) async fn torrent_creator(
         return super::unavailable("Torrent creation");
     };
     match action {
-        "addTask" => add_task(ctx, creator, params, scope).await,
-        "status" => status(creator, params, scope).await,
-        "torrentFile" => torrent_file(creator, params, scope).await,
-        "deleteTask" => delete_task(creator, params).await,
-        _ => ctx.api().no_action(),
+        TorrentCreatorAction::AddTask => add_task(ctx, creator, params, scope).await,
+        TorrentCreatorAction::Status => status(creator, params, scope).await,
+        TorrentCreatorAction::TorrentFile => torrent_file(creator, params, scope).await,
+        TorrentCreatorAction::DeleteTask => delete_task(creator, params).await,
     }
 }
 
