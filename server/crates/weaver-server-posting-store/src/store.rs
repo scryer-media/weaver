@@ -174,6 +174,8 @@ pub enum StoreError {
     TorrentOptions(String),
     #[error(transparent)]
     Servers(#[from] ServerChoiceError),
+    #[error("the servers a job posts to cannot be stored: {0}")]
+    ServersUnwritable(#[source] weaver_json::JsonError),
     // A key held in memory only is gone at the next start: an archive
     // password is not stored under one.
     #[error(
@@ -492,8 +494,13 @@ fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
 
 // A job's chosen servers as stored: a JSON array of ids, or none for every
 // server that may post.
-fn encode_servers(servers: &[u32]) -> Option<String> {
-    (!servers.is_empty()).then(|| weaver_json::to_string(servers).unwrap_or_default())
+fn encode_servers(servers: &[u32]) -> Result<Option<String>, StoreError> {
+    if servers.is_empty() {
+        return Ok(None);
+    }
+    weaver_json::to_string(servers)
+        .map(Some)
+        .map_err(StoreError::ServersUnwritable)
 }
 
 fn decode_servers(text: &str) -> Result<Vec<u32>, StateError> {
@@ -625,6 +632,7 @@ where
         }
         check_tags(&job.tags)?;
         check_servers(&job.servers)?;
+        let servers = encode_servers(&job.servers)?;
         let sealed = match &job.password {
             Some(password) => {
                 let key = self
@@ -649,6 +657,7 @@ where
                 let torrent = Arc::clone(&torrent);
                 let failed = Arc::clone(&failed);
                 let sealed = Arc::clone(&sealed);
+                let servers = servers.clone();
                 Box::pin(async move {
                     let id = reserve_next_job_id_tx(tx).await?;
                     let id = db_i64(id);
@@ -680,7 +689,7 @@ where
                             SqlArg::OptI64(settled_at),
                             SqlArg::OptText(code),
                             SqlArg::OptText(text),
-                            SqlArg::OptText(encode_servers(&job.servers)),
+                            SqlArg::OptText(servers),
                             SqlArg::OptI64(
                                 job.password.as_ref().map(|password| password.place.code()),
                             ),
