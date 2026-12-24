@@ -388,6 +388,10 @@ impl Announcing {
     /// the pause has counted what the torrent lacks: the pause waits for a
     /// storage turn between the two. `writes` of its pieces are with their
     /// storage meanwhile.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the held storage turn is what keeps the pause waiting"
+    )]
     async fn paused_behind_its_peer_stream(&self, writes: usize) {
         let live = &self.h.live;
         let turn = live.storage_turn().unwrap();
