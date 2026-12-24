@@ -10,25 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 use thing::{
-    Decision, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, Thing, decided, engine,
-    judge, judge_all, judge_on, keep, source, thing as a_thing,
+    Decision, FAILS_UNDER_WITH, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, SHAPE,
+    Seen, Thing, decided, engine, judge, judge_all, judge_on, keep, mixed_rules, mixed_subjects,
+    seen, sized, source, thing as a_thing,
 };
 use weaver_rules::{
     DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
     OutputProblemKind, RuleId, Scalar,
 };
-
-const SHAPE: &str = r#"package weaver.job.rule_7
-import rego.v1
-
-keep if {
-    input.facts.done
-    input.facts.free > 0
-    input.thing.name == "lamp"
-}
-
-labels := ["kept"] if keep
-"#;
 
 #[test]
 fn a_rule_that_matches_decides_and_one_that_does_not_is_no_match() {
@@ -302,4 +291,153 @@ fn a_clone_judges_the_same_on_another_thread() {
     let [one, other] = threads.map(|thread| thread.join().unwrap());
     assert_eq!(one, other);
     assert_eq!(one[1].limit, Some(40));
+}
+
+#[test]
+fn a_rule_that_fails_under_with_leaves_the_rules_after_it_alone() {
+    let after = "limit := count(input.thing.labels)\nnote := input.thing.name";
+    for fails in FAILS_UNDER_WITH {
+        let judged = seen(judge_all(&engine(&[fails, after]), &sized(0)));
+        assert_eq!(judged[0].1, Seen::Failed(Failure::Runtime), "{fails}");
+        let alone = Decision {
+            limit: Some(2),
+            note: Some("lamp".to_owned()),
+            ..Decision::default()
+        };
+        assert_eq!(judged[1].1, Seen::Decided(alone), "{fails}");
+    }
+}
+
+#[test]
+fn a_rule_that_fails_under_with_judges_the_next_subject_normally() {
+    for fails in FAILS_UNDER_WITH {
+        let engine = engine(&[fails]);
+        let mut evaluator = engine.evaluator();
+        let mut out = Vec::new();
+        evaluator.judge(&sized(0), |_| true, &mut out);
+        assert_eq!(
+            seen(std::mem::take(&mut out))[0].1,
+            Seen::Failed(Failure::Runtime),
+            "{fails}"
+        );
+        evaluator.judge(&sized(40), |_| true, &mut out);
+        assert_eq!(seen(out), seen(judge_all(&engine, &sized(40))), "{fails}");
+    }
+}
+
+#[test]
+fn rules_together_come_to_what_each_comes_to_alone() {
+    let (rules, subjects) = (mixed_rules(), mixed_subjects());
+    let sources: Vec<_> = (1..)
+        .zip(&rules)
+        .map(|(id, rego)| source(id, rego))
+        .collect();
+    let (together, refused) = Engine::<Thing>::build(&sources);
+    assert_eq!(refused, []);
+    let mut evaluator = together.evaluator();
+    let mut kinds = [false; 4];
+    for subject in &subjects {
+        let mut judged = Vec::new();
+        evaluator.judge(subject, |_| true, &mut judged);
+        let judged = seen(judged);
+        let alone: Vec<_> = sources
+            .iter()
+            .flat_map(|rule| {
+                let (engine, refused) = Engine::<Thing>::build(&[*rule]);
+                assert_eq!(refused, []);
+                seen(judge_all(&engine, subject))
+            })
+            .collect();
+        assert_eq!(judged, alone);
+        for (_, outcome) in judged {
+            kinds[match outcome {
+                Seen::NoMatch => 0,
+                Seen::Decided(_) => 1,
+                Seen::Held(_) => 2,
+                Seen::Failed(_) => 3,
+            }] = true;
+        }
+    }
+    assert_eq!(kinds, [true; 4]);
+}
+
+#[test]
+fn a_rule_out_of_time_takes_none_from_the_others() {
+    // No time at all, but nobody looks at the clock until a rule has done
+    // more work than any of the small ones does, though not more than all.
+    let limits = Limits {
+        eval_time: Duration::from_nanos(1),
+        timer_check_interval: 400.try_into().unwrap(),
+        ..Thing::limits()
+    };
+    let long = "xs := [1, 2, 3, 4, 5, 6, 7, 8, 9]\n\
+                keep if {\n  input.thing.size == 40\n  \
+                count([1 | some a in xs; some b in xs; some c in xs; a + b + c == 99]) == 0\n}";
+    let small = "limit := input.thing.size + count([1 | some l in input.thing.labels; l != \"\"])";
+    let rules: Vec<_> = (1..=60)
+        .map(|id| source(id, if id == 3 { long } else { small }))
+        .collect();
+    let (engine, refused) = Engine::<Thing>::build_with_limits(&rules, limits);
+    assert_eq!(refused, []);
+    let mut evaluator = engine.evaluator();
+    for (size, of_long) in [
+        (40, Seen::Failed(Failure::TimeLimit)),
+        (41, Seen::NoMatch),
+        (40, Seen::Failed(Failure::TimeLimit)),
+    ] {
+        let mut out = Vec::new();
+        evaluator.judge(&sized(size), |_| true, &mut out);
+        let judged = seen(out);
+        assert_eq!(judged.len(), rules.len());
+        for (rule, outcome) in judged {
+            if rule == RuleId(3) {
+                assert_eq!(outcome, of_long);
+            } else {
+                let limit = Decision {
+                    limit: Some(size + 2),
+                    ..Decision::default()
+                };
+                assert_eq!(outcome, Seen::Decided(limit), "{rule:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_evaluator_answers_for_the_subject_it_is_given() {
+    let engine = engine(&[
+        "limit := input.thing.size",
+        "big if input.thing.size > 50\nkeep if big",
+        "note := input.thing.name",
+    ]);
+    let mut other = sized(60);
+    other.field("name", Scalar::Text("chair".into()));
+    let mut evaluator = engine.evaluator();
+    let mut out = Vec::new();
+    evaluator.judge(&a_thing(), |_| true, &mut out);
+    evaluator.judge(&other, |_| true, &mut out);
+    let limit = |limit| {
+        Seen::Decided(Decision {
+            limit: Some(limit),
+            ..Decision::default()
+        })
+    };
+    let note = |note: &str| {
+        Seen::Decided(Decision {
+            note: Some(note.to_owned()),
+            ..Decision::default()
+        })
+    };
+    let outcomes: Vec<_> = seen(out).into_iter().map(|(_, outcome)| outcome).collect();
+    assert_eq!(
+        outcomes,
+        [
+            limit(40),
+            Seen::NoMatch,
+            note("lamp"),
+            limit(60),
+            Seen::Decided(keep()),
+            note("chair"),
+        ]
+    );
 }

@@ -84,6 +84,8 @@ pub use options::{
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
+#[cfg(test)]
+pub(crate) use peer_sources::announce_stats;
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
 pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 

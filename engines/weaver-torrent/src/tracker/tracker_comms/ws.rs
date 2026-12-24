@@ -127,13 +127,11 @@ impl Credentials {
             let run = first.clone();
             let until = Instant::now() + run.stopped.run_end;
             async move {
-                let final_counts = async {
-                    run.status.0.signalling.run_stopped.notified().await;
-                    run.stats.run_ended().await
-                };
-                tokio::time::timeout_at(until, final_counts)
-                    .await
-                    .unwrap_or_else(|_| run.stats.get())
+                let stopped = run.status.0.signalling.run_stopped.notified();
+                match tokio::time::timeout_at(until, stopped).await {
+                    Ok(()) => run_ended_by(&run.stats, until).await,
+                    Err(_) => run.stats.get(),
+                }
             }
             .boxed()
         } else {

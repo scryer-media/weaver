@@ -24,6 +24,7 @@ use crate::judge::NewSource;
 use crate::ports::{Action, Changed, Clock, JobActions, JobSource, Planned};
 use crate::service::{RuleLimits, RulesService};
 
+mod measure;
 mod operations;
 mod passes;
 mod units;

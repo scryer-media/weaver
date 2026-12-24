@@ -29,7 +29,7 @@ use crate::{file_ops::Verdict, piece_tracker::PieceTracker, type_aliases::PeerHa
 use super::{peer::rate_estimator, peers::PeerStates, stats::atomic::AtomicStats};
 
 use crate::torrent_state::{
-    RunCounters, TorrentTotals, paused::TorrentStatePaused, utils::TimedExistence,
+    EndingRun, RunCounters, TorrentTotals, paused::TorrentStatePaused, utils::TimedExistence,
 };
 
 use super::{OPTIMISTIC_DISK_RETRY, RunGauges, TorrentStateLive, TorrentStateLocked};
@@ -546,9 +546,14 @@ impl TorrentStateLive {
         // sets off can miss it: libtorrent's `torrent::do_pause` disconnects
         // every connection, each counting the block it was cut in
         // (`peer_connection::disconnect`), before `stop_announcing` builds
-        // `stopped`.
+        // `stopped`. The end drops the run's peer stream, which may stop its
+        // announcing before what it lacks is counted below.
+        let (left, left_bytes) = watch::channel(None);
         self.tasks.close();
-        *self.shared.ending_run.lock() = Some(self.tasks.clone());
+        *self.shared.ending_run.lock() = Some(EndingRun {
+            tasks: self.tasks.clone(),
+            left_bytes,
+        });
         self.cancellation_token.cancel();
         if let Some(session) = self.shared.session.upgrade() {
             session.finish_rtc(self.shared.info_hashes);
@@ -586,9 +591,9 @@ impl TorrentStateLive {
         // the storage: the result of its write still comes (`ended_run`).
         let chunk_tracker = piece_tracker.into_chunks();
 
-        *self.shared.last_run.lock() = Some(RunCounters {
-            left_bytes: chunk_tracker.bytes_left(),
-        });
+        let left_bytes = chunk_tracker.bytes_left();
+        *self.shared.last_run.lock() = Some(RunCounters { left_bytes });
+        left.send_replace(Some(left_bytes));
         // Under the lock a closing connection counts under, so what it
         // drops counts in this run or after it, once.
         let mut moved = self.shared.moved.lock();
