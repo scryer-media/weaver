@@ -6,7 +6,7 @@ use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
 use super::live::Live;
-use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
+use super::{ActionError, Asked, Inner, StateFault, TorrentService, locked, state_error};
 use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
@@ -67,7 +67,7 @@ impl TorrentService {
     /// fails to give is said, and shown with the service's warnings: the
     /// tick starts then, the torrents read so far run, and each tick reads
     /// that page again until the load ends.
-    pub async fn start_seated(&self) -> Result<(), String> {
+    pub async fn start_seated(&self) -> Result<(), StateFault> {
         let through = self.begin().await?;
         if let Some(queue) = self.queue() {
             queue.state().classes().seat(self.class());
@@ -696,7 +696,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
             SchedulerError::InvalidInput(reason)
         }
         ActionError::Moving => SchedulerError::InvalidInput(error.to_string()),
-        ActionError::State(reason) => SchedulerError::Internal(reason),
+        ActionError::State(fault) => SchedulerError::Internal(fault.to_string()),
         ActionError::Stopping => SchedulerError::Internal(error.to_string()),
         ActionError::Rename(refusal) => match refusal.code {
             RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {

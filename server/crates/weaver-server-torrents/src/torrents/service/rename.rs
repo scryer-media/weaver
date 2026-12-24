@@ -8,7 +8,7 @@
 
 use super::moves::Moving;
 use super::retire::{held_of, held_tops};
-use super::{ActionError, TorrentService, state_error};
+use super::{ActionError, StateFault, TorrentService, state_error};
 use crate::jobs::JobId;
 use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::files::valid_name;
@@ -254,7 +254,7 @@ impl TorrentService {
             .map_err(ActionError::Rename)
         })
         .await
-        .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
+        .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 
     // The files `changes` picks from the names they go by now renamed,
@@ -286,7 +286,7 @@ impl TorrentService {
         let service = self.clone();
         work.run(async move { service.rename_files_now(job_id, changes).await })
             .await
-            .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
+            .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 
     // `rename_files`, on a task of its own.
@@ -432,7 +432,7 @@ impl TorrentService {
             Ok(rows)
         })
         .await
-        .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
+        .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?
     }
 }
 

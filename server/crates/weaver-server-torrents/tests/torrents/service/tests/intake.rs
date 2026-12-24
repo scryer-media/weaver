@@ -502,9 +502,9 @@ fn percent_decoded(value: &str) -> Vec<u8> {
     bytes
 }
 
-// What a gated tracker heard: each announce's info hash and its event, ""
-// for none, in order.
-type Heard = tokio::sync::watch::Receiver<Vec<(Vec<u8>, String)>>;
+// What a gated tracker heard: each announce's info hash and what it told,
+// in order.
+type Heard = tokio::sync::watch::Receiver<Vec<(Vec<u8>, Told)>>;
 
 // A tracker on loopback that answers every announce once its gate holds
 // the compact peers to name: its port, the gate, and what it heard.
@@ -544,7 +544,7 @@ async fn gated_tracker() -> (u16, tokio::sync::watch::Sender<Option<Vec<u8>>>, H
                         .unwrap_or_default()
                 };
                 let hash = percent_decoded(field("info_hash"));
-                let event = field("event").to_owned();
+                let event = Told::of(Some(field("event")));
                 heard.send_modify(|heard| heard.push((hash, event)));
                 let Ok(peers) = opened
                     .wait_for(Option::is_some)
@@ -582,12 +582,12 @@ impl Fetching {
     }
 
     // The events its tracker heard under the 20-byte `hash`, in order.
-    fn events(&self, hash: &[u8]) -> Vec<String> {
+    fn events(&self, hash: &[u8]) -> Vec<Told> {
         self.heard
             .borrow()
             .iter()
             .filter(|(heard, _)| heard == hash)
-            .map(|(_, event)| event.clone())
+            .map(|(_, event)| *event)
             .collect()
     }
 
@@ -658,7 +658,7 @@ async fn a_magnet_moved_to_i2p_releases_its_ip_fetch_before_claiming_the_hash_ag
         .await
         .unwrap();
     add.heard
-        .wait_for(|heard| heard.iter().any(|(_, event)| event == "stopped"))
+        .wait_for(|heard| heard.iter().any(|(_, event)| *event == Told::Stopped))
         .await
         .unwrap();
     let fetch = loop {
@@ -681,7 +681,7 @@ async fn a_magnet_moved_to_i2p_releases_its_ip_fetch_before_claiming_the_hash_ag
             .all(|tracker| tracker.url == hidden)
     );
     rig.service.stop().await;
-    assert_eq!(add.events(&hash), ["started", "stopped"]);
+    assert_eq!(add.events(&hash), [Told::Started, Told::Stopped]);
 }
 
 // A peer on loopback holding the hybrid's metainfo and none of its pieces,
@@ -773,10 +773,13 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
     // `stopped` only if that `started` was answered before the stop.
     let (v1_hash, v2_hash) = (v1.0.to_vec(), v2.0[..20].to_vec());
     for (add, own, other) in [(&v1_add, &v1_hash, &v2_hash), (&v2_add, &v2_hash, &v1_hash)] {
-        assert_eq!(add.events(own), ["started", "stopped"]);
+        assert_eq!(add.events(own), [Told::Started, Told::Stopped]);
         let grown = add.events(other);
         assert!(
-            ["", "started", "started stopped"].contains(&grown.join(" ").as_str()),
+            matches!(
+                grown[..],
+                [] | [Told::Started] | [Told::Started, Told::Stopped]
+            ),
             "{grown:?}"
         );
         assert!(add.hashes().iter().all(|hash| hash == own || hash == other));
@@ -872,10 +875,11 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     }
     assert!(!waiting.is_finished());
 
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let_mark.send(()).unwrap();
     let removed = removing.await.unwrap();
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     assert!(removed.is_err());
     waiting.await.unwrap();
 
@@ -905,7 +909,7 @@ async fn an_ended_add_whose_failure_is_dropped_on_its_way_is_not_waited_for() {
     rig.service.inner.holds.fail.set(failing, fail_released);
     let failure = tokio::spawn({
         let service = rig.service.clone();
-        async move { service.fail(ended, "cut short".to_owned()).await }
+        async move { service.fail(ended, "cut short".into()).await }
     });
     at_fail.await.unwrap();
     let mut retired = rig.service.retired();
@@ -1049,7 +1053,7 @@ async fn started_and_answered(
     updates: &mut updates::TorrentUpdates,
 ) {
     let (stream, event) = heard_event(listener).await;
-    assert_eq!(event.as_deref(), Some("started"));
+    assert_eq!(event, Told::Started);
     while !updates.next().await.torrents[0].trackers[0].updating {}
     answer_no_peers(stream).await;
     loop {
@@ -1080,7 +1084,7 @@ async fn a_magnet_paused_or_removed_while_its_metainfo_is_fetched_stops_at_its_t
 
     rig.service.pause(job_id).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     // The ended fetch's table, given late, is not the paused magnet's.
     assert!(table.is_some());
@@ -1099,7 +1103,7 @@ async fn a_magnet_paused_or_removed_while_its_metainfo_is_fetched_stops_at_its_t
 
     rig.service.remove(job_id, false).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.stop().await;
 }
@@ -1126,7 +1130,7 @@ async fn a_magnet_removed_before_its_metainfo_leaves_no_directory() {
 
     rig.service.pause(job_id).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.remove(job_id, false).await.unwrap();
     assert!(rig.service.torrent(job_id).await.is_none());
@@ -1183,11 +1187,11 @@ async fn webrtc_rule_edit_restarts_only_a_changed_fetch_on_the_same_route() {
         let mut events = Vec::new();
         for _ in 0..2 {
             let (stream, event) = heard_event(&listener).await;
-            events.push(event.unwrap());
+            events.push(event);
             answer_no_peers(stream).await;
         }
         events.sort();
-        assert_eq!(events, ["started", "stopped"]);
+        assert_eq!(events, [Told::Started, Told::Stopped]);
         while !updates.next().await.torrents[0]
             .trackers
             .iter()
@@ -1259,7 +1263,7 @@ async fn an_outdated_session_never_strands_a_fetch_under_an_intent_write() {
     }
 
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.follow_routes().await;
     rig.service.resume(job).await.unwrap();
@@ -1296,11 +1300,11 @@ async fn a_magnet_fetching_when_its_route_changes_fetches_again_on_the_new_route
     let mut events = Vec::new();
     for _ in 0..2 {
         let (stream, event) = heard_event(&listener).await;
-        events.push(event.unwrap());
+        events.push(event);
         answer_no_peers(stream).await;
     }
     events.sort();
-    assert_eq!(events, ["started", "stopped"]);
+    assert_eq!(events, [Told::Started, Told::Stopped]);
     let live = rig.service.inner.live.lock().await;
     assert_eq!(live[&job_id].route.key(), Some(&new));
     assert!(matches!(
@@ -1354,7 +1358,7 @@ async fn a_magnet_added_paused_announces_only_once_resumed() {
     // fetch, one presence.
     rig.service.remove(job_id, false).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.stop().await;
 }

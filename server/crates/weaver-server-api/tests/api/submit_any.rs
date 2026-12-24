@@ -463,7 +463,7 @@ async fn with_no_torrent_class_seated_a_torrent_is_refused_by_the_registry() {
     use weaver_server_core::jobs::class::AddRefusal;
     let rig = rig_seated(false).await;
     let refusal = AddRefusal::not_running(Protocol::Torrent).text;
-    let disabled = Protocol::Torrent.names().disabled_code;
+    let disabled = Protocol::Torrent.names().disabled_code.as_str();
 
     let hash = "0123456789abcdef0123456789abcdef01234567";
     for response in [

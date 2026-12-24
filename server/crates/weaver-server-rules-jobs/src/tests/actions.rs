@@ -428,7 +428,10 @@ fn every_refusal_has_a_result() {
         (ActionError::Invalid(said()), NotApplicable),
         (ActionError::Conflict(said()), NotApplicable),
         (ActionError::Moving, NotApplicable),
-        (ActionError::State(said()), Failed),
+        (
+            ActionError::State(StateError::Database(said()).into()),
+            Failed,
+        ),
         (ActionError::Forbidden(said()), Failed),
         (ActionError::Stopping, Failed),
         (

@@ -3,7 +3,8 @@
 
 //! Loads checked sources into Regorus.
 
-use crate::family::{Family, HeadKind};
+use crate::diagnostic::DiagnosticCause;
+use crate::family::{Family, HeadKind, Name};
 use crate::rule::{PACKAGE_ROOT, RuleId, package_leaf, rule_package};
 use crate::source::LOADED_LENGTHS;
 
@@ -12,6 +13,31 @@ const DECISION: &str = "decision";
 
 /// What Regorus calls a rule's source in its messages.
 pub(crate) const SOURCE_NAME: &str = "rule";
+
+/// Why a rule could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CompileError {
+    /// Regorus refused it. Its errors carry a text alone, which is for display
+    /// only.
+    #[error("{detail}")]
+    Regorus { detail: String },
+}
+
+impl CompileError {
+    pub(crate) fn regorus(error: impl ToString) -> Self {
+        Self::Regorus {
+            detail: error.to_string(),
+        }
+    }
+}
+
+impl From<CompileError> for DiagnosticCause {
+    fn from(error: CompileError) -> Self {
+        match error {
+            CompileError::Regorus { detail } => Self::Regorus { detail },
+        }
+    }
+}
 
 pub(crate) fn engine() -> regorus::Engine {
     let mut engine = regorus::Engine::new();
@@ -25,21 +51,21 @@ pub(crate) fn load<F: Family>(
     engine: &mut regorus::Engine,
     id: RuleId,
     text: String,
-) -> Result<(), String> {
+) -> Result<(), CompileError> {
     engine
         .add_policy(SOURCE_NAME.to_owned(), text)
         .and_then(|_| engine.add_policy("wrapper".to_owned(), wrapper::<F>(id)))
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(CompileError::regorus)
 }
 
 /// Analyses everything loaded, which Regorus otherwise does at the first
 /// evaluation.
-pub(crate) fn prepare(engine: &mut regorus::Engine) -> Result<(), String> {
+pub(crate) fn prepare(engine: &mut regorus::Engine) -> Result<(), CompileError> {
     engine
         .eval_bool_query("true".to_owned(), false)
         .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(CompileError::regorus)
 }
 
 fn wrapper_package<F: Family>(id: RuleId) -> String {
@@ -57,13 +83,13 @@ fn wrapper<F: Family>(id: RuleId) -> String {
     let rule = rule_package::<F>(id);
     let heads: Vec<String> = F::HEADS
         .iter()
-        .map(|head| {
-            let default = match head.kind {
+        .map(|spec| {
+            let default = match spec.kind {
                 HeadKind::Flag => "false",
                 HeadKind::Uint { .. } | HeadKind::Text { .. } => "null",
                 HeadKind::TextList { .. } => "[]",
             };
-            let name = head.name;
+            let name = spec.head.name();
             format!("  \"{name}\": object.get(data.{rule}, \"{name}\", {default})")
         })
         .collect();

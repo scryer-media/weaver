@@ -1400,9 +1400,10 @@ async fn a_removal_whose_mark_is_refused_removes_nothing() {
     rig.service.open().await.unwrap();
     let (job_id, dir) = with_every_piece(&rig).await;
     let files = files_under(&dir);
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let removed = rig.service.remove(job_id, true).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     let error = removed.expect_err("the removal fails");
     assert!(
         error.to_string().contains("could not be recorded"),
@@ -1441,9 +1442,10 @@ async fn a_removal_whose_mark_finds_no_room_goes_on() {
         .push_back(crate::StateError::OutOfSpace(
             "database or disk is full".into(),
         ));
-    crate::torrents::persistence::MARK_REFUSED.store(1, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::NoRoom);
     let removed = rig.service.remove(job_id, true).await;
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     removed.unwrap();
     assert_eq!(heard.recv().await, Some(ArchiveNews::Kept(job_id)));
     assert!(rig.service.torrent(job_id).await.is_none(), "not live");
@@ -2026,22 +2028,12 @@ async fn a_move_whose_held_write_fails_leaves_the_destination_held_and_unset() {
     let (job_id, dir) = with_every_piece(&rig).await;
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    rig.service
-        .inner
-        .holds
-        .seams
-        .sync_held_fails
-        .store(1, Ordering::Relaxed);
+    *locked(&rig.service.inner.holds.seams.sync_held_fails) = Some(HeldWrite::AfterMove);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    rig.service
-        .inner
-        .holds
-        .seams
-        .sync_held_fails
-        .store(0, Ordering::Relaxed);
+    *locked(&rig.service.inner.holds.seams.sync_held_fails) = None;
     moved.unwrap();
     let there = PathBuf::from(
         rig.service
@@ -2069,22 +2061,12 @@ async fn a_move_whose_destination_cannot_be_held_moves_nothing() {
     let files = files_under(&dir);
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    rig.service
-        .inner
-        .holds
-        .seams
-        .sync_held_fails
-        .store(2, Ordering::Relaxed);
+    *locked(&rig.service.inner.holds.seams.sync_held_fails) = Some(HeldWrite::BeforeMove);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    rig.service
-        .inner
-        .holds
-        .seams
-        .sync_held_fails
-        .store(0, Ordering::Relaxed);
+    *locked(&rig.service.inner.holds.seams.sync_held_fails) = None;
     let error = moved.expect_err("the move is refused");
     assert!(error.to_string().contains("not moved"), "{error}");
     assert_eq!(files_under(&dir), files, "nothing moved");
@@ -2218,9 +2200,7 @@ async fn a_failure_while_a_removal_writes_its_mark_leaves_it_to_the_removal() {
     let mut retired = rig.service.retired();
     let (removing, release) = hold_the_mark(&rig, job_id, true).await;
 
-    rig.service
-        .fail(job_id, "the disk went away".to_owned())
-        .await;
+    rig.service.fail(job_id, "the disk went away".into()).await;
     assert!(
         rig.service.inner.live.lock().await.contains_key(&job_id),
         "the failure does not take it"
@@ -2425,14 +2405,13 @@ async fn a_failure_held_by_a_removal_whose_mark_is_refused_fails_the_torrent() {
     let (job_id, dir) = with_every_piece(&rig).await;
     let files = files_under(&dir);
     let mut retired = rig.service.retired();
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let (removing, release) = hold_the_mark(&rig, job_id, true).await;
-    rig.service
-        .fail(job_id, "the disk went away".to_owned())
-        .await;
+    rig.service.fail(job_id, "the disk went away".into()).await;
     release.send(()).unwrap();
     let removed = removing.await.unwrap();
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     assert!(matches!(removed, Err(ActionError::State(_))), "{removed:?}");
 
     retired.wait_for(|retired| *retired >= 1).await.unwrap();
@@ -2683,7 +2662,7 @@ async fn counting_tracker(
     peer: std::net::SocketAddrV4,
 ) -> (
     String,
-    tokio::sync::mpsc::UnboundedReceiver<(String, u64, u64)>,
+    tokio::sync::mpsc::UnboundedReceiver<(Told, u64, u64)>,
 ) {
     use tokio::io::AsyncWriteExt;
 
@@ -2701,7 +2680,7 @@ async fn counting_tracker(
                     .find_map(|(key, value)| (key == name).then_some(value))
             };
             let announce = (
-                param("event").unwrap_or_default().to_owned(),
+                Told::of(param("event")),
                 param("downloaded").unwrap().parse().unwrap(),
                 param("left").unwrap().parse().unwrap(),
             );
@@ -2762,10 +2741,7 @@ async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_pau
         .unwrap();
     tracked(&rig.service, job_id, &url).await;
     at_gate.await.unwrap();
-    assert_eq!(
-        announces.recv().await.unwrap(),
-        ("started".to_owned(), 0, size)
-    );
+    assert_eq!(announces.recv().await.unwrap(), (Told::Started, 0, size));
     let handle = handle_of(&rig.service, job_id).await;
     announces_answered(&rig.service, job_id).await;
     rig.service.pause(job_id).await.unwrap();
@@ -2788,20 +2764,14 @@ async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_pau
     assert!(handle.stats().finished);
     assert!(handle.live().is_none(), "its completion resumed it");
     // What it lacked as it was paused.
-    assert_eq!(
-        announces.recv().await.unwrap(),
-        ("stopped".to_owned(), size, size)
-    );
+    assert_eq!(announces.recv().await.unwrap(), (Told::Stopped, size, size));
 
     rig.service.resume(job_id).await.unwrap();
-    assert_eq!(
-        announces.recv().await.unwrap(),
-        ("started".to_owned(), 0, 0)
-    );
+    assert_eq!(announces.recv().await.unwrap(), (Told::Started, 0, 0));
     announces_answered(&rig.service, job_id).await;
-    for event in ["completed", ""] {
+    for event in [Told::Completed, Told::Regular] {
         rig.service.reannounce(job_id).await.unwrap();
-        assert_eq!(announces.recv().await.unwrap(), (event.to_owned(), 0, 0));
+        assert_eq!(announces.recv().await.unwrap(), (event, 0, 0));
         announces_answered(&rig.service, job_id).await;
     }
     settled_since(&rig.service, job_id).await;
@@ -2809,10 +2779,7 @@ async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_pau
     let row = rig.service.snapshot().row(job_id).unwrap();
     assert_eq!(row.view.state, TorrentState::Seeding);
     rig.service.stop().await;
-    assert_eq!(
-        announces.recv().await.unwrap(),
-        ("stopped".to_owned(), 0, 0)
-    );
+    assert_eq!(announces.recv().await.unwrap(), (Told::Stopped, 0, 0));
     assert_eq!(uploaded(&seeding), size, "the piece was asked for again");
     seeding.stop().await;
 }

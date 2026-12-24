@@ -250,6 +250,24 @@ function torrentImportCodes(): string {
   return codes;
 }
 
+/** The code of torrents turned off, which the torrent import answers with by its protocol. */
+function torrentsDisabledCode(): string {
+  assert.match(
+    torrentImportCodes(),
+    /Protocol::Torrent\.names\(\)\.disabled_code/,
+  );
+  const model = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-jobs/src/jobs/model.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const code = model.match(/Self::Torrents => "([A-Z_]+)"/)?.[1];
+  assert.ok(code, "the code of torrents turned off was not found");
+  return code;
+}
+
 test("every code the daemon refuses with has a sentence here", () => {
   const source = [
     "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
@@ -259,7 +277,7 @@ test("every code the daemon refuses with has a sentence here", () => {
     "../../../server/crates/weaver-server-webhooks/src/refusal.rs",
   ]
     .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-    .concat(torrentImportCodes())
+    .concat(torrentImportCodes(), `"${torrentsDisabledCode()}"`)
     .join("\n");
   const codes = [
     ...new Set(
@@ -286,14 +304,17 @@ test("every code the daemon refuses with has a sentence here", () => {
 
 test("a change that needs the password checked again says so", () => {
   const code = "REAUTH_REQUIRED";
-  const guards = readFileSync(
-    new URL(
-      "../../../server/crates/weaver-server-api/src/auth/guards.rs",
-      import.meta.url,
+  const [guards, codes] = ["auth/guards.rs", "refusal_code.rs"].map((file) =>
+    readFileSync(
+      new URL(
+        `../../../server/crates/weaver-server-api/src/${file}`,
+        import.meta.url,
+      ),
+      "utf8",
     ),
-    "utf8",
   );
-  assert.ok(guards.includes(`"${code}"`));
+  assert.ok(guards!.includes("RefusalCode::ReauthRequired"));
+  assert.ok(codes!.includes(`ReauthRequired => "${code}"`));
   assert.equal(
     refusalMessage(
       english,

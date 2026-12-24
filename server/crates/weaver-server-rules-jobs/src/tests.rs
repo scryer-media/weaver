@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use weaver_rules::job::Unmeasured;
+use weaver_rules::job::{JobFact, JobField, Unmeasured};
 use weaver_rules::{Observation, Reads, Scalar};
 use weaver_server_composition::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_composition::proxies::{
@@ -331,18 +331,26 @@ const NOT_READ: Value = Observation::Unknown(Unmeasured::NotRead);
 
 type Value = Observation<Scalar, Unmeasured>;
 
-// The set that asks for the one entry `name`.
-fn only(name: &'static str) -> FactMask {
+// The set that asks for one fact alone.
+fn only(fact: JobFact) -> FactMask {
     FactMask::of(&Reads {
-        fields: [name].into(),
-        facts: [name].into(),
+        fields: [].into(),
+        facts: [fact].into(),
     })
 }
 
-// That `job`, read for the fact `name` alone, holds `value` of it.
+// The set that asks for one field alone.
+fn only_field(field: JobField) -> FactMask {
+    FactMask::of(&Reads {
+        fields: [field].into(),
+        facts: [].into(),
+    })
+}
+
+// That `job`, read for `fact` alone, holds `value` of it.
 #[track_caller]
-fn assert_fact(job: &JobFacts, name: &str, value: Value) {
+fn assert_fact(job: &JobFacts, fact: JobFact, value: Value) {
     let mut expected = JobFacts::new(job.id);
-    expected.fact(name, value);
-    assert_eq!(format!("{job:?}"), format!("{expected:?}"), "{name}");
+    expected.fact(fact, value);
+    assert_eq!(format!("{job:?}"), format!("{expected:?}"), "{fact:?}");
 }

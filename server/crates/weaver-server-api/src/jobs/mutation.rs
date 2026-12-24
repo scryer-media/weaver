@@ -2034,7 +2034,7 @@ pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> asyn
         RefusalReason::NoNetwork => "NO_NETWORK",
         RefusalReason::State => "INTERNAL",
         RefusalReason::Off | RefusalReason::Unavailable | RefusalReason::NotRunning => {
-            protocol.names().disabled_code
+            protocol.names().disabled_code.as_str()
         }
     };
     graphql_error(code, refusal.text)

@@ -4,8 +4,8 @@
 query RuleSchema {
   ruleSchema {
     fields {
-      section
-      name
+      field
+      fact
       kind
       choices
       comparisons {
@@ -34,8 +34,8 @@ query RuleSchema {
     model {
       join
       conditions {
-        section
-        name
+        field
+        fact
         comparison
         value
         values

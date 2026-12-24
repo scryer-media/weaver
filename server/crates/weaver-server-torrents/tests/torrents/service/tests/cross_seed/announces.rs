@@ -16,7 +16,7 @@ use crate::settings::repository::SettingsRepositoryQueries;
 const WHOLE: u64 = 100_000;
 
 // What an announce says: its event, then uploaded, downloaded and left.
-type Said = (String, u64, u64, u64);
+type Said = (Told, u64, u64, u64);
 
 fn told(request: &str) -> Said {
     let count = |name| said(request, name).unwrap().parse().unwrap();
@@ -28,25 +28,13 @@ fn told(request: &str) -> Said {
     )
 }
 
-fn event(request: &str) -> String {
-    said(request, "event").unwrap_or_default().to_owned()
-}
-
-fn as_seed(event: &str, uploaded: u64) -> Said {
-    (event.to_owned(), uploaded, 0, 0)
+fn as_seed(event: Told, uploaded: u64) -> Said {
+    (event, uploaded, 0, 0)
 }
 
 // Who an announce is from: its peer id, key and torrent.
 fn from(request: &str) -> [String; 3] {
     ["peer_id", "key", "info_hash"].map(|name| said(request, name).unwrap().to_owned())
-}
-
-fn events(heard: &watch::Receiver<Vec<String>>) -> Vec<String> {
-    heard
-        .borrow()
-        .iter()
-        .map(|request| event(request))
-        .collect()
 }
 
 // A tracker's answer that names `peer`.
@@ -162,8 +150,8 @@ impl Announced {
             tokio::task::yield_now().await;
         }
         let sent = handle.totals().uploaded_bytes;
-        assert_eq!(events(&heard), ["started"]);
-        assert_eq!(told(&started), as_seed("started", 0), "{started}");
+        assert_eq!(events(&heard), [Told::Started]);
+        assert_eq!(told(&started), as_seed(Told::Started, 0), "{started}");
         Self {
             job_id,
             heard,
@@ -186,7 +174,7 @@ impl Announced {
 
     // The service stopped, which waits for every `stopped` owed: the events
     // the cross-seed's tracker heard in all, and the last announce of them.
-    async fn stop(self) -> (Vec<String>, String) {
+    async fn stop(self) -> (Vec<Told>, String) {
         self.held.rig.service.stop().await;
         self.peer.stop().await;
         self.held.assert_held_whole();
@@ -214,19 +202,26 @@ async fn paused_and_resumed(links: Mount) {
     let mut seed = Announced::beside(false, links, Some((&refusing, &mut refused))).await;
     seed.service().pause(seed.job_id).await.unwrap();
     let stopped = seed.after(1).await;
-    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(
+        told(&stopped),
+        as_seed(Told::Stopped, seed.sent),
+        "{stopped}"
+    );
     assert_eq!(from(&stopped), from(&seed.started));
 
     seed.service().resume(seed.job_id).await.unwrap();
     let again = seed.after(2).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     assert_eq!(from(&again), from(&seed.started));
     announces_answered(seed.service(), seed.job_id).await;
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "stopped", "started", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", 0), "{last}");
+    assert_eq!(
+        events_heard,
+        [Told::Started, Told::Stopped, Told::Started, Told::Stopped]
+    );
+    assert_eq!(told(&last), as_seed(Told::Stopped, 0), "{last}");
     assert!(
-        events(&refused).iter().all(|event| event == "started"),
+        events(&refused).iter().all(|event| *event == Told::Started),
         "{refused:?}"
     );
 }
@@ -288,18 +283,25 @@ async fn stopped_and_resumed(by: StoppedBy) {
     let row = seed.held.rig.db.get_torrent(seed.job_id).unwrap().unwrap();
     assert_eq!(row.kept, KeptIntent::Intent(TorrentIntent::Stopped));
     let stopped = seed.after(1).await;
-    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(
+        told(&stopped),
+        as_seed(Told::Stopped, seed.sent),
+        "{stopped}"
+    );
     assert_eq!(from(&stopped), from(&seed.started));
 
     seed.service().resume(seed.job_id).await.unwrap();
     let again = seed.after(2).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     announces_answered(seed.service(), seed.job_id).await;
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "stopped", "started", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", 0), "{last}");
+    assert_eq!(
+        events_heard,
+        [Told::Started, Told::Stopped, Told::Started, Told::Stopped]
+    );
+    assert_eq!(told(&last), as_seed(Told::Stopped, 0), "{last}");
     assert!(
-        events(&refused).iter().all(|event| event == "started"),
+        events(&refused).iter().all(|event| *event == Told::Started),
         "{refused:?}"
     );
 }
@@ -316,17 +318,17 @@ async fn announces_of_a_cross_seed_moved_to_another_route() {
     seed.service().follow_routes().await;
     let now = session_of(seed.service(), seed.job_id).await;
     assert!(!Arc::ptr_eq(&now, &before));
-    assert_eq!(events(&seed.heard), ["started"]);
+    assert_eq!(events(&seed.heard), [Told::Started]);
 
     seed.service().reannounce(seed.job_id).await.unwrap();
     let next = seed.after(1).await;
-    assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(told(&next), as_seed(Told::Regular, seed.sent), "{next}");
     assert_eq!(from(&next), from(&seed.started));
     announces_answered(seed.service(), seed.job_id).await;
     let (started, sent) = (seed.started.clone(), seed.sent);
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(events_heard, [Told::Started, Told::Regular, Told::Stopped]);
+    assert_eq!(told(&last), as_seed(Told::Stopped, sent), "{last}");
     assert_eq!(from(&last), from(&started));
 }
 
@@ -352,19 +354,19 @@ async fn route_up(rig: &Rig) {
 async fn announces_of_a_cross_seed_whose_route_went_down() {
     let mut seed = Announced::new(false).await;
     route_down(&seed.held.rig, seed.job_id).await;
-    assert_eq!(events(&seed.heard), ["started"]);
+    assert_eq!(events(&seed.heard), [Told::Started]);
 
     route_up(&seed.held.rig).await;
-    assert_eq!(events(&seed.heard), ["started"]);
+    assert_eq!(events(&seed.heard), [Told::Started]);
     seed.service().reannounce(seed.job_id).await.unwrap();
     let next = seed.after(1).await;
-    assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(told(&next), as_seed(Told::Regular, seed.sent), "{next}");
     assert_eq!(from(&next), from(&seed.started));
     announces_answered(seed.service(), seed.job_id).await;
     let (started, sent) = (seed.started.clone(), seed.sent);
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(events_heard, [Told::Started, Told::Regular, Told::Stopped]);
+    assert_eq!(told(&last), as_seed(Told::Stopped, sent), "{last}");
     assert_eq!(from(&last), from(&started));
 }
 
@@ -379,11 +381,11 @@ async fn announces_of_a_cross_seed_paused_while_its_route_was_down() {
 
     route_up(&seed.held.rig).await;
     let again = seed.after(1).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     assert_eq!(from(&again), from(&seed.started));
     announces_answered(seed.service(), seed.job_id).await;
     let (events_heard, _) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "started", "stopped"]);
+    assert_eq!(events_heard, [Told::Started, Told::Started, Told::Stopped]);
 }
 
 // A pause that lands as the route goes down, the torrent out of its session
@@ -411,7 +413,7 @@ async fn announces_of_a_cross_seed_paused_as_its_route_went_down() {
     service.resume(seed.job_id).await.unwrap();
     route_up(&seed.held.rig).await;
     let again = seed.after(heard).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     assert_eq!(from(&again), from(&seed.started));
     announces_answered(&service, seed.job_id).await;
     seed.stop().await;
@@ -440,10 +442,10 @@ async fn announces_of_a_cross_seed_whose_goal_was_met_while_its_route_was_down()
     service.resume(seed.job_id).await.unwrap();
     route_up(&seed.held.rig).await;
     let again = seed.after(1).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     announces_answered(&service, seed.job_id).await;
     let (events_heard, _) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "started", "stopped"]);
+    assert_eq!(events_heard, [Told::Started, Told::Started, Told::Stopped]);
 }
 
 // So does a wind-down: torrents turned on again and the route back, it
@@ -475,10 +477,10 @@ async fn announces_of_a_cross_seed_wound_down_while_its_route_was_down() {
     service.set_settings(settings).await;
     service.restored().await;
     let again = seed.after(1).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     announces_answered(&service, seed.job_id).await;
     let (events_heard, _) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "started", "stopped"]);
+    assert_eq!(events_heard, [Told::Started, Told::Started, Told::Stopped]);
 }
 
 // Another client is another peer to a tracker: one chosen while the route
@@ -519,11 +521,11 @@ async fn announces_of_a_cross_seed_under_another_client_once_its_route_is_back()
 
     route_up(&seed.held.rig).await;
     let again = seed.after(1).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     assert_ne!(from(&again)[0], from(&seed.started)[0]);
     announces_answered(seed.service(), seed.job_id).await;
     let (events_heard, _) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "started", "stopped"]);
+    assert_eq!(events_heard, [Told::Started, Told::Started, Told::Stopped]);
 }
 
 // A torrent that downloads when its route goes down goes on when it is
@@ -561,7 +563,7 @@ async fn announces_of_a_torrent_whose_route_went_down_while_it_downloaded() {
     }
     service.resume(job_id).await.unwrap();
     let started = heard_past(&mut heard, 0).await;
-    assert_eq!(told(&started), ("started".into(), 0, 0, whole));
+    assert_eq!(told(&started), (Told::Started, 0, 0, whole));
     announces_answered(service, job_id).await;
     let handle = handle_of(service, job_id).await;
     while handle.stats().progress_bytes < a.len() as u64 {
@@ -574,24 +576,27 @@ async fn announces_of_a_torrent_whose_route_went_down_while_it_downloaded() {
     *answer.lock().unwrap() = naming(&second);
     route_up(&rig).await;
     // Neither tracker is asked before it would have been.
-    assert_eq!(events(&heard), ["started"]);
+    assert_eq!(events(&heard), [Told::Started]);
     assert_eq!(refused.borrow().len(), refused_before);
     service.reannounce(job_id).await.unwrap();
     let next = heard_past(&mut heard, 1).await;
     let (had, lacks) = (a.len() as u64, b.len() as u64);
-    assert_eq!(told(&next), (String::new(), 0, had, lacks), "{next}");
+    assert_eq!(told(&next), (Told::Regular, 0, had, lacks), "{next}");
     assert_eq!(from(&next), from(&started));
     let done = heard_past(&mut heard, 2).await;
-    assert_eq!(told(&done), ("completed".into(), 0, whole, 0), "{done}");
+    assert_eq!(told(&done), (Told::Completed, 0, whole, 0), "{done}");
     announces_answered(service, job_id).await;
     heard_past(&mut refused, refused_before).await;
     service.stop().await;
     second.stop().await;
-    assert_eq!(events(&heard), ["started", "", "completed", "stopped"]);
+    assert_eq!(
+        events(&heard),
+        [Told::Started, Told::Regular, Told::Completed, Told::Stopped]
+    );
     let last = heard.borrow().last().unwrap().clone();
-    assert_eq!(told(&last), ("stopped".into(), 0, whole, 0), "{last}");
+    assert_eq!(told(&last), (Told::Stopped, 0, whole, 0), "{last}");
     assert!(
-        events(&refused).iter().all(|event| event == "started"),
+        events(&refused).iter().all(|event| *event == Told::Started),
         "{refused:?}"
     );
 }
@@ -652,7 +657,11 @@ async fn removed(links: Mount) {
 
     seed.service().remove(seed.job_id, true).await.unwrap();
     let stopped = seed.after(1).await;
-    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(
+        told(&stopped),
+        as_seed(Told::Stopped, seed.sent),
+        "{stopped}"
+    );
     assert_eq!(from(&stopped), from(&seed.started));
 
     // The next its source's tracker hears is what is asked for here.
@@ -661,9 +670,12 @@ async fn removed(links: Mount) {
     assert_eq!(from(&next), from(&of_source));
     announces_answered(seed.service(), source).await;
     let (events_heard, _) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "stopped"]);
+    assert_eq!(events_heard, [Told::Started, Told::Stopped]);
     // It became a seed in this run, before it had a tracker to tell.
-    assert_eq!(events(&source_heard), ["started", "completed", "stopped"]);
+    assert_eq!(
+        events(&source_heard),
+        [Told::Started, Told::Completed, Told::Stopped]
+    );
     for request in source_heard.borrow().iter() {
         assert_eq!(from(request), from(&of_source), "{request}");
     }
@@ -694,18 +706,18 @@ async fn source_removed(links: Mount) {
     let files = links == NO_LINKS;
     seed.service().remove(source, files).await.unwrap();
     let left = heard_past(&mut source_heard, count).await;
-    assert_eq!(event(&left), "stopped");
+    assert_eq!(event(&left), Told::Stopped);
     seed.service().reannounce(seed.job_id).await.unwrap();
     let next = seed.after(1).await;
-    assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(told(&next), as_seed(Told::Regular, seed.sent), "{next}");
     assert_eq!(from(&next), from(&seed.started));
     announces_answered(seed.service(), seed.job_id).await;
     let (started, sent) = (seed.started.clone(), seed.sent);
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(events_heard, [Told::Started, Told::Regular, Told::Stopped]);
+    assert_eq!(told(&last), as_seed(Told::Stopped, sent), "{last}");
     assert_eq!(from(&last), from(&started));
-    assert_eq!(events(&source_heard), ["started", "stopped"]);
+    assert_eq!(events(&source_heard), [Told::Started, Told::Stopped]);
 }
 
 // A private cross-seed starts as a seed, never completes, and stops with the
@@ -727,8 +739,8 @@ async fn announces_of_a_private_cross_seed() {
     drop(handle);
     let (started, sent) = (seed.started.clone(), seed.sent);
     let (events_heard, last) = seed.stop().await;
-    assert_eq!(events_heard, ["started", "stopped"]);
-    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(events_heard, [Told::Started, Told::Stopped]);
+    assert_eq!(told(&last), as_seed(Told::Stopped, sent), "{last}");
     assert_eq!(from(&last), from(&started));
 }
 
@@ -748,13 +760,17 @@ async fn after_a_restart(links: Mount) {
     let mut seed = Announced::placed(links).await;
     seed.service().stop().await;
     let stopped = seed.after(1).await;
-    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(
+        told(&stopped),
+        as_seed(Told::Stopped, seed.sent),
+        "{stopped}"
+    );
 
     let rig = &seed.held.rig;
     let restarted = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     reopen(&restarted).await;
     let again = seed.after(2).await;
-    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(told(&again), as_seed(Told::Started, 0), "{again}");
     let [peer_id, key, hash] = from(&again);
     let [old_peer_id, old_key, old_hash] = from(&seed.started);
     assert_eq!(hash, old_hash);
@@ -763,7 +779,7 @@ async fn after_a_restart(links: Mount) {
     restarted.stop().await;
     assert_eq!(
         events(&seed.heard),
-        ["started", "stopped", "started", "stopped"]
+        [Told::Started, Told::Stopped, Told::Started, Told::Stopped]
     );
     seed.peer.stop().await;
 }
@@ -790,15 +806,15 @@ async fn announces_of_a_private_partial_cross_seed_that_waits() {
     // saying before.
     service.resume(job_id).await.unwrap();
     let started = heard_past(&mut heard, 0).await;
-    let lacks = |event: &str| -> Said { (event.to_owned(), 0, 0, 2_000) };
-    assert_eq!(told(&started), lacks("started"), "{started}");
+    let lacks = |event: Told| -> Said { (event, 0, 0, 2_000) };
+    assert_eq!(told(&started), lacks(Told::Started), "{started}");
     announces_answered(service, job_id).await;
     service.pause(job_id).await.unwrap();
     let stopped = heard_past(&mut heard, 1).await;
-    assert_eq!(told(&stopped), lacks("stopped"), "{stopped}");
+    assert_eq!(told(&stopped), lacks(Told::Stopped), "{stopped}");
     assert_eq!(from(&stopped), from(&started));
     service.stop().await;
-    assert_eq!(events(&heard), ["started", "stopped"]);
+    assert_eq!(events(&heard), [Told::Started, Told::Stopped]);
     held.assert_held_whole();
 }
 
@@ -894,14 +910,14 @@ async fn a_websocket_tracker_hears_a_torrent_go_on_after_an_outage() {
     let said = |heard: &serde_json::Value| {
         let count = |name: &str| heard[name].as_u64().unwrap();
         (
-            heard["event"].as_str().unwrap_or_default().to_owned(),
+            Told::of(heard["event"].as_str()),
             count("uploaded"),
             count("downloaded"),
             count("left"),
         )
     };
     let started = heard.wait_for(|heard| !heard.is_empty()).await.unwrap()[0].clone();
-    assert_eq!(said(&started).0, "started", "{started}");
+    assert_eq!(said(&started).0, Told::Started, "{started}");
     announces_answered(&service, seed.job_id).await;
 
     route_down(&seed.held.rig, seed.job_id).await;
@@ -909,16 +925,16 @@ async fn a_websocket_tracker_hears_a_torrent_go_on_after_an_outage() {
     assert_eq!(heard.borrow().len(), 1);
     service.reannounce_tracker(seed.job_id, &url).await.unwrap();
     let next = heard.wait_for(|heard| heard.len() > 1).await.unwrap()[1].clone();
-    assert_eq!(said(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(said(&next), as_seed(Told::Regular, seed.sent), "{next}");
     assert_eq!(next["peer_id"], started["peer_id"]);
     announces_answered(&service, seed.job_id).await;
     let sent = seed.sent;
     seed.heard.borrow_and_update();
     seed.stop().await;
     let events: Vec<_> = heard.borrow().iter().map(|heard| said(heard).0).collect();
-    assert_eq!(events, ["started", "", "stopped"]);
+    assert_eq!(events, [Told::Started, Told::Regular, Told::Stopped]);
     assert_eq!(
         said(heard.borrow().last().unwrap()),
-        as_seed("stopped", sent)
+        as_seed(Told::Stopped, sent)
     );
 }

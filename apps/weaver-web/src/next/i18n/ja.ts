@@ -1630,19 +1630,20 @@ export const nextJa: LocaleDictionary = {
     "ダウンロードしたアーカイブは使用できません。",
   "next.scriptRuntime.error.disk":
     "データディレクトリを読み書きできませんでした。",
-  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "ファイルが 4 MiB を超えています。",
   "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
-    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+    "SABnzbd、NZBGet、qBittorrent の設定ファイルではありません。",
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
-    "The config file belongs to another client.",
-  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
-  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
-    "The path mapping is not valid.",
-  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
-  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
-  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
-  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
-  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
+    "この設定ファイルは別のクライアントのものです。",
+  "next.refusal.CLIENT_CONFIG_INVALID": "設定ファイルを読み取れません。",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID": "パスマッピングが無効です。",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "ファイルが大きすぎます。",
+  "next.refusal.TORRENT_IMPORT_INVALID": "Torrent のファイルを読み取れません。",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "インポートに失敗しました。ログを確認してください。",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "インポートのリクエストが無効です。",
+  "next.refusal.REAUTH_REQUIRED": "この操作にはパスワードの再確認が必要です。",
   "next.refusal.SCRIPT_RUNTIME_BUSY": "インストール中または削除中です。",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
     "すでにインストールされています。",
@@ -2081,7 +2082,7 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "パフォーマンス",
   "next.firstRun.stepDone": "完了",
   "next.firstRun.skipSetup": "セットアップをスキップ",
-  "next.firstRun.skip": "Skip",
+  "next.firstRun.skip": "スキップ",
   "next.firstRun.back": "戻る",
   "next.firstRun.continue": "続行",
   "next.firstRun.saving": "保存中…",
@@ -2114,183 +2115,192 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.categories.remove": "{{name}} を削除",
   "next.firstRun.categories.saveFailed":
     "カテゴリを保存できませんでした: {{message}}",
-  "next.firstRun.import.title": "Import",
-  "next.firstRun.import.limits": "Speed limits",
-  "next.firstRun.import.torrentSettings": "Torrent settings",
-  "next.firstRun.import.alreadyAdded": "Already added",
-  "next.firstRun.import.added": "Added",
-  "next.firstRun.import.notAFolder": "Not a folder",
-  "next.firstRun.import.scriptNotValid": "Not valid",
-  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.title": "インポート",
+  "next.firstRun.import.limits": "速度制限",
+  "next.firstRun.import.torrentSettings": "Torrent の設定",
+  "next.firstRun.import.alreadyAdded": "追加済み",
+  "next.firstRun.import.added": "追加しました",
+  "next.firstRun.import.notAFolder": "フォルダーではありません",
+  "next.firstRun.import.scriptNotValid": "無効",
+  "next.firstRun.import.scriptAmbiguous": "複数のスクリプト",
   "next.firstRun.import.pathMapFrom":
-    'Enter the client\'s folder as a full path without "..".',
-  "next.firstRun.import.alreadySet": "Already set",
-  "next.firstRun.import.addScripts": "Add imported scripts",
-  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
-  "next.firstRun.import.skip.ownInterface": "Web interface and API",
-  "next.firstRun.import.skip.notification": "Notifications",
-  "next.firstRun.import.skip.noPlanField": "No matching setting",
-  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
-  "next.firstRun.import.skip.incomplete": "Incomplete entries",
-  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
-  "next.firstRun.import.skip.notASetting": "Not a setting",
-  "next.firstRun.import.skip.unknownKey": "Unknown settings",
-  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
-  "next.firstRun.import.setting.listenPort": "Listen port",
-  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
-  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+    "クライアントのフォルダーを「..」を含まない完全なパスで入力してください。",
+  "next.firstRun.import.alreadySet": "設定済み",
+  "next.firstRun.import.addScripts": "インポートしたスクリプトを追加",
+  "next.firstRun.import.skip.queueOrHistory": "キューと履歴",
+  "next.firstRun.import.skip.ownInterface": "Web インターフェースと API",
+  "next.firstRun.import.skip.notification": "通知",
+  "next.firstRun.import.skip.noPlanField": "対応する設定なし",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "対応するスクリプトトリガーなし",
+  "next.firstRun.import.skip.incomplete": "不完全な項目",
+  "next.firstRun.import.skip.ignoredByClient": "クライアントで未使用",
+  "next.firstRun.import.skip.notASetting": "設定ではありません",
+  "next.firstRun.import.skip.unknownKey": "不明な設定",
+  "next.firstRun.import.skip.unsupportedValue": "対応していない値",
+  "next.firstRun.import.setting.listenPort": "待受ポート",
+  "next.firstRun.import.setting.ratioLimit": "共有比の上限",
+  "next.firstRun.import.setting.seedingLimit": "シード時間の上限(分)",
   "next.firstRun.import.setting.inactiveSeedingLimit":
-    "Inactive seeding time limit (minutes)",
-  "next.firstRun.import.setting.limitAction": "Action at limit",
-  "next.firstRun.import.setting.limitMatch": "Limits to reach",
-  "next.firstRun.import.skip.externalCommand": "External commands",
-  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+    "非稼働シード時間の上限(分)",
+  "next.firstRun.import.setting.limitAction": "上限到達時の動作",
+  "next.firstRun.import.setting.limitMatch": "到達すべき上限",
+  "next.firstRun.import.skip.externalCommand": "外部コマンド",
+  "next.firstRun.import.skip.noWeaverSetting": "Weaver に設定なし",
   "next.firstRun.import.refused.SERVER_NOT_VALID":
-    "Weaver cannot use this server's settings.",
+    "Weaver はこのサーバーの設定を使用できません。",
   "next.firstRun.import.refused.FOLDER_MISSING":
-    "The folder is not on this server.",
-  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
+    "フォルダーがこのサーバーにありません。",
+  "next.firstRun.import.refused.NOT_A_FOLDER":
+    "パスがフォルダーではありません。",
   "next.firstRun.import.refused.FOLDER_UNREADABLE":
-    "The folder cannot be read.",
+    "フォルダーを読み取れません。",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
-    "Weaver uses one scripts folder, and another was saved.",
+    "Weaver が使うスクリプトフォルダーは 1 つだけで、別のフォルダーが保存されました。",
   "next.firstRun.import.refused.FOLDER_ALREADY_SET":
-    "Weaver has another folder set, and kept it.",
+    "Weaver には別のフォルダーが設定されており、それを維持しました。",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
-    "Weaver cannot use this category name.",
+    "Weaver はこのカテゴリ名を使用できません。",
   "next.firstRun.import.refused.SCRIPT_MISSING":
-    "The script is not in the scripts folder.",
+    "スクリプトがスクリプトフォルダーにありません。",
   "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
-    "{{candidates}} scripts in the scripts folder have this name.",
+    "スクリプトフォルダーにこの名前のスクリプトが {{candidates}} 個あります。",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
-    "Weaver cannot use this script.",
+    "Weaver はこのスクリプトを使用できません。",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
-    "The config does not say which queue event runs the script.",
+    "どのキューイベントでスクリプトを実行するかが設定に書かれていません。",
   "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
-    "A script job has one trigger, and this one was added with another.",
+    "スクリプトジョブのトリガーは 1 つだけで、このジョブは別のトリガーで追加されました。",
   "next.firstRun.import.refused.LISTEN_PORT_PINNED":
-    "The environment sets the listen port.",
-  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
-  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
-  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+    "待受ポートは環境で設定されています。",
+  "next.firstRun.import.invalid.NOT_BASE64":
+    "ファイルが正しく届きませんでした。",
+  "next.firstRun.import.invalid.NOT_UTF8":
+    "ファイルが UTF-8 テキストではありません。",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "長すぎる行があります。",
   "next.firstRun.import.invalid.NEWER_VERSION":
-    "The file is from a newer version of the client.",
+    "ファイルはクライアントの新しいバージョンのものです。",
   "next.firstRun.import.invalid.MALFORMED":
-    "The file is not a valid config file.",
+    "有効な設定ファイルではありません。",
   "next.firstRun.import.invalid.SECTION_TOO_DEEP":
-    "Sections are nested too deeply.",
-  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
-  "next.firstRun.import.invalid.TOO_MANY_KEYS":
-    "The file has too many settings.",
+    "セクションの入れ子が深すぎます。",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "長すぎる名前があります。",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS": "ファイルの設定が多すぎます。",
   "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
-    "A value that refers to others grows too long.",
+    "ほかの値を参照する値が長くなりすぎます。",
   "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
-    "The categories file is not valid JSON.",
+    "カテゴリファイルが有効な JSON ではありません。",
   "next.firstRun.import.invalid.TOO_MANY_SERVERS":
-    "The file has too many servers.",
+    "ファイルのサーバーが多すぎます。",
   "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
-    "The file has too many categories.",
+    "ファイルのカテゴリが多すぎます。",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
-    "The file has too many scripts.",
+    "ファイルのスクリプトが多すぎます。",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
-    "The file has too many script options.",
-  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
-  "next.torrentImport.title": "Import",
-  "next.torrentImport.pathMap": "Path mapping",
-  "next.torrentImport.usable": "Usable",
-  "next.torrentImport.notMapped": "Not mapped",
-  "next.torrentImport.finalNotKnown": "Final folder not known",
-  "next.torrentImport.categoryUnknown": "Not in Weaver",
-  "next.torrentImport.noMetadata": "No metadata",
-  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
-  "next.torrentImport.goalMet": "Goal met: {{action}}",
-  "next.torrentImport.selected": "Selected",
-  "next.torrentImport.selectNone": "Select none",
-  "next.torrentImport.progress": "{{done}} of {{total}}",
-  "next.torrentImport.none": "No .fastresume files in this folder",
+    "ファイルのスクリプトオプションが多すぎます。",
+  "next.firstRun.import.atLine": "{{line}} 行目: {{reason}}",
+  "next.torrentImport.title": "インポート",
+  "next.torrentImport.pathMap": "パスマッピング",
+  "next.torrentImport.usable": "使用可能",
+  "next.torrentImport.notMapped": "マッピングなし",
+  "next.torrentImport.finalNotKnown": "最終フォルダー不明",
+  "next.torrentImport.categoryUnknown": "Weaver にありません",
+  "next.torrentImport.noMetadata": "メタデータなし",
+  "next.torrentImport.unfinishedNames": "名前を変更するファイル: {{count}}",
+  "next.torrentImport.goalMet": "目標達成: {{action}}",
+  "next.torrentImport.selected": "選択中",
+  "next.torrentImport.selectNone": "選択を解除",
+  "next.torrentImport.progress": "{{done}} / {{total}}",
+  "next.torrentImport.none":
+    "このフォルダーに .fastresume ファイルはありません",
   "next.torrentImport.fileUnreadable":
-    "The file cannot be read. Choose the folder again.",
+    "ファイルを読み取れません。フォルダーを選び直してください。",
   "next.torrentImport.pathMapFrom":
-    'Enter qBittorrent\'s folder as a full path without "..".',
+    "qBittorrent のフォルダーを「..」を含まない完全なパスで入力してください。",
   "next.torrentImport.pathMapTo":
-    'Enter the folder on this server as a full path without "..".',
+    "このサーバー上のフォルダーを「..」を含まない完全なパスで入力してください。",
   "next.torrentImport.invalid.NOT_BENCODE":
-    "The file is not a qBittorrent file.",
+    "qBittorrent のファイルではありません。",
   "next.torrentImport.invalid.NOT_A_DICTIONARY":
-    "The file does not hold a torrent's data.",
-  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+    "ファイルに Torrent のデータがありません。",
+  "next.torrentImport.invalid.TOO_DEEP": "ファイルの入れ子が深すぎます。",
   "next.torrentImport.invalid.TOO_MANY":
-    "The file has more entries than Weaver reads.",
-  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
-  "next.torrentImport.invalid.WRONG_TYPE":
-    "The file has a value of the wrong type.",
-  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
-  "next.torrentImport.invalid.INVALID_VALUE":
-    "The file has a value that is not valid.",
+    "ファイルの項目数が Weaver の読み取れる数を超えています。",
+  "next.torrentImport.invalid.MISSING_KEY": "ファイルに足りない値があります。",
+  "next.torrentImport.invalid.WRONG_TYPE": "ファイルに型の誤った値があります。",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "ファイルに UTF-8 ではないテキストがあります。",
+  "next.torrentImport.invalid.INVALID_VALUE": "ファイルに無効な値があります。",
   "next.torrentImport.invalid.INFO_HASH_MISMATCH":
-    "The .fastresume and .torrent files are of different torrents.",
+    ".fastresume ファイルと .torrent ファイルが別々の Torrent のものです。",
   "next.torrentImport.refused.STILL_REMOVING":
-    "Weaver is still removing this torrent.",
-  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+    "Weaver はまだこの Torrent を削除しています。",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "フォルダーに対応するパスマッピングがありません。",
   "next.torrentImport.refused.FINAL_NOT_MAPPED":
-    "No path mapping covers its final folder.",
+    "最終フォルダーに対応するパスマッピングがありません。",
   "next.torrentImport.refused.FOLDER_MISSING":
-    "Its folder is not on this server.",
-  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+    "フォルダーがこのサーバーにありません。",
+  "next.torrentImport.refused.NOT_A_FOLDER": "パスがフォルダーではありません。",
   "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
-    "A file has a priority Weaver does not know.",
+    "Weaver が認識できない優先度のファイルがあります。",
   "next.torrentImport.refused.INVALID_NAME":
-    "A file has a name Weaver cannot use.",
+    "Weaver が使用できない名前のファイルがあります。",
   "next.torrentImport.refused.NAME_TAKEN":
-    "A file cannot be renamed: the name is taken.",
+    "ファイルの名前を変更できません: その名前は使われています。",
   "next.torrentImport.refused.LINKED_PATH":
-    "A file to rename is in a linked folder.",
+    "名前を変更するファイルがリンクされたフォルダーにあります。",
   "next.torrentImport.refused.SHARED_FILE":
-    "Another torrent uses a file to rename.",
-  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+    "名前を変更するファイルを別の Torrent が使用しています。",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "ファイルの名前を変更できませんでした。",
   "next.torrentImport.refused.EXECUTABLE_FILE":
-    "It has an executable file, which the settings refuse.",
-  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+    "設定で拒否されている実行可能ファイルが含まれています。",
+  "next.torrentImport.refused.UNNAMED": "Torrent に名前がありません。",
   "next.torrentImport.refused.FILES_LEAVING":
-    "Its files are being removed with another torrent.",
-  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
-  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
-  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
-  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
-  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
-  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+    "ファイルは別の Torrent とともに削除中です。",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Torrent はオフになっています。",
+  "next.torrentImport.refused.INVALID_TORRENT": "Torrent が無効です。",
+  "next.torrentImport.refused.STOPPING": "Weaver は停止中です。",
+  "next.torrentImport.refused.FAILED":
+    "インポートに失敗しました。ログを確認してください。",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED":
+    "再度サインインしてください。",
+  "next.torrentImport.access.INVALID_API_KEY": "API キーが無効です。",
   "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
-    "The browser session could not be verified. Reload the page.",
-  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
-  "next.firstRun.import.schedule.serverOn": "Turn on server",
-  "next.firstRun.import.schedule.serverOff": "Turn off server",
-  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
-  "next.firstRun.import.schedule.resumeAll": "Resume all",
-  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+    "ブラウザーのセッションを確認できませんでした。ページを再読み込みしてください。",
+  "next.torrentImport.access.FORBIDDEN": "管理者権限が必要です。",
+  "next.firstRun.import.schedule.serverOn": "サーバーをオンにする",
+  "next.firstRun.import.schedule.serverOff": "サーバーをオフにする",
+  "next.firstRun.import.schedule.everyHour": "毎時 :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "すべて再開",
+  "next.firstRun.import.schedule.scanWatchFolder": "監視フォルダーをスキャン",
   "next.firstRun.import.schedule.removeFailed":
-    "Remove failed downloads and their files",
+    "失敗したダウンロードとそのファイルを削除",
   "next.firstRun.import.schedule.removeCompleted":
-    "Remove completed downloads from history",
-  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
-  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
-  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
-  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
-  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
-  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+    "完了したダウンロードを履歴から削除",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS フィードを取得",
+  "next.firstRun.import.schedule.noWeaverAction": "Weaver に該当する操作なし",
+  "next.firstRun.import.schedule.serverNotSaved": "サーバー未追加",
+  "next.firstRun.import.schedule.scriptNotValid": "スクリプトが無効",
+  "next.firstRun.import.schedule.scriptAmbiguous": "複数のスクリプト",
+  "next.firstRun.import.schedule.scriptMissing": "スクリプトがありません",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
-    "Weaver has no action that does this.",
+    "Weaver にはこれを行う操作がありません。",
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
-    "The server is not saved in Weaver.",
+    "サーバーが Weaver に保存されていません。",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
-    "The file has too many schedules.",
-  "next.firstRun.interests.title": "What are you interested in?",
-  "next.firstRun.network.title": "Proxies, VPN and routes",
-  "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.body": "Set these up now or later in Settings.",
-  "next.firstRun.gate.now": "Set up now",
-  "next.firstRun.addAnother": "Add another",
-  "next.firstRun.torrentImport.title": "Import torrents",
-  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
+    "ファイルのスケジュールが多すぎます。",
+  "next.firstRun.interests.title": "何に興味がありますか?",
+  "next.firstRun.network.title": "プロキシ、VPN、ルート",
+  "next.firstRun.trackers.title": "プライベートトラッカー",
+  "next.firstRun.gate.body": "今すぐ、または後で「設定」から設定できます。",
+  "next.firstRun.gate.now": "今すぐ設定",
+  "next.firstRun.addAnother": "さらに追加",
+  "next.firstRun.torrentImport.title": "Torrent をインポート",
+  "next.firstRun.scripts.saveFailed":
+    "スクリプトを保存できませんでした: {{message}}",
   "next.firstRun.done.title": "準備が整いました",
   "next.firstRun.done.body":
     "NZB を追加すると最初のダウンロードが始まります。ここでの設定は後から設定画面で変更できます。",
@@ -4209,7 +4219,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.start": "開始",
   "next.posting.profileName": "プロファイル名",
   "next.posting.field.groups": "ニュースグループ",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "差出人 (From)",
   "next.posting.field.domain": "Message-ID のドメイン",
   "next.posting.field.obfuscation": "難読化",
   "next.posting.field.articleBytes": "記事サイズ",
@@ -4524,8 +4534,6 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "ルールのテキストが大きすぎます。",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "ルールはこのサーバーにないフィールドを読み取ります。",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "ルールはこのサーバーにない動作を設定します。",
   "next.refusal.RULE_NAME_TAKEN": "同じ名前のルールがあります。",
   "next.refusal.RULE_NAME_INVALID": "この名前は使えません。",
   "next.refusal.RULE_LIMIT_REACHED": "これ以上ルールを追加できません。",
@@ -4659,30 +4667,29 @@ export const nextJa: LocaleDictionary = {
     "Webhook のヘッダーは最大 {{limit}} 個です。",
   "next.webhooks.header.VALUE_MISSING": "ヘッダー値を入力してください。",
   "next.refusal.FEED_ROUTE_IN_USE":
-    "The webhook {{webhook}} uses this feed's route.",
-  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
-  "next.refusal.WEBHOOK_LIMIT_REACHED":
-    "There can be at most {{limit}} webhooks.",
-  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
-  "next.refusal.WEBHOOK_NAME_LENGTH":
-    "The name is longer than {{limit}} characters.",
-  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
-  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
-  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
-  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+    "Webhook {{webhook}} がこのフィードのルートを使用しています。",
+  "next.refusal.WEBHOOK_NOT_FOUND": "この Webhook はもう存在しません。",
+  "next.refusal.WEBHOOK_LIMIT_REACHED": "Webhook は最大 {{limit}} 個です。",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "名前を入力してください。",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "名前が {{limit}} 文字を超えています。",
+  "next.refusal.WEBHOOK_NO_EVENTS": "イベントを 1 つ以上選択してください。",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver で {{event}} が発生することはありません。",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "このルートはもう存在しません。",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "テンプレートが無効です。",
   "next.refusal.WEBHOOK_ADDRESS_INVALID":
-    "Enter a valid HTTP or HTTPS address.",
-  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+    "有効な HTTP または HTTPS アドレスを入力してください。",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "無効なヘッダーがあります。",
   "next.refusal.WEBHOOK_USERNAME_INVALID":
-    "The user name cannot hold a colon or a control character.",
+    "ユーザー名にコロンや制御文字は使えません。",
   "next.refusal.WEBHOOK_BASIC_LENGTH":
-    "The user name or password is longer than {{limit}} bytes.",
+    "ユーザー名またはパスワードが {{limit}} バイトを超えています。",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+    "署名シークレットは base64 をデコードした状態で {{minimum}}〜{{maximum}} バイトにしてください。",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
-    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+    "署名シークレットは base64 で入力してください。先頭の whsec_ はあってもなくてもかまいません。",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
-    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+    "暗号化キーがメモリ内にしかない間、Webhook は保存されません。鍵ストアを設定するか、WEAVER_ENCRYPTION_KEY を設定してください。",
   "next.oidc.reason.unknown": "サインインに失敗しました。",
   "next.oauth.apps": "接続済みアプリ",
   "next.oauth.empty": "接続済みアプリはありません。",

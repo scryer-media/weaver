@@ -1194,7 +1194,7 @@ async fn an_egress_upload_quota_throttles_its_seeds_and_never_pauses_them() {
     assert_eq!(session_limits(&seeding), (None, Some(0)));
     assert_eq!(session_limits(&elsewhere), (None, None));
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
-    assert_eq!(seeded.reannounced().await[0].0, "");
+    assert_eq!(seeded.reannounced().await[0].0, Told::Regular);
     assert_eq!(seeded.view().await.state, TorrentState::Seeding);
 
     // Lifted: the session moves as it did.

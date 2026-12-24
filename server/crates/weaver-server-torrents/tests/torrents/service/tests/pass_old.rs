@@ -26,8 +26,8 @@ use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRo
 // order the announces came, the torrent each came for and its event ("" for
 // none).
 struct Heard {
-    log_tx: Arc<watch::Sender<Vec<(String, String)>>>,
-    log: watch::Receiver<Vec<(String, String)>>,
+    log_tx: Arc<watch::Sender<Vec<(String, Told)>>>,
+    log: watch::Receiver<Vec<(String, Told)>>,
     urls: std::sync::Mutex<Vec<String>>,
 }
 
@@ -62,14 +62,7 @@ impl Heard {
                         }
                     }
                     let request = String::from_utf8_lossy_owned(request);
-                    let path = request.split(' ').nth(1).unwrap_or_default();
-                    let event = path
-                        .split_once('?')
-                        .map_or_default(|(_, query)| query)
-                        .split('&')
-                        .find_map(|pair| pair.strip_prefix("event="))
-                        .unwrap_or_default()
-                        .to_owned();
+                    let event = Told::in_request(&request);
                     // Kept before the answer goes out: once the torrent reads
                     // its answer, the announce is in the log.
                     log_tx.send_modify(|log| log.push((name, event)));
@@ -179,20 +172,20 @@ async fn left(
     let mut out = written(&scene.rig, jobs, events_before).await;
     let log = scene.heard.log.borrow().clone();
     for (name, job_id) in jobs {
-        let count = |event: &str| {
+        let count = |event: Told| {
             log[from..]
                 .iter()
-                .filter(|(heard, said)| heard == name && said == event)
+                .filter(|(heard, said)| heard == name && *said == event)
                 .count()
         };
         out.push_str(&format!(
             "== {name} kept_pieces {} peers {:?} announces started {} stopped {} completed {} other {}\n",
             kept_pieces(&scene.rig.db, *job_id),
             scene.rig.db.torrent_peers(*job_id).ok(),
-            count("started"),
-            count("stopped"),
-            count("completed"),
-            count(""),
+            count(Told::Started),
+            count(Told::Stopped),
+            count(Told::Completed),
+            count(Told::Regular),
         ));
     }
     for url in scene.heard.urls.lock().unwrap().iter() {
@@ -474,7 +467,7 @@ async fn a_hold_and_a_never_pause_rule_apply() {
             log.wait_for(|log| {
                 ["kept", "held"].iter().all(|name| {
                     log.iter()
-                        .any(|(heard, event)| heard == name && event == "stopped")
+                        .any(|(heard, event)| heard == name && *event == Told::Stopped)
                 })
             })
             .await

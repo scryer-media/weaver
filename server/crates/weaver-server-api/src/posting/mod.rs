@@ -18,11 +18,11 @@ use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, Po
 use weaver_server_core::settings::SharedConfig;
 
 use crate::auth::{graphql_error, invalid_input};
+use crate::refusal_code::RefusalCode;
 use types::{PostingJobInputGql, TorrentJobInputGql};
 use weaver_server_core::posting::store::{JobPassword, PasswordPlace, UploadKind};
-use weaver_server_core::torrent_create::codes::TORRENTS_DISABLED;
 use weaver_server_core::torrent_create::{
-    TorrentCreateError, TorrentCreateService, TorrentRequest,
+    TorrentCode, TorrentCreateError, TorrentCreateService, TorrentRequest,
 };
 
 // The posting service, on or off; none when it was not built. Jobs that
@@ -202,7 +202,8 @@ fn creator<'a>(ctx: &'a Context<'_>) -> Option<&'a TorrentCreateService> {
 // The torrent creation service for a change to a torrent job that exists,
 // refused under `TORRENTS_DISABLED` only when it was not built.
 fn existing_creator<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentCreateService> {
-    creator(ctx).ok_or_else(|| graphql_error(TORRENTS_DISABLED, "torrents are switched off"))
+    creator(ctx)
+        .ok_or_else(|| graphql_error(TorrentCode::TorrentsDisabled, "torrents are switched off"))
 }
 
 fn torrent_error(error: TorrentCreateError) -> async_graphql::Error {
@@ -222,7 +223,54 @@ async fn is_torrent_job(service: &PostingService, id: u64) -> Result<bool> {
         .is_some_and(|row| row.kind == UploadKind::Torrent))
 }
 
-const MISSING_SOURCE: &str = "sourcePath does not exist or cannot be read";
+// Why a torrent job's source is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRefusal {
+    // Not absolute, or with a `..`.
+    NotPlain,
+    // Nothing the path lies in.
+    NoFolder,
+    // Missing or unreadable, inside the folders the caller may use.
+    Missing,
+    // Missing or unreadable anywhere else.
+    MissingOutside,
+    Outside,
+    // One of the allowed folders itself.
+    AllowedFolder,
+    // The check itself did not finish.
+    CheckFailed,
+}
+
+impl SourceRefusal {
+    pub const fn code(self) -> RefusalCode {
+        match self {
+            Self::NotPlain | Self::NoFolder | Self::Missing | Self::MissingOutside => {
+                RefusalCode::InvalidInput
+            }
+            Self::Outside | Self::AllowedFolder => RefusalCode::Forbidden,
+            Self::CheckFailed => RefusalCode::Internal,
+        }
+    }
+
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotPlain => "sourcePath must be an absolute path with no '..'",
+            Self::NoFolder => "sourcePath must name a file or folder inside a folder",
+            Self::Missing | Self::MissingOutside => "sourcePath does not exist or cannot be read",
+            Self::Outside => "sourcePath is outside the allowed download folders",
+            Self::AllowedFolder => {
+                "sourcePath is an allowed download folder itself; name a file or folder inside one"
+            }
+            Self::CheckFailed => "the torrent source check failed",
+        }
+    }
+}
+
+impl From<SourceRefusal> for async_graphql::Error {
+    fn from(refusal: SourceRefusal) -> Self {
+        graphql_error(refusal.code(), refusal.message())
+    }
+}
 
 // `path`, which does not open, under its nearest folder that does, made
 // canonical, the rest of its names after it. None when no folder above it
@@ -255,7 +303,7 @@ impl LocatedSource {
     async fn of(
         config: &SharedConfig,
         source: PathBuf,
-    ) -> std::result::Result<Self, (&'static str, &'static str)> {
+    ) -> std::result::Result<Self, SourceRefusal> {
         let (complete_dir, categories) = {
             let config = config.read().await;
             (
@@ -269,11 +317,14 @@ impl LocatedSource {
                 Ok(source) => (source, true),
                 // Missing or unreadable: placed where its nearest existing
                 // folder is, so the allowed folders are checked all the same.
-                Err(_) => (missing_placed(&source).ok_or(MISSING_SOURCE)?, false),
+                Err(_) => (
+                    missing_placed(&source).ok_or(SourceRefusal::MissingOutside)?,
+                    false,
+                ),
             };
             let parent = source
                 .parent()
-                .ok_or("sourcePath must name a file or folder inside a folder")?
+                .ok_or(SourceRefusal::NoFolder)?
                 .to_path_buf();
             Ok(Self {
                 source,
@@ -284,8 +335,7 @@ impl LocatedSource {
             })
         })
         .await
-        .map_err(|_| ("INTERNAL", "the torrent source check failed"))?
-        .map_err(|message| ("INVALID_INPUT", message))
+        .map_err(|_| SourceRefusal::CheckFailed)?
     }
 
     // Whether `caller` may place downloads at `path` (`may_place`).
@@ -304,21 +354,17 @@ impl LocatedSource {
 // and the folder it lies in (the save path a seed of it is added at) inside
 // a folder `caller` may place downloads in (`may_place`, over the canonical
 // folders). A source that is one of those folders itself is refused for a
-// caller that is not an admin, as its save path lies outside them. The
-// refusal is a code and a sentence. A source that does not exist, or
-// cannot be read, inside those folders is refused with `SOURCE_MISSING`;
-// outside them it is refused as any other is.
+// caller that is not an admin, as its save path lies outside them. A source
+// that does not exist, or cannot be read, inside those folders is
+// `Missing`; elsewhere it is `MissingOutside`.
 pub async fn placed_torrent_source(
     caller: weaver_server_core::auth::CallerScope,
     config: &SharedConfig,
     raw: &str,
-) -> std::result::Result<PathBuf, (&'static str, &'static str)> {
+) -> std::result::Result<PathBuf, SourceRefusal> {
     let source = PathBuf::from(raw.trim());
     if !plain(&source) {
-        return Err((
-            "INVALID_INPUT",
-            "sourcePath must be an absolute path with no '..'",
-        ));
+        return Err(SourceRefusal::NotPlain);
     }
     let located = LocatedSource::of(config, source).await?;
     let source_allowed = located.allowed(caller, &located.source);
@@ -327,21 +373,15 @@ pub async fn placed_torrent_source(
         // Inside the allowed folders it is missing; outside them, or an
         // allowed folder itself, it is refused as it always was.
         return Err(match source_allowed && parent_allowed {
-            true => ("SOURCE_MISSING", MISSING_SOURCE),
-            false => ("INVALID_INPUT", MISSING_SOURCE),
+            true => SourceRefusal::Missing,
+            false => SourceRefusal::MissingOutside,
         });
     }
     if !source_allowed {
-        return Err((
-            "FORBIDDEN",
-            "sourcePath is outside the allowed download folders",
-        ));
+        return Err(SourceRefusal::Outside);
     }
     if !parent_allowed {
-        return Err((
-            "FORBIDDEN",
-            "sourcePath is an allowed download folder itself; name a file or folder inside one",
-        ));
+        return Err(SourceRefusal::AllowedFolder);
     }
     Ok(located.source)
 }
@@ -355,9 +395,7 @@ async fn may_seed_source(ctx: &Context<'_>, source: String) -> Result<()> {
     if caller.is_admin() {
         return Ok(());
     }
-    let located = LocatedSource::of(ctx.data::<SharedConfig>()?, PathBuf::from(source))
-        .await
-        .map_err(|(code, message)| graphql_error(code, message))?;
+    let located = LocatedSource::of(ctx.data::<SharedConfig>()?, PathBuf::from(source)).await?;
     if located.allowed(caller, &located.source) && located.allowed(caller, &located.parent) {
         return Ok(());
     }
@@ -540,12 +578,8 @@ async fn torrent_request_of(
 ) -> Result<TorrentRequest> {
     let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
     // A missing source is refused here, early, as any other bad input.
-    let source = placed_torrent_source(caller, ctx.data::<SharedConfig>()?, &input.source_path)
-        .await
-        .map_err(|(code, message)| match code {
-            "SOURCE_MISSING" => graphql_error("INVALID_INPUT", message),
-            code => graphql_error(code, message),
-        })?;
+    let source =
+        placed_torrent_source(caller, ctx.data::<SharedConfig>()?, &input.source_path).await?;
     let mut request = TorrentRequest::new(source);
     request.name = input.name.filter(|name| !name.trim().is_empty());
     if let Some(format) = input.format {

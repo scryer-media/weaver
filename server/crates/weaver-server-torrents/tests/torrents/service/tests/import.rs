@@ -271,12 +271,8 @@ async fn the_first_announce_counts_from_zero() {
     service.resume(job_id).await.unwrap();
     let (stream, heard) = heard_request(&listener).await;
     let line = heard.lines().next().unwrap();
-    for told in [
-        "&uploaded=0&",
-        "&downloaded=0&",
-        "&left=0&",
-        "event=started",
-    ] {
+    assert_eq!(Told::in_request(line), Told::Started, "{line}");
+    for told in ["&uploaded=0&", "&downloaded=0&", "&left=0&"] {
         assert!(line.contains(told), "{told}: {line}");
     }
     drop(stream);
@@ -500,15 +496,11 @@ async fn a_finished_torrent_found_whole_moves_to_its_final_folder() {
     let [started, stopped] = lines[..] else {
         panic!("{lines:?}");
     };
-    for told in [
-        "event=started",
-        "&uploaded=0&",
-        "&downloaded=0&",
-        "&left=0&",
-    ] {
+    assert_eq!(Told::in_request(started), Told::Started, "{started}");
+    for told in ["&uploaded=0&", "&downloaded=0&", "&left=0&"] {
         assert!(started.contains(told), "{told}: {started}");
     }
-    assert!(stopped.contains("event=stopped"), "{stopped}");
+    assert_eq!(Told::in_request(stopped), Told::Stopped, "{stopped}");
     db.admitted_so_far().await;
     for event in [QueueEvent::TorrentAdded, QueueEvent::TorrentDownloaded] {
         assert!(db.queued_script_events(event).is_empty(), "{event:?}");

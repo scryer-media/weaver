@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
 
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, LoginAuthCache, hash_api_key};
+use weaver_server_core::auth::{
+    ApiKeyAuthRow, ApiKeyCache, CallerScope, LoginAuthCache, hash_api_key,
+};
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_core::jobs::ids::JobId;
@@ -141,11 +143,14 @@ async fn rig(seed: Seed) -> Rig {
     });
 
     let keys = ApiKeyCache::default();
-    for (id, key, scope) in [(1, CONTROL, "control"), (2, READER, "read")] {
+    for (id, key, scope) in [
+        (1, CONTROL, CallerScope::Control),
+        (2, READER, CallerScope::Read),
+    ] {
         keys.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_owned(),
+            scope,
         });
     }
     let context = SabnzbdFacadeContext::new(

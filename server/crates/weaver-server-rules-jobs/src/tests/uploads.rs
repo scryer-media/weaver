@@ -3,6 +3,7 @@
 
 use tokio::sync::watch;
 use tokio::time::Instant;
+use weaver_rules::job::{JobFact, JobField};
 use weaver_rules::{Observation, Scalar};
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
@@ -10,7 +11,7 @@ use weaver_server_posting_store::{UploadKind, UploadStatus};
 use weaver_server_rules::{FactMask, JobSource};
 use weaver_server_settings::tags::TagsQueries;
 
-use super::{assert_fact, gone, ids, new_upload, only, uploads};
+use super::{assert_fact, gone, ids, new_upload, only, only_field, uploads};
 use crate::queue::LAP_EVERY;
 use crate::uploads::PAGE;
 use crate::{UploadSource, Uploads, rule_id};
@@ -102,7 +103,9 @@ async fn a_lap_reads_past_one_page() {
     let (source, _bell) = bench.source().await;
     let lap = source.changed_since(0, FactMask::EMPTY, usize::MAX);
     assert_eq!(ids(&lap.jobs), jobs);
-    let tagged = source.facts_of(&[rule_id(last)], only("tags")).remove(0);
+    let tagged = source
+        .facts_of(&[rule_id(last)], only_field(JobField::Tags))
+        .remove(0);
     let tags = Scalar::TextList(["last".into()].into());
     assert!(format!("{tagged:?}").contains(&format!("{tags:?}")));
 }
@@ -115,20 +118,21 @@ async fn an_uploads_facts_are_answered_by_its_id() {
     let asked = [post, make, make + 1].map(|id| rule_id(JobId(id)));
     let read = |name| source.facts_of(&asked, only(name));
     let known = |value| Observation::Known(Scalar::Uint(value));
-    let articles = read("total_articles");
+    let articles = read(JobFact::TotalArticles);
     assert_eq!(ids(&articles), [post, make]);
-    assert_fact(&articles[0], "total_articles", known(8));
-    assert_fact(&articles[1], "total_articles", Observation::Absent);
+    assert_fact(&articles[0], JobFact::TotalArticles, known(8));
+    assert_fact(&articles[1], JobFact::TotalArticles, Observation::Absent);
     // Read of the torrent's own row.
-    let private = read("private")
+    let private = source
+        .facts_of(&asked, only_field(JobField::Private))
         .iter()
         .map(|job| format!("{job:?}"))
         .collect::<Vec<_>>();
     assert!(private[0].contains("Bool(false)"), "{private:?}");
     assert!(private[1].contains("Bool(true)"), "{private:?}");
     let folder = || Observation::Known(Scalar::Text("/data/files".into()));
-    for job in read("storage_dir") {
-        assert_fact(&job, "storage_dir", folder());
+    for job in read(JobFact::StorageDir) {
+        assert_fact(&job, JobFact::StorageDir, folder());
     }
 }
 

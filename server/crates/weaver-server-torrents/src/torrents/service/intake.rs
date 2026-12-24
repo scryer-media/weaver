@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::checkpoints::LaneSave;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
-    Asked, NEEDS_DHT, PeerTerms, TorrentService, give_back, hashes_of, held_by, identity_of,
-    in_table_order, locked, once_a_tier, queued, state_error, take_turn, tidy_trackers,
-    tracker_tiers,
+    Asked, FailCause, NEEDS_DHT, PeerTerms, StateFault, TorrentService, give_back, hashes_of,
+    held_by, identity_of, in_table_order, locked, once_a_tier, queued, state_error, take_turn,
+    tidy_trackers, tracker_tiers,
 };
 use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
@@ -306,7 +307,7 @@ pub enum AddError {
     #[error("{}", status::TORRENTS_OFF)]
     Off,
     #[error("{0}")]
-    State(String),
+    State(StateFault),
     // The caller may not save there (`may_place`).
     #[error("{0}")]
     Forbidden(String),
@@ -377,7 +378,7 @@ pub(super) async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
     let bytes = bytes.clone();
     tokio::task::spawn_blocking(move || parse(&bytes))
         .await
-        .map_err(|error| AddError::State(error.to_string()))?
+        .map_err(|error| AddError::State(error.into()))?
 }
 
 // A magnet's add to its route's session: fetching its metadata, ended by a
@@ -425,7 +426,7 @@ enum AddEnd {
     // Nothing more: it failed, or is gone.
     Done,
     // Its metainfo was refused: it fails for that.
-    Failed(String),
+    Failed(AddError),
 }
 
 // Whether a magnet's metainfo was admitted (`TorrentService::prepare`):
@@ -944,7 +945,7 @@ impl TorrentService {
                 }
                 self.spawn_attach(job_id).await;
             }
-            Err(error) => self.fail(job_id, error).await,
+            Err(error) => self.fail(job_id, FailCause::Metainfo(error)).await,
         }
         self.inner.counters.event(TorrentEvent::Added);
         self.publish_added(job_id).await;
@@ -1169,8 +1170,7 @@ impl TorrentService {
                 Some(_) => true,
             };
             if fails {
-                self.fail(other, weaver_torrent::AddEnded::Duplicate.to_string())
-                    .await;
+                self.fail(other, FailCause::AddedTwice).await;
             }
             if retired.changed().await.is_err() {
                 return;
@@ -1270,7 +1270,7 @@ impl TorrentService {
                 let names = manifest.paths.clone();
                 let any = tokio::task::spawn_blocking(move || files::any_there(&there, &names))
                     .await
-                    .map_err(|error| AddError::State(error.to_string()))?;
+                    .map_err(|error| AddError::State(error.into()))?;
                 if any {
                     return Ok(None);
                 }
@@ -1283,16 +1283,12 @@ impl TorrentService {
             &HashSet::new(),
         )
         .await
-        .map_err(|error| {
-            AddError::State(format!(
-                "could not make the torrent's download folder: {error}"
-            ))
-        })?;
+        .map_err(|error| AddError::State(StateFault::DownloadFolder(error.into())))?;
         let db = self.inner.db.clone();
         let marked = dir.clone();
         tokio::task::spawn_blocking(move || mark_storage(&db, &marked, job_id, false))
             .await
-            .map_err(|error| AddError::State(error.to_string()))?;
+            .map_err(|error| AddError::State(error.into()))?;
         Ok(Some(Placement {
             save_path: Some(save_path.to_string_lossy().into_owned()),
             layout,
@@ -1323,14 +1319,12 @@ impl TorrentService {
             &HashSet::new(),
         )
         .await
-        .map_err(|error| {
-            AddError::State(format!("could not make the torrent's directory: {error}"))
-        })?;
+        .map_err(|error| AddError::State(StateFault::Directory(error.into())))?;
         let db = self.inner.db.clone();
         let marked = dir.clone();
         tokio::task::spawn_blocking(move || mark_storage(&db, &marked, job_id, false))
             .await
-            .map_err(|error| AddError::State(error.to_string()))?;
+            .map_err(|error| AddError::State(error.into()))?;
         Ok(dir.to_string_lossy().into_owned())
     }
 
@@ -1366,9 +1360,7 @@ impl TorrentService {
             .foldered(manifest.single_file);
         // Made off the async runtime: on the blocking pool where the folder
         // is marked with it, through `tokio::fs` where it is made alone.
-        let unmade = |error: std::io::Error| {
-            AddError::State(format!("could not make the torrent's directory: {error}"))
-        };
+        let unmade = |error: std::io::Error| AddError::State(StateFault::Directory(error.into()));
         match parent {
             Some(parent) if foldered => {
                 let dir = parent.join(admission::output_name(manifest));
@@ -1381,7 +1373,7 @@ impl TorrentService {
                     Ok::<_, AddError>(())
                 })
                 .await
-                .map_err(|error| AddError::State(error.to_string()))??;
+                .map_err(|error| AddError::State(error.into()))??;
                 Ok(AddedIn::Own(dir.to_string_lossy().into_owned()))
             }
             Some(parent) => {
@@ -1698,7 +1690,7 @@ impl TorrentService {
         if trackerless && !self.inner.sessions.runs_dht(&session) {
             if self.fetch_ended(job_id).await {
                 self.inner.counters.fetch(FetchOutcome::Failed);
-                self.fail(job_id, NEEDS_DHT.into()).await;
+                self.fail(job_id, FailCause::NeedsDht).await;
             }
             return;
         }
@@ -1766,15 +1758,15 @@ impl TorrentService {
             Some(AddEnd::Done) => self.inner.counters.fetch(FetchOutcome::Resolved),
             Some(AddEnd::Failed(error)) => {
                 self.inner.counters.fetch(FetchOutcome::Failed);
-                self.fail(job_id, error).await;
+                self.fail(job_id, FailCause::Refused(error)).await;
             }
             None => {
                 self.inner.counters.fetch(FetchOutcome::Failed);
-                let error = match added {
-                    Ok(_) => "the session did not return the metainfo".to_owned(),
-                    Err(error) => format!("{error:#}"),
+                let cause = match added {
+                    Ok(_) => FailCause::NoMetainfo,
+                    Err(error) => FailCause::Session(error.into()),
                 };
-                self.fail(job_id, error).await;
+                self.fail(job_id, cause).await;
             }
         }
     }
@@ -1829,7 +1821,7 @@ impl TorrentService {
                 anyhow::bail!("the magnet was removed");
             }
             Err(error) => {
-                ended(AddEnd::Failed(error.to_string()));
+                ended(AddEnd::Failed(error));
                 anyhow::bail!("the magnet's metainfo was refused");
             }
         };
@@ -2198,7 +2190,7 @@ impl TorrentService {
                 (bytes, operator)
             })
             .await
-            .map_err(|error| AddError::State(error.to_string()))
+            .map_err(|error| AddError::State(error.into()))
         };
         let (bytes, operator) = match rewritten {
             Ok(rewritten) => rewritten,
@@ -2234,7 +2226,7 @@ impl TorrentService {
             let operator = operator.clone();
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
-            self.queue_save(job_id, "torrent_metainfo", move |db| {
+            self.queue_save(job_id, LaneSave::Metainfo, move |db| {
                 let mut paths = PathsWritten::NoTorrent;
                 super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
                     paths = db.set_torrent_metainfo(
@@ -2256,7 +2248,7 @@ impl TorrentService {
                 .map(|_| (paths, trackers))
             })
             .await
-            .map_err(|error| AddError::State(error.to_string()))
+            .map_err(|error| AddError::State(error.into()))
             .and_then(|written| written.map_err(|error| AddError::State(state_error(error))))
         };
         let trackers = match written {
@@ -2365,7 +2357,7 @@ impl TorrentService {
             Some(None | Some(Ok(false))) => {}
             Some(Some(Ok(true))) => self.inner.signal.look(job_id),
             Some(Some(Err(error))) => {
-                self.fail(job_id, error).await;
+                self.fail(job_id, FailCause::Metainfo(error)).await;
                 return Ok(Prepared::Gone);
             }
         }

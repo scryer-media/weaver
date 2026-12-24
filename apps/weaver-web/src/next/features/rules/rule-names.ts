@@ -3,11 +3,19 @@
 
 import type { Translate } from "@/lib/context/translate-context";
 import { unknownLabel } from "../../i18n/labels.ts";
+import type {
+  RuleFactName,
+  RuleFieldName,
+  RuleOutputName,
+  RuleTemplateId,
+  UnknownName,
+} from "./builder-model.ts";
 
 /**
  * What the server's names in a rule read as: its fields, the values they can
  * have, its outputs and its templates. Each list is closed and is the one in
- * `engines/weaver-rules/src/job`.
+ * `engines/weaver-rules/src/job`. A name is in the API's form; a value is the
+ * text a rule compares with.
  */
 
 /** The unit of a value a condition is compared with, written the same everywhere. */
@@ -18,165 +26,76 @@ interface Label {
   unit?: Unit;
 }
 
-/** What a job is, whatever is known of it. */
-export type SubjectField =
-  | "kind"
-  | "name"
-  | "category"
-  | "tags"
-  | "state"
-  | "private"
-  | "size_bytes"
-  | "progress_percent"
-  | "age_hours";
-
-/** What is known of a job. */
-export type FactField =
-  | "ratio"
-  | "uploaded_bytes"
-  | "downloaded_bytes"
-  | "run_uploaded_bytes"
-  | "run_downloaded_bytes"
-  | "wasted_bytes"
-  | "have_bytes"
-  | "wanted_bytes"
-  | "remaining_bytes"
-  | "upload_bps"
-  | "download_bps"
-  | "upload_avg_bps"
-  | "download_avg_bps"
-  | "eta_seconds"
-  | "upload_limit"
-  | "download_limit"
-  | "peers"
-  | "peers_seeding"
-  | "peers_leeching"
-  | "max_peers"
-  | "swarm_seeds"
-  | "swarm_leechers"
-  | "active_hours"
-  | "seeding_hours"
-  | "consecutive_seeding_hours"
-  | "idle_hours"
-  | "completed_hours"
-  | "last_seen_complete_hours"
-  | "seeding_goal_met"
-  | "forced"
-  | "cross_seed"
-  | "source"
-  | "version"
-  | "infohash"
-  | "original_name"
-  | "comment"
-  | "created_by"
-  | "tracker_hosts"
-  | "tracker_statuses"
-  | "tracker_rule"
-  | "queue_position"
-  | "paused_by"
-  | "storage_dir"
-  | "disk_free_bytes"
-  | "health"
-  | "failed_bytes"
-  | "total_files"
-  | "completed_files"
-  | "remaining_par_files"
-  | "has_password"
-  | "total_articles"
-  | "posted_articles"
-  | "accepted_articles"
-  | "failed_tries"
-  | "reposts"
-  | "profile"
-  | "error_code";
-
-export type RuleOutputName =
-  | "add_tags"
-  | "remove_tags"
-  | "set_upload_limit"
-  | "set_download_limit"
-  | "pause"
-  | "resume"
-  | "stop_seeding"
-  | "run_script";
-
-export type RuleTemplateId =
-  | "tag-private"
-  | "limit-upload-after-ratio"
-  | "stop-idle-seeds"
-  | "pause-stalled"
-  | "tag-failed-uploads";
-
-export const FIELD_LABELS: Record<SubjectField | FactField, Label> = {
-  kind: { key: "next.networking.routes.type" },
-  name: { key: "next.files.name" },
-  category: { key: "next.categories.category" },
-  tags: { key: "next.tags.title" },
-  state: { key: "next.rules.column.state" },
-  private: { key: "next.torrent.private" },
-  size_bytes: { key: "next.rss.size", unit: "B" },
-  progress_percent: { key: "next.networking.speed.progress", unit: "%" },
-  age_hours: { key: "next.rules.field.age", unit: "h" },
-  ratio: { key: "next.torrentDash.ratio" },
-  uploaded_bytes: { key: "next.torrentDash.uploaded", unit: "B" },
-  downloaded_bytes: { key: "next.torrentDash.downloaded", unit: "B" },
-  run_uploaded_bytes: { key: "next.rules.field.runUploaded", unit: "B" },
-  run_downloaded_bytes: { key: "next.rules.field.runDownloaded", unit: "B" },
-  wasted_bytes: { key: "next.torrent.wasted", unit: "B" },
-  have_bytes: { key: "next.rules.field.have", unit: "B" },
-  wanted_bytes: { key: "next.rules.field.wanted", unit: "B" },
-  remaining_bytes: { key: "next.rules.field.remaining", unit: "B" },
-  upload_bps: { key: "next.torrent.uploadSpeed", unit: "B/s" },
-  download_bps: { key: "next.torrent.downloadSpeed", unit: "B/s" },
-  upload_avg_bps: { key: "next.job.averageUploadSpeed", unit: "B/s" },
-  download_avg_bps: { key: "next.job.averageDownloadSpeed", unit: "B/s" },
-  eta_seconds: { key: "next.common.timeLeft", unit: "s" },
-  upload_limit: { key: "next.torrent.uploadLimit", unit: "B/s" },
-  download_limit: { key: "next.torrent.downloadLimit", unit: "B/s" },
-  peers: { key: "next.torrent.peers" },
-  peers_seeding: { key: "next.rules.field.peersSeeding" },
-  peers_leeching: { key: "next.rules.field.peersLeeching" },
-  max_peers: { key: "next.torrents.maxPeers" },
-  swarm_seeds: { key: "next.rules.field.swarmSeeds" },
-  swarm_leechers: { key: "next.rules.field.swarmLeechers" },
-  active_hours: { key: "next.rules.field.active", unit: "h" },
-  seeding_hours: { key: "next.inspector.seedingTime", unit: "h" },
-  consecutive_seeding_hours: { key: "next.rules.field.seedingRun", unit: "h" },
-  idle_hours: { key: "next.rules.field.idle", unit: "h" },
-  completed_hours: { key: "next.rules.field.completedFor", unit: "h" },
-  last_seen_complete_hours: {
+export const FIELD_LABELS: Record<RuleFieldName | RuleFactName, Label> = {
+  KIND: { key: "next.networking.routes.type" },
+  NAME: { key: "next.files.name" },
+  CATEGORY: { key: "next.categories.category" },
+  TAGS: { key: "next.tags.title" },
+  STATE: { key: "next.rules.column.state" },
+  PRIVATE: { key: "next.torrent.private" },
+  SIZE_BYTES: { key: "next.rss.size", unit: "B" },
+  PROGRESS_PERCENT: { key: "next.networking.speed.progress", unit: "%" },
+  AGE_HOURS: { key: "next.rules.field.age", unit: "h" },
+  RATIO: { key: "next.torrentDash.ratio" },
+  UPLOADED_BYTES: { key: "next.torrentDash.uploaded", unit: "B" },
+  DOWNLOADED_BYTES: { key: "next.torrentDash.downloaded", unit: "B" },
+  RUN_UPLOADED_BYTES: { key: "next.rules.field.runUploaded", unit: "B" },
+  RUN_DOWNLOADED_BYTES: { key: "next.rules.field.runDownloaded", unit: "B" },
+  WASTED_BYTES: { key: "next.torrent.wasted", unit: "B" },
+  HAVE_BYTES: { key: "next.rules.field.have", unit: "B" },
+  WANTED_BYTES: { key: "next.rules.field.wanted", unit: "B" },
+  REMAINING_BYTES: { key: "next.rules.field.remaining", unit: "B" },
+  UPLOAD_BPS: { key: "next.torrent.uploadSpeed", unit: "B/s" },
+  DOWNLOAD_BPS: { key: "next.torrent.downloadSpeed", unit: "B/s" },
+  UPLOAD_AVG_BPS: { key: "next.job.averageUploadSpeed", unit: "B/s" },
+  DOWNLOAD_AVG_BPS: { key: "next.job.averageDownloadSpeed", unit: "B/s" },
+  ETA_SECONDS: { key: "next.common.timeLeft", unit: "s" },
+  UPLOAD_LIMIT: { key: "next.torrent.uploadLimit", unit: "B/s" },
+  DOWNLOAD_LIMIT: { key: "next.torrent.downloadLimit", unit: "B/s" },
+  PEERS: { key: "next.torrent.peers" },
+  PEERS_SEEDING: { key: "next.rules.field.peersSeeding" },
+  PEERS_LEECHING: { key: "next.rules.field.peersLeeching" },
+  MAX_PEERS: { key: "next.torrents.maxPeers" },
+  SWARM_SEEDS: { key: "next.rules.field.swarmSeeds" },
+  SWARM_LEECHERS: { key: "next.rules.field.swarmLeechers" },
+  ACTIVE_HOURS: { key: "next.rules.field.active", unit: "h" },
+  SEEDING_HOURS: { key: "next.inspector.seedingTime", unit: "h" },
+  CONSECUTIVE_SEEDING_HOURS: { key: "next.rules.field.seedingRun", unit: "h" },
+  IDLE_HOURS: { key: "next.rules.field.idle", unit: "h" },
+  COMPLETED_HOURS: { key: "next.rules.field.completedFor", unit: "h" },
+  LAST_SEEN_COMPLETE_HOURS: {
     key: "next.rules.field.lastSeenComplete",
     unit: "h",
   },
-  seeding_goal_met: { key: "next.status.wait.goal_met" },
-  forced: { key: "next.torrent.forced" },
-  cross_seed: { key: "next.rules.field.crossSeed" },
-  source: { key: "next.networking.speed.source" },
-  version: { key: "next.system.version" },
-  infohash: { key: "next.rules.field.infohash" },
-  original_name: { key: "next.rules.field.originalName" },
-  comment: { key: "next.torrent.comment" },
-  created_by: { key: "next.torrent.createdBy" },
-  tracker_hosts: { key: "next.rules.field.trackerHosts" },
-  tracker_statuses: { key: "next.rules.field.trackerStatus" },
-  tracker_rule: { key: "next.torrents.trackerRule" },
-  queue_position: { key: "next.rules.field.queuePosition" },
-  paused_by: { key: "next.rules.field.pausedBy" },
-  storage_dir: { key: "next.torrent.savePath" },
-  disk_free_bytes: { key: "next.rules.field.diskFree", unit: "B" },
-  health: { key: "next.networking.egress.health", unit: "‰" },
-  failed_bytes: { key: "next.download.failed", unit: "B" },
-  total_files: { key: "next.common.files" },
-  completed_files: { key: "next.rules.field.completedFiles" },
-  remaining_par_files: { key: "next.rules.field.recoveryLeft" },
-  has_password: { key: "next.rules.field.hasPassword" },
-  total_articles: { key: "next.download.articles" },
-  posted_articles: { key: "next.posting.postedArticles" },
-  accepted_articles: { key: "next.rules.field.acceptedArticles" },
-  failed_tries: { key: "next.posting.failedTries" },
-  reposts: { key: "next.posting.reposts" },
-  profile: { key: "next.posting.profile" },
-  error_code: { key: "next.rules.field.errorCode" },
+  SEEDING_GOAL_MET: { key: "next.status.wait.goal_met" },
+  FORCED: { key: "next.torrent.forced" },
+  CROSS_SEED: { key: "next.rules.field.crossSeed" },
+  SOURCE: { key: "next.networking.speed.source" },
+  VERSION: { key: "next.system.version" },
+  INFOHASH: { key: "next.rules.field.infohash" },
+  ORIGINAL_NAME: { key: "next.rules.field.originalName" },
+  COMMENT: { key: "next.torrent.comment" },
+  CREATED_BY: { key: "next.torrent.createdBy" },
+  TRACKER_HOSTS: { key: "next.rules.field.trackerHosts" },
+  TRACKER_STATUSES: { key: "next.rules.field.trackerStatus" },
+  TRACKER_RULE: { key: "next.torrents.trackerRule" },
+  QUEUE_POSITION: { key: "next.rules.field.queuePosition" },
+  PAUSED_BY: { key: "next.rules.field.pausedBy" },
+  STORAGE_DIR: { key: "next.torrent.savePath" },
+  DISK_FREE_BYTES: { key: "next.rules.field.diskFree", unit: "B" },
+  HEALTH: { key: "next.networking.egress.health", unit: "‰" },
+  FAILED_BYTES: { key: "next.download.failed", unit: "B" },
+  TOTAL_FILES: { key: "next.common.files" },
+  COMPLETED_FILES: { key: "next.rules.field.completedFiles" },
+  REMAINING_PAR_FILES: { key: "next.rules.field.recoveryLeft" },
+  HAS_PASSWORD: { key: "next.rules.field.hasPassword" },
+  TOTAL_ARTICLES: { key: "next.download.articles" },
+  POSTED_ARTICLES: { key: "next.posting.postedArticles" },
+  ACCEPTED_ARTICLES: { key: "next.rules.field.acceptedArticles" },
+  FAILED_TRIES: { key: "next.posting.failedTries" },
+  REPOSTS: { key: "next.posting.reposts" },
+  PROFILE: { key: "next.posting.profile" },
+  ERROR_CODE: { key: "next.rules.field.errorCode" },
 };
 
 const KIND_LABELS: Record<
@@ -278,43 +197,43 @@ const STATE_LABELS: Record<
 
 /** The fields whose value is one of a few, each with what they read as. */
 export const CHOICE_LABELS = {
-  kind: KIND_LABELS,
-  state: STATE_LABELS,
-  source: SOURCE_LABELS,
-  version: VERSION_LABELS,
-  tracker_statuses: TRACKER_STATUS_LABELS,
-  paused_by: PAUSER_LABELS,
+  KIND: KIND_LABELS,
+  STATE: STATE_LABELS,
+  SOURCE: SOURCE_LABELS,
+  VERSION: VERSION_LABELS,
+  TRACKER_STATUSES: TRACKER_STATUS_LABELS,
+  PAUSED_BY: PAUSER_LABELS,
 } satisfies Partial<
-  Record<SubjectField | FactField, Readonly<Record<string, Label>>>
+  Record<RuleFieldName | RuleFactName, Readonly<Record<string, Label>>>
 >;
 
 export const OUTPUT_LABELS: Record<RuleOutputName, Label> = {
-  add_tags: { key: "next.rules.action.ADD_TAG" },
-  remove_tags: { key: "next.rules.action.REMOVE_TAG" },
-  set_upload_limit: { key: "next.rules.action.SET_UPLOAD_LIMIT", unit: "B/s" },
-  set_download_limit: {
+  ADD_TAGS: { key: "next.rules.action.ADD_TAG" },
+  REMOVE_TAGS: { key: "next.rules.action.REMOVE_TAG" },
+  SET_UPLOAD_LIMIT: { key: "next.rules.action.SET_UPLOAD_LIMIT", unit: "B/s" },
+  SET_DOWNLOAD_LIMIT: {
     key: "next.rules.action.SET_DOWNLOAD_LIMIT",
     unit: "B/s",
   },
-  pause: { key: "next.rules.action.PAUSE" },
-  resume: { key: "next.rules.action.RESUME" },
-  stop_seeding: { key: "next.rules.action.STOP_SEEDING" },
-  run_script: { key: "next.rules.action.RUN_SCRIPT" },
+  PAUSE: { key: "next.rules.action.PAUSE" },
+  RESUME: { key: "next.rules.action.RESUME" },
+  STOP_SEEDING: { key: "next.rules.action.STOP_SEEDING" },
+  RUN_SCRIPT: { key: "next.rules.action.RUN_SCRIPT" },
 };
 
 export const TEMPLATE_LABELS: Record<RuleTemplateId, Label> = {
-  "tag-private": { key: "next.rules.template.tag-private" },
-  "limit-upload-after-ratio": {
+  TAG_PRIVATE: { key: "next.rules.template.tag-private" },
+  LIMIT_UPLOAD_AFTER_RATIO: {
     key: "next.rules.template.limit-upload-after-ratio",
   },
-  "stop-idle-seeds": { key: "next.rules.template.stop-idle-seeds" },
-  "pause-stalled": { key: "next.rules.template.pause-stalled" },
-  "tag-failed-uploads": { key: "next.rules.template.tag-failed-uploads" },
+  STOP_IDLE_SEEDS: { key: "next.rules.template.stop-idle-seeds" },
+  PAUSE_STALLED: { key: "next.rules.template.pause-stalled" },
+  TAG_FAILED_UPLOADS: { key: "next.rules.template.tag-failed-uploads" },
 };
 
 /**
- * Where a name of the server's becomes a label. A stored rule can name a field
- * the server no longer has; that one is told as unknown.
+ * Where a name of the server's becomes a label. A stored rule or a newer
+ * server can name one this page does not know; that one is told as unknown.
  */
 function read(
   t: Translate,
@@ -328,24 +247,23 @@ function read(
   return unit === undefined ? t(key) : `${t(key)} (${unit})`;
 }
 
+type FieldName = RuleFieldName | RuleFactName | UnknownName;
+
 /** What a field a condition reads is called. */
-export const fieldLabel = (t: Translate, name: string) =>
+export const fieldLabel = (t: Translate, name: FieldName) =>
   read(t, FIELD_LABELS, name);
 
+const hasChoices = (field: string): field is keyof typeof CHOICE_LABELS =>
+  Object.hasOwn(CHOICE_LABELS, field);
+
 /** What one of the values the field `field` can have is called. */
-export const choiceLabel = (t: Translate, field: string, choice: string) =>
-  read(
-    t,
-    Object.hasOwn(CHOICE_LABELS, field)
-      ? CHOICE_LABELS[field as keyof typeof CHOICE_LABELS]
-      : {},
-    choice,
-  );
+export const choiceLabel = (t: Translate, field: FieldName, choice: string) =>
+  read(t, hasChoices(field) ? CHOICE_LABELS[field] : {}, choice);
 
 /** What an output is called. */
-export const headLabel = (t: Translate, name: string) =>
+export const headLabel = (t: Translate, name: RuleOutputName | UnknownName) =>
   read(t, OUTPUT_LABELS, name);
 
 /** What a template is called. */
-export const templateLabel = (t: Translate, id: string) =>
+export const templateLabel = (t: Translate, id: RuleTemplateId | UnknownName) =>
   read(t, TEMPLATE_LABELS, id);

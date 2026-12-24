@@ -34,7 +34,7 @@ async fn nzbunity_connection_and_queue_requests_accept_basic_auth_without_rpc_id
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("extension-key", "control"),
+        api_key_cache("extension-key", CallerScope::Control),
     )
     .layer(cors_layer(&security, "").unwrap());
 
@@ -195,7 +195,7 @@ async fn nzbget_extension_origin_does_not_replace_api_key_authentication() {
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("read-key", "read"),
+        api_key_cache("read-key", CallerScope::Read),
     )
     .layer(cors_layer(&security, "").unwrap());
     for origin in RPC_EXTENSION_ORIGINS {
@@ -306,7 +306,7 @@ async fn nzbget_rbac_allows_read_keys_and_rejects_read_key_mutations() {
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("read-key", "read"),
+        api_key_cache("read-key", CallerScope::Read),
     );
 
     let (status, payload) = post_nzbget(
@@ -383,7 +383,7 @@ async fn base_url_root_callbacks_accept_only_live_script_tokens() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
         "/weaver",
     );
     for prefix in ["", "/weaver"] {
@@ -632,7 +632,7 @@ async fn nzbget_append_accepts_arr_v16_base64_payload_and_preserves_drone() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 = base64::engine::general_purpose::STANDARD
         .encode(minimal_nzb("Silver.Horizon.S05.720p.BluRay.DD5.1.x264-WVR"));
@@ -685,7 +685,7 @@ async fn nzbget_append_refuses_parameters_past_the_attribute_bounds_whole() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Bounded.Release"));
     // The facade adds priority and the dupe mode; with these the list is
@@ -748,7 +748,7 @@ async fn nzbget_append_takes_a_script_switch_as_a_plain_parameter_and_still_runs
         db.clone(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Switch.Release"));
 
@@ -814,7 +814,7 @@ async fn nzbget_append_accepts_base64_payload_with_embedded_whitespace() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let encoded =
         base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Whitespace.Wrapped.Release"));
@@ -938,7 +938,7 @@ async fn nzbget_append_echoes_submitted_category_while_routing_by_the_configured
         Database::open_in_memory().unwrap(),
         handle.clone(),
         tv_category_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // Each spelling an *arr app may be configured with: a case variant of the
@@ -984,7 +984,7 @@ async fn nzbget_category_echo_survives_into_history_and_follows_group_set_catego
         db,
         handle.clone(),
         tv_category_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let recategorised = append_with_category(app.clone(), "Recategorised", "Movies").await;
@@ -1032,7 +1032,7 @@ async fn nzbget_category_label_yields_once_the_job_is_recategorised_elsewhere() 
         Database::open_in_memory().unwrap(),
         handle.clone(),
         tv_category_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let id = append_with_category(app.clone(), "Moved.Elsewhere", "tv").await;
 
@@ -1062,7 +1062,7 @@ async fn nzbget_append_rejects_unsafe_category_before_queuing() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 =
         base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Unsafe.Category.Release"));
@@ -1104,7 +1104,7 @@ async fn nzbget_append_rejection_returns_zero_for_invalid_nzb() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let invalid_nzb_b64 = base64::engine::general_purpose::STANDARD.encode("not an nzb");
 
@@ -1145,7 +1145,7 @@ async fn nzbget_append_add_paused_is_initially_paused() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Paused.Release"));
 
@@ -1216,7 +1216,7 @@ async fn nzbget_append_rejects_private_url_payloads_for_prowlarr_shape() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -1406,7 +1406,7 @@ async fn nzbget_listgroups_reports_a_started_download_with_no_live_lane_as_downl
         Database::open_in_memory().unwrap(),
         scheduler_handle_with_jobs(vec![job]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let groups = rpc_result(app.clone(), "listgroups", serde_json::json!([])).await;
@@ -1620,7 +1620,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("read-key", "read"),
+        api_key_cache("read-key", CallerScope::Read),
     );
     let parameters = |payload: serde_json::Value| {
         let text = payload.to_string();
@@ -2260,7 +2260,7 @@ async fn nzbget_group_final_delete_does_not_resurface_cancelled_history() {
         db.clone(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2319,7 +2319,7 @@ async fn nzbget_editqueue_maps_arr_actions() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2392,7 +2392,7 @@ async fn nzbget_editqueue_supports_v13_three_param_shape_with_id_array() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2441,7 +2441,7 @@ async fn nzbget_editqueue_category_priority_and_parameter_updates() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // nzb360 sends GroupApplyCategory (not GroupSetCategory) in legacy shape.
@@ -2575,7 +2575,7 @@ async fn nzbget_editqueue_unsupported_commands_return_false_without_fault() {
         Database::open_in_memory().unwrap(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     for command in ["FilePause", "FileDelete", "HistorySetDupeKey"] {
@@ -2612,7 +2612,7 @@ async fn nzbget_editqueue_applies_every_found_id_past_a_missing_one() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2670,7 +2670,7 @@ async fn nzbget_listgroups_lists_many_groups_in_queue_order_with_one_database_re
         Database::open_in_memory().unwrap(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let before =
@@ -2695,7 +2695,7 @@ async fn nzbget_editqueue_rejects_more_than_max_ids() {
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // One id over the 10_000-id cap; defuses a would-be orchestrator-loop
@@ -2735,7 +2735,7 @@ async fn nzbget_status_classifies_downloading_while_extracting_as_active() {
         Database::open_in_memory().unwrap(),
         scheduler_handle_with_jobs(vec![job]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2762,7 +2762,7 @@ async fn nzbget_global_pause_resume_and_scheduleresume_auto_resume() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2852,7 +2852,7 @@ async fn nzbget_rate_persists_limit_and_pausescan_toggles_watch_folder() {
         db.clone(),
         handle,
         config.clone(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (status, payload) = post_nzbget(
@@ -2927,7 +2927,7 @@ async fn nzbget_status_reports_a_stopped_rate_as_paused_never_as_unlimited() {
         db.clone(),
         handle,
         config.clone(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let fields = |status: &serde_json::Value| {
         (
@@ -2979,7 +2979,7 @@ async fn nzbget_status_reports_a_stopped_rate_as_paused_never_as_unlimited() {
         db.clone(),
         queue,
         config.clone(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     state.set_download_block(weaver_server_core::DownloadBlockState {
         scheduled_speed_limit: Some(0),
@@ -3011,7 +3011,7 @@ async fn nzbget_status_stands_by_for_a_stop_with_a_job_downloading() {
         db,
         queue,
         config.clone(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let fields = |status: &serde_json::Value| {
         (
@@ -3471,7 +3471,7 @@ async fn nzbget_appendurl_validates_url_and_shape() {
         db,
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // Legacy nzb360 shape with a non-URL in the URL slot is rejected.
@@ -3560,7 +3560,7 @@ async fn nzbget_xmlrpc_editqueue_nzb360_shape_pauses_group() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // Exact nzb360 wire shape: 4-arg legacy editqueue with int offset and an
@@ -3589,7 +3589,7 @@ async fn nzbget_xmlrpc_editqueue_nzb360_shape_pauses_group() {
         Database::open_in_memory().unwrap(),
         scheduler_handle_with_jobs(vec![]).await,
         test_config(),
-        api_key_cache("read-key", "read"),
+        api_key_cache("read-key", CallerScope::Read),
     );
     let call = call.replace("GroupPause", "GroupResume");
     let (status, body) = post_nzbget_xmlrpc(read_app, &call, "Bearer read-key").await;
@@ -3607,7 +3607,7 @@ async fn nzbget_xmlrpc_append_returns_job_id() {
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let content = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("XmlAdd"));
@@ -3685,7 +3685,7 @@ async fn nzbget_editqueue_move_commands_reorder_queue() {
         Database::open_in_memory().unwrap(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // nzb360 legacy shape: MoveTop with the id array in position 3.
@@ -3831,7 +3831,7 @@ async fn nzbget_scheduleresume_persists_and_recovers_across_restart() {
         db.clone(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let (_, payload) = post_nzbget(
@@ -3874,7 +3874,7 @@ async fn nzbget_scheduleresume_persists_and_recovers_across_restart() {
         db.clone(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     // An elapsed scheduled resume must resume downloads at startup and clear
     // the setting. Wait for each outcome itself; the runner bounds a miss.
@@ -4002,7 +4002,7 @@ async fn nzbget_rpc_routes_accept_bodies_beyond_default_axum_limit() {
         Database::open_in_memory().unwrap(),
         scheduler_handle_with_jobs(vec![]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // 3 MiB of base64 payload: over axum's 2 MiB default, far under the NZB
@@ -4300,7 +4300,7 @@ async fn resolve_scope_accepts_cached_api_key_without_db_lookup() {
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(raw_key),
         id: 42,
-        scope: "read".to_string(),
+        scope: CallerScope::Read,
     });
 
     let mut headers = HeaderMap::new();
@@ -4942,7 +4942,7 @@ async fn loadextensions_reports_all_declared_kinds_and_event_metadata() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache(&key, "admin"),
+        api_key_cache(&key, CallerScope::Admin),
     );
     let response = app
         .oneshot(
@@ -5010,7 +5010,7 @@ async fn nzbget_hidden_history_does_not_consume_the_visible_page() {
         db.clone(),
         scheduler_handle_with_jobs(vec![hidden_job]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let visible = rpc_result(app.clone(), "history", serde_json::json!([false])).await;
     assert_eq!(history_ids(&visible), [1]);
@@ -5033,7 +5033,7 @@ async fn nzbget_history_delete_hides_the_row_and_final_delete_erases_it() {
         db.clone(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // Sonarr removes an imported item with the pre-v13 shape and a scalar id.
@@ -5104,7 +5104,7 @@ async fn nzbget_history_delete_keeps_the_row_on_weavers_history_listings() {
         db.clone(),
         queue,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let hidden = rpc_result(
         app.clone(),
@@ -5191,7 +5191,7 @@ async fn nzbget_history_delete_survives_reopening_the_database() {
             db,
             handle,
             test_config(),
-            api_key_cache("control-key", "control"),
+            api_key_cache("control-key", CallerScope::Control),
         );
         let hidden = rpc_result(
             app,
@@ -5207,7 +5207,7 @@ async fn nzbget_history_delete_survives_reopening_the_database() {
         db,
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let entries = rpc_result(app.clone(), "history", serde_json::json!([])).await;
     assert!(history_ids(&entries).is_empty());
@@ -5344,7 +5344,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         db.clone(),
         queue,
         config,
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     ArchiveServer {
         app,
@@ -5790,7 +5790,7 @@ async fn nzbget_history_reports_each_failure_cause_in_its_own_status_field() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let entries = rpc_result(app, "history", serde_json::json!([])).await;
@@ -5840,7 +5840,7 @@ async fn nzbget_history_reports_a_partial_job_as_an_unpack_failure() {
         db,
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let entries = rpc_result(app, "history", serde_json::json!([])).await;
@@ -5875,7 +5875,7 @@ async fn nzbget_history_reads_the_failure_cause_from_text_when_none_was_kept() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let entries = rpc_result(app, "history", serde_json::json!([])).await;
@@ -5910,7 +5910,7 @@ async fn nzbget_history_reports_a_job_removed_as_a_duplicate_as_dupe() {
         db,
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let entries = rpc_result(app, "history", serde_json::json!([])).await;
@@ -5979,7 +5979,7 @@ fn facade_with_control_key() -> Router {
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     )
 }
 
@@ -6221,7 +6221,7 @@ async fn nzbget_401_carries_a_basic_challenge() {
         Database::open_in_memory().unwrap(),
         test_scheduler_handle(),
         test_config(),
-        api_key_cache("read-key", "read"),
+        api_key_cache("read-key", CallerScope::Read),
     );
     let response = read_app
         .oneshot(json_post(
@@ -6272,7 +6272,7 @@ async fn nzbget_group_set_name_renames_the_job() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let renamed = editqueue(
@@ -6307,7 +6307,7 @@ async fn nzbget_group_sort_orders_by_each_key_and_direction() {
         Database::open_in_memory().unwrap(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     for (param, expected) in [
@@ -6358,7 +6358,7 @@ async fn nzbget_group_move_before_and_after_land_next_to_the_anchor() {
         Database::open_in_memory().unwrap(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let moved = editqueue(
@@ -6417,7 +6417,7 @@ async fn nzbget_history_marks_are_kept_and_reported() {
         db.clone(),
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     for (command, id) in [
@@ -6448,7 +6448,7 @@ async fn nzbget_history_marks_are_kept_and_reported() {
         db,
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let entries = rpc_result(app, "history", serde_json::json!([])).await;
     for (id, mark, status) in [
@@ -6474,7 +6474,7 @@ async fn nzbget_history_rows_can_be_renamed_recategorised_and_reparameterised() 
         db.clone(),
         handle,
         tv_category_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     // Prime the parsed-row memo so the edits must refresh it.
     rpc_result(app.clone(), "history", serde_json::json!([])).await;
@@ -6544,7 +6544,7 @@ async fn nzbget_dupe_and_park_deletes_report_how_the_job_left() {
         db,
         handle,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     for (command, id) in [
@@ -6598,7 +6598,7 @@ async fn nzbget_priority_reports_the_value_the_client_set() {
         Database::open_in_memory().unwrap(),
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
     let nzb_b64 = base64::engine::general_purpose::STANDARD.encode(minimal_nzb("Priority.Release"));
     let id = rpc_result(
@@ -6687,7 +6687,7 @@ async fn nzbget_reports_nothing_remaining_once_a_clean_post_has_arrived() {
         Database::open_in_memory().unwrap(),
         scheduler_handle_with_jobs(vec![job]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let groups = rpc_result(app.clone(), "listgroups", serde_json::json!([])).await;
@@ -6722,7 +6722,7 @@ async fn nzbget_lists_every_group_and_the_files_of_a_job_past_the_queue_window()
         db,
         handle.clone(),
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     // Every row is listed, in queue order.
@@ -6807,7 +6807,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
         db,
         scheduler_handle_with_jobs(vec![job]).await,
         test_config(),
-        api_key_cache("control-key", "control"),
+        api_key_cache("control-key", CallerScope::Control),
     );
 
     let groups = rpc_result(app.clone(), "listgroups", serde_json::json!([])).await;

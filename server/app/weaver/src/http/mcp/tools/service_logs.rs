@@ -21,7 +21,8 @@ use super::{
     Arguments, ToolContext, ToolEntry, ToolFuture, admit_diagnostics, capped_result, coded_error,
     invalid_argument, local_read, tool,
 };
-use crate::http::graphql::refusal;
+use crate::http::mcp::reason::ToolReason;
+use weaver_server_api::refusal_code::RefusalCode;
 
 // The longest pattern accepted, in characters.
 const PATTERN_MAX_CHARS: usize = 256;
@@ -156,8 +157,8 @@ fn run(context: ToolContext, arguments: Arguments) -> ToolFuture {
             Some(Some(pattern)) => Some(pattern),
             Some(None) => {
                 return Ok(coded_error(
-                    "BAD_USER_INPUT",
-                    refusal::MCP_LOG_PATTERN_INVALID,
+                    RefusalCode::BadUserInput,
+                    ToolReason::LogPatternInvalid,
                     "The pattern is not a valid regular expression, or it is too large once \
                      compiled.",
                 ));

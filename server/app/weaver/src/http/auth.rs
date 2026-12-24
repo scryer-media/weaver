@@ -16,7 +16,6 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
-use weaver_server_core::Database;
 use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
     ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, CodeCheck, LAST_SEEN_INTERVAL_SECS,
@@ -24,7 +23,11 @@ use weaver_server_core::auth::{
     PairedDevice, PairedDeviceQueries, Passkeys, SignInMethod, derive_browser_csrf_token,
     generate_browser_session_secret, hash_api_key, verify_password,
 };
+use weaver_server_core::persistence::ApiKeyStoreFault;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
+use weaver_server_core::{Database, StateError};
+
+use weaver_server_api::refusal_code::RefusalCode;
 
 pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
 pub(super) const SESSION_COOKIE_NAME: &str = "weaver_session";
@@ -401,15 +404,8 @@ fn explicit_api_key(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
     }
 }
 
-pub(super) fn caller_scope_from_api_key_scope(scope: &str) -> CallerScope {
-    match scope {
-        "admin" => CallerScope::Admin,
-        "read" => CallerScope::Read,
-        "control" | "integration" => CallerScope::Control,
-        _ => CallerScope::Control,
-    }
-}
-
+// The key `key_hash` names, or none: an unknown key, and one whose stored
+// scope is not a known one, are both no credential.
 pub(super) async fn lookup_api_key_auth(
     db: &Database,
     api_key_cache: &ApiKeyCache,
@@ -420,12 +416,12 @@ pub(super) async fn lookup_api_key_auth(
     }
 
     let db_clone = db.clone();
-    let row = tokio::task::spawn_blocking(move || db_clone.lookup_api_key(&key_hash))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let Some(row) = row else {
-        return Ok(None);
+    let row = match tokio::task::spawn_blocking(move || db_clone.lookup_api_key(&key_hash)).await {
+        Ok(Ok(Some(row))) => row,
+        Ok(Ok(None)) | Ok(Err(StateError::ApiKey(ApiKeyStoreFault::UnknownScope))) => {
+            return Ok(None);
+        }
+        Ok(Err(_)) | Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
 
     let cached = ApiKeyAuthRow {
@@ -509,7 +505,7 @@ pub(super) async fn resolve_caller(
         if let Some(row) = lookup_api_key_auth(db, api_key_cache, key_hash).await? {
             queue_touch_api_key_last_used(db, row.id);
             return Ok(ResolvedCaller {
-                scope: caller_scope_from_api_key_scope(&row.scope),
+                scope: row.scope,
                 identity: CallerIdentity::ApiKey(row.key_hash),
             });
         }
@@ -713,7 +709,7 @@ pub(super) async fn enforce_browser_csrf(
     {
         return super::coded_error_response(
             status,
-            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         );
     }
@@ -959,15 +955,15 @@ enum LoginRefusal {
 }
 
 impl LoginRefusal {
-    fn code(self) -> &'static str {
+    fn code(self) -> RefusalCode {
         match self {
-            Self::BrowserRequest => "INVALID_BROWSER_REQUEST",
-            Self::ProxyProtocol => "INVALID_PROXY_PROTOCOL",
-            Self::NotEnabled => "LOGIN_NOT_ENABLED",
-            Self::PasswordLoginDisabled => "PASSWORD_LOGIN_DISABLED",
-            Self::InvalidPassword => "INVALID_PASSWORD",
-            Self::OneTimeCodeRequired => "ONE_TIME_CODE_REQUIRED",
-            Self::OneTimeCodeInvalid => OneTimeCodeRefusal::CodeInvalid.code(),
+            Self::BrowserRequest => RefusalCode::InvalidBrowserRequest,
+            Self::ProxyProtocol => RefusalCode::InvalidProxyProtocol,
+            Self::NotEnabled => RefusalCode::LoginNotEnabled,
+            Self::PasswordLoginDisabled => RefusalCode::PasswordLoginDisabled,
+            Self::InvalidPassword => RefusalCode::InvalidPassword,
+            Self::OneTimeCodeRequired => RefusalCode::OneTimeCodeRequired,
+            Self::OneTimeCodeInvalid => RefusalCode::OneTimeCode(OneTimeCodeRefusal::CodeInvalid),
         }
     }
 
@@ -1173,15 +1169,15 @@ pub(super) async fn setup_handler(
     Json(body): Json<SetupRequest>,
 ) -> Response {
     use weaver_server_core::security::{
-        AUTHENTICATED_POLICY_REVISION, AccessMode, LOCAL_NETWORK_PRESETS, LOOPBACK_NETWORKS,
-        SETTING_ACCESS_MODE, SETTING_HTTP_BIND_ADDRESS, SETTING_SECURITY_POLICY_REVISION,
-        SETTING_TRUSTED_NETWORKS, ip_is_loopback, resolve_bind_address,
+        AccessMode, LOCAL_NETWORK_PRESETS, LOOPBACK_NETWORKS, PolicyRevision, SETTING_ACCESS_MODE,
+        SETTING_HTTP_BIND_ADDRESS, SETTING_SECURITY_POLICY_REVISION, SETTING_TRUSTED_NETWORKS,
+        ip_is_loopback, resolve_bind_address,
     };
 
     if auth_cache.snapshot().is_some() {
         return super::coded_error_response(
             StatusCode::CONFLICT,
-            "SETUP_COMPLETE",
+            RefusalCode::SetupComplete,
             "setup is already complete",
         );
     }
@@ -1190,17 +1186,11 @@ pub(super) async fn setup_handler(
         use weaver_server_core::auth::repository::{
             InitialAuthenticatedSetup, InitialSetupOutcome,
         };
-        let failure = |status, code: &str, message: &str| {
-            (
-                status,
-                Json(serde_json::json!({"code": code, "error": message})),
-            )
-                .into_response()
-        };
+        let failure = super::coded_error_response;
         let Some(Extension(challenge)) = challenge else {
             return failure(
                 StatusCode::CONFLICT,
-                "SETUP_UNAVAILABLE",
+                RefusalCode::SetupUnavailable,
                 "Setup is unavailable. Use the documented administrator recovery procedure.",
             );
         };
@@ -1211,17 +1201,17 @@ pub(super) async fn setup_handler(
             return match error {
                 SetupCodeError::RateLimited => failure(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "SETUP_RATE_LIMITED",
+                    RefusalCode::SetupRateLimited,
                     "Too many setup code attempts. Wait one minute and try again.",
                 ),
                 SetupCodeError::Consumed => failure(
                     StatusCode::CONFLICT,
-                    "SETUP_COMPLETE",
+                    RefusalCode::SetupComplete,
                     "Setup is already complete. Sign in.",
                 ),
                 SetupCodeError::Missing | SetupCodeError::Invalid => failure(
                     StatusCode::FORBIDDEN,
-                    "SETUP_CODE_REQUIRED",
+                    RefusalCode::SetupCodeRequired,
                     "Enter the current one-time code from Weaver's startup output.",
                 ),
             };
@@ -1233,7 +1223,7 @@ pub(super) async fn setup_handler(
         if codeless && security.forwarding_headers_ignored(Some(peer_addr), &headers) {
             return failure(
                 StatusCode::FORBIDDEN,
-                "SETUP_LOCAL_ONLY",
+                RefusalCode::SetupLocalOnly,
                 "Finish setup in a browser on the machine Weaver runs on.",
             );
         }
@@ -1247,7 +1237,7 @@ pub(super) async fn setup_handler(
             Err(_) => {
                 return failure(
                     StatusCode::BAD_REQUEST,
-                    "INVALID_BROWSER_REQUEST",
+                    RefusalCode::InvalidBrowserRequest,
                     "A single valid Host is required.",
                 );
             }
@@ -1259,7 +1249,7 @@ pub(super) async fn setup_handler(
         {
             return failure(
                 StatusCode::FORBIDDEN,
-                "SETUP_LOCAL_ONLY",
+                RefusalCode::SetupLocalOnly,
                 "Finish setup in a browser on the machine Weaver runs on.",
             );
         }
@@ -1268,7 +1258,7 @@ pub(super) async fn setup_handler(
             Err(status) => {
                 return failure(
                     status,
-                    "INVALID_BROWSER_REQUEST",
+                    RefusalCode::InvalidBrowserRequest,
                     "A single valid Origin is required.",
                 );
             }
@@ -1281,7 +1271,7 @@ pub(super) async fn setup_handler(
         {
             return failure(
                 StatusCode::FORBIDDEN,
-                "SETUP_LOCAL_ONLY",
+                RefusalCode::SetupLocalOnly,
                 "Finish setup in a browser on the machine Weaver runs on.",
             );
         }
@@ -1290,7 +1280,7 @@ pub(super) async fn setup_handler(
             Err(status) => {
                 return failure(
                     status,
-                    "INVALID_PROXY_PROTOCOL",
+                    RefusalCode::InvalidProxyProtocol,
                     "The trusted proxy supplied an invalid protocol header.",
                 );
             }
@@ -1302,15 +1292,22 @@ pub(super) async fn setup_handler(
             .trim()
             .to_string();
         let password = body.password.clone().unwrap_or_default();
-        if body.mode != "login_required" || username.is_empty() || password.is_empty() {
+        if AccessMode::parse_setting_value(&body.mode) != Some(AccessMode::LoginRequired)
+            || username.is_empty()
+            || password.is_empty()
+        {
             return failure(
                 StatusCode::BAD_REQUEST,
-                "INVALID_SETUP",
+                RefusalCode::InvalidSetup,
                 "Administrator username and password are required.",
             );
         }
         if let Err(error) = jwt::check_password_length(&password) {
-            return failure(StatusCode::BAD_REQUEST, "INVALID_PASSWORD", &error);
+            return failure(
+                StatusCode::BAD_REQUEST,
+                RefusalCode::InvalidPassword,
+                &error.to_string(),
+            );
         }
         let bind_pinned = !security.bind_address_source.is_editable();
         let bind_address = body
@@ -1328,7 +1325,7 @@ pub(super) async fn setup_handler(
         {
             return failure(
                 StatusCode::BAD_REQUEST,
-                "INVALID_BIND_ADDRESS",
+                RefusalCode::InvalidBindAddress,
                 &error.to_string(),
             );
         }
@@ -1341,7 +1338,7 @@ pub(super) async fn setup_handler(
                 Err(error) => {
                     return failure(
                         StatusCode::BAD_REQUEST,
-                        "INVALID_TRUSTED_NETWORKS",
+                        RefusalCode::InvalidTrustedNetworks,
                         &error.to_string(),
                     );
                 }
@@ -1352,7 +1349,7 @@ pub(super) async fn setup_handler(
                 _ => {
                     return failure(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        "SETUP_HASH_FAILED",
+                        RefusalCode::SetupHashFailed,
                         "Could not protect the password. Setup was not changed; try again.",
                     );
                 }
@@ -1360,7 +1357,7 @@ pub(super) async fn setup_handler(
         let Ok(signing_keys) = weaver_server_core::auth::SigningKeys::for_database(&db) else {
             return failure(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "SETUP_SAVE_FAILED",
+                RefusalCode::SetupSaveFailed,
                 "Could not save setup. No changes were committed; check storage and try again.",
             );
         };
@@ -1405,14 +1402,14 @@ pub(super) async fn setup_handler(
             Ok(Ok(InitialSetupOutcome::AlreadyCompleted)) => {
                 return failure(
                     StatusCode::CONFLICT,
-                    "SETUP_COMPLETE",
+                    RefusalCode::SetupComplete,
                     "Setup is no longer available. Sign in.",
                 );
             }
             _ => {
                 return failure(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "SETUP_SAVE_FAILED",
+                    RefusalCode::SetupSaveFailed,
                     "Could not save setup. No changes were committed; check storage and try again.",
                 );
             }
@@ -1460,7 +1457,7 @@ pub(super) async fn setup_handler(
             Err(status) => {
                 return super::coded_error_response(
                     status,
-                    "INVALID_BROWSER_REQUEST",
+                    RefusalCode::InvalidBrowserRequest,
                     "a single valid Origin is required",
                 );
             }
@@ -1470,7 +1467,7 @@ pub(super) async fn setup_handler(
             Err(status) => {
                 return super::coded_error_response(
                     status,
-                    "INVALID_PROXY_PROTOCOL",
+                    RefusalCode::InvalidProxyProtocol,
                     "invalid proxy protocol header",
                 );
             }
@@ -1489,7 +1486,7 @@ pub(super) async fn setup_handler(
     {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            "SETUP_LOCAL_ONLY",
+            RefusalCode::SetupLocalOnly,
             "setup must be completed from the machine Weaver runs on",
         );
     }
@@ -1504,7 +1501,7 @@ pub(super) async fn setup_handler(
     if security.trust_env_pinned && matches!(mode, AccessMode::NoLogin) {
         return super::coded_error_response(
             StatusCode::BAD_REQUEST,
-            "ENV_PINNED",
+            RefusalCode::EnvPinned,
             "WEAVER_TRUSTED_CIDRS pins the browser-access policy in this deployment's \
              environment; choose a login mode",
         );
@@ -1531,8 +1528,8 @@ pub(super) async fn setup_handler(
             if let Err(error) = jwt::check_password_length(&password) {
                 return super::coded_error_response(
                     StatusCode::BAD_REQUEST,
-                    "INVALID_PASSWORD",
-                    &error,
+                    RefusalCode::InvalidPassword,
+                    &error.to_string(),
                 );
             }
             Some((username, password))
@@ -1580,7 +1577,7 @@ pub(super) async fn setup_handler(
             Err(error) => {
                 return super::coded_error_response(
                     StatusCode::BAD_REQUEST,
-                    "INVALID_TRUSTED_NETWORKS",
+                    RefusalCode::InvalidTrustedNetworks,
                     &error.to_string(),
                 );
             }
@@ -1603,7 +1600,7 @@ pub(super) async fn setup_handler(
             Err(error) => {
                 return super::coded_error_response(
                     StatusCode::BAD_REQUEST,
-                    "INVALID_BIND_ADDRESS",
+                    RefusalCode::InvalidBindAddress,
                     &error.to_string(),
                 );
             }
@@ -1618,7 +1615,10 @@ pub(super) async fn setup_handler(
             match hash_result {
                 Ok(Ok(hash)) => Some((username, hash)),
                 Ok(Err(error)) => {
-                    return super::status_error_response(StatusCode::INTERNAL_SERVER_ERROR, &error);
+                    return super::status_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &error.to_string(),
+                    );
                 }
                 Err(error) => {
                     return super::status_error_response(
@@ -1657,7 +1657,7 @@ pub(super) async fn setup_handler(
         if authenticated_access_mode {
             db_for_write.set_setting(
                 SETTING_SECURITY_POLICY_REVISION,
-                AUTHENTICATED_POLICY_REVISION,
+                PolicyRevision::Authenticated.as_str(),
             )?;
         }
         if store_trusted {
@@ -1810,7 +1810,7 @@ pub(super) async fn logout_handler(
     if let Err(status) = validate_browser_csrf(&db, &security, &headers).await {
         return super::coded_error_response(
             status,
-            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         );
     }
@@ -1859,7 +1859,7 @@ pub(super) async fn logout_handler(
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
             "ok": false,
-            "code": "SESSION_REVOCATION_FAILED",
+            "code": RefusalCode::SessionRevocationFailed.as_str(),
             "error": "This browser was signed out, but server session revocation failed. Retry after storage is available."
         }))).into_response()
     };
@@ -1964,7 +1964,7 @@ pub(super) async fn verify_password_handler(
     {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         );
     }
@@ -1985,7 +1985,7 @@ pub(super) async fn verify_password_handler(
     let CallerIdentity::Jwt(_) = caller.identity else {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser session required",
         );
     };
@@ -2008,7 +2008,7 @@ pub(super) async fn verify_password_handler(
         login_limiter.record_failure(&username, &client_id);
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            "INVALID_PASSWORD",
+            RefusalCode::InvalidPassword,
             "invalid password",
         );
     }
@@ -2080,7 +2080,7 @@ pub(super) async fn csrf_handler(
         if !device_origin_matches(&headers) {
             return super::coded_error_response(
                 StatusCode::FORBIDDEN,
-                super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+                RefusalCode::BrowserVerificationRequired,
                 "browser verification required",
             );
         }
@@ -2093,7 +2093,7 @@ pub(super) async fn csrf_handler(
     let Some(token) = extract_session_cookie(&headers) else {
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "authentication required",
         );
     };
@@ -2108,7 +2108,7 @@ pub(super) async fn csrf_handler(
     let Some(session) = session else {
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "authentication required",
         );
     };
@@ -2117,14 +2117,14 @@ pub(super) async fn csrf_handler(
     {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+            RefusalCode::BrowserVerificationRequired,
             "browser verification required",
         );
     }
     let Some(auth) = auth_cache.snapshot() else {
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "authentication required",
         );
     };
@@ -2133,7 +2133,7 @@ pub(super) async fn csrf_handler(
     {
         return super::coded_error_response(
             StatusCode::UNAUTHORIZED,
-            super::graphql::refusal::AUTHENTICATION_REQUIRED,
+            RefusalCode::AuthenticationRequired,
             "sign in again",
         );
     }
@@ -2261,7 +2261,7 @@ mod tests {
         );
 
         let api_key = "fresh-admin-api-key";
-        db.insert_api_key("fresh-admin", &hash_api_key(api_key), "admin")
+        db.insert_api_key("fresh-admin", &hash_api_key(api_key), CallerScope::Admin)
             .unwrap();
         let mut api_headers = HeaderMap::new();
         api_headers.insert(
@@ -2454,7 +2454,7 @@ mod tests {
         let keys = weaver_server_core::auth::SigningKeys::for_database(&db).unwrap();
         let login = jwt::create_jwt("admin", &keys.login_key("$argon2id$hash"), JWT_TTL_SECS);
         let login_on_run_key = jwt::create_jwt("admin", keys.script_run_key(), JWT_TTL_SECS);
-        db.insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+        db.insert_api_key("admin", &hash_api_key("an-admin-key"), CallerScope::Admin)
             .unwrap();
         let mut tampered = token.clone();
         tampered.push('A');

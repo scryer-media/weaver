@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use std::borrow::Borrow;
 
+use weaver_server_base::security::StoredSwitch;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRuntime, SqlTx};
@@ -297,7 +298,7 @@ async fn write_schedules(
             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
             &[
                 SqlArg::Text("schedule_pause_all_used".into()),
-                SqlArg::Text("true".into()),
+                SqlArg::Text(StoredSwitch::stored(true).into()),
             ],
         )
         .await?;

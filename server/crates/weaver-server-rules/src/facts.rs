@@ -7,10 +7,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::{BitAnd, BitOr};
-use std::sync::LazyLock;
 
-use weaver_rules::job::{Job, Unmeasured};
-use weaver_rules::{Family, Field, Input, Observation, Reads, Scalar};
+use weaver_rules::job::{Job, JobFact, JobField, Unmeasured};
+use weaver_rules::{Family, Input, Name, Observation, Reads, Scalar, ScalarKind};
 use weaver_server_rules_store::JobId;
 
 /// Entries in the catalog: the fields, then the facts.
@@ -19,42 +18,17 @@ const _: () = assert!(CATALOG <= u128::BITS as usize);
 
 type Value = Observation<Scalar, Unmeasured>;
 
-fn slot_in(catalog: &[Field], name: &str) -> Option<usize> {
-    catalog.iter().position(|field| field.name == name)
+// Each enum lists its part of the catalog in order.
+const fn field_slot(field: JobField) -> usize {
+    field as usize
 }
 
-// `slot_in` for a constant. A name that is no entry does not compile.
-const fn const_slot(catalog: &[Field], name: &str) -> usize {
-    let name = name.as_bytes();
-    let mut slot = 0;
-    while slot < catalog.len() {
-        let entry = catalog[slot].name.as_bytes();
-        let mut at = 0;
-        while at < name.len() && at < entry.len() && name[at] == entry[at] {
-            at += 1;
-        }
-        if at == name.len() && at == entry.len() {
-            return slot;
-        }
-        slot += 1;
-    }
-    panic!("not an entry of the catalog")
+const fn fact_slot(fact: JobFact) -> usize {
+    Job::FIELDS.len() + fact as usize
 }
 
-const fn fact_bit(name: &str) -> u128 {
-    1 << (const_slot(Job::FACTS, name) + Job::FIELDS.len())
-}
-
-fn field_slot(name: &str) -> Option<usize> {
-    slot_in(Job::FIELDS, name)
-}
-
-fn fact_slot(name: &str) -> Option<usize> {
-    slot_in(Job::FACTS, name).map(|slot| slot + Job::FIELDS.len())
-}
-
-pub(crate) fn catalog() -> impl Iterator<Item = &'static Field> {
-    Job::FIELDS.iter().chain(Job::FACTS)
+const fn fact_bit(fact: JobFact) -> u128 {
+    1 << fact_slot(fact)
 }
 
 /// A set of catalog entries, one bit for each in catalog order.
@@ -67,13 +41,13 @@ impl FactMask {
 
     /// The entries that count hours, which move while the job is still.
     pub const HOURS: Self = Self(
-        (1 << const_slot(Job::FIELDS, "age_hours"))
-            | fact_bit("active_hours")
-            | fact_bit("seeding_hours")
-            | fact_bit("consecutive_seeding_hours")
-            | fact_bit("idle_hours")
-            | fact_bit("completed_hours")
-            | fact_bit("last_seen_complete_hours"),
+        (1 << field_slot(JobField::AgeHours))
+            | fact_bit(JobFact::ActiveHours)
+            | fact_bit(JobFact::SeedingHours)
+            | fact_bit(JobFact::ConsecutiveSeedingHours)
+            | fact_bit(JobFact::IdleHours)
+            | fact_bit(JobFact::CompletedHours)
+            | fact_bit(JobFact::LastSeenCompleteHours),
     );
 
     fn slot(slot: usize) -> Self {
@@ -81,22 +55,20 @@ impl FactMask {
     }
 
     /// What a rule reads.
-    pub fn of(reads: &Reads) -> Self {
-        let fields = reads.fields.iter().filter_map(|name| field_slot(name));
-        let facts = reads.facts.iter().filter_map(|name| fact_slot(name));
+    pub fn of(reads: &Reads<Job>) -> Self {
+        let fields = reads.fields.iter().map(|field| field_slot(*field));
+        let facts = reads.facts.iter().map(|fact| fact_slot(*fact));
         fields
             .chain(facts)
             .fold(Self::EMPTY, |mask, slot| mask | Self::slot(slot))
     }
 
-    /// Whether the field `name` is in the set.
-    pub fn has_field(self, name: &str) -> bool {
-        field_slot(name).is_some_and(|slot| self.has(slot))
+    pub fn has_field(self, field: JobField) -> bool {
+        self.has(field_slot(field))
     }
 
-    /// Whether the fact `name` is in the set.
-    pub fn has_fact(self, name: &str) -> bool {
-        fact_slot(name).is_some_and(|slot| self.has(slot))
+    pub fn has_fact(self, fact: JobFact) -> bool {
+        self.has(fact_slot(fact))
     }
 
     fn has(self, slot: usize) -> bool {
@@ -119,10 +91,7 @@ impl FactMask {
 
     /// What the count of jobs to act on asks of each.
     pub(crate) fn enable_counts() -> Self {
-        [field_slot(PRIVATE), fact_slot(GOAL_MET)]
-            .into_iter()
-            .flatten()
-            .fold(Self::EMPTY, |mask, slot| mask | Self::slot(slot))
+        Self::slot(field_slot(JobField::Private)) | Self::slot(fact_slot(JobFact::SeedingGoalMet))
     }
 }
 
@@ -142,9 +111,6 @@ impl BitAnd for FactMask {
     }
 }
 
-const PRIVATE: &str = "private";
-const GOAL_MET: &str = "seeding_goal_met";
-
 /// How far a value must move before the job counts as changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bucket {
@@ -163,89 +129,89 @@ const BYTES_STEP: u64 = 16 * 1024 * 1024;
 const SPEED_STEP: u64 = 64 * 1024;
 const ETA_STEP: u64 = 60;
 
-pub(crate) const BUCKETS: [(&str, Bucket); CATALOG] = [
-    ("kind", Bucket::Exact),
-    ("name", Bucket::Exact),
-    ("category", Bucket::Exact),
-    ("tags", Bucket::Exact),
-    ("state", Bucket::Exact),
-    ("private", Bucket::Exact),
-    ("size_bytes", Bucket::Exact),
-    ("progress_percent", Bucket::Exact),
-    ("age_hours", Bucket::Exact),
-    ("ratio", Bucket::Ratio),
-    ("uploaded_bytes", Bucket::Bytes),
-    ("downloaded_bytes", Bucket::Bytes),
-    ("run_uploaded_bytes", Bucket::Bytes),
-    ("run_downloaded_bytes", Bucket::Bytes),
-    ("wasted_bytes", Bucket::Bytes),
-    ("have_bytes", Bucket::Bytes),
-    ("wanted_bytes", Bucket::Bytes),
-    ("remaining_bytes", Bucket::Bytes),
-    ("upload_bps", Bucket::Speed),
-    ("download_bps", Bucket::Speed),
-    ("upload_avg_bps", Bucket::Speed),
-    ("download_avg_bps", Bucket::Speed),
-    ("eta_seconds", Bucket::Eta),
-    ("upload_limit", Bucket::Exact),
-    ("download_limit", Bucket::Exact),
-    ("peers", Bucket::Exact),
-    ("peers_seeding", Bucket::Exact),
-    ("peers_leeching", Bucket::Exact),
-    ("max_peers", Bucket::Exact),
-    ("swarm_seeds", Bucket::Exact),
-    ("swarm_leechers", Bucket::Exact),
-    ("active_hours", Bucket::Exact),
-    ("seeding_hours", Bucket::Exact),
-    ("consecutive_seeding_hours", Bucket::Exact),
-    ("idle_hours", Bucket::Exact),
-    ("completed_hours", Bucket::Exact),
-    ("last_seen_complete_hours", Bucket::Exact),
-    ("seeding_goal_met", Bucket::Exact),
-    ("forced", Bucket::Exact),
-    ("cross_seed", Bucket::Exact),
-    ("source", Bucket::Exact),
-    ("version", Bucket::Exact),
-    ("infohash", Bucket::Exact),
-    ("original_name", Bucket::Exact),
-    ("comment", Bucket::Exact),
-    ("created_by", Bucket::Exact),
-    ("tracker_hosts", Bucket::Exact),
-    ("tracker_statuses", Bucket::Exact),
-    ("tracker_rule", Bucket::Exact),
-    ("queue_position", Bucket::Exact),
-    ("paused_by", Bucket::Exact),
-    ("storage_dir", Bucket::Exact),
-    ("disk_free_bytes", Bucket::Bytes),
-    ("health", Bucket::Exact),
-    ("failed_bytes", Bucket::Bytes),
-    ("total_files", Bucket::Exact),
-    ("completed_files", Bucket::Exact),
-    ("remaining_par_files", Bucket::Exact),
-    ("has_password", Bucket::Exact),
-    ("total_articles", Bucket::Exact),
-    ("posted_articles", Bucket::Exact),
-    ("accepted_articles", Bucket::Exact),
-    ("failed_tries", Bucket::Exact),
-    ("reposts", Bucket::Exact),
-    ("profile", Bucket::Exact),
-    ("error_code", Bucket::Exact),
-];
-
-// The buckets in catalog order. An entry with no row would be exact; a test
-// holds that each has one.
-static BY_SLOT: LazyLock<Vec<Bucket>> = LazyLock::new(|| {
-    catalog()
-        .map(|field| {
-            BUCKETS
-                .iter()
-                .find(|(name, _)| *name == field.name)
-                .map_or(Bucket::Exact, |(_, bucket)| *bucket)
-        })
-        .collect()
-});
-
 impl Bucket {
+    pub(crate) fn of_field(field: JobField) -> Self {
+        match field {
+            JobField::Kind
+            | JobField::Name
+            | JobField::Category
+            | JobField::Tags
+            | JobField::State
+            | JobField::Private
+            | JobField::SizeBytes
+            | JobField::ProgressPercent
+            | JobField::AgeHours => Self::Exact,
+        }
+    }
+
+    pub(crate) fn of_fact(fact: JobFact) -> Self {
+        match fact {
+            JobFact::Ratio => Self::Ratio,
+            JobFact::UploadedBytes
+            | JobFact::DownloadedBytes
+            | JobFact::RunUploadedBytes
+            | JobFact::RunDownloadedBytes
+            | JobFact::WastedBytes
+            | JobFact::HaveBytes
+            | JobFact::WantedBytes
+            | JobFact::RemainingBytes
+            | JobFact::DiskFreeBytes
+            | JobFact::FailedBytes => Self::Bytes,
+            JobFact::UploadBps
+            | JobFact::DownloadBps
+            | JobFact::UploadAvgBps
+            | JobFact::DownloadAvgBps => Self::Speed,
+            JobFact::EtaSeconds => Self::Eta,
+            JobFact::UploadLimit
+            | JobFact::DownloadLimit
+            | JobFact::Peers
+            | JobFact::PeersSeeding
+            | JobFact::PeersLeeching
+            | JobFact::MaxPeers
+            | JobFact::SwarmSeeds
+            | JobFact::SwarmLeechers
+            | JobFact::ActiveHours
+            | JobFact::SeedingHours
+            | JobFact::ConsecutiveSeedingHours
+            | JobFact::IdleHours
+            | JobFact::CompletedHours
+            | JobFact::LastSeenCompleteHours
+            | JobFact::SeedingGoalMet
+            | JobFact::Forced
+            | JobFact::CrossSeed
+            | JobFact::Source
+            | JobFact::Version
+            | JobFact::Infohash
+            | JobFact::OriginalName
+            | JobFact::Comment
+            | JobFact::CreatedBy
+            | JobFact::TrackerHosts
+            | JobFact::TrackerStatuses
+            | JobFact::TrackerRule
+            | JobFact::QueuePosition
+            | JobFact::PausedBy
+            | JobFact::StorageDir
+            | JobFact::Health
+            | JobFact::TotalFiles
+            | JobFact::CompletedFiles
+            | JobFact::RemainingParFiles
+            | JobFact::HasPassword
+            | JobFact::TotalArticles
+            | JobFact::PostedArticles
+            | JobFact::AcceptedArticles
+            | JobFact::FailedTries
+            | JobFact::Reposts
+            | JobFact::Profile
+            | JobFact::ErrorCode => Self::Exact,
+        }
+    }
+
+    /// The bucket of each catalog entry, in order.
+    fn all() -> impl Iterator<Item = Self> {
+        let fields = JobField::ALL.into_iter().map(Self::of_field);
+        fields.chain(JobFact::ALL.into_iter().map(Self::of_fact))
+    }
+
     /// What of a value its print is taken over. A value of a kind the bucket
     /// is not for is taken as it is.
     fn reduce(self, value: &Scalar) -> Reduced<'_> {
@@ -331,42 +297,41 @@ impl JobFacts {
         }
     }
 
-    /// Sets the field `name`. A name or kind outside the catalog is a
-    /// programmer error; a release build drops the value.
-    pub fn field(&mut self, name: &str, value: Scalar) {
-        self.set(field_slot(name), name, Observation::Known(value));
+    /// Sets a field. A kind other than the catalog's is a programmer error; a
+    /// release build drops the value.
+    pub fn field(&mut self, field: JobField, value: Scalar) {
+        let kind = Job::FIELDS.get(field as usize).map(|spec| spec.kind);
+        self.set(field_slot(field), kind, field, Observation::Known(value));
     }
 
-    /// Sets the fact `name`, under the same rule as [`Self::field`].
-    pub fn fact(&mut self, name: &str, value: Observation<Scalar, Unmeasured>) {
-        self.set(fact_slot(name), name, value);
+    /// Sets a fact, under the same rule as [`Self::field`].
+    pub fn fact(&mut self, fact: JobFact, value: Observation<Scalar, Unmeasured>) {
+        let kind = Job::FACTS.get(fact as usize).map(|spec| spec.kind);
+        self.set(fact_slot(fact), kind, fact, value);
     }
 
-    fn set(&mut self, slot: Option<usize>, name: &str, value: Value) {
-        let kind = slot
-            .and_then(|slot| catalog().nth(slot))
-            .map(|field| field.kind);
+    fn set(&mut self, slot: usize, kind: Option<ScalarKind>, entry: impl Name, value: Value) {
         let fits = match &value {
             Observation::Known(value) => kind == Some(value.kind()),
-            Observation::Absent | Observation::Unknown(_) => kind.is_some(),
+            Observation::Absent | Observation::Unknown(_) => true,
         };
-        debug_assert!(fits, "{name} is not an entry of the catalog in that kind");
-        if let (Some(slot), true) = (slot, fits) {
-            self.values[slot] = value;
+        debug_assert!(fits, "{} is not of that kind in the catalog", entry.name());
+        if let (Some(held), true) = (self.values.get_mut(slot), fits) {
+            *held = value;
         }
     }
 
     pub fn to_input(&self) -> Input<Job> {
         let mut input = Input::new();
         let (fields, facts) = self.values.split_at(Job::FIELDS.len());
-        for (field, value) in Job::FIELDS.iter().zip(fields) {
+        for (field, value) in JobField::ALL.into_iter().zip(fields) {
             match value {
-                Observation::Known(value) => input.field(field.name, value.clone()),
+                Observation::Known(value) => input.field(field, value.clone()),
                 Observation::Absent | Observation::Unknown(_) => {}
             }
         }
-        for (fact, value) in Job::FACTS.iter().zip(facts) {
-            input.fact(fact.name, value.clone());
+        for (fact, value) in JobFact::ALL.into_iter().zip(facts) {
+            input.fact(fact, value.clone());
         }
         input
     }
@@ -376,11 +341,11 @@ impl JobFacts {
     pub fn prints(&self, wanted: FactMask) -> Vec<u32> {
         self.values
             .iter()
-            .zip(BY_SLOT.iter())
+            .zip(Bucket::all())
             .enumerate()
             .map(|(slot, (value, bucket))| {
                 if wanted.has(slot) {
-                    print(*bucket, value)
+                    print(bucket, value)
                 } else {
                     0
                 }
@@ -388,8 +353,8 @@ impl JobFacts {
             .collect()
     }
 
-    fn known_bool(&self, slot: Option<usize>) -> Option<bool> {
-        match self.values.get(slot?)? {
+    fn known_bool(&self, slot: usize) -> Option<bool> {
+        match self.values.get(slot)? {
             Observation::Known(Scalar::Bool(value)) => Some(*value),
             Observation::Known(
                 Scalar::Int(_)
@@ -404,11 +369,11 @@ impl JobFacts {
     }
 
     pub(crate) fn is_private(&self) -> bool {
-        self.known_bool(field_slot(PRIVATE)) == Some(true)
+        self.known_bool(field_slot(JobField::Private)) == Some(true)
     }
 
     /// Whether the job is known to be short of its seeding goal.
     pub(crate) fn short_of_goal(&self) -> bool {
-        self.known_bool(fact_slot(GOAL_MET)) == Some(false)
+        self.known_bool(fact_slot(JobFact::SeedingGoalMet)) == Some(false)
     }
 }

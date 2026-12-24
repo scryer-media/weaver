@@ -767,7 +767,7 @@ async fn only_a_signed_in_browser_answers_for_the_operator() {
     let (client_id, tokens) = server.link(&browser, OauthScope::Admin).await;
     server
         .db
-        .insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+        .insert_api_key("admin", &hash_api_key("an-admin-key"), CallerScope::Admin)
         .unwrap();
     let access = format!("Bearer {}", tokens.text("access_token"));
     let asked = question(&client_id, "admin").to_string();
@@ -1159,7 +1159,7 @@ async fn a_link_past_its_time_is_removed_with_its_rows() {
         let live_link = server.connected().remove(0);
         server
             .db
-            .insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+            .insert_api_key("admin", &hash_api_key("an-admin-key"), CallerScope::Admin)
             .unwrap();
 
         // The second the first link ends, it is no longer listed.
@@ -1331,7 +1331,7 @@ async fn the_operator_lists_and_removes_linked_apps() {
     assert!(server.accepts(&read).await);
     server
         .db
-        .insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+        .insert_api_key("admin", &hash_api_key("an-admin-key"), CallerScope::Admin)
         .unwrap();
     for removed in [true, false] {
         let answer = server.graphql("an-admin-key", &revoke).await;
@@ -1351,7 +1351,7 @@ async fn the_consent_page_reads_only_an_app_that_may_be_answered() {
     let client_id = server.register().await;
     server
         .db
-        .insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+        .insert_api_key("admin", &hash_api_key("an-admin-key"), CallerScope::Admin)
         .unwrap();
     for (id, address, name, code) in [
         (client_id.as_str(), RETURN_TO, json!("Library"), Value::Null),

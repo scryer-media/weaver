@@ -23,7 +23,8 @@ use super::catalog::Catalog;
 use super::confirm::Confirmations;
 use super::tools::{self, ToolContext};
 use crate::http::diagnostics::DiagnosticsSources;
-use crate::http::graphql::refusal;
+use crate::http::mcp::reason::ToolReason;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const INSTRUCTIONS: &str = "Calls act with the API key's scope (READ, CONTROL or ADMIN). \
 list_operations, then describe_operation for variables, then run_query or run_mutation. \
@@ -88,7 +89,7 @@ impl ServerHandler for WeaverMcpServer {
         let Some(entry) = tools::find(&request.name) else {
             return Err(ErrorData::invalid_params(
                 "unknown tool",
-                Some(json!({"reason": refusal::MCP_TOOL_UNKNOWN})),
+                Some(json!({"reason": ToolReason::ToolUnknown.as_str()})),
             ));
         };
         let arguments = tools::Arguments::new(request.arguments, entry.accepts)?;
@@ -195,7 +196,7 @@ pub(crate) fn graphql_value(response: GraphQLResponse) -> (Value, bool) {
             let code = facts
                 .remove("code")
                 .filter(Value::is_string)
-                .unwrap_or_else(|| json!(refusal::MCP_GRAPHQL_ERROR));
+                .unwrap_or_else(|| json!(RefusalCode::McpGraphqlError.as_str()));
             entry.insert("code".into(), code);
             if let Some(reason) = facts.remove("reason").filter(Value::is_string) {
                 entry.insert("reason".into(), reason);

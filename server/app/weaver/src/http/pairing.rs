@@ -25,6 +25,7 @@ use super::auth::{
     canonical_browser_origin, carries_machine_credential, device_write_origin_matches,
     resolve_access_token, resolve_caller,
 };
+use weaver_server_api::refusal_code::RefusalCode;
 
 const PAIR_BODY_LIMIT_BYTES: usize = 1024;
 // The longest a browser keeps a cookie. The device's row is what ends it.
@@ -153,7 +154,7 @@ async fn pair_handler(
         Ok(_) | Err(_) => {
             return super::coded_error_response(
                 StatusCode::FORBIDDEN,
-                "INVALID_BROWSER_REQUEST",
+                RefusalCode::InvalidBrowserRequest,
                 "a single valid Origin is required",
             );
         }
@@ -161,7 +162,7 @@ async fn pair_handler(
     let Ok(secure) = browser_cookie_secure(security, peer, &headers, &origin) else {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            "INVALID_PROXY_PROTOCOL",
+            RefusalCode::InvalidProxyProtocol,
             "invalid proxy protocol header",
         );
     };
