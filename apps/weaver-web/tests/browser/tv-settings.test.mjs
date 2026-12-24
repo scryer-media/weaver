@@ -286,7 +286,8 @@ test("turning torrents on shows the routes they opened, each in full, and offers
   await answer("TrackerRules", { trackerRules: [] });
   await settings(page);
   await panel(page, "torrents/general");
-  await press(page, "ArrowRight", "field-enableTorrents");
+  await press(page, "ArrowRight", "field-enabled");
+  await press(page, "ArrowDown", "field-enableTorrents");
   assert.equal(
     await page.getByTestId("tv-settings-pages-tab-torrents/import").count(),
     0,
@@ -1550,6 +1551,35 @@ test("the arrows go past a rule's code until OK opens it, and out of it again", 
   };
   await settings(page);
   await panel(page, "rules");
+test("right from the list of settings comes to the first control of every panel, wherever its row is", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  for (const [slug, first] of [
+    ["general", "appearance-palette-"],
+    ["torrents/general", "field-"],
+    ["schedules", "add-schedules"],
+    ["backup", "field-"],
+  ]) {
+    await panel(page, slug);
+    await page.locator(`main [data-testid^="${first}"]`).first().waitFor();
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const at = document.activeElement;
+        const body = at.closest("[data-remote-first]");
+        return [
+          body !== null,
+          [...body.querySelectorAll("button, input, select")].indexOf(at),
+        ];
+      }),
+      [true, 0],
+      slug,
+    );
+    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
+  }
+  await close();
+});
+
   await enter("add-rules");
   await enter("rule-template-option-tag-private");
   await enter("rule-editor-tab-REGO");

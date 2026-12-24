@@ -11,7 +11,12 @@ import {
 } from "react";
 import { Link, useBlocker, useLocation, useNavigate } from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
-import { remoteColumn, remoteRegion, remoteTabs } from "@/lib/android-focus";
+import {
+  remoteColumn,
+  remoteFirst,
+  remoteRegion,
+  remoteTabs,
+} from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
@@ -196,6 +201,7 @@ function useDraftQuestion(
 function PanelBody({ children }: { children: ReactNode }) {
   return (
     <div
+      {...remoteFirst}
       style={PAGE_SCALE}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list pb-[var(--wv-safe-y)]"
     >

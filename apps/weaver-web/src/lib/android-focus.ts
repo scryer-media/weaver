@@ -330,13 +330,8 @@ function acrossRegions(
   }
   const list = region.querySelector<HTMLElement>(`[${COLUMN}]`);
   const inList = list?.contains(from) === true;
-  if (at === "page" && direction === "right" && inList) {
-    const first = region.querySelector<HTMLElement>(`[${FIRST}]`);
-    return (
-      (first && controlsOf(first)[0]) ??
-      nearestControl(region, from, () => true)
-    );
-  }
+  if (at === "page" && direction === "right" && inList)
+    return nearestControl(region, from, () => true);
   if (at === "page" && direction === "left") {
     const edge = from.getBoundingClientRect().left;
     const rail = other("rail");
@@ -347,6 +342,24 @@ function acrossRegions(
     );
   }
   return null;
+}
+
+/**
+ * Where right leads from a list beside a page: the first control of what is
+ * marked `remoteFirst` there, past any tabs, or null where it has none.
+ */
+function pageEntry(region: HTMLElement): Control | null {
+  const page = region.querySelector<HTMLElement>(`[${FIRST}]`);
+  const rows = page?.querySelector<HTMLElement>(`[${FIRST}]`) ?? page;
+  if (rows === null) return null;
+  const controls = controlsOf(rows).filter(
+    (control) => shown(control) && !control.hasAttribute(SCROLL_MARK),
+  );
+  return (
+    controls.find((control) => control.closest(`[${TABS}]`) === null) ??
+    controls[0] ??
+    null
+  );
 }
 
 /**
@@ -517,6 +530,17 @@ function unseen(area: HTMLElement, direction: Direction): number {
 }
 
 function scrollStep(area: HTMLElement, direction: Direction) {
+  if (
+    region !== null &&
+    direction === "right" &&
+    from.closest(`[${COLUMN}]`) !== null
+  ) {
+    const entry = pageEntry(region);
+    if (entry !== null) {
+      goTo(entry);
+      return true;
+    }
+  }
   const back = direction === "up" || direction === "left";
   const across = direction === "left" || direction === "right";
   const seen = across ? area.clientWidth : area.clientHeight;
