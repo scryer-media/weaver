@@ -1068,6 +1068,36 @@ test("on a phone a group of settings is a list of its own, and its screens go Ba
   await context.close();
 });
 
+test("a server that offers no scripts shows none of their settings or actions", async () => {
+  const { page, context, errors } = await open({
+    form: "phone",
+    query: "scripts=off",
+    viewport: { width: 412, height: 892 },
+  });
+  await page.getByTestId("bottom-nav-more").tap();
+  await page.getByTestId("more-networking").waitFor();
+  assert.equal(await page.getByTestId("more-scripts").count(), 0);
+  // A saved address of a script panel is one no panel answers.
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/scripts/list"),
+  );
+  await page.getByText("No such settings panel").waitFor();
+  await page.evaluate(() => window.androidFixture.navigate("/history"));
+  await page
+    .getByTestId("history-row-901")
+    .getByRole("checkbox")
+    .press("Space");
+  await page.getByRole("button", { name: "More actions" }).click();
+  const sheet = page.getByRole("dialog", { name: "1 selected" });
+  await sheet.getByRole("button", { name: "Reprocess" }).waitFor();
+  assert.equal(
+    await sheet.getByRole("button", { name: "Re-run scripts" }).count(),
+    0,
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("on a phone pressing and holding a card selects it, and taps then pick more", async () => {
   const { page, context, errors } = await open({
     form: "phone",

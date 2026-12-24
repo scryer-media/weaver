@@ -12,6 +12,7 @@ mod manifest_tests;
 pub mod model;
 #[cfg(test)]
 mod model_tests;
+pub mod offer;
 
 pub mod admission_persistence;
 pub mod callbacks;

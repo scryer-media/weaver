@@ -110,6 +110,7 @@ import {
   TagFilterBlock,
   type ProtocolFacet,
 } from "../shell/rail-blocks";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown } from "../data/use-torrents-shown";
 import { TagChips } from "../components/Tags";
 import {
@@ -332,6 +333,7 @@ export function HistoryPage() {
   const [facets, setFacets] = useState<ReadonlySet<string>>(NO_FACETS);
   const [tag, setTag] = useState<string | null>(null);
   const torrentsOn = useTorrentsShown();
+  const scripts = useScriptsOffered();
   const [pickedProtocol, setProtocol] = useState<ProtocolFacet>(null);
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
@@ -710,13 +712,15 @@ export function HistoryPage() {
       >
         {t("next.job.reprocess")}
       </BulkButton>
-      <BulkButton
-        icon="postProcessing"
-        disabled={actionsBusy}
-        onClick={onPicked.rerunScripts}
-      >
-        {t("next.completed.rerunScripts")}
-      </BulkButton>
+      {scripts ? (
+        <BulkButton
+          icon="postProcessing"
+          disabled={actionsBusy}
+          onClick={onPicked.rerunScripts}
+        >
+          {t("next.completed.rerunScripts")}
+        </BulkButton>
+      ) : null}
     </>
   );
   const bulkActions = (
@@ -831,7 +835,7 @@ export function HistoryPage() {
         label: t("bulk.selected", { count: picked.size }),
         heading: t("bulk.selected", { count: picked.size }),
         entries: historySelectionMenu(
-          { archives: archivableIds.length > 0, busy: actionsBusy },
+          { archives: archivableIds.length > 0, scripts, busy: actionsBusy },
           labels,
           onPicked,
         ),
@@ -849,6 +853,7 @@ export function HistoryPage() {
           usenet: (row.protocol ?? "NZB") === "NZB",
           archives: rowArchives(row),
           deletes: rowDeletes(row),
+          scripts,
           busy: actionsBusy,
         },
         labels,

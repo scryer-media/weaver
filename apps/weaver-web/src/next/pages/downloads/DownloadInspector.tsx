@@ -51,6 +51,7 @@ import {
 import { CONFIRM_ONCE } from "@/next/data/confirm-once";
 import { LIST_PAGE_SIZE } from "@/next/data/list-pages";
 import { useNextData } from "@/next/data/next-data";
+import { useScriptsOffered } from "@/next/data/use-scripts-offered";
 import { statusDetail, useStatusLabel } from "@/next/data/status";
 import { SupportReportActions } from "@/next/features/SupportReportActions";
 import {
@@ -304,6 +305,7 @@ export function DownloadInspector({
   // In the Android app Back closes it too.
   useBackDismiss(true, () => onCloseRef.current());
   const isTorrent = job.protocol === "TORRENT";
+  const scripts = useScriptsOffered();
   const t = useTranslate();
   const statusLabel = useStatusLabel();
   // One page: the job's own screen pages through the rest.
@@ -661,7 +663,7 @@ export function DownloadInspector({
           </SecondaryButton>
         ) : null}
         {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
-        {job.status === "POST_PROCESSING" ? (
+        {scripts && job.status === "POST_PROCESSING" ? (
           <SecondaryButton
             icon="stopScripts"
             className="w-full justify-center"

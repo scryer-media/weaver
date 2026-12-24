@@ -565,6 +565,7 @@ const nextData: NextData = {
     windingDown: false,
     windDown: null,
   },
+  scriptsOffered: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

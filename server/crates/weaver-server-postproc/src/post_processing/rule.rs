@@ -13,9 +13,9 @@ use weaver_server_settings::settings::model::SharedConfig;
 use super::confinement::Confinement;
 use super::database::PostprocDatabase;
 use super::events::{EventContext, run_event};
-use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::{InstanceTrigger, PostProcessingInstancesQueries, ScriptInstance};
 use super::model::{ScriptAdapter, ScriptEventLabel, ScriptResult, ScriptStatus, vars};
+use super::offer::{ExecutionRefusal, launch_refusal};
 use super::settings::PostProcessingSettingsQueries;
 
 // The rule, and the script job it names.
@@ -93,8 +93,7 @@ pub async fn run_rule_instance<D: PostprocDatabase>(
         None => {
             // Scripts are turned off, or the run was cancelled before its
             // turn came.
-            let refused =
-                execution_refusal(&db.post_processing_settings()?, strict_security_enabled());
+            let refused = launch_refusal(db, &db.post_processing_settings()?);
             Ok(Ok(not_started(instance, refused)))
         }
     }
@@ -102,7 +101,7 @@ pub async fn run_rule_instance<D: PostprocDatabase>(
 
 // The result of an instance whose script never started: a warning that says
 // why scripts do not run now, or else a cancelled run.
-fn not_started(instance: ScriptInstance, refused: Option<&'static str>) -> ScriptResult {
+fn not_started(instance: ScriptInstance, refused: Option<ExecutionRefusal>) -> ScriptResult {
     ScriptResult {
         script: instance.script,
         instance_id: Some(instance.id),
@@ -119,7 +118,7 @@ fn not_started(instance: ScriptInstance, refused: Option<&'static str>) -> Scrip
         duration_ms: 0,
         output_tail: String::new(),
         output_truncated: false,
-        error_message: refused.map(str::to_string),
+        error_message: refused.map(|refusal| refusal.to_string()),
         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
         confinement: Confinement::NotRecorded,
     }

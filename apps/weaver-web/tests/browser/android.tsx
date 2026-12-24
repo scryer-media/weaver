@@ -611,6 +611,8 @@ const nextData: NextData = {
     windingDown: false,
     windDown: null,
   },
+  // `?scripts=off` is a server that offers none.
+  scriptsOffered: query.get("scripts") !== "off",
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

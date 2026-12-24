@@ -1408,8 +1408,8 @@ async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
         move || {
             let settings = db.post_processing_settings()?;
             Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
+                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings)
+                    .is_none()
                     && weaver_server_core::post_processing::listing::list_scripts(
                         &db.post_processing_script_directory()?,
                     )

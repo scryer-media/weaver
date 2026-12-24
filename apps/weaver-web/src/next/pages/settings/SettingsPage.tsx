@@ -23,6 +23,7 @@ import {
   torrentsAvailable,
   torrentsAvailableView,
 } from "../../data/torrents-shown";
+import { useScriptsOffered } from "../../data/use-scripts-offered";
 import { useTorrentsState } from "../../data/use-torrents-shown";
 import { BetaTag, EmptyState } from "../../components/chrome";
 import {
@@ -177,11 +178,13 @@ export function SettingsScreen({
 }) {
   const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
-  // torrents, where their addresses are ones no panel answers.
+  // torrents, or the Scripts group's on one that offers none, where their
+  // addresses are ones no panel answers.
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const panels = useMemo(
-    () => settingsPanels(torrentsAvailable(torrents)),
-    [torrents],
+    () => settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+    [scripts, torrents],
   );
   const slugs = useMemo(() => panels.map((entry) => entry.slug), [panels]);
   const panel = findPanel(slug, panels);

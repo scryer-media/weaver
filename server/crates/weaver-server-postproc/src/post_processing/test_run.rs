@@ -26,12 +26,12 @@ use super::callbacks::{RunAction, RunRequest, RunRequests};
 use super::confinement::Confinement;
 use super::directives::{Directive, ScriptOutputEvent};
 use super::events::{About, EventContext};
-use super::executor::{execution_refusal, strict_security_enabled};
 use super::instances::InstanceTrigger;
 use super::listing::resolve_script;
 use super::model::{
     PipelineOutcome, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptName, ScriptStatus, vars,
 };
+use super::offer::{ExecutionRefusal, launch_refusal};
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, JobExecutionContext,
     MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError, ScriptExecutionRequest,
@@ -107,7 +107,7 @@ fn test_event(trigger: InstanceTrigger) -> ScriptEventLabel {
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptTestError {
     #[error("{0}")]
-    Refused(&'static str),
+    Refused(ExecutionRefusal),
     #[error("the script job does not exist")]
     NotFound,
     #[error("{0}")]
@@ -338,8 +338,8 @@ fn prepare<D: PostprocDatabase>(
     supervisor_executable: Option<PathBuf>,
 ) -> Result<(Arc<TestRun>, Execution, tempfile::TempDir, RunRequests), ScriptTestError> {
     let settings = db.post_processing_settings().map_err(setup)?;
-    if let Some(reason) = execution_refusal(&settings, strict_security_enabled()) {
-        return Err(ScriptTestError::Refused(reason));
+    if let Some(refusal) = launch_refusal(db, &settings) {
+        return Err(ScriptTestError::Refused(refusal));
     }
     let instance = db
         .script_instance(instance_id)

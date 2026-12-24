@@ -21,6 +21,7 @@ pub mod instances;
 pub use weaver_server_postproc::post_processing::listing;
 pub use weaver_server_postproc::post_processing::manifest;
 pub use weaver_server_postproc::post_processing::model;
+pub use weaver_server_postproc::post_processing::offer;
 pub mod output;
 pub mod preset;
 pub mod quota_events;

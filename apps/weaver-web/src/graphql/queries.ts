@@ -320,6 +320,7 @@ export const VERSION_QUERY = gql`
   query Version {
     version
     dismissedConfirmations
+    scriptOffer
   }
 `;
 

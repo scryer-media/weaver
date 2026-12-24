@@ -51,6 +51,7 @@ import {
 import type { JobDownloadRate } from "@/lib/live-job-download-rates";
 import { noteDismissedConfirmations } from "./confirm-once";
 import { formatRate } from "./format";
+import { scriptsOffered, type ScriptOffer } from "./scripts-offered";
 import { sameItems, shallowEqual, useSettled } from "./settled";
 import {
   torrentsStateFrom,
@@ -189,6 +190,11 @@ export interface NextData {
   posting: PostingState;
   /** Whether posting is on and the upload jobs there are; undefined until known. */
   uploadPresence: UploadPresence | undefined;
+  /**
+   * Whether the server offers scripts. Read through `useScriptsOffered`,
+   * never here.
+   */
+  scriptsOffered: boolean;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -476,6 +482,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const [{ data: versionData }] = useQuery<{
     version: string;
     dismissedConfirmations: string[] | null;
+    scriptOffer: ScriptOffer;
   }>({
     query: VERSION_QUERY,
   });
@@ -483,6 +490,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     noteDismissedConfirmations(versionData?.dismissedConfirmations);
   }, [versionData]);
+  const scriptsShown = scriptsOffered(versionData?.scriptOffer);
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,
@@ -688,6 +696,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrentPresence,
       posting,
       uploadPresence,
+      scriptsOffered: scriptsShown,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -734,6 +743,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       torrentPresence,
       posting,
       uploadPresence,
+      scriptsShown,
       pausedClasses,
       update,
       version,

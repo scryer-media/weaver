@@ -24,7 +24,7 @@ use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
 use super::event_queue::{
     Admission, AdmissionRule, Claim, Unsettled, admit_event, claim_delivery, settle_delivery,
 };
-use super::executor::{execution_refusal, strict_security_enabled};
+use super::executor::strict_security_enabled;
 use super::handlers::{
     ClaimedCall, ClaimedWork, EventHandler, HandlerKind, InstalledHandlers, RaisedEvent, Retry,
     RunEnd, RuntimeClock, handlers,
@@ -35,6 +35,7 @@ use super::model::{
     PostProcessingSettings, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptResult,
     ScriptStatus, vars,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
     JobExecutionContext, ManagedInterpreters, RunIdentity, execute_spec,
@@ -232,6 +233,7 @@ impl<D: PostprocDatabase> Drop for BackgroundRun<D> {
 
 #[derive(Default)]
 pub struct ScriptRuntime {
+    offer: ScriptOffer,
     queue: tokio::sync::Mutex<()>,
     queue_wake: tokio::sync::Notify,
     changed: tokio::sync::Notify,
@@ -323,6 +325,20 @@ pub struct QueueClaimRegistration {
 }
 
 impl ScriptRuntime {
+    // A runtime with the platform's answer given, not looked up.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offering(offer: ScriptOffer) -> Self {
+        Self {
+            offer,
+            ..Self::default()
+        }
+    }
+
+    // Whether this server offers scripts.
+    pub fn offer(&self) -> ScriptOffer {
+        self.offer
+    }
+
     // A job gained a script, now visible to a look at which jobs hold one.
     pub(super) fn started(&self) {
         self.starts
@@ -620,7 +636,7 @@ pub fn refresh_admission_hint<D: PostprocDatabase>(db: &D) -> Result<bool, State
         return Ok(false);
     }
     let settings = db.post_processing_settings()?;
-    let disabled = execution_refusal(&settings, strict_security_enabled()).is_some();
+    let disabled = launch_refusal(db, &settings).is_some();
     let hint =
         if disabled {
             AdmissionHint::Disabled
@@ -657,7 +673,8 @@ pub fn has_subscriber<D: PostprocDatabase>(
 // Run the event's instances in order. A scan script may move the download to
 // another category, so the instances are read again before each one. An
 // instance the event does not wait for is started at its place in the order
-// and left to finish on its own; it has no part in what this returns.
+// and left to finish on its own; it has no part in what this returns. An
+// event that is refused runs nothing and has no results.
 pub async fn run_event<D: PostprocDatabase>(
     db: &D,
     context: &mut EventContext,
@@ -665,10 +682,32 @@ pub async fn run_event<D: PostprocDatabase>(
     cancellation: Option<watch::Receiver<bool>>,
     supervisor_executable: Option<PathBuf>,
 ) -> Result<Vec<ScriptResult>, StateError> {
+    match launch_event(db, context, run_id, cancellation, supervisor_executable).await? {
+        EventRun::Ran(results) => Ok(results),
+        EventRun::Refused(_) => Ok(Vec::new()),
+    }
+}
+
+// What came of running an event's instances.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum EventRun {
+    Ran(Vec<ScriptResult>),
+    // Scripts may not run: nothing was started.
+    Refused(ExecutionRefusal),
+}
+
+// `run_event`, saying apart a refusal and an event that ran nothing.
+pub async fn launch_event<D: PostprocDatabase>(
+    db: &D,
+    context: &mut EventContext,
+    run_id: &str,
+    cancellation: Option<watch::Receiver<bool>>,
+    supervisor_executable: Option<PathBuf>,
+) -> Result<EventRun, StateError> {
     let settings = db.post_processing_settings()?;
-    if execution_refusal(&settings, strict_security_enabled()).is_some() {
+    if let Some(refusal) = launch_refusal(db, &settings) {
         super::run_metrics::record_refusal(super::run_metrics::RunKind::of(&context.event, false));
-        return Ok(Vec::new());
+        return Ok(EventRun::Refused(refusal));
     }
     let runtime = db.script_runtime().clone();
     let (cancel_tx, mut cancel_rx) = watch::channel(
@@ -698,7 +737,7 @@ pub async fn run_event<D: PostprocDatabase>(
         forwarding,
     };
     if *cancel_rx.borrow() {
-        return Ok(Vec::new());
+        return Ok(EventRun::Ran(Vec::new()));
     }
     let cancellation = Some(cancel_rx.clone());
     let mut root = db.post_processing_script_directory()?;
@@ -707,7 +746,7 @@ pub async fn run_event<D: PostprocDatabase>(
     let mut results = Vec::new();
     loop {
         let settings = db.post_processing_settings()?;
-        if execution_refusal(&settings, strict_security_enabled()).is_some() {
+        if launch_refusal(db, &settings).is_some() {
             break;
         }
         if let Some(job_id) = context.job_id {
@@ -799,7 +838,7 @@ pub async fn run_event<D: PostprocDatabase>(
         }
         results.push(run_entry(db, context, run, cancellation.clone()).await?);
     }
-    Ok(results)
+    Ok(EventRun::Ran(results))
 }
 
 // One instance of an event, ready to run. `script` is why it cannot, when
@@ -827,7 +866,7 @@ fn spawn_background_entry<D: PostprocDatabase>(db: &D, context: &EventContext, m
             return;
         };
         match db.post_processing_settings() {
-            Ok(settings) if execution_refusal(&settings, strict_security_enabled()).is_none() => {
+            Ok(settings) if launch_refusal(&db, &settings).is_none() => {
                 run.settings = settings;
             }
             _ => return,
@@ -1352,14 +1391,17 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
     }
 
     fn queue_scripts_possible(&self) -> bool {
-        !matches!(
-            self.script_runtime()
-                .admission_hint
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .1,
-            Some(AdmissionHint::Disabled | AdmissionHint::NoConfiguredScripts)
-        )
+        match self.script_runtime().offer() {
+            ScriptOffer::NotOfferedOnPlatform => false,
+            ScriptOffer::Offered => !matches!(
+                self.script_runtime()
+                    .admission_hint
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .1,
+                Some(AdmissionHint::Disabled | AdmissionHint::NoConfiguredScripts)
+            ),
+        }
     }
 
     // Whether anything could act on a queue event: what a raising site asks

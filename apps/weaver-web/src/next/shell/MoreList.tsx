@@ -13,6 +13,7 @@ import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
@@ -31,11 +32,16 @@ import { useSignOut } from "./use-sign-out";
 export function useMoreSettings() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   return useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+      ),
+    [t, scripts, serverCount, torrents],
   );
 }
 
