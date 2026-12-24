@@ -375,9 +375,9 @@ export function tvOutputFiles(id: number) {
   const files =
     job === undefined || job.outputDir === null
       ? []
-      : ["disc 1.iso", "SHA256SUMS", "readme.txt"].map((name, index) => ({
-          name,
-          path: `${job.outputDir}/${name}`,
+      : ["disc 1.iso", "SHA256SUMS", "docs/readme.txt"].map((path, index) => ({
+          name: path.split("/").at(-1)!,
+          path: `${job.outputDir}/${path}`,
           sizeBytes: index === 0 ? 3.9 * GB : 2_048,
         }));
   return {

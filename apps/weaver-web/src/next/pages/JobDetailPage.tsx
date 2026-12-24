@@ -2246,6 +2246,7 @@ export function JobDetail({
         view={view}
         torrent={inQueue ? torrent : null}
         files={files}
+        outputDir={outputDir}
         fileTotal={fileTotal}
         openable={
           !job.outputShare &&

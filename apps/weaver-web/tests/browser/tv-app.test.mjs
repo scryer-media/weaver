@@ -543,6 +543,8 @@ test("a delivered file opens in another app, and one sent to a share does not", 
   await focusOn(page, "tv-back");
   await page.keyboard.press("ArrowUp");
   await focusOn(page, "tv-file-2");
+  // A file in a folder of the job's is told with that folder.
+  await page.getByTestId("tv-file-2").getByText("docs/").waitFor();
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   await focusOn(page, "tv-file-0");

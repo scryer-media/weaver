@@ -29,6 +29,7 @@ import {
   torrentStateLabelKey,
   type TorrentSummaryData,
 } from "@/lib/torrents";
+import { pathBelow } from "@/lib/path-below";
 import { Eyebrow } from "@/next/components/chrome";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { anyDialogOpen } from "@/next/components/Dialog";
@@ -40,6 +41,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { Icon } from "@/next/components/icons";
+import { PathText } from "@/next/components/PathText";
 import { PhaseBars, useJobProgress } from "@/next/components/PhaseBars";
 import {
   EM_DASH,
@@ -574,7 +576,12 @@ export function DownloadInspector({
                     title={file.path}
                     className="min-w-0 flex-1 text-[12.5px] leading-[1.35] text-wv-secondary [overflow-wrap:anywhere]"
                   >
-                    {file.name}
+                    <PathText
+                      path={pathBelow(
+                        data?.jobOutputFiles?.outputDir ?? null,
+                        file,
+                      )}
+                    />
                   </span>
                   <span className="flex-none font-wv-mono text-[11.5px] text-wv-muted">
                     {formatSize(file.sizeBytes)}
