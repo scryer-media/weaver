@@ -28,7 +28,9 @@ use tracing::{info, warn};
 use crate::bandwidth::schedule_metrics::{
     self, ActionOutcome, Evaluator, HoldReason, ReplayReason,
 };
-use crate::bandwidth::{QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, Weekday};
+use crate::bandwidth::{
+    QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, SpeedTarget, Weekday,
+};
 
 use crate::jobs::handle::SchedulerHandle;
 use crate::watch_folder::WatchFolderService;
@@ -94,9 +96,24 @@ pub struct ScheduleEvaluatorTask {
     stop: tokio::sync::oneshot::Sender<()>,
     cancellation: crate::bandwidth::schedule::ScheduleCancellation,
     task: tokio::task::JoinHandle<()>,
+    // Closes once the first pass is done with the split and the global speed
+    // limit. Nothing is sent on it. `None` once waited for.
+    global_limits_settled: Option<tokio::sync::oneshot::Receiver<std::convert::Infallible>>,
 }
 
 impl ScheduleEvaluatorTask {
+    // Put the global limits a run starts on in force: the saved ones under
+    // the scheduled limit and split that apply now. Waits until the first
+    // pass is done with those two, and not for the rest of it, whose server
+    // rules wait for the pipeline to run. A first pass that fails before
+    // them leaves the saved limits in force until a retry applies the rules.
+    pub async fn start_global_limits(&mut self, pipeline: &mut weaver_server_pipeline::Pipeline) {
+        if let Some(settled) = self.global_limits_settled.take() {
+            let _closed = settled.await;
+        }
+        pipeline.take_global_limits();
+    }
+
     // Stop admitting actions and finish running work before its services stop.
     pub async fn shutdown(self) {
         self.cancellation.cancel();
@@ -116,6 +133,7 @@ pub fn spawn_evaluator_with_services(
     tokio::sync::oneshot::Receiver<Result<(), String>>,
 ) {
     let (ready, replayed) = tokio::sync::oneshot::channel();
+    let (settling_limits, global_limits_settled) = tokio::sync::oneshot::channel();
     schedule_metrics::set_admission_hold(
         &handle,
         HoldReason::InitialReplay,
@@ -127,6 +145,8 @@ pub fn spawn_evaluator_with_services(
     let task = tokio::spawn(async move {
         let mut stop_open = true;
         let mut ready = Some(ready);
+        // Dropped by the first pass, however it goes.
+        let mut settling_limits = Some(settling_limits);
         let mut evaluator = HoldEvaluator::default();
         let mut intake_state_loaded = services.db.is_none();
         let mut intake_before_failure = None;
@@ -213,6 +233,7 @@ pub fn spawn_evaluator_with_services(
                             ?result,
                             "cannot load schedule intake state; retrying next tick"
                         );
+                        drop(settling_limits.take());
                         schedule_metrics::set_admission_hold(
                             &handle,
                             HoldReason::StateUnavailable,
@@ -277,10 +298,16 @@ pub fn spawn_evaluator_with_services(
             let mut tick = evaluator.clone();
             let tick_handle = handle.clone();
             let tick_services = services.clone();
+            let mut settling_limits = settling_limits.take();
             let result = tokio::spawn(async move {
                 // Do not hold the settings lock while applying runtime commands.
                 let failures = tick
                     .apply_effects_at(&entries, now, utc, |action, track| {
+                        // Tracks come in order: past these two, neither can
+                        // follow in this pass.
+                        if track > ScheduleTrack::Speed(SpeedTarget::Global) {
+                            drop(settling_limits.take());
+                        }
                         apply_schedule_action(
                             tick_handle.clone(),
                             tick_services.clone(),
@@ -289,6 +316,7 @@ pub fn spawn_evaluator_with_services(
                         )
                     })
                     .await;
+                drop(settling_limits);
                 let released = tick.take_released_egress_quotas();
                 if !released.is_empty()
                     && let Some(policy) = tick_handle.server_transfer_policy()
@@ -379,6 +407,7 @@ pub fn spawn_evaluator_with_services(
             stop,
             task,
             cancellation,
+            global_limits_settled: Some(global_limits_settled),
         },
         replayed,
     )
@@ -740,7 +769,6 @@ async fn apply_speed_limits(
     servers: Option<&crate::servers::service::ServersService>,
     limits: Vec<crate::bandwidth::SpeedLimitChange>,
 ) -> Result<(), String> {
-    use crate::bandwidth::SpeedTarget;
     for limit in limits {
         match limit.target {
             SpeedTarget::Global => handle

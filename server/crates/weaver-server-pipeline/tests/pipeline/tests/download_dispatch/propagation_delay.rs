@@ -749,6 +749,58 @@ async fn a_saved_limit_holds_the_first_dispatch_after_a_start() {
     assert!(pipeline.rate_should_wait());
 }
 
+// So is it to a scheduled limit in force at the start, under a saved one that
+// would let everything through.
+#[tokio::test]
+async fn a_scheduled_limit_holds_the_first_dispatch_after_a_start() {
+    use weaver_server_orchestration::bandwidth::schedule::{
+        ScheduleServices, spawn_evaluator_with_services,
+    };
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::with_saved_limits(
+        &temp_dir,
+        8 * 1024 * 1024,
+        4,
+        download_bandwidth(1024 * 1024 * 1024),
+    )
+    .await;
+    let job_id = JobId(31236);
+    let files = (0..4)
+        .map(|index| (format!("scheduled-limit-{index}.bin"), 512 * 1024))
+        .collect::<Vec<_>>();
+    pipeline
+        .add_job(job_id, standalone_job_spec("Scheduled Limit", &files))
+        .await;
+    let rule = bandwidth::ScheduleEntry {
+        id: "slow".into(),
+        enabled: true,
+        label: String::new(),
+        days: vec![],
+        time: "00:00".into(),
+        times: vec![],
+        every_hour_at_minute: None,
+        action: global_speed(Some(1)),
+    };
+    let (events, _) = broadcast::channel(1);
+    let handle =
+        weaver_server_pipeline::SchedulerHandle::new(events, pipeline.shared_state().clone());
+    let (mut evaluator, replayed) = spawn_evaluator_with_services(
+        handle,
+        Arc::new(tokio::sync::RwLock::new(vec![rule])),
+        ScheduleServices::default(),
+    );
+    evaluator.start_global_limits(pipeline.pipeline_mut()).await;
+    // The replay's own hold on downloads is over: the limit alone holds them.
+    replayed.await.unwrap().unwrap();
+
+    pipeline.dispatch();
+
+    assert_eq!(pipeline.articles_in_flight(), 1);
+    assert_eq!(queued_articles(&pipeline, job_id), 3);
+    assert!(pipeline.rate_should_wait());
+    evaluator.shutdown().await;
+}
+
 #[tokio::test]
 async fn download_done_refunds_rate_limit_estimate_to_actual_raw_bytes() {
     let temp_dir = tempfile::tempdir().unwrap();

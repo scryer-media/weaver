@@ -377,6 +377,100 @@ mod tests {
         }
     }
 
+    // A server rule's rebuild waits for the pipeline to run, which it does
+    // only after the start: the global limit and the split in force at the
+    // start are taken without waiting for it.
+    #[tokio::test]
+    async fn the_start_takes_the_scheduled_limits_ahead_of_a_waiting_server_rule() {
+        use crate::bandwidth::schedule::{ScheduleServices, spawn_evaluator_with_services};
+        use crate::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget};
+        let db = Database::open_in_memory().unwrap();
+        let provider = server(42);
+        db.insert_server(&provider).unwrap();
+        let config = Arc::new(RwLock::new(db.load_config().unwrap()));
+        let registry = Arc::new(
+            crate::servers::transfer_policy::ServerTransferPolicyRegistry::new(
+                db.clone(),
+                &[provider],
+            )
+            .unwrap(),
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mut runtime, _, _) = crate::pipeline::tests::new_direct_pipeline(&temp).await;
+        let state = crate::pipeline::test_support::shared_state(&runtime);
+        let handle = SchedulerHandle::new(
+            crate::pipeline::test_support::event_tx(&runtime),
+            state.clone(),
+        );
+        handle.set_server_transfer_policy(registry);
+        handle.set_proxy_runtime(
+            crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current())
+                .unwrap(),
+        );
+        let rule = |id: &str, action| crate::bandwidth::ScheduleEntry {
+            id: id.into(),
+            enabled: true,
+            label: String::new(),
+            days: vec![],
+            time: "00:00".into(),
+            times: vec![],
+            every_hour_at_minute: None,
+            action,
+        };
+        let limit = |target, bytes_per_sec| SpeedLimitChange {
+            target,
+            bytes_per_sec: Some(bytes_per_sec),
+            upload_bytes_per_sec: None,
+        };
+        let schedules = Arc::new(RwLock::new(vec![
+            rule(
+                "speed",
+                ScheduleAction::SpeedLimit {
+                    limits: vec![
+                        limit(SpeedTarget::Server(42), 700),
+                        limit(SpeedTarget::Global, 1_000),
+                    ],
+                },
+            ),
+            rule(
+                "split",
+                ScheduleAction::BandwidthSplit {
+                    usenet_pct: Some(60),
+                },
+            ),
+        ]));
+        let (mut task, mut ready) = spawn_evaluator_with_services(
+            handle.clone(),
+            schedules,
+            ScheduleServices {
+                servers: Some(crate::servers::service::ServersService::new(
+                    db.clone(),
+                    config,
+                    handle,
+                )),
+                db: Some(db),
+                ..Default::default()
+            },
+        );
+
+        task.start_global_limits(&mut runtime).await;
+
+        assert_eq!(runtime.torrent_start_rates().download, Some(400));
+        let mut changes = state.queue.subscribe();
+        while state.queue.read(|inner| inner.globals.nntp_generation) == 0 {
+            changes.changed().await.unwrap();
+        }
+        tokio::select! {
+            biased;
+            _ = &mut ready => panic!("the first pass ended before the server's limit activated"),
+            () = std::future::ready(()) => {}
+        }
+        crate::pipeline::test_support::apply_queue_intents(&mut runtime).await;
+        ready.await.unwrap().unwrap();
+        task.shutdown().await;
+    }
+
     #[tokio::test]
     async fn scheduled_server_activation_gates_startup_readiness() {
         use crate::bandwidth::schedule::{ScheduleServices, spawn_evaluator_with_services};
