@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Migration 197, upgrade step: stored values take the one form Weaver writes
+// and reads.
+//
+// An API key's scope `integration`, the column's first value, becomes
+// `control`, the scope it always stood for. The mark of a finished first-run
+// setup, which start-up once wrote as `configured`, becomes the time in epoch
+// seconds that setup itself writes: the time of the migration, as the time
+// setup finished was not kept. An on/off switch is exactly `true` or `false`,
+// and an access mode is exactly one of the three, without the whitespace
+// older versions read past. An access mode in other letters is left as it is:
+// it never admitted anyone, and does not start to here.
+//
+// A restore of an older bundle runs the same step. The keys and the values
+// are spelled out here as they stood at schema 197, so later changes to the
+// code do not change what this step does.
+
+use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
+
+pub const HOOK_ID: &str = "one_form_per_stored_value_v197";
+// The schema from which these values have one form. A backup taken below it
+// can carry the older ones.
+pub const SCHEMA_VERSION: i64 = 197;
+
+const SWITCHES: [&str; 4] = [
+    "mcp_enabled",
+    "other_devices",
+    "schedule_pause_all_used",
+    "torrent.i2p_rule_offered",
+];
+const ACCESS_MODE: &str = "access_mode";
+
+fn switch_form(stored: &str) -> Option<&'static str> {
+    match stored.trim().to_ascii_lowercase().as_str() {
+        "true" => Some("true"),
+        "false" => Some("false"),
+        _ => None,
+    }
+}
+
+fn access_mode_form(stored: &str) -> Option<&'static str> {
+    match stored.trim() {
+        "login_required" => Some("login_required"),
+        "login_except_local" => Some("login_except_local"),
+        "no_login" => Some("no_login"),
+        _ => None,
+    }
+}
+
+// Rewrite one setting to the form `form` gives its value. One it gives none
+// for is damaged, and stays as it is for its reader to say so.
+async fn rewrite_setting(
+    conn: &mut SqlConn<'_>,
+    key: &str,
+    form: fn(&str) -> Option<&'static str>,
+) -> Result<(), StateError> {
+    let rows = conn
+        .fetch_all(
+            "SELECT value FROM settings WHERE key = {}",
+            &[SqlArg::Text(key.to_string())],
+        )
+        .await?;
+    // A key has one row at most.
+    let Some(row) = rows.first() else {
+        return Ok(());
+    };
+    let stored = row.text("value")?;
+    if let Some(value) = form(&stored).filter(|value| *value != stored) {
+        conn.execute(
+            "UPDATE settings SET value = {} WHERE key = {}",
+            &[
+                SqlArg::Text(value.to_string()),
+                SqlArg::Text(key.to_string()),
+            ],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// Run the step on a connection that is already inside the transaction it
+// belongs to. `now` is in epoch seconds.
+pub async fn store_one_form(conn: &mut SqlConn<'_>, now: i64) -> Result<(), StateError> {
+    conn.execute(
+        "UPDATE api_keys SET scope = 'control' WHERE scope = 'integration'",
+        &[],
+    )
+    .await?;
+    conn.execute(
+        "UPDATE settings SET value = {}
+          WHERE key = 'auth.setup_completed_v1' AND value = 'configured'",
+        &[SqlArg::Text(now.to_string())],
+    )
+    .await?;
+    for key in SWITCHES {
+        rewrite_setting(conn, key, switch_form).await?;
+    }
+    rewrite_setting(conn, ACCESS_MODE, access_mode_form).await
+}

@@ -194,10 +194,9 @@ impl Guard for ControlGuard {
     }
 }
 
-pub fn graphql_error(code: impl Into<&'static str>, message: impl Into<String>) -> Error {
-    let code: &'static str = code.into();
+pub fn graphql_error(code: RefusalCode, message: impl Into<String>) -> Error {
     Error::new(message.into()).extend_with(|_, ext| {
-        ext.set("code", code);
+        ext.set("code", code.as_str());
     })
 }
 

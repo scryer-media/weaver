@@ -6,11 +6,12 @@ use std::collections::BTreeSet;
 use std::borrow::Borrow;
 
 use weaver_server_base::security::StoredSwitch;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{ScheduleStoreFault, StateError};
+use weaver_server_net::bandwidth::limits::BandwidthSplit;
 use weaver_server_net::bandwidth::model::{
-    QuotaTarget, ScheduleAction, ScheduleEntry, SpeedTarget,
+    QuotaTarget, ScheduleAction, ScheduleEntry, SpeedLimitFault, SpeedTarget,
 };
 
 // The row every schedule read and write takes first, so saves and the
@@ -133,7 +134,7 @@ async fn read_schedules(conn: &mut SqlConn<'_>) -> Result<Vec<ScheduleEntry>, St
 
 pub fn decode(json: &str) -> Result<Vec<ScheduleEntry>, StateError> {
     let rows: Vec<serde_json::Value> =
-        serde_json::from_str(json).map_err(|error| StateError::Database(error.to_string()))?;
+        serde_json::from_str(json).map_err(ScheduleStoreFault::Unreadable)?;
     Ok(rows
         .into_iter()
         .filter_map(|row| {
@@ -164,8 +165,7 @@ impl Holders {
             rows.into_iter()
                 .map(|row| {
                     let id = row.i64("id")?;
-                    u32::try_from(id)
-                        .map_err(|_| StateError::Database(format!("id {id} is out of range")))
+                    u32::try_from(id).map_err(|_| StateError::from(ScheduleStoreFault::IdRange(id)))
                 })
                 .collect::<Result<BTreeSet<_>, _>>()
         };
@@ -186,26 +186,30 @@ impl Holders {
 
     // Refuse a rule that names something that is not there.
     fn check(&self, action: &ScheduleAction) -> Result<(), StateError> {
-        let missing =
-            |what: &str, id: u32| Err(StateError::Database(format!("{what} {id} not found")));
         match action {
             ScheduleAction::SetServerActive { server_id, .. }
                 if !self.servers.contains(server_id) =>
             {
-                missing("server", *server_id)
+                Err(ScheduleStoreFault::NoServer(*server_id).into())
             }
             ScheduleAction::SetQuotaMetering {
                 target: QuotaTarget::Egress(id),
                 ..
-            } if !self.egresses.contains(id) => missing("egress", *id),
+            } if !self.egresses.contains(id) => Err(ScheduleStoreFault::NoEgress(*id).into()),
             ScheduleAction::SpeedLimit { limits } => {
                 if let Some(fault) = limits.iter().find_map(|limit| limit.fault()) {
-                    return Err(StateError::Database(fault.into()));
+                    return Err(match fault {
+                        SpeedLimitFault::UploadNotGlobal => {
+                            ScheduleStoreFault::UploadLimitNotGlobal
+                        }
+                        SpeedLimitFault::ServerZero => ScheduleStoreFault::ServerLimitZero,
+                    }
+                    .into());
                 }
                 match limits.iter().find(|limit| !self.has(limit.target)) {
                     Some(limit) => match limit.target {
-                        SpeedTarget::Egress(id) => missing("egress", id),
-                        SpeedTarget::Server(id) => missing("server", id),
+                        SpeedTarget::Egress(id) => Err(ScheduleStoreFault::NoEgress(id).into()),
+                        SpeedTarget::Server(id) => Err(ScheduleStoreFault::NoServer(id).into()),
                         SpeedTarget::Global => Ok(()),
                     },
                     None => Ok(()),
@@ -213,9 +217,13 @@ impl Holders {
             }
             ScheduleAction::BandwidthSplit {
                 usenet_pct: Some(usenet_pct),
-            } => weaver_server_net::bandwidth::limits::BandwidthSplit::new(*usenet_pct)
-                .map(|_| ())
-                .map_err(StateError::Database),
+            } => BandwidthSplit::new(*usenet_pct).map(|_| ()).map_err(|_| {
+                ScheduleStoreFault::SplitRange {
+                    min: BandwidthSplit::MIN_PCT,
+                    max: BandwidthSplit::MAX_PCT,
+                }
+                .into()
+            }),
             _ => Ok(()),
         }
     }
@@ -281,7 +289,7 @@ async fn lock(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
         .await?
         .is_empty()
     {
-        return Err(StateError::Database("missing schedule lock row".into()));
+        return Err(ScheduleStoreFault::NoLockRow.into());
     }
     Ok(())
 }
@@ -303,8 +311,7 @@ async fn write_schedules(
         )
         .await?;
     }
-    let json =
-        serde_json::to_string(entries).map_err(|error| StateError::Database(error.to_string()))?;
+    let json = serde_json::to_string(entries).map_err(ScheduleStoreFault::Unwritable)?;
     conn.execute(
         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         &[SqlArg::Text("schedules".into()), SqlArg::Text(json)],

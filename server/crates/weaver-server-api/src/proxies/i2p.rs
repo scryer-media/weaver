@@ -16,6 +16,7 @@ mod tests;
 use super::{AdminGuard, runtime};
 use crate::auth::{graphql_error, invalid_input};
 use crate::observability::refusal_error;
+use crate::refusal_code::RefusalCode;
 use accepted::{
     I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
     list::{I2pListPreview, Parsed},
@@ -40,7 +41,10 @@ use weaver_server_db::persistence::i2p as store;
 
 // A store fault or a list's I/O error: either way the storage did not answer.
 fn unavailable<E>(_: E) -> async_graphql::Error {
-    graphql_error("I2P_STORAGE", "I2P router storage is unavailable.")
+    graphql_error(
+        RefusalCode::I2pStorage,
+        "I2P router storage is unavailable.",
+    )
 }
 
 // A refusal the validator names by its code is reported under that code,
@@ -116,7 +120,7 @@ fn now() -> Result<UnixSeconds> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|t| UnixSeconds(t.as_secs()))
-        .map_err(|_| graphql_error("INTERNAL", "Cannot read the current time."))
+        .map_err(|_| graphql_error(RefusalCode::Internal, "Cannot read the current time."))
 }
 
 /// Why a change was refused with `CONFLICT`, given under `reason`.
@@ -152,7 +156,7 @@ impl Busy {
             Self::ChangeInProgress => "An I2P router change is still in progress.",
             Self::Stopping => "I2P router runtime is stopping.",
         };
-        graphql_error("CONFLICT", message)
+        graphql_error(RefusalCode::Conflict, message)
             .extend_with(|_, extensions| extensions.set("reason", self.reason()))
     }
 }
@@ -211,7 +215,7 @@ where
         answer.map(|()| true)
     })
     .await
-    .map_err(|_| graphql_error("INTERNAL", "I2P router update interrupted."))?
+    .map_err(|_| graphql_error(RefusalCode::Internal, "I2P router update interrupted."))?
 }
 
 async fn refresh(runtime: &ProxyRuntime) {

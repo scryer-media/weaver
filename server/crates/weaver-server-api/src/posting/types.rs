@@ -1176,12 +1176,35 @@ pub struct UploadTorrentGql {
     pub texts: TorrentTexts,
 }
 
+crate::selected_field::selected_fields! {
+    UploadJobPageField of "UploadJobPage" {
+        Items => "items",
+    }
+}
+
+crate::selected_field::selected_fields! {
+    UploadJobField of "UploadJob" {
+        Progress => "progress",
+        Torrent => "torrent",
+        Tags => "tags",
+    }
+}
+
+crate::selected_field::selected_fields! {
+    UploadTorrentTextField of "UploadTorrent" {
+        Trackers => "trackers",
+        WebSeeds => "webSeeds",
+        Comment => "comment",
+        Source => "source",
+    }
+}
+
 // Whether `selection`, an `UploadTorrent`'s, asks for a field its text
 // answers: its trackers, web seeds, comment or source.
 pub(crate) fn texts_selected(selection: &async_graphql::Lookahead<'_>) -> bool {
-    ["trackers", "webSeeds", "comment", "source"]
-        .into_iter()
-        .any(|field| selection.field(field).exists())
+    UploadTorrentTextField::ALL
+        .iter()
+        .any(|field| field.within(selection).exists())
 }
 
 impl UploadTorrentGql {

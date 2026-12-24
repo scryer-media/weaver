@@ -20,6 +20,7 @@ use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 use super::release_display::release_display_info;
+use crate::refusal_code::RefusalCode;
 use crate::system::types::{DownloadBlock, Metrics};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
@@ -173,14 +174,16 @@ impl JobOutcome {
         }
     }
 
-    // The outcome of a history row with persisted `status`, read as its
-    // `state` is (`history_state_from_status`) but for a partial delivery.
-    pub(crate) fn of_history(status: &str) -> Option<Self> {
-        match status.to_ascii_lowercase().as_str() {
-            "complete" => Some(Self::Complete),
-            "partial" => Some(Self::Partial),
-            "paused" => None,
-            _ => Some(Self::Failed),
+    // The outcome of a history row that records `status`, read as its `state`
+    // is but for a partial delivery.
+    pub(crate) fn of_history(
+        status: Option<weaver_server_core::jobs::model::HistoryStatus>,
+    ) -> Self {
+        use weaver_server_core::jobs::model::HistoryStatus;
+        match status {
+            Some(HistoryStatus::Complete) => Self::Complete,
+            Some(HistoryStatus::Partial) => Self::Partial,
+            Some(HistoryStatus::Failed | HistoryStatus::Cancelled) | None => Self::Failed,
         }
     }
 }
@@ -1822,7 +1825,9 @@ impl SubmitMetadataError {
     // `INVALID_INPUT`; a bound also says which in `reason`.
     pub fn into_graphql(self) -> async_graphql::Error {
         match self {
-            Self::Refused(message) => crate::auth::graphql_error("INVALID_INPUT", message),
+            Self::Refused(message) => {
+                crate::auth::graphql_error(RefusalCode::InvalidInput, message)
+            }
             Self::Limit(limit) => attribute_limit_error(limit),
         }
     }
@@ -1834,8 +1839,8 @@ pub fn attribute_limit_error(
     limit: weaver_server_core::history::attributes::AttributeLimit,
 ) -> async_graphql::Error {
     use async_graphql::ErrorExtensions;
-    crate::auth::graphql_error("INVALID_INPUT", limit.to_string())
-        .extend_with(|_, extensions| extensions.set("reason", limit.reason()))
+    crate::auth::graphql_error(RefusalCode::InvalidInput, limit.to_string())
+        .extend_with(|_, extensions| extensions.set("reason", limit.reason().as_str()))
 }
 
 pub fn submit_metadata(

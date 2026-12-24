@@ -36,6 +36,7 @@ pub(crate) mod proxy_resolver_v64;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 pub(crate) mod server_limit_v92;
+pub(crate) mod stored_forms_v197;
 pub(crate) use weaver_server_migrations::schema_migrations::job_attributes_v157;
 pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
@@ -259,6 +260,13 @@ async fn run_rust_hook(
         }
         rss_attributes_v158::HOOK_ID => {
             rss_attributes_v158::move_rss_attributes(&mut SqlConn::Sqlite(tx)).await
+        }
+        stored_forms_v197::HOOK_ID => {
+            stored_forms_v197::store_one_form(
+                &mut SqlConn::Sqlite(tx),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
         }
         // The committed prework moved every row before this transaction
         // began, and the transaction begins only once it has finished.
@@ -1957,7 +1965,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 196);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 197);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3541,7 +3549,7 @@ mod tests {
             }),
             metadata_has_key: has.map(str::to_owned),
             category: category.map(str::to_owned),
-            statuses: Some(vec!["complete".to_owned()]),
+            statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
             limit,
             offset,
             order,

@@ -23,9 +23,10 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::room_wait::Disk;
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
-use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::store::StartedQueued;
-use weaver_server_posting_store::{JobFailure, Settle, UploadCounters, UploadKind, UploadStatus};
+use weaver_server_posting_store::{
+    JobFailure, PostingCode, Settle, UploadCounters, UploadErrorCode, UploadKind, UploadStatus,
+};
 
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
@@ -876,7 +877,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
                 &[UploadStatus::Queued],
                 UploadStatus::Held,
                 Some((
-                    codes::POSTING_NO_SERVER.to_owned(),
+                    PostingCode::NoServer.into(),
                     "none of the news servers the job chose may be posted to".to_owned(),
                 )),
             )?;
@@ -890,7 +891,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
             &[UploadStatus::Queued],
             UploadStatus::Held,
             Some((
-                codes::POSTING_NO_SERVER.to_owned(),
+                PostingCode::NoServer.into(),
                 "no news server may be posted to".to_owned(),
             )),
             None,
@@ -974,7 +975,7 @@ pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<
             settled_at: inner.env.clock.unix_ms(),
             counters: row.counters,
             totals: None,
-            error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
+            error: Some((PostingCode::StateUnreadable.as_str().to_owned(), text)),
             failure: None,
             nzb: None,
         },
@@ -1148,7 +1149,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
     let totals = live.totals();
     let now = inner.env.clock.unix_ms();
     let staging = &folders.staging;
-    let settle = |status, error, failure, nzb| {
+    let settle = |status, error: Option<(UploadErrorCode, String)>, failure, nzb| {
         inner.store.settle(
             id,
             Settle {
@@ -1156,7 +1157,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
                 settled_at: now,
                 counters,
                 totals,
-                error,
+                error: error.map(|(code, text)| (code.as_str().to_owned(), text)),
                 failure,
                 nzb,
             },
@@ -1254,7 +1255,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             settle(
                 UploadStatus::Failed,
                 Some((
-                    codes::POSTING_NZB_FAILED.to_owned(),
+                    PostingCode::NzbFailed.into(),
                     format!("the NZB could not be written: {error}"),
                 )),
                 None,
@@ -1265,7 +1266,7 @@ pub(crate) fn finish(inner: &Inner, live: &LiveJob, folders: &RunFolders, end: R
             delete_staging(inner, id, staging);
             settle(
                 UploadStatus::Failed,
-                Some((codes::POSTING_POST_FAILED.to_owned(), text)),
+                Some((PostingCode::PostFailed.into(), text)),
                 Some(JobFailure {
                     reason: "PANICKED".to_owned(),
                     last_try: None,

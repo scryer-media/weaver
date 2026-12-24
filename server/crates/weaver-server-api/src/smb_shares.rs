@@ -30,27 +30,67 @@ pub(crate) enum ShareRefusal {
     HostAmbiguous,
 }
 
+// The codes a refused share answers with. Stable, and part of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ShareRefusalCode {
+    NameRequired,
+    NameTaken,
+    HostRequired,
+    HostInvalid,
+    PortInvalid,
+    ShareRequired,
+    ShareInvalid,
+    UsernameRequired,
+    NotFound,
+    InUse,
+    PasswordNotSaved,
+    PasswordUnreadable,
+    FolderInvalid,
+    HostAmbiguous,
+}
+
+impl ShareRefusalCode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NameRequired => "SMB_SHARE_NAME_REQUIRED",
+            Self::NameTaken => "NAME_TAKEN",
+            Self::HostRequired => "SMB_SHARE_HOST_REQUIRED",
+            Self::HostInvalid => "SMB_SHARE_HOST_INVALID",
+            Self::PortInvalid => "SMB_SHARE_PORT_INVALID",
+            Self::ShareRequired => "SMB_SHARE_SHARE_REQUIRED",
+            Self::ShareInvalid => "SMB_SHARE_SHARE_INVALID",
+            Self::UsernameRequired => "SMB_SHARE_USERNAME_REQUIRED",
+            Self::NotFound => "SMB_SHARE_NOT_FOUND",
+            Self::InUse => "SMB_SHARE_IN_USE",
+            Self::PasswordNotSaved => "SMB_SHARE_PASSWORD_NOT_SAVED",
+            Self::PasswordUnreadable => "SMB_SHARE_PASSWORD_UNREADABLE",
+            Self::FolderInvalid => "SMB_SHARE_FOLDER_INVALID",
+            Self::HostAmbiguous => "SMB_SHARE_HOST_AMBIGUOUS",
+        }
+    }
+}
+
 impl ShareRefusal {
-    const fn code(&self) -> &'static str {
+    const fn code(&self) -> ShareRefusalCode {
         match self {
             Self::Invalid(why) => match why {
-                ShareInvalid::NameEmpty => "SMB_SHARE_NAME_REQUIRED",
-                ShareInvalid::NameTaken => "NAME_TAKEN",
-                ShareInvalid::HostEmpty => "SMB_SHARE_HOST_REQUIRED",
+                ShareInvalid::NameEmpty => ShareRefusalCode::NameRequired,
+                ShareInvalid::NameTaken => ShareRefusalCode::NameTaken,
+                ShareInvalid::HostEmpty => ShareRefusalCode::HostRequired,
                 ShareInvalid::HostHasScheme
                 | ShareInvalid::HostHasPath
-                | ShareInvalid::HostHasWhitespace => "SMB_SHARE_HOST_INVALID",
-                ShareInvalid::PortZero => "SMB_SHARE_PORT_INVALID",
-                ShareInvalid::ShareEmpty => "SMB_SHARE_SHARE_REQUIRED",
-                ShareInvalid::ShareHasSeparator => "SMB_SHARE_SHARE_INVALID",
-                ShareInvalid::UsernameEmpty => "SMB_SHARE_USERNAME_REQUIRED",
+                | ShareInvalid::HostHasWhitespace => ShareRefusalCode::HostInvalid,
+                ShareInvalid::PortZero => ShareRefusalCode::PortInvalid,
+                ShareInvalid::ShareEmpty => ShareRefusalCode::ShareRequired,
+                ShareInvalid::ShareHasSeparator => ShareRefusalCode::ShareInvalid,
+                ShareInvalid::UsernameEmpty => ShareRefusalCode::UsernameRequired,
             },
-            Self::NotFound => "SMB_SHARE_NOT_FOUND",
-            Self::InUse { .. } => "SMB_SHARE_IN_USE",
-            Self::PasswordNotSealed => "SMB_SHARE_PASSWORD_NOT_SAVED",
-            Self::PasswordUnreadable => "SMB_SHARE_PASSWORD_UNREADABLE",
-            Self::FolderInvalid(_) => "SMB_SHARE_FOLDER_INVALID",
-            Self::HostAmbiguous => "SMB_SHARE_HOST_AMBIGUOUS",
+            Self::NotFound => ShareRefusalCode::NotFound,
+            Self::InUse { .. } => ShareRefusalCode::InUse,
+            Self::PasswordNotSealed => ShareRefusalCode::PasswordNotSaved,
+            Self::PasswordUnreadable => ShareRefusalCode::PasswordUnreadable,
+            Self::FolderInvalid(_) => ShareRefusalCode::FolderInvalid,
+            Self::HostAmbiguous => ShareRefusalCode::HostAmbiguous,
         }
     }
 }
@@ -83,7 +123,8 @@ impl From<ShareRefusal> for Refusal {
             params.insert("category".to_string(), category.clone().into());
         }
         Self {
-            code: refusal.code(),
+            code: refusal.code().as_str(),
+            reason: None,
             message: refusal.to_string(),
             params,
         }

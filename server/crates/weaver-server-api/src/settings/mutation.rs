@@ -22,6 +22,7 @@ use crate::settings::types::{
     DuplicatePolicySettingsInput, GeneralSettings, GeneralSettingsInput, WatchFolderScanReport,
     WatchFolderSettingsInput,
 };
+use weaver_server_core::posting::PostingRefusalCode;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::settings::tracker_file;
 use weaver_server_core::watch_folder::{WatchFolderConfig, WatchFolderMode, WatchFolderService};
@@ -41,7 +42,7 @@ async fn validate_schedule_input(
     let probe = system
         .profile
         .read()
-        .map_err(|_| graphql_error("INTERNAL", "system profile unavailable"))?
+        .map_err(|_| graphql_error(RefusalCode::Internal, "system profile unavailable"))?
         .clone();
     input.validate(&probe).map_err(invalid_input)?;
     Ok(())
@@ -115,7 +116,7 @@ pub(crate) async fn save_general_settings(
                 .filter(|days| *days <= weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS)
                 .ok_or_else(|| {
                     crate::auth::graphql_error(
-                        "INVALID_INPUT",
+                        RefusalCode::InvalidInput,
                         format!(
                             "historyRetentionDays must be between 0 and {}",
                             weaver_server_core::settings::MAX_HISTORY_RETENTION_DAYS
@@ -170,7 +171,7 @@ pub(crate) async fn save_general_settings(
                 ctx.data::<weaver_server_core::torrents::TorrentAvailability>()?
                     .may_turn_on()
                     .map_err(|refusal| {
-                        crate::auth::graphql_error("TORRENTS_UNAVAILABLE", refusal)
+                        crate::auth::graphql_error(RefusalCode::TorrentsUnavailable, refusal)
                     })?;
             }
             let mut torrent = config.read().await.torrent.clone();
@@ -205,7 +206,7 @@ pub(crate) async fn save_general_settings(
                 .is_some_and(|uploads| !uploads.available()) =>
         {
             return Err(graphql_error(
-                weaver_server_core::posting::UPLOADS_UNAVAILABLE,
+                RefusalCode::Posting(PostingRefusalCode::UploadsUnavailable),
                 "this server has no uploads",
             ));
         }
@@ -585,7 +586,7 @@ impl SettingsMutation {
         let detected = system
             .profile
             .read()
-            .map_err(|_| graphql_error("INTERNAL", "system profile unavailable"))?
+            .map_err(|_| graphql_error(RefusalCode::Internal, "system profile unavailable"))?
             .clone();
         let chosen: HardwareProfile = profile.into();
         if let Some(requirement) = chosen.unmet_requirement(&detected) {
@@ -887,7 +888,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
         Ok(preview.into())
     }
 
@@ -931,7 +932,7 @@ impl SettingsMutation {
             state_error,
         )
         .await?
-        .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
+        .map_err(|refusal| graphql_error(RefusalCode::Conflict, refusal))?;
         let (routed, rules) = rules;
         tracker_rules_saved(ctx, &routed, rules).await
     }
@@ -971,9 +972,9 @@ fn tracker_rule_refusal(
 ) -> async_graphql::Error {
     use weaver_server_core::settings::repository::TrackerRuleRefusal;
     let code = match &refusal {
-        TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => "CONFLICT",
-        TrackerRuleRefusal::NameTaken(_) => "NAME_TAKEN",
-        TrackerRuleRefusal::NotFound(_) => "NOT_FOUND",
+        TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => RefusalCode::Conflict,
+        TrackerRuleRefusal::NameTaken(_) => RefusalCode::NameTaken,
+        TrackerRuleRefusal::NotFound(_) => RefusalCode::NotFound,
     };
     graphql_error(code, refusal.to_string())
 }
@@ -1032,7 +1033,7 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
     let limit = tracker_file::MAX_UPLOAD_BYTES;
     if file.len() > limit.div_ceil(3) * 4 {
         return Err(graphql_error(
-            "UPLOAD_TOO_LARGE",
+            RefusalCode::UploadTooLarge,
             format!("The tracker file is larger than {} KiB.", limit / 1024),
         ));
     }
@@ -1092,7 +1093,7 @@ impl PostingSwitchSteps for LivePostingSwitch<'_> {
             posting
                 .set_enabled(true)
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         }
         Ok(())
     }
@@ -1102,7 +1103,7 @@ impl PostingSwitchSteps for LivePostingSwitch<'_> {
             posting
                 .set_enabled(false)
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
             posting.run_ended().await;
         }
         Ok(())
@@ -1165,11 +1166,11 @@ async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle
         runtime
             .reload()
             .await
-            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     }
     crate::system::runtime::rebuild_nntp_from_config(config, handle)
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     Ok(())
 }
 
@@ -1367,7 +1368,10 @@ mod tests {
             let first = !state.calls.contains(&name);
             state.calls.push(name);
             if first && self.fail == Some(name) {
-                return Err(graphql_error("INTERNAL", format!("{name} failed")));
+                return Err(graphql_error(
+                    RefusalCode::Internal,
+                    format!("{name} failed"),
+                ));
             }
             apply(&mut state);
             Ok(())

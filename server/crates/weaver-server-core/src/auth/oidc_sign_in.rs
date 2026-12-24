@@ -228,15 +228,40 @@ impl DraftField {
     }
 }
 
-impl ProviderRefusal {
-    pub fn code(&self) -> &'static str {
+// The code refused provider settings answer with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRefusalCode {
+    NameInvalid,
+    SettingTooLong,
+    GateRequired,
+    SessionRequired,
+    // The provider's own reason, under its code.
+    Provider(Reason),
+    Internal,
+}
+
+impl ProviderRefusalCode {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::NameInvalid => "OIDC_NAME_INVALID",
-            Self::TooLong(_) => "OIDC_SETTING_TOO_LONG",
+            Self::SettingTooLong => "OIDC_SETTING_TOO_LONG",
             Self::GateRequired => "OIDC_GATE_REQUIRED",
-            Self::ProviderSessionRequired => "OIDC_SESSION_REQUIRED",
-            Self::Provider(error) => error.reason().code(),
-            Self::Storage(_) | Self::Stopped => "INTERNAL",
+            Self::SessionRequired => "OIDC_SESSION_REQUIRED",
+            Self::Provider(reason) => reason.code(),
+            Self::Internal => "INTERNAL",
+        }
+    }
+}
+
+impl ProviderRefusal {
+    pub fn code(&self) -> ProviderRefusalCode {
+        match self {
+            Self::NameInvalid => ProviderRefusalCode::NameInvalid,
+            Self::TooLong(_) => ProviderRefusalCode::SettingTooLong,
+            Self::GateRequired => ProviderRefusalCode::GateRequired,
+            Self::ProviderSessionRequired => ProviderRefusalCode::SessionRequired,
+            Self::Provider(error) => ProviderRefusalCode::Provider(error.reason()),
+            Self::Storage(_) | Self::Stopped => ProviderRefusalCode::Internal,
         }
     }
 }

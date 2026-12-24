@@ -90,6 +90,12 @@ impl PostingServers {
     }
 }
 
+crate::selected_field::selected_fields! {
+    PostingServerField of "PostingServerRoute" {
+        Route => "route",
+    }
+}
+
 // Every configured server by its saved settings, in the order the pool
 // takes them (priority, then id); each with whether it may post (active and
 // allowed to post) and the route its posts take. The posting switch is not
@@ -99,7 +105,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
     let admin = ctx
         .data_opt::<CallerScope>()
         .is_some_and(CallerScope::is_admin);
-    let with_route = admin && ctx.look_ahead().field("route").exists();
+    let with_route = admin && PostingServerField::Route.within(&ctx.look_ahead()).exists();
     let mut servers: Vec<(u32, u32, String, bool)> = {
         let config = ctx.data::<SharedConfig>()?.read().await;
         config

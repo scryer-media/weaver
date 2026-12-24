@@ -23,6 +23,7 @@ pub mod rules;
 pub mod scalars;
 pub mod schema;
 pub mod script_runtimes;
+mod selected_field;
 pub mod servers;
 pub mod settings;
 pub mod smb_discovery;

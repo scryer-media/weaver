@@ -368,3 +368,37 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
         event.ok_or_else(|| serde::de::Error::custom("invalid script event"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_is_written_as_its_kind_and_what_it_ran_for_and_read_back() {
+        let labels = [
+            (
+                ScriptEventLabel::PostProcessing,
+                "post_processing".to_owned(),
+            ),
+            (ScriptEventLabel::Scan, "scan".to_owned()),
+            (ScriptEventLabel::Rule, "rule".to_owned()),
+            (ScriptEventLabel::Scheduler(7), "scheduler:7".to_owned()),
+            (ScriptEventLabel::Feed(9), "feed:9".to_owned()),
+        ];
+        let queue = QueueEvent::ALL.map(|event| {
+            (
+                ScriptEventLabel::Queue(event),
+                format!("queue:{}", event.as_str()),
+            )
+        });
+        for (label, text) in labels.into_iter().chain(queue) {
+            assert_eq!(label.to_string(), text);
+            let stored = serde_json::to_string(&text).unwrap();
+            assert_eq!(serde_json::to_string(&label).unwrap(), stored);
+            assert_eq!(
+                serde_json::from_str::<ScriptEventLabel>(&stored).unwrap(),
+                label
+            );
+        }
+    }
+}

@@ -103,7 +103,10 @@ pub fn append_history_row_filter_predicates(
             sql,
             args,
             "h.status",
-            statuses.iter().cloned().map(SqlArg::Text).collect(),
+            statuses
+                .iter()
+                .map(|status| SqlArg::Text(status.as_str().to_owned()))
+                .collect(),
         );
     }
     if let Some(status_not_in) = &filter.status_not_in {
@@ -111,7 +114,10 @@ pub fn append_history_row_filter_predicates(
             sql,
             args,
             "h.status",
-            status_not_in.iter().cloned().map(SqlArg::Text).collect(),
+            status_not_in
+                .iter()
+                .map(|status| SqlArg::Text(status.as_str().to_owned()))
+                .collect(),
         );
     }
     if let Some(item_ids) = &filter.item_ids {
@@ -156,7 +162,7 @@ pub fn append_history_row_filter_predicates(
         }
     }
     if let Some(since) = filter.completed_since {
-        sql.push_str(" AND h.completed_at >= {} AND LOWER(h.status) <> 'paused'");
+        sql.push_str(" AND h.completed_at >= {}");
         args.push(SqlArg::I64(since));
     }
     if let Some(categories) = &filter.categories_any {

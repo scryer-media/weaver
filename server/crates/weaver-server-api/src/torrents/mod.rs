@@ -296,7 +296,7 @@ fn refuse(found: &[(&str, bool)], under: &str) -> Result<()> {
 // are still being read at start: said under its own code, so a client asks
 // again rather than showing some of them as all.
 fn not_ready(why: NotReady) -> async_graphql::Error {
-    graphql_error("TORRENTS_LOADING", why.to_string())
+    graphql_error(RefusalCode::TorrentsLoading, why.to_string())
 }
 
 fn list_error(error: ListError) -> async_graphql::Error {
@@ -308,10 +308,9 @@ fn list_error(error: ListError) -> async_graphql::Error {
 
 pub(crate) async fn reload_tracker_rules(ctx: &Context<'_>) -> Result<()> {
     if let Some(torrents) = ctx.data_opt::<TorrentService>() {
-        torrents
-            .reload_tracker_rules()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        torrents.reload_tracker_rules().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
     }
     Ok(())
 }

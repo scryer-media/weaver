@@ -13,8 +13,8 @@ use crate::schema_migrations::{
     history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
     networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
     rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
-    tracker_hosts_v105, unwanted_extensions_v56,
+    stored_forms_v197, torrent_metainfo_outputs_v140, torrent_private_v126,
+    torrent_saved_peers_v156, tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -128,6 +128,13 @@ async fn run_postgres_rust_hook(
         candidate_attributes_v160::HOOK_ID => {
             candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
         }
+        stored_forms_v197::HOOK_ID => {
+            stored_forms_v197::store_one_form(
+                &mut SqlConn::Postgres(tx),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -158,6 +165,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         rss_attributes_v158::HOOK_ID,
         history_attributes_v159::HOOK_ID,
         candidate_attributes_v160::HOOK_ID,
+        stored_forms_v197::HOOK_ID,
     ]
 }
 
@@ -501,6 +509,57 @@ mod tests {
                     .ends_with("(category_id, private, added_at_ms, job_id)"),
                 "{indexes:?}"
             );
+        })
+        .await;
+    }
+
+    // 0197: a key's scope and the setup mark take the form Weaver writes, a
+    // value already in it is kept, and a key stored without a scope is a
+    // control key.
+    #[tokio::test]
+    async fn postgres_0197_stores_one_form_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 196, |pool| async move {
+                sqlx::raw_sql(
+                    "INSERT INTO api_keys (id, name, key_hash, scope, created_at) VALUES
+                        (1, 'old', '\\x01', 'integration', 1),
+                        (2, 'read', '\\x02', 'read', 1);
+                     INSERT INTO settings (key, value)
+                        VALUES ('auth.setup_completed_v1', 'configured'),
+                               ('mcp_enabled', ' False'), ('access_mode', 'no_login ')
+                        ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (3, 'none', $1, 1)",
+            )
+            .bind(vec![3_u8])
+            .execute(&pool)
+            .await
+            .unwrap();
+            let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM api_keys ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(scopes, ["control", "read", "control"]);
+            let mark: String = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key = 'auth.setup_completed_v1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(mark.parse::<i64>().unwrap() > 0);
+            let forms: Vec<String> = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key IN ('access_mode', 'mcp_enabled') ORDER BY key",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(forms, ["no_login", "false"]);
         })
         .await;
     }

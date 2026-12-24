@@ -13,6 +13,7 @@ use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
 use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::post_processing::confinement::{
     ConfinementPathError, validate_operator_paths,
 };
@@ -67,8 +68,8 @@ pub(super) fn listing_error(error: ListingError) -> async_graphql::Error {
     match error {
         ListingError::NotFound(_) => not_found(message),
         ListingError::Validation(_) => invalid_input(message),
-        ListingError::Io(_) => graphql_error("INTERNAL", message),
-        ListingError::Manifest(_) => graphql_error("SCRIPT_HEADER_INVALID", message),
+        ListingError::Io(_) => graphql_error(RefusalCode::Internal, message),
+        ListingError::Manifest(_) => graphql_error(RefusalCode::ScriptHeaderInvalid, message),
     }
 }
 
@@ -91,9 +92,13 @@ fn header_error(error: HeaderSetupError) -> async_graphql::Error {
         HeaderSetupError::Instance(error) => instance_error(error),
         HeaderSetupError::Storage(state) => state_error(state),
         HeaderSetupError::Script(ListingError::NotFound(_)) => not_found(message),
-        HeaderSetupError::Script(ListingError::Io(_)) => graphql_error("INTERNAL", message),
+        HeaderSetupError::Script(ListingError::Io(_)) => {
+            graphql_error(RefusalCode::Internal, message)
+        }
         HeaderSetupError::Script(ListingError::Manifest(_) | ListingError::Validation(_))
-        | HeaderSetupError::NothingDeclared => graphql_error("SCRIPT_HEADER_INVALID", message),
+        | HeaderSetupError::NothingDeclared => {
+            graphql_error(RefusalCode::ScriptHeaderInvalid, message)
+        }
     }
 }
 
@@ -101,8 +106,8 @@ fn header_error(error: HeaderSetupError) -> async_graphql::Error {
 // setting holds back.
 fn refusal_error(refusal: ExecutionRefusal) -> async_graphql::Error {
     let code = match refusal {
-        ExecutionRefusal::NotOfferedOnPlatform => "SCRIPTS_NOT_OFFERED",
-        ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => "CONFLICT",
+        ExecutionRefusal::NotOfferedOnPlatform => RefusalCode::ScriptsNotOffered,
+        ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => RefusalCode::Conflict,
     };
     graphql_error(code, refusal.to_string())
 }
@@ -119,26 +124,26 @@ fn script_test_error(error: ScriptTestError) -> async_graphql::Error {
     let message = error.to_string();
     match error {
         ScriptTestError::NotFound => not_found(message),
-        ScriptTestError::Setup(_) => graphql_error("INTERNAL", message),
+        ScriptTestError::Setup(_) => graphql_error(RefusalCode::Internal, message),
         ScriptTestError::Refused(refusal) => refusal_error(refusal),
-        ScriptTestError::Unavailable(_) => graphql_error("INTERNAL", message),
-        ScriptTestError::Busy => graphql_error("SCRIPT_TEST_BUSY", message),
+        ScriptTestError::Unavailable(_) => graphql_error(RefusalCode::Internal, message),
+        ScriptTestError::Busy => graphql_error(RefusalCode::ScriptTestBusy, message),
     }
 }
 
 // The rerun's preconditions on the job and its scripts.
 fn rerun_refused(message: &'static str) -> async_graphql::Error {
-    graphql_error("CONFLICT", message)
+    graphql_error(RefusalCode::Conflict, message)
 }
 
 // The messages carry names only, never a secret's value.
 fn secret_error(error: SecretError) -> async_graphql::Error {
     let message = error.to_string();
     match error {
-        SecretError::Invalid(_) => graphql_error("INVALID_INPUT", message),
-        SecretError::NameTaken => graphql_error("NAME_TAKEN", message),
-        SecretError::InUse(_) => graphql_error("SECRET_IN_USE", message),
-        SecretError::NotFound => graphql_error("NOT_FOUND", message),
+        SecretError::Invalid(_) => graphql_error(RefusalCode::InvalidInput, message),
+        SecretError::NameTaken => graphql_error(RefusalCode::NameTaken, message),
+        SecretError::InUse(_) => graphql_error(RefusalCode::SecretInUse, message),
+        SecretError::NotFound => graphql_error(RefusalCode::NotFound, message),
         SecretError::Storage(state) => graphql_error(state_code(&state), message),
     }
 }
@@ -165,7 +170,7 @@ impl From<weaver_server_core::StateError> for SaveSettingsError {
 fn script_folder_error(error: ConfinementPathError) -> async_graphql::Error {
     match error {
         ConfinementPathError::InsideState => {
-            graphql_error("SCRIPT_FOLDER_INSIDE_STATE", error.to_string())
+            graphql_error(RefusalCode::ScriptFolderInsideState, error.to_string())
         }
         ConfinementPathError::TooMany
         | ConfinementPathError::TooLong
@@ -275,7 +280,7 @@ impl PostProcessingMutation {
         // in a job log later.
         if execution_enabled && strict_security_enabled() {
             return Err(graphql_error(
-                "STRICT_SECURITY",
+                RefusalCode::StrictSecurity,
                 "WEAVER_STRICT_SECURITY=1 refuses post-processing script execution",
             ));
         }
@@ -351,7 +356,7 @@ impl PostProcessingMutation {
             },
             |error| match error {
                 SaveSettingsError::RequiredSandboxOff => graphql_error(
-                    "SANDBOX_REQUIRED_BUT_OFF",
+                    RefusalCode::SandboxRequiredButOff,
                     "requireConfinement cannot be on while confineScripts is off",
                 ),
                 SaveSettingsError::State(error) => state_error(error),
@@ -422,7 +427,7 @@ impl PostProcessingMutation {
                     ScriptDirectoryError::RelativePath | ScriptDirectoryError::NotDirectory(_) => {
                         invalid_input(message)
                     }
-                    ScriptDirectoryError::Io(_) => graphql_error("INTERNAL", message),
+                    ScriptDirectoryError::Io(_) => graphql_error(RefusalCode::Internal, message),
                 }
             },
         )

@@ -10,6 +10,7 @@ use weaver_server_core::speed_test as core;
 use crate::auth::{AdminGuard, graphql_error};
 use crate::networking::{LegPathGql, NetworkConsumerKind, RouteFailover, RouteInput, RouteLegGql};
 use crate::observability::refusal_error;
+use crate::refusal_code::RefusalCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum SpeedTestKind {
@@ -176,7 +177,7 @@ pub struct SpeedTestInput {
 const MIB: u64 = 1024 * 1024;
 
 fn invalid(message: impl Into<String>) -> async_graphql::Error {
-    graphql_error("INVALID_INPUT", message)
+    graphql_error(RefusalCode::InvalidInput, message)
 }
 
 impl SpeedTestInput {

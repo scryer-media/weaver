@@ -16,6 +16,7 @@ use crate::observability::{
     join_error, persist_then_update_config, spawn_blocking_db, with_timed_config_read,
     with_timed_config_write,
 };
+use crate::refusal_code::RefusalCode;
 use crate::servers::query::load_tls_diagnostics_by_server;
 use crate::servers::types::{Server, ServerInput, TestConnectionResult};
 use crate::system::runtime::rebuild_nntp_from_config;
@@ -109,7 +110,9 @@ impl ServersMutation {
                     .iter()
                     .find(|s| s.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             })
             .await?;
         let normalized =
@@ -209,7 +212,10 @@ impl ServersMutation {
             .await?
         };
         if !found {
-            return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+            return Err(graphql_error(
+                RefusalCode::NotFound,
+                format!("server {id} not found"),
+            ));
         }
         let updated = with_timed_config_write(
             config,
@@ -225,7 +231,7 @@ impl ServersMutation {
             },
         )
         .await
-        .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))?;
+        .ok_or_else(|| graphql_error(RefusalCode::NotFound, format!("server {id} not found")))?;
         info!(id, allowed, "server posting allow changed");
         activate_nntp_runtime("set_server_posting_allowed", id, config, handle).await?;
         let tls_diagnostics = persist_tls_diagnostics(db, id, None).await?;
@@ -276,7 +282,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -314,7 +322,9 @@ impl ServersMutation {
                     .iter()
                     .find(|server| server.id == id)
                     .cloned()
-                    .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))
+                    .ok_or_else(|| {
+                        graphql_error(RefusalCode::NotFound, format!("server {id} not found"))
+                    })
             },
         )
         .await?;
@@ -584,7 +594,7 @@ async fn activate_nntp_runtime(
 ) -> Result<()> {
     let activation = rebuild_nntp_from_config(config, handle).await.map_err(|error| {
         graphql_error(
-            "INTERNAL",
+            RefusalCode::Internal,
             format!(
                 "server setting was saved, but the runtime remains on the prior NNTP generation; retry the change or restart Weaver ({error})"
             ),
@@ -757,7 +767,10 @@ impl ServerRemoval {
             if cfg.servers.iter().any(|server| server.id == id) {
                 Ok(())
             } else {
-                Err(graphql_error("NOT_FOUND", format!("server {id} not found")))
+                Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ))
             }
         })
         .await?;
@@ -794,7 +807,10 @@ impl ServerRemoval {
             })
             .await?;
             if !removal.removed {
-                return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+                return Err(graphql_error(
+                    RefusalCode::NotFound,
+                    format!("server {id} not found"),
+                ));
             }
         }
 
@@ -879,7 +895,7 @@ fn probe_through_route<'a>(
     Box::pin(async move {
         let mut results = weaver_server_core::servers::probe_server_route(server, route)
             .await
-            .map_err(|message| graphql_error("SERVER_TEST_FAILED", message))?;
+            .map_err(|message| graphql_error(RefusalCode::ServerTestFailed, message))?;
         let legs = results
             .iter()
             .enumerate()
@@ -898,7 +914,7 @@ fn probe_through_route<'a>(
             .unwrap_or(0);
         if results.is_empty() {
             return Err(graphql_error(
-                "SERVER_TEST_FAILED",
+                RefusalCode::ServerTestFailed,
                 "route has no legs to test",
             ));
         }
@@ -936,9 +952,9 @@ async fn validate_server_before_save(
 // without reading the sentence.
 fn probe_failed_error(result: &ServerConnectivityResult) -> async_graphql::Error {
     let code = if result.certificate_names_another_host() {
-        "TLS_NAME_MISMATCH"
+        RefusalCode::TlsNameMismatch
     } else {
-        "SERVER_TEST_FAILED"
+        RefusalCode::ServerTestFailed
     };
     graphql_error(
         code,

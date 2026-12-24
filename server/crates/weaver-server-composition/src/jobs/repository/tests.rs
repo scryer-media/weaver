@@ -628,7 +628,7 @@ fn the_output_of_a_history_row_is_what_the_whole_row_holds() {
                 output.archived_at
             ),
             (
-                whole.status,
+                whole.recorded_status(),
                 whole.output_dir,
                 whole.protocol,
                 whole.archived_at

@@ -1052,7 +1052,7 @@ where
         kind: UploadKind,
         from: &[UploadStatus],
         to: UploadStatus,
-        error: Option<(String, String)>,
+        error: Option<(UploadErrorCode, String)>,
         except: Option<u64>,
     ) -> Result<u64, StateError> {
         let datastore = self.db.datastore();
@@ -1061,7 +1061,9 @@ where
             .map(|status| status.code().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        let (code, text) = error.unzip();
+        let (code, text) = error
+            .map(|(code, text)| (code.as_str().to_owned(), text))
+            .unzip();
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.move_all", |tx| {
                 let mut sql = format!(
@@ -1094,7 +1096,7 @@ where
         id: u64,
         from: &[UploadStatus],
         to: UploadStatus,
-        error: Option<(String, String)>,
+        error: Option<(UploadErrorCode, String)>,
     ) -> Result<bool, StateError> {
         let datastore = self.db.datastore();
         let codes = from
@@ -1102,7 +1104,9 @@ where
             .map(|status| status.code().to_string())
             .collect::<Vec<_>>()
             .join(", ");
-        let (code, text) = error.unzip();
+        let (code, text) = error
+            .map(|(code, text)| (code.as_str().to_owned(), text))
+            .unzip();
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.set_status", |tx| {
                 let sql = format!(
@@ -1363,11 +1367,13 @@ where
         status: UploadStatus,
         counters: UploadCounters,
         totals: Option<RunTotals>,
-        error: Option<(String, String)>,
+        error: Option<(UploadErrorCode, String)>,
         failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         let datastore = self.db.datastore();
-        let (code, text) = error.unzip();
+        let (code, text) = error
+            .map(|(code, text)| (code.as_str().to_owned(), text))
+            .unzip();
         let failure = failure_args(failure);
         self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {

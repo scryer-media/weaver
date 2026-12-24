@@ -5,6 +5,7 @@ use crate::settings::model::{
     ArchivePasswords, Client, Leaf, PeerTransport, SeedingPolicy, TorrentEncryption,
     TrackerCertificate, TrackerRule, TransportRule,
 };
+use weaver_server_base::security::StoredSwitch;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
@@ -302,7 +303,7 @@ pub async fn offer_i2p_tracker_rule(
             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
             &[
                 SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
-                SqlArg::Text("true".into()),
+                SqlArg::Text(StoredSwitch::stored(true).into()),
             ],
         )
         .await?;

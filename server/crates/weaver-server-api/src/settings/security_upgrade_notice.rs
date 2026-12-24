@@ -21,7 +21,7 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::LoginAuthCache;
 use weaver_server_core::runtime::environment::detect_runtime_environment;
 use weaver_server_core::security::{
-    AUTHENTICATED_INSTALL_GENERATION, RuntimeSecurityConfig, SETTING_INSTALL_GENERATION,
+    InstallGeneration, RuntimeSecurityConfig, SETTING_INSTALL_GENERATION,
 };
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -43,9 +43,13 @@ pub struct SecurityUpgradeNotice {
     pub login_enabled: bool,
 }
 
-fn pending(legacy_access: bool, generation: Option<&str>, stored: Option<&str>) -> bool {
+fn pending(
+    legacy_access: bool,
+    generation: Option<InstallGeneration>,
+    stored: Option<&str>,
+) -> bool {
     legacy_access
-        && generation != Some(AUTHENTICATED_INSTALL_GENERATION)
+        && generation != Some(InstallGeneration::Authenticated)
         && stored != Some(NOTICE_DISMISSED)
 }
 
@@ -69,7 +73,9 @@ pub(crate) async fn status(
         let db = db.clone();
         spawn_blocking_db("settings.security_upgrade_notice.read", move || {
             Ok::<_, weaver_server_core::StateError>((
-                db.get_setting(SETTING_INSTALL_GENERATION)?,
+                db.get_setting(SETTING_INSTALL_GENERATION)?
+                    .as_deref()
+                    .and_then(InstallGeneration::from_stored),
                 db.get_setting(SETTING_SECURITY_UPGRADE_NOTICE)?,
             ))
         })
@@ -78,7 +84,7 @@ pub(crate) async fn status(
         (None, None)
     };
     Ok(notice(
-        pending(legacy_access, generation.as_deref(), stored.as_deref()),
+        pending(legacy_access, generation, stored.as_deref()),
         auth_cache,
     ))
 }
@@ -107,7 +113,7 @@ mod tests {
 
     #[test]
     fn an_install_created_on_the_older_settings_is_not_told() {
-        assert!(!pending(true, Some(AUTHENTICATED_INSTALL_GENERATION), None));
+        assert!(!pending(true, Some(InstallGeneration::Authenticated), None));
     }
 
     #[test]

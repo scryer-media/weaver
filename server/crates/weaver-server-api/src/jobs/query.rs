@@ -16,6 +16,7 @@ use crate::jobs::types::{
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
+use crate::refusal_code::RefusalCode;
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
 const QUEUE_LIST_MAX_FIRST: usize = 10_000;
@@ -46,7 +47,7 @@ impl JobsQuery {
         after: Option<String>,
     ) -> Result<Vec<QueueItem>> {
         let offset = decode_offset_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         // A caller that names no size gets every matching row, as it always
         // has; one that does is held to the largest page.
         let limit = first.map_or(usize::MAX, |first| {
@@ -334,7 +335,7 @@ impl JobsQuery {
         #[graphql(desc = "The `nextCursor` of the page before.")] after: Option<String>,
     ) -> Result<Option<JobOutputResult>> {
         let cursor = decode_output_files_cursor(after.as_deref())
-            .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+            .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
         let offset = cursor.offset;
         let limit = first
             .unwrap_or(JOB_OUTPUT_FILES_DEFAULT_FIRST)
@@ -459,9 +460,7 @@ impl JobsQuery {
         else {
             return Ok(None);
         };
-        let Some(outcome) = JobOutcome::of_history(&entry.status) else {
-            return Ok(None);
-        };
+        let outcome = JobOutcome::of_history(entry.status);
         let Some(output_dir) = entry.output_dir else {
             return Ok(None);
         };
@@ -506,7 +505,12 @@ impl JobsQuery {
         })
         .await
         .map_err(join_error)?
-        .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+        .map_err(|e| {
+            graphql_error(
+                RefusalCode::Internal,
+                format!("failed to read directory: {e}"),
+            )
+        })?;
         let next_cursor = page
             .more
             .then(|| page.files.last().map(|file| file.rel_path.clone()))
@@ -546,7 +550,10 @@ fn torrent_completed_from(after: Option<&str>) -> Result<u64> {
             .parse::<u64>()
             .map(|at| at.saturating_add(1))
             .map_err(|_| {
-                graphql_error("INVALID_INPUT", "after is not a cursor of this job's files")
+                graphql_error(
+                    RefusalCode::InvalidInput,
+                    "after is not a cursor of this job's files",
+                )
             }),
     }
 }
@@ -583,7 +590,7 @@ async fn live_torrent_completed_files(
         Ok(None) | Err(weaver_server_core::torrents::service::ActionError::NotFound(_)) => {
             return Ok(None);
         }
-        Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
     };
     let files = page
         .files
@@ -648,7 +655,7 @@ async fn history_torrent_completed_files(
 fn torrent_output_from(cursor: &OutputFilesCursor) -> Result<u64> {
     if cursor.after.is_some() {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor is not a place in this torrent's list; list it again from the start",
         ));
     }
@@ -721,7 +728,7 @@ async fn live_torrent_output_files(
     let (page, totals) = match read.await {
         Ok(read) => read,
         Err(ActionError::NotFound(_)) => return Ok(None),
-        Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
+        Err(error) => return Err(graphql_error(RefusalCode::Internal, error.to_string())),
     };
     if page.root.as_os_str().is_empty() {
         return Ok(None);
@@ -870,7 +877,7 @@ fn list_output_files(
     let offset = cursor.offset;
     if cursor.after.is_none() && offset > 0 {
         return Err(graphql_error(
-            "CURSOR_INVALID",
+            RefusalCode::CursorInvalid,
             "cursor does not name a file of this folder; list it again from the start",
         ));
     }
@@ -892,7 +899,12 @@ fn list_output_files(
         cursor.after.as_ref(),
         limit,
     )
-    .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+    .map_err(|e| {
+        graphql_error(
+            RefusalCode::Internal,
+            format!("failed to read directory: {e}"),
+        )
+    })?;
     // A next page exists when the walk found a file after this page's last,
     // whatever moved before it since the first page.
     let listing = page.listing;

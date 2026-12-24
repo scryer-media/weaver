@@ -455,9 +455,7 @@ fn assert_configured(db: &Database, cache_kib: u64, mmap: u64) {
 }
 
 fn history_page(db: &Database, key: HistoryOrderKey, search: Option<&str>, offset: u32) {
-    let searched = |statuses: Option<&str>, others: Option<[&str; 2]>| HistoryFilter {
-        statuses: statuses.map(|status| vec![status.to_string()]),
-        status_not_in: others.map(|others| others.map(str::to_string).to_vec()),
+    let searched = || HistoryFilter {
         name_contains: search.map(str::to_string),
         ..HistoryFilter::default()
     };
@@ -471,7 +469,7 @@ fn history_page(db: &Database, key: HistoryOrderKey, search: Option<&str>, offse
             attributes: true,
             limit: Some(50),
             offset: Some(offset),
-            ..searched(None, None)
+            ..searched()
         })
         .unwrap();
     let ids = rows.iter().map(|row| row.job_id).collect::<Vec<_>>();
@@ -488,12 +486,12 @@ fn history_counts(db: &Database, search: Option<&str>) {
     };
     db.count_job_history(&all).unwrap();
     db.count_job_history(&HistoryFilter {
-        statuses: Some(vec!["complete".to_string()]),
+        statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
         ..all.clone()
     })
     .unwrap();
     db.count_job_history(&HistoryFilter {
-        status_not_in: Some(vec!["complete".to_string(), "paused".to_string()]),
+        status_not_in: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
         ..all.clone()
     })
     .unwrap();

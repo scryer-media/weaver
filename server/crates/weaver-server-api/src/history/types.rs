@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use weaver_server_core::jobs::JobsDownloadSummaryPersistenceQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::{
     AsyncOperationState, AsyncOperationTargetState,
     HistoryDeleteOperationSummary as CoreHistoryDeleteOperationSummary,
@@ -812,7 +813,7 @@ fn history_item_from_display(
         display_title,
         original_title,
         state,
-        outcome: JobOutcome::of_history(&row.status),
+        outcome: Some(JobOutcome::of_history(row.recorded_status())),
         error: row.error_message.clone(),
         progress_percent,
         total_bytes: row.total_bytes,
@@ -941,7 +942,7 @@ fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
 }
 
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {
-    if row.status.eq_ignore_ascii_case("cancelled") {
+    if row.recorded_status() == Some(HistoryStatus::Cancelled) {
         return Some(QueueAttention {
             code: "CANCELLED".to_string(),
             message: "item was cancelled".to_string(),
@@ -959,16 +960,11 @@ fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Opti
 }
 
 fn history_state_from_row(row: &JobHistoryRow) -> QueueItemState {
-    history_state_from_status(&row.status)
-}
-
-// The public state of a history row with persisted `status`.
-pub(crate) fn history_state_from_status(status: &str) -> QueueItemState {
-    match status.to_ascii_lowercase().as_str() {
-        "complete" => QueueItemState::Completed,
-        "cancelled" | "failed" | "partial" => QueueItemState::Failed,
-        "paused" => QueueItemState::Paused,
-        _ => QueueItemState::Failed,
+    match row.recorded_status() {
+        Some(HistoryStatus::Complete) => QueueItemState::Completed,
+        Some(HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled) | None => {
+            QueueItemState::Failed
+        }
     }
 }
 

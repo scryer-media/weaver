@@ -96,7 +96,8 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
             })
             .unwrap();
         } else {
-            db.try_send_with_retry(command, "checkpoint_probe").unwrap();
+            db.try_send_with_retry(command, "checkpoint_probe".into())
+                .unwrap();
         }
     };
     reject_verdict(&db);
@@ -127,7 +128,7 @@ async fn paused_checkpoints_release_execution(direct_lanes: bool) {
     }
     let (following, mut followed) = oneshot::channel();
     enqueue(DbWriteCommand::Write {
-        label: "following_checkpoint",
+        label: "following_checkpoint".into(),
         lane: Some(WriteLane::Job(4260)),
         op: Box::new(move |db| {
             assert!(db.load_graph_checkpoint(JobId(4260))?.is_some());
@@ -455,7 +456,7 @@ async fn a_write_of_several_lanes_leaves_out_a_job_held_while_it_waits() {
     send(lane_write(Some(WriteLane::Job(held_job.0)), earlier).command);
     let (both, both_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: "both".into(),
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     });
@@ -548,7 +549,7 @@ async fn a_barrier_waiting_on_a_write_of_several_lanes_lands_once_it_has_run() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: "both".into(),
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     })
@@ -661,7 +662,7 @@ async fn left_out_writes_past_the_cap_do_not_stall_the_writer() {
     for job in 4_330..4_335 {
         let (both, both_ran) = land_both(&landed);
         send(DbWriteCommand::LanesWrite {
-            label: "both",
+            label: "both".into(),
             lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(job)]),
             op: Box::new(both),
         });
@@ -823,7 +824,7 @@ async fn a_write_of_several_lanes_waits_for_an_unheld_predecessor_and_takes_its_
     send(lane_write(Some(WriteLane::Job(4360)), earlier).command);
     let (both, both_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: "both".into(),
         lanes: Arc::from([WriteLane::Job(4360), WriteLane::Job(4361)]),
         op: Box::new(both),
     });
@@ -866,7 +867,7 @@ async fn a_running_write_of_several_lanes_holds_back_later_writes_on_its_lanes()
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: "both".into(),
         lanes: Arc::from([WriteLane::Job(4370), WriteLane::Events]),
         op: Box::new(both),
     });
@@ -907,7 +908,7 @@ async fn a_write_of_several_lanes_that_panics_frees_its_lanes() {
         .unwrap();
     };
     send(DbWriteCommand::LanesWrite {
-        label: "panics",
+        label: "panics".into(),
         lanes: Arc::from([WriteLane::Job(4380), WriteLane::Job(4381)]),
         op: Box::new(|_, _| panic!("a write of several lanes panics")),
     });
@@ -964,7 +965,7 @@ async fn a_later_write_waits_through_a_write_that_left_its_job_out() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "both",
+        label: "both".into(),
         lanes: Arc::from([WriteLane::Job(held_job.0), WriteLane::Job(other.0)]),
         op: Box::new(both),
     });
@@ -1018,7 +1019,7 @@ async fn the_writer_takes_each_lane_of_a_write_once_and_none_as_a_barrier() {
     let landed = Landed::default();
     let (twice, twice_ran) = land_both(&landed);
     send(DbWriteCommand::LanesWrite {
-        label: "twice",
+        label: "twice".into(),
         lanes: Arc::from([
             WriteLane::Job(4400),
             WriteLane::Job(4400),
@@ -1051,7 +1052,7 @@ async fn the_writer_takes_each_lane_of_a_write_once_and_none_as_a_barrier() {
         }
     };
     send(DbWriteCommand::LanesWrite {
-        label: "none",
+        label: "none".into(),
         lanes: Arc::from([]),
         op: Box::new(none_op),
     });

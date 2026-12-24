@@ -6,6 +6,7 @@ use crate::history::model::{HistoryFilter, HistoryOrder, HistoryOrderKey};
 use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::record::JobHistoryRow;
+use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlEngine, SqlRuntime};
 use weaver_server_history::history::queries::{
@@ -145,13 +146,18 @@ fn the_status_id_read_matches_the_full_row_read() {
     }
     db.set_nzbget_history_hidden(2, true).unwrap();
     for statuses in [
-        vec!["failed", "partial"],
-        vec!["complete"],
-        vec!["failed", "partial", "complete", "cancelled"],
+        vec![HistoryStatus::Failed, HistoryStatus::Partial],
+        vec![HistoryStatus::Complete],
+        vec![
+            HistoryStatus::Failed,
+            HistoryStatus::Partial,
+            HistoryStatus::Complete,
+            HistoryStatus::Cancelled,
+        ],
     ] {
         let full = db
             .list_job_history(&HistoryFilter {
-                statuses: Some(statuses.iter().map(|status| status.to_string()).collect()),
+                statuses: Some(statuses.clone()),
                 ..Default::default()
             })
             .unwrap()
@@ -236,7 +242,12 @@ fn sort_history_rows_matches_the_database_order() {
         "",
     ];
     let statuses = [
-        "complete", "Paused", "failed", "COMPLETE", "partial", "weird",
+        "complete",
+        "cancelled",
+        "failed",
+        "complete",
+        "partial",
+        "weird",
     ];
     let categories = [
         None,
@@ -247,7 +258,7 @@ fn sort_history_rows_matches_the_database_order() {
         Some("anime"),
     ];
     for job_id in 1..=48u64 {
-        // As stored: no writer uses most of these words.
+        // As stored: no writer uses `weird`.
         db.insert_stored_job_history(&JobHistoryRow {
             output_share: None,
             job_id,

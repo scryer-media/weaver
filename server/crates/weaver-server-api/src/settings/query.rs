@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use super::*;
 use crate::observability::with_timed_config_read;
@@ -73,7 +74,9 @@ impl SettingsQuery {
         let probe = system
             .profile
             .read()
-            .map_err(|_| crate::auth::graphql_error("INTERNAL", "system profile unavailable"))?
+            .map_err(|_| {
+                crate::auth::graphql_error(RefusalCode::Internal, "system profile unavailable")
+            })?
             .clone();
 
         let selected = with_timed_config_read(config, "settings.query.hardwareProfile", |cfg| {

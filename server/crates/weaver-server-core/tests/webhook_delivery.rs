@@ -1272,6 +1272,8 @@ async fn a_preview_and_a_test_use_the_same_sample() {
                 .unwrap_err()
         )
         .0,
-        WebhookRefusal::EventNotOffered(QueueEvent::NzbNamed).code()
+        WebhookRefusal::EventNotOffered(QueueEvent::NzbNamed)
+            .code()
+            .as_str()
     );
 }

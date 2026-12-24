@@ -789,7 +789,7 @@ fn every_refusal_keeps_its_code_and_its_sentence() {
         "a refusal has no row in the table"
     );
     for (refusal, code, sentence) in table {
-        assert_eq!(refusal.code(), code, "{refusal:?}");
+        assert_eq!(refusal.code().as_str(), code, "{refusal:?}");
         assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
     }
 }

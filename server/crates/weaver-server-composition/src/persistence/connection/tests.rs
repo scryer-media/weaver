@@ -1459,7 +1459,7 @@ fn lane_write(
     QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::Write {
-            label: "lane_probe",
+            label: "lane_probe".into(),
             lane,
             op: Box::new(op),
             committed: None,

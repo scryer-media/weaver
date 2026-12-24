@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -67,7 +68,7 @@ impl HistoryDeleteManager {
                 let ids = dedupe_ids(&input.ids);
                 if ids.is_empty() {
                     return Err(graphql_error(
-                        "INVALID_INPUT",
+                        RefusalCode::InvalidInput,
                         "history delete requires at least one id",
                     ));
                 }
@@ -82,7 +83,7 @@ impl HistoryDeleteManager {
                     )
                 })
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
                 .map_err(map_insert_error)?;
 
                 HistoryDeleteAcceptance {
@@ -97,7 +98,7 @@ impl HistoryDeleteManager {
                     db.accept_all_history_delete(input.delete_files, file_delete_authorized)
                 })
                 .await
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
                 .map_err(map_insert_error)?;
 
                 HistoryDeleteAcceptance {
@@ -117,9 +118,11 @@ impl HistoryDeleteManager {
         if let Err(error) =
             tokio::task::spawn_blocking(move || db.recover_running_history_delete_operations())
                 .await
-                .map_err(|join_error| graphql_error("INTERNAL", join_error.to_string()))
+                .map_err(|join_error| graphql_error(RefusalCode::Internal, join_error.to_string()))
                 .and_then(|result| {
-                    result.map_err(|db_error| graphql_error("INTERNAL", db_error.to_string()))
+                    result.map_err(|db_error| {
+                        graphql_error(RefusalCode::Internal, db_error.to_string())
+                    })
                 })
         {
             tracing::error!(error = ?error, "failed to recover background history deletes");
@@ -500,12 +503,12 @@ fn dedupe_ids(ids: &[u64]) -> Vec<u64> {
 fn map_insert_error(error: HistoryDeleteOperationInsertError) -> async_graphql::Error {
     match error {
         HistoryDeleteOperationInsertError::EmptyTargets => {
-            graphql_error("INVALID_INPUT", error.to_string())
+            graphql_error(RefusalCode::InvalidInput, error.to_string())
         }
         HistoryDeleteOperationInsertError::MissingRows
         | HistoryDeleteOperationInsertError::LockedTargets
         | HistoryDeleteOperationInsertError::NoHistoryRows => {
-            graphql_error("CONFLICT", error.to_string())
+            graphql_error(RefusalCode::Conflict, error.to_string())
         }
         HistoryDeleteOperationInsertError::State(state_error) => graphql_error(
             crate::observability::state_code(&state_error),

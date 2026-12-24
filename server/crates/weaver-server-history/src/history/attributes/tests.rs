@@ -109,7 +109,7 @@ fn the_rss_added_keys_are_bounded_apart_from_a_clients() {
     let mut client = vec![pair("source", "api")];
     client.push(pair("rss.feed_name", &"f".repeat(MAX_ATTRIBUTE_BYTES)));
     assert_eq!(
-        check(&client).map_err(AttributeLimit::reason),
+        check(&client).map_err(|limit| limit.reason().as_str()),
         Err("ATTRIBUTE_BYTES")
     );
 

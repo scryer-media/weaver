@@ -79,7 +79,8 @@ pub(crate) async fn run(
         || (db
             .get_setting(weaver_server_core::security::SETTING_INSTALL_GENERATION)?
             .as_deref()
-            == Some(weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION)
+            .and_then(weaver_server_core::security::InstallGeneration::from_stored)
+            == Some(weaver_server_core::security::InstallGeneration::Authenticated)
             && stored_revision.is_none()
             && stored_mode.is_none());
     security.apply_stored_access_policy_revision(
@@ -125,10 +126,7 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.set_setting(
-                weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY,
-                "configured",
-            )?;
+            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
                 weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
@@ -1249,7 +1247,6 @@ fn prepare_credentialless_legacy_migration(
     db: &Database,
     explicit_migration: bool,
 ) -> Result<(), weaver_server_core::StateError> {
-    use weaver_server_core::auth::repository::SETUP_COMPLETED_SETTING_KEY;
     use weaver_server_core::security::{PolicyRevision, SETTING_SECURITY_POLICY_REVISION};
 
     if explicit_migration
@@ -1259,7 +1256,8 @@ fn prepare_credentialless_legacy_migration(
                 .map(PolicyRevision::from_stored),
             None | Some(Some(PolicyRevision::Legacy))
         )
-        && db.get_setting(SETUP_COMPLETED_SETTING_KEY)?.is_none()
+        && db.initial_setup_completion()?
+            == weaver_server_core::auth::repository::SetupCompletion::NotCompleted
         && db.get_auth_credentials()?.is_none()
     {
         // This persists the authenticated revision and pending claim together,
@@ -1326,7 +1324,7 @@ mod migration_tests {
                             .unwrap();
                     }
                     if completed {
-                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "configured")
+                        db.set_setting(SETUP_COMPLETED_SETTING_KEY, "1700000000")
                             .unwrap();
                     }
                     prepare_credentialless_legacy_migration(&db, explicit).unwrap();

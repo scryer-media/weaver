@@ -199,7 +199,7 @@ pub(crate) fn open_database(
         // A retry of a new install must not become a legacy no-code wizard.
         db.set_setting(
             weaver_server_core::security::SETTING_INSTALL_GENERATION,
-            weaver_server_core::security::AUTHENTICATED_INSTALL_GENERATION,
+            weaver_server_core::security::InstallGeneration::Authenticated.as_str(),
         )?;
     }
     let pending_root = if implicit_download_root.is_some() {

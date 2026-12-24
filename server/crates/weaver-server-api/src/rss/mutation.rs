@@ -10,6 +10,7 @@ use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found};
 use crate::jobs::types::MetadataInput;
 use crate::observability::{spawn_blocking_with, state_error};
 use crate::post_processing::mutation::require_scripts_offered;
+use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
 use crate::rss::types::{
     RssFeed, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
@@ -442,9 +443,9 @@ fn rss_service_error(error: crate::rss::RssServiceError) -> async_graphql::Error
     match error {
         RssServiceError::FeedNotFound(_) => not_found(error.to_string()),
         RssServiceError::Parse(_) | RssServiceError::Http(_) => {
-            graphql_error("FEED_UNREADABLE", error.to_string())
+            graphql_error(RefusalCode::FeedUnreadable, error.to_string())
         }
-        RssServiceError::RoutesChanging => graphql_error("CONFLICT", error.to_string()),
+        RssServiceError::RoutesChanging => graphql_error(RefusalCode::Conflict, error.to_string()),
     }
 }
 

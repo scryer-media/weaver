@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 use super::*;
 use crate::observability::with_timed_config_read;
@@ -251,8 +252,8 @@ impl SystemQuery {
             build_metrics_history(history)
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
-        .map_err(|error| graphql_error("INTERNAL", error))
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
+        .map_err(|error| graphql_error(RefusalCode::Internal, error))
     }
     /// Data used per day by each server or category: today, this week (from
     /// Monday), this month, this year, all time and the asked range, each
@@ -267,7 +268,7 @@ impl SystemQuery {
     ) -> Result<crate::system::usage_history::UsageHistory> {
         use crate::system::usage_history::{load_usage_history, local_today, usage_period};
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || load_usage_history(&db, local_today(), period, kind.map(Into::into)),
@@ -286,7 +287,7 @@ impl SystemQuery {
     ) -> Result<crate::system::usage_history::IntegrityHistory> {
         use crate::system::usage_history::{load_integrity_history, local_today, usage_period};
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || load_integrity_history(&db, local_today(), period),
@@ -306,7 +307,7 @@ impl SystemQuery {
             TorrentHistoryWants, TorrentLiveTotals, load_torrent_history, local_today, usage_period,
         };
         let period = usage_period(&range)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
         let fields = ctx.look_ahead();
         let wants = TorrentHistoryWants {
             span: ["today", "rangeStart", "rangeEnd", "total"]
@@ -353,7 +354,7 @@ impl SystemQuery {
             std::path::PathBuf::from(path)
         } else {
             absolutize_default_browse_path(default_path)
-                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+                .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
         };
 
         let listing = tokio::task::spawn_blocking(move || {
@@ -366,10 +367,10 @@ impl SystemQuery {
         .map_err(crate::observability::join_error)?
         .map_err(|error| match error {
             weaver_server_core::operations::BrowseDirectoryError::InvalidInput(message) => {
-                graphql_error("INVALID_INPUT", message)
+                graphql_error(RefusalCode::InvalidInput, message)
             }
             weaver_server_core::operations::BrowseDirectoryError::Internal(message) => {
-                graphql_error("INTERNAL", message)
+                graphql_error(RefusalCode::Internal, message)
             }
         })?;
 
@@ -413,7 +414,7 @@ impl SystemQuery {
             .map(Into::into)
             .ok_or_else(|| {
                 graphql_error(
-                    "INTERNAL",
+                    RefusalCode::Internal,
                     weaver_server_core::runtime::log_filter::LogFilterError::NotInstalled
                         .to_string(),
                 )

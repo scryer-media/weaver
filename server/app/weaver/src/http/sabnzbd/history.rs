@@ -109,12 +109,7 @@ impl Asked {
 // `statuses`: a row a client archived is left out.
 pub(super) fn shown_rows(statuses: &[HistoryStatus]) -> HistoryFilter {
     HistoryFilter {
-        statuses: Some(
-            statuses
-                .iter()
-                .map(|status| status.as_str().to_string())
-                .collect(),
-        ),
+        statuses: Some(statuses.to_vec()),
         protocol: Some(Protocol::Nzb),
         nzbget_shown_only: true,
         ..HistoryFilter::default()

@@ -13,8 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 use async_graphql::{Context, ErrorExtensions, Result};
 use weaver_server_core::categories::model::CategoryConfig;
-use weaver_server_core::jobs::model::POSTING_DISABLED;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
+use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
 use weaver_server_core::settings::SharedConfig;
 
 use crate::auth::{graphql_error, invalid_input};
@@ -49,14 +49,19 @@ fn on<'a>(ctx: &'a Context<'_>) -> Option<&'a PostingService> {
 // The posting service for a change to a job that exists, refused under
 // `POSTING_DISABLED` only when it was not built.
 fn existing<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
-    built(ctx).ok_or_else(|| graphql_error(POSTING_DISABLED, "posting is switched off"))
+    built(ctx).ok_or_else(|| {
+        graphql_error(
+            RefusalCode::Posting(PostingRefusalCode::Job(PostingCode::Disabled)),
+            "posting is switched off",
+        )
+    })
 }
 
 fn posting_error(error: PostingError) -> async_graphql::Error {
     let refused = error.servers_refused();
     let graphql = match error.code() {
-        Some(code) => graphql_error(code, error.to_string()),
-        None => graphql_error("INTERNAL", error.to_string()),
+        Some(code) => graphql_error(RefusalCode::Posting(code), error.to_string()),
+        None => graphql_error(RefusalCode::Internal, error.to_string()),
     };
     // A refused archive password says why in `reason`.
     if let Some(refusal) = error.password_refused() {
@@ -105,6 +110,17 @@ fn canonical_folders(
     (complete, categories)
 }
 
+// Why a job's base folder or an input is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum PlacementRefusal {
+    #[error("baseDir does not exist or is not a directory")]
+    NoBaseDir,
+    #[error("an input's folder does not exist")]
+    NoInputFolder,
+    #[error("an input is not inside baseDir")]
+    OutsideBaseDir,
+}
+
 // The job `input` asks for, its folders checked the way an existing-folder
 // download is: the base folder must lie inside a folder the caller may
 // place downloads in (`may_place`, over the canonical folders), and every
@@ -148,7 +164,7 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         let canonical = std::fs::canonicalize(&base)
             .ok()
             .filter(|path| path.is_dir())
-            .ok_or("baseDir does not exist or is not a directory")?;
+            .ok_or(PlacementRefusal::NoBaseDir)?;
         let (complete, categories) = canonical_folders(complete_dir, categories);
         // Each input by its canonical folder and its own name: a link named
         // as an input is left for the walk, which refuses it.
@@ -157,22 +173,28 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
             let path = match (path.parent(), path.file_name()) {
                 (Some(parent), Some(name)) if path != base => std::fs::canonicalize(parent)
                     .map(|parent| parent.join(name))
-                    .map_err(|_| "an input's folder does not exist")?,
+                    .map_err(|_| PlacementRefusal::NoInputFolder)?,
                 _ => canonical.clone(),
             };
             if !path.starts_with(&canonical) {
-                return Err("an input is not inside baseDir");
+                return Err(PlacementRefusal::OutsideBaseDir);
             }
             placed.push(path);
         }
         Ok((canonical, complete, categories, placed))
     })
     .await
-    .map_err(|error| graphql_error("INTERNAL", format!("posting folder check failed: {error}")))?;
-    let (base, complete, categories, inputs) = checked.map_err(invalid_input)?;
+    .map_err(|error| {
+        graphql_error(
+            RefusalCode::Internal,
+            format!("posting folder check failed: {error}"),
+        )
+    })?;
+    let (base, complete, categories, inputs) =
+        checked.map_err(|refusal| invalid_input(refusal.to_string()))?;
     if !weaver_server_core::categories::model::may_place(caller, &base, &complete, &categories) {
         return Err(graphql_error(
-            "FORBIDDEN",
+            RefusalCode::Forbidden,
             "baseDir is outside the allowed download folders",
         ));
     }
@@ -202,14 +224,18 @@ fn creator<'a>(ctx: &'a Context<'_>) -> Option<&'a TorrentCreateService> {
 // The torrent creation service for a change to a torrent job that exists,
 // refused under `TORRENTS_DISABLED` only when it was not built.
 fn existing_creator<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentCreateService> {
-    creator(ctx)
-        .ok_or_else(|| graphql_error(TorrentCode::TorrentsDisabled, "torrents are switched off"))
+    creator(ctx).ok_or_else(|| {
+        graphql_error(
+            RefusalCode::Torrent(TorrentCode::TorrentsDisabled),
+            "torrents are switched off",
+        )
+    })
 }
 
 fn torrent_error(error: TorrentCreateError) -> async_graphql::Error {
     match error.code() {
-        Some(code) => graphql_error(code, error.to_string()),
-        None => graphql_error("INTERNAL", error.to_string()),
+        Some(code) => graphql_error(RefusalCode::Torrent(code), error.to_string()),
+        None => graphql_error(RefusalCode::Internal, error.to_string()),
     }
 }
 
@@ -400,7 +426,7 @@ async fn may_seed_source(ctx: &Context<'_>, source: String) -> Result<()> {
         return Ok(());
     }
     Err(graphql_error(
-        "FORBIDDEN",
+        RefusalCode::Forbidden,
         "the job's source is outside the allowed download folders",
     ))
 }
@@ -480,7 +506,7 @@ impl I2pOnlyRefusal {
                 "UDP trackers on I2P need the built-in I2P router on the route this torrent seeds on."
             }
         };
-        graphql_error("INVALID_INPUT", message)
+        graphql_error(RefusalCode::InvalidInput, message)
             .extend_with(|_, extensions| extensions.set("reason", self.reason()))
     }
 }

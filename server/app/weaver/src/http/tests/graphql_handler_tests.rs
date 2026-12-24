@@ -97,8 +97,8 @@ async fn a_key_whose_stored_scope_is_unknown_is_refused() {
     for (stored, scope) in [
         ("read", Some("READ")),
         ("control", Some("CONTROL")),
-        ("integration", Some("CONTROL")),
         ("admin", Some("ADMIN")),
+        ("integration", None),
         ("readonly", None),
         ("Admin", None),
         ("", None),

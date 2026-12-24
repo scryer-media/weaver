@@ -121,6 +121,9 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::Network(_)
         | StateError::Torrent(_)
         | StateError::ApiKey(_)
+        | StateError::Server(_)
+        | StateError::Schedule(_)
+        | StateError::Confirmation(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => I2pFault::Storage,
     }

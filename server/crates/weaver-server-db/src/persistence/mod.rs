@@ -15,5 +15,10 @@ pub mod sqlite_writer;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_postgres;
 pub mod wal_checkpoint;
-pub use error::{ApiKeyStoreFault, NetworkStoreFault, StateError, TorrentStoreFault};
+pub mod write_label;
+pub use error::{
+    ApiKeyStoreFault, ConfirmationStoreFault, NetworkStoreFault, RefusalReason, ScheduleStoreFault,
+    ServerStoreFault, StateError, TorrentStoreFault,
+};
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;
+pub use write_label::WriteLabel;

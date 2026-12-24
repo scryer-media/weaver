@@ -28,12 +28,11 @@ use weaver_server_base::runtime::system_profile::SystemProfile;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
-use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    JobFailure, JobPassword, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
-    RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError,
-    UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags,
-    resolve,
+    JobFailure, JobPassword, LastTry, NewUploadJob, PostingCode, PostingProfile, PostingSettings,
+    PostingStore, RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError, Settle,
+    StoreError, UploadCounters, UploadErrorCode, UploadJobRow, UploadKind, UploadStatus,
+    check_layer, check_servers, check_tags, resolve,
 };
 
 use crate::activity::{UPLOADS_UNAVAILABLE, UploadActivity};
@@ -282,24 +281,47 @@ pub enum PostingError {
     PasswordRandomness(String),
 }
 
+// The code a refused posting request answers with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostingRefusalCode {
+    Job(PostingCode),
+    // The server has no uploads.
+    UploadsUnavailable,
+}
+
+impl PostingRefusalCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Job(code) => code.as_str(),
+            Self::UploadsUnavailable => UPLOADS_UNAVAILABLE,
+        }
+    }
+}
+
 impl PostingError {
     // The stable code a caller decides on, where the error has one.
-    pub fn code(&self) -> Option<&'static str> {
+    pub fn code(&self) -> Option<PostingRefusalCode> {
         Some(match self {
-            Self::Disabled => codes::POSTING_DISABLED,
-            Self::Unavailable => UPLOADS_UNAVAILABLE,
-            Self::SettingsInvalid(_) => codes::POSTING_SETTINGS_INVALID,
-            Self::PlanInvalid(_) => codes::POSTING_PLAN_INVALID,
-            Self::ProfileNotFound(_) => codes::POSTING_PROFILE_NOT_FOUND,
-            Self::JobNotFound(_) => codes::POSTING_JOB_NOT_FOUND,
-            Self::JobState { .. } => codes::POSTING_JOB_STATE,
-            Self::Password(_) => codes::POSTING_PASSWORD_INVALID,
-            Self::Store(StoreError::PasswordNeedsKey) => codes::POSTING_PASSWORD_NEEDS_KEY,
-            Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
-            Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
-            Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
+            Self::Disabled => PostingRefusalCode::Job(PostingCode::Disabled),
+            Self::Unavailable => PostingRefusalCode::UploadsUnavailable,
+            Self::SettingsInvalid(_) => PostingRefusalCode::Job(PostingCode::SettingsInvalid),
+            Self::PlanInvalid(_) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
+            Self::ProfileNotFound(_) => PostingRefusalCode::Job(PostingCode::ProfileNotFound),
+            Self::JobNotFound(_) => PostingRefusalCode::Job(PostingCode::JobNotFound),
+            Self::JobState { .. } => PostingRefusalCode::Job(PostingCode::JobState),
+            Self::Password(_) => PostingRefusalCode::Job(PostingCode::PasswordInvalid),
+            Self::Store(StoreError::PasswordNeedsKey) => {
+                PostingRefusalCode::Job(PostingCode::PasswordNeedsKey)
+            }
+            Self::Store(StoreError::TooManyProfiles) => {
+                PostingRefusalCode::Job(PostingCode::TooManyProfiles)
+            }
+            Self::Store(StoreError::ProfileName(_)) => {
+                PostingRefusalCode::Job(PostingCode::SettingsInvalid)
+            }
+            Self::Store(StoreError::Tags(_)) => PostingRefusalCode::Job(PostingCode::PlanInvalid),
             Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
-                codes::POSTING_SERVERS_INVALID
+                PostingRefusalCode::Job(PostingCode::ServersInvalid)
             }
             Self::Store(_)
             | Self::State(_)
@@ -1328,35 +1350,35 @@ fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> 
 }
 
 // The code and text a failed run settles with.
-pub(crate) fn failure(error: &JobError) -> (String, String) {
+pub(crate) fn failure(error: &JobError) -> (UploadErrorCode, String) {
     let code = match error {
         JobError::Name(_)
         | JobError::Settings(_)
         | JobError::Walk(_)
         | JobError::NoFiles
         | JobError::Sizing(_)
-        | JobError::Par3Sizing(_) => codes::POSTING_PLAN_INVALID,
-        JobError::InputChanged { .. } => codes::POSTING_INPUT_CHANGED,
-        JobError::InputUnreadable { .. } => codes::POSTING_INPUT_UNREADABLE,
-        JobError::Staging(_) => codes::POSTING_STAGING_FAILED,
-        JobError::Recovery(_) | JobError::RecoveryChanged { .. } => codes::POSTING_RECOVERY_FAILED,
-        JobError::Archive(ArchiveError::InputChanged { .. }) => codes::POSTING_INPUT_CHANGED,
-        JobError::Archive(ArchiveError::Read { .. }) => codes::POSTING_INPUT_UNREADABLE,
-        JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
-        JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
-        JobError::PasswordMissing => codes::POSTING_PASSWORD_MISSING,
-        JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
+        | JobError::Par3Sizing(_) => PostingCode::PlanInvalid,
+        JobError::InputChanged { .. } => PostingCode::InputChanged,
+        JobError::InputUnreadable { .. } => PostingCode::InputUnreadable,
+        JobError::Staging(_) => PostingCode::StagingFailed,
+        JobError::Recovery(_) | JobError::RecoveryChanged { .. } => PostingCode::RecoveryFailed,
+        JobError::Archive(ArchiveError::InputChanged { .. }) => PostingCode::InputChanged,
+        JobError::Archive(ArchiveError::Read { .. }) => PostingCode::InputUnreadable,
+        JobError::Archive(_) => PostingCode::ArchiveFailed,
+        JobError::ArchiveChanged { .. } => PostingCode::ArchiveChanged,
+        JobError::PasswordMissing => PostingCode::PasswordMissing,
+        JobError::Post(PostJobError::StateSaveFailed(_)) => PostingCode::SaveFailed,
         JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::Account,
             ..
-        }) => codes::POSTING_SERVER_REFUSED,
+        }) => PostingCode::ServerRefused,
         JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::NotPermitted,
             ..
-        }) => codes::POSTING_NOT_PERMITTED,
-        JobError::Post(_) | JobError::Cancelled => codes::POSTING_POST_FAILED,
+        }) => PostingCode::NotPermitted,
+        JobError::Post(_) | JobError::Cancelled => PostingCode::PostFailed,
     };
-    (code.to_owned(), error.to_string())
+    (code.into(), error.to_string())
 }
 
 // Why a run that ended in the post settles failed, beside its code: the

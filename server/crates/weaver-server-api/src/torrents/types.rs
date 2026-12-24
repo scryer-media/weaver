@@ -29,6 +29,7 @@ use crate::auth::{AdminGuard, graphql_error};
 use crate::jobs::types::{decode_offset_cursor, encode_offset_cursor, ms_to_datetime};
 use crate::networking::ResolvedBy;
 use crate::observability::with_timed_config_read;
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::{
     SeedTimeCountingGql, SeedingActionGql, SeedingGoalModeGql, SeedingPolicyInput,
     SeedingPolicySettings, SettingLevelGql,
@@ -1105,8 +1106,8 @@ pub(crate) fn page_args(
     default: usize,
     max: usize,
 ) -> Result<(usize, usize)> {
-    let offset =
-        decode_offset_cursor(after).map_err(|message| graphql_error("CURSOR_INVALID", message))?;
+    let offset = decode_offset_cursor(after)
+        .map_err(|message| graphql_error(RefusalCode::CursorInvalid, message))?;
     Ok((
         offset,
         first.map_or(default, |first| first as usize).min(max),

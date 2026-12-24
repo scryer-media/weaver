@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_jobs::jobs::model::HistoryStatus;
 use weaver_server_jobs::jobs::share_send::OutputShare;
 
 // Serialized only to keep a torrent's row a removal could not write for want
@@ -42,6 +43,14 @@ pub struct JobHistoryRow {
     // one. `None` for a job whose files stayed on this machine.
     #[serde(default)]
     pub output_share: Option<OutputShare>,
+}
+
+impl JobHistoryRow {
+    // How the row says its job ended. None for a word no writer uses, which
+    // every reader takes for a failure.
+    pub fn recorded_status(&self) -> Option<HistoryStatus> {
+        HistoryStatus::parse(&self.status)
+    }
 }
 
 #[derive(Debug, Clone)]

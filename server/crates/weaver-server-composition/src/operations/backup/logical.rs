@@ -27,7 +27,7 @@ use crate::persistence::sql_runtime::{SqlConn, StoreDatastore};
 use crate::schema_migrations::{
     egress_quotas_v53, history_retention_v89, history_search_key_v88, networking_bandwidth_v94,
     proxy_dns_v125, proxy_resolver_v64, script_concurrency_v58, script_instances_v55,
-    server_limit_v92, unwanted_extensions_v56,
+    server_limit_v92, stored_forms_v197, unwanted_extensions_v56,
 };
 use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -971,7 +971,8 @@ async fn import_sqlite(
         store_dns_as_saved(&mut SqlConn::Sqlite(&mut conn)).await?;
         move_older_bandwidth_limits(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
         name_older_history_releases(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
-        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
+        trim_older_server_list(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await?;
+        store_older_values_in_one_form(&mut SqlConn::Sqlite(&mut conn), source_schema_version).await
     }
     .await;
     match result {
@@ -1080,6 +1081,7 @@ async fn import_postgres(
     move_older_bandwidth_limits(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     name_older_history_releases(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     trim_older_server_list(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
+    store_older_values_in_one_form(&mut SqlConn::Postgres(&mut tx), source_schema_version).await?;
     tx.commit().await.map_err(db_err)
 }
 
@@ -1303,6 +1305,19 @@ async fn trim_older_server_list(
 ) -> Result<(), StateError> {
     if source_schema_version < server_limit_v92::SCHEMA_VERSION {
         server_limit_v92::trim_servers_to_limit(conn).await?;
+    }
+    Ok(())
+}
+
+// A bundle written before schema 197 can carry the older forms of the values
+// that migration rewrites. No migration runs over a restore, so the
+// step that rewrites them on an upgrade is run here instead.
+async fn store_older_values_in_one_form(
+    conn: &mut SqlConn<'_>,
+    source_schema_version: i64,
+) -> Result<(), StateError> {
+    if source_schema_version < stored_forms_v197::SCHEMA_VERSION {
+        stored_forms_v197::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
     }
     Ok(())
 }
@@ -2658,7 +2673,11 @@ mod logical_reader_tests {
             .unwrap_err();
         assert_eq!(
             error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerInvalid.code())
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerInvalid
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }
@@ -2688,7 +2707,11 @@ mod logical_reader_tests {
             .unwrap_err();
         assert_eq!(
             error.refusal().map(|refusal| refusal.code),
-            Some(crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate.code())
+            Some(
+                crate::proxies::NetworkRefusal::ProxyDnsServerDuplicate
+                    .code()
+                    .as_str()
+            )
         );
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }

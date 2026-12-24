@@ -752,11 +752,9 @@ fn assert_finished_counts(db: &Database) {
         (3, "partial", 1_600),
         (4, "failed", 1_700),
         (5, "cancelled", 1_800),
-        (8, "paused", 1_900),
         (6, "complete", 500),
         (7, "failed", 3_000),
     ] {
-        // As stored: no writer uses `paused`.
         db.insert_stored_job_history(&crate::JobHistoryRow {
             output_share: None,
             protocol: crate::jobs::Protocol::Nzb,

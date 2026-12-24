@@ -3,6 +3,7 @@
 
 use crate::bandwidth::PruneFiles;
 use crate::history::queries::HistoryInternalQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::operations::async_ops::OperationsAsyncOpsInternalQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::{Database, HistoryDeleteOperationInsertError};
@@ -67,12 +68,12 @@ impl HistoryDeleteQueueQueries for Database {
         tokio::task::spawn_blocking(move || {
             let mut errors = Vec::new();
             for delete_files in [false, true] {
-                let statuses: Vec<&str> = [
-                    ("failed", failed),
+                let statuses: Vec<HistoryStatus> = [
+                    (HistoryStatus::Failed, failed),
                     // A partial delivery is pruned as the failure clients see.
-                    ("partial", failed),
-                    ("complete", completed),
-                    ("cancelled", cancelled),
+                    (HistoryStatus::Partial, failed),
+                    (HistoryStatus::Complete, completed),
+                    (HistoryStatus::Cancelled, cancelled),
                 ]
                 .into_iter()
                 .filter_map(|(status, policy)| {
@@ -120,7 +121,7 @@ impl HistoryDeleteQueueQueries for Database {
 pub(crate) trait HistoryDeleteQueueInternalQueries {
     fn prune_history_statuses_paged(
         &self,
-        statuses: &[&str],
+        statuses: &[HistoryStatus],
         delete_files: bool,
         page: usize,
     ) -> Result<usize, crate::StateError>;
@@ -141,12 +142,12 @@ impl HistoryDeleteQueueInternalQueries for Database {
     // anything.
     fn prune_history_statuses_paged(
         &self,
-        statuses: &[&str],
+        statuses: &[HistoryStatus],
         delete_files: bool,
         page: usize,
     ) -> Result<usize, crate::StateError> {
         let mut queued = 0;
-        for status in statuses {
+        for &status in statuses {
             let mut after = None;
             loop {
                 let rows = self.job_history_ids_by_status_page(status, after, page)?;
@@ -472,9 +473,16 @@ mod tests {
             db.set_nzbget_history_hidden(2, true).unwrap();
             db
         };
-        let groups: [(&[&str], bool); 2] = [
-            (&["failed", "partial", "complete"], false),
-            (&["cancelled"], true),
+        let groups: [(&[HistoryStatus], bool); 2] = [
+            (
+                &[
+                    HistoryStatus::Failed,
+                    HistoryStatus::Partial,
+                    HistoryStatus::Complete,
+                ],
+                false,
+            ),
+            (&[HistoryStatus::Cancelled], true),
         ];
         let unpaged = seed();
         for (statuses, delete_files) in groups {

@@ -243,8 +243,7 @@ fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistor
 }
 
 // The Overview's finished count links to History from the same start; the
-// two must agree. History shows a cancelled job as failed, and a paused row
-// has not finished.
+// two must agree. History shows a cancelled job as failed.
 #[tokio::test]
 async fn the_finished_count_matches_the_history_it_links_to() {
     let harness = TestHarness::new().await;
@@ -254,13 +253,7 @@ async fn the_finished_count_matches_the_history_it_links_to() {
         .earliest()
         .unwrap()
         .timestamp();
-    for (id, status) in [
-        (1, "complete"),
-        (2, "failed"),
-        (3, "cancelled"),
-        (4, "paused"),
-    ] {
-        // As stored: no writer uses `paused`.
+    for (id, status) in [(1, "complete"), (2, "failed"), (3, "cancelled")] {
         harness.insert_stored_history_row(&finished_row(id, status, start + 3_600 + id as i64));
     }
     let response = harness

@@ -36,15 +36,20 @@ pub enum JwtError {
     InvalidClaims(String),
 }
 
+// Every slot for password work is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("password verification is busy; try again shortly")]
+pub struct PasswordWorkBusy;
+
 // Share a small CPU/memory budget across browser password operations.
 // Move the permit into the blocking closure so cancellation cannot free it early.
-pub fn password_work_permit() -> Result<tokio::sync::OwnedSemaphorePermit, &'static str> {
+pub fn password_work_permit() -> Result<tokio::sync::OwnedSemaphorePermit, PasswordWorkBusy> {
     static WORK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
     WORK.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
         .clone()
         .try_acquire_owned()
-        .map_err(|_| "password verification is busy; try again shortly")
+        .map_err(|_| PasswordWorkBusy)
 }
 
 pub fn generate_api_key() -> String {

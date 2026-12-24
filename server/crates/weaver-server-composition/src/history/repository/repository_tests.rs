@@ -126,7 +126,7 @@ fn filter_by_status() {
     db.insert_job_history(&failed).unwrap();
 
     let filter = HistoryFilter {
-        statuses: Some(vec!["complete".to_string()]),
+        statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
         ..Default::default()
     };
     let entries = db.list_job_history(&filter).unwrap();
@@ -380,7 +380,10 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
 
     let entries = db
         .list_job_history(&HistoryFilter {
-            statuses: Some(vec!["failed".to_string(), "cancelled".to_string()]),
+            statuses: Some(vec![
+                crate::jobs::model::HistoryStatus::Failed,
+                crate::jobs::model::HistoryStatus::Cancelled,
+            ]),
             item_ids: Some(vec![2, 3, 4]),
             category: Some("tv".to_string()),
             metadata_has_key: Some("source".to_string()),
@@ -396,7 +399,10 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
     assert_eq!(entries[0].job_id, 2);
     assert_eq!(
         db.count_job_history(&HistoryFilter {
-            statuses: Some(vec!["failed".to_string(), "cancelled".to_string()]),
+            statuses: Some(vec![
+                crate::jobs::model::HistoryStatus::Failed,
+                crate::jobs::model::HistoryStatus::Cancelled,
+            ]),
             metadata_equals: Some(HistoryMetadataEquals {
                 key: "source".to_string(),
                 value: "scryer".to_string(),

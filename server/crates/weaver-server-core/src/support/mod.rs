@@ -31,7 +31,7 @@ use weaver_nzb::analysis::{NzbReport, analyze};
 use crate::history::JobEvent;
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
-use crate::jobs::model::TerminalDiscardKind;
+use crate::jobs::model::{HistoryStatus, TerminalDiscardKind};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
@@ -766,9 +766,14 @@ impl JobSection {
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
         let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (row.status.as_str(), row.error_message.as_deref()) {
-            ("cancelled", _) => Some(FailureVerdict::Cancelled),
-            ("failed", message) => Some(FailureVerdict::classify(message.unwrap_or(""))),
+        section.failure = match (
+            HistoryStatus::parse(&row.status),
+            row.error_message.as_deref(),
+        ) {
+            (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
+            (Some(HistoryStatus::Failed), message) => {
+                Some(FailureVerdict::classify(message.unwrap_or("")))
+            }
             (_, Some(message)) if !message.trim().is_empty() => {
                 Some(FailureVerdict::classify(message))
             }

@@ -29,6 +29,7 @@ use super::{MagnetShare, refuse_detail_only, service, shown_of};
 use crate::auth::{graphql_error, invalid_input};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::state_error;
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::TorrentCrossSeedMatchGql;
 
 /// What asked for a torrent to be made from another's files.
@@ -83,7 +84,10 @@ impl From<LinkKind> for CrossSeedLinkGql {
 }
 
 fn bad_cursor() -> async_graphql::Error {
-    graphql_error("CURSOR_INVALID", "the cursor is not one of this list's")
+    graphql_error(
+        RefusalCode::CursorInvalid,
+        "the cursor is not one of this list's",
+    )
 }
 
 // The parts of a cursor of the list `kind`, as written by `cursor`.

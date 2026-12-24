@@ -7,8 +7,29 @@
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub code: &'static str,
+    // Which bound or rule refused it, when one code covers several.
+    pub reason: Option<RefusalReason>,
     pub message: String,
     pub params: serde_json::Map<String, serde_json::Value>,
+}
+
+// What a refusal's code leaves open. Stable, and part of the API, which gives
+// it under `reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    AttributeCount,
+    AttributeKeyBytes,
+    AttributeBytes,
+}
+
+impl RefusalReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AttributeCount => "ATTRIBUTE_COUNT",
+            Self::AttributeKeyBytes => "ATTRIBUTE_KEY_BYTES",
+            Self::AttributeBytes => "ATTRIBUTE_BYTES",
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +74,18 @@ pub enum StateError {
     #[error("{0}")]
     ApiKey(ApiKeyStoreFault),
 
+    // A news server's row that cannot be written.
+    #[error("{0}")]
+    Server(ServerStoreFault),
+
+    // The saved schedules, which cannot be read or changed as asked.
+    #[error("{0}")]
+    Schedule(ScheduleStoreFault),
+
+    // The dismissed confirmations, which cannot be saved.
+    #[error("{0}")]
+    Confirmation(ConfirmationStoreFault),
+
     // The system's random source gave nothing, so what was to be drawn from
     // it was not made.
     #[error("the system's random source failed: {0}")]
@@ -90,6 +123,65 @@ pub enum ApiKeyStoreFault {
 impl From<ApiKeyStoreFault> for StateError {
     fn from(fault: ApiKeyStoreFault) -> Self {
         Self::ApiKey(fault)
+    }
+}
+
+// Why a news server's row cannot be written, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ServerStoreFault {
+    #[error("database error: server max download speed exceeds database range")]
+    SpeedRange,
+    #[error("database error: server download quota limit exceeds database range")]
+    QuotaRange,
+}
+
+impl From<ServerStoreFault> for StateError {
+    fn from(fault: ServerStoreFault) -> Self {
+        Self::Server(fault)
+    }
+}
+
+// Why the saved schedules cannot be read or changed as asked, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleStoreFault {
+    #[error("database error: id {0} is out of range")]
+    IdRange(i64),
+    #[error("database error: missing schedule lock row")]
+    NoLockRow,
+    #[error("database error: {0}")]
+    Unreadable(serde_json::Error),
+    #[error("database error: {0}")]
+    Unwritable(serde_json::Error),
+    #[error("database error: server {0} not found")]
+    NoServer(u32),
+    #[error("database error: egress {0} not found")]
+    NoEgress(u32),
+    #[error("database error: only the global speed limit has an upload limit")]
+    UploadLimitNotGlobal,
+    #[error("database error: a provider's speed limit cannot be zero")]
+    ServerLimitZero,
+    #[error("database error: a bandwidth split gives usenet {min}% to {max}%")]
+    SplitRange { min: u8, max: u8 },
+}
+
+impl From<ScheduleStoreFault> for StateError {
+    fn from(fault: ScheduleStoreFault) -> Self {
+        Self::Schedule(fault)
+    }
+}
+
+// Why the dismissed confirmations cannot be saved, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfirmationStoreFault {
+    #[error("database error: confirmations writer unavailable")]
+    WriterGone,
+    #[error("database error: {0}")]
+    Unwritable(serde_json::Error),
+}
+
+impl From<ConfirmationStoreFault> for StateError {
+    fn from(fault: ConfirmationStoreFault) -> Self {
+        Self::Confirmation(fault)
     }
 }
 
@@ -145,6 +237,9 @@ impl StateError {
             | Self::Network(_)
             | Self::Torrent(_)
             | Self::ApiKey(_)
+            | Self::Server(_)
+            | Self::Schedule(_)
+            | Self::Confirmation(_)
             | Self::TaskEnded(_)
             | Self::NoRandomBytes(_) => None,
         }
@@ -183,6 +278,9 @@ impl From<&StateError> for WriteFailed {
                 | StateError::Network(_)
                 | StateError::Torrent(_)
                 | StateError::ApiKey(_)
+                | StateError::Server(_)
+                | StateError::Schedule(_)
+                | StateError::Confirmation(_)
                 | StateError::TaskEnded(_)
                 | StateError::NoRandomBytes(_) => false,
             },

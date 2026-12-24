@@ -1491,7 +1491,7 @@ pub(super) async fn setup_handler(
         );
     }
 
-    let Some(mode) = AccessMode::parse_setting_value(&body.mode) else {
+    let Some(mode) = AccessMode::parse_setting_value(body.mode.trim()) else {
         return super::status_error_response(StatusCode::BAD_REQUEST, "unknown access mode");
     };
     // With the trust list pinned by the environment, the wizard's only real

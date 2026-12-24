@@ -16,10 +16,11 @@ use weaver_server_rules_store::RulesStoreError;
 
 use crate::auth::graphql_error;
 use crate::observability::{join_error, state_error};
+use crate::refusal_code::RefusalCode;
 
 /// Why the API of rules refuses a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RuleErrorCode {
+pub enum RuleErrorCode {
     Unavailable,
     Refused,
     FormRefused,
@@ -33,13 +34,27 @@ pub(crate) enum RuleErrorCode {
     TextTooLarge,
     RevisionsExhausted,
     PositionInvalid,
-    InvalidInput,
-    NotFound,
-    Internal,
 }
 
 impl RuleErrorCode {
-    pub(crate) const fn as_str(self) -> &'static str {
+    #[cfg(test)]
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::Unavailable,
+        Self::Refused,
+        Self::FormRefused,
+        Self::FormTooLarge,
+        Self::FieldUnknown,
+        Self::RevisionMoved,
+        Self::MatchesMoved,
+        Self::NameTaken,
+        Self::NameInvalid,
+        Self::LimitReached,
+        Self::TextTooLarge,
+        Self::RevisionsExhausted,
+        Self::PositionInvalid,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unavailable => "RULES_UNAVAILABLE",
             Self::Refused => "RULE_REFUSED",
@@ -54,14 +69,11 @@ impl RuleErrorCode {
             Self::TextTooLarge => "RULE_TEXT_TOO_LARGE",
             Self::RevisionsExhausted => "RULE_REVISIONS_EXHAUSTED",
             Self::PositionInvalid => "RULE_POSITION_INVALID",
-            Self::InvalidInput => "INVALID_INPUT",
-            Self::NotFound => "NOT_FOUND",
-            Self::Internal => "INTERNAL",
         }
     }
 
     pub(crate) fn error(self, message: impl Into<String>) -> Error {
-        graphql_error(self.as_str(), message)
+        graphql_error(RefusalCode::Rule(self), message)
     }
 }
 
@@ -86,7 +98,7 @@ pub(crate) fn rules_error(error: RulesError) -> Error {
             moved(RuleErrorCode::MatchesMoved, message, given, found)
         }
         RulesError::JudgeNotStarted(_) | RulesError::JudgeStopped(_) => {
-            RuleErrorCode::Internal.error(message)
+            graphql_error(RefusalCode::Internal, message)
         }
         RulesError::Unfinished(error) => join_error(error),
     }
@@ -99,24 +111,26 @@ pub(crate) fn store_error(error: RulesStoreError) -> Error {
         RulesStoreError::RevisionConflict { expected, found } => {
             return moved(RuleErrorCode::RevisionMoved, message, expected.0, found.0);
         }
-        RulesStoreError::NotFound => RuleErrorCode::NotFound,
-        RulesStoreError::NameTaken => RuleErrorCode::NameTaken,
-        RulesStoreError::NameInvalid => RuleErrorCode::NameInvalid,
-        RulesStoreError::TooManyRules => RuleErrorCode::LimitReached,
-        RulesStoreError::RegoTooLarge { .. } => RuleErrorCode::TextTooLarge,
-        RulesStoreError::BuilderModelTooLarge { .. } => RuleErrorCode::FormTooLarge,
-        RulesStoreError::RevisionsExhausted => RuleErrorCode::RevisionsExhausted,
-        RulesStoreError::PositionOutOfRange => RuleErrorCode::PositionInvalid,
+        RulesStoreError::NotFound => RefusalCode::NotFound,
+        RulesStoreError::NameTaken => RefusalCode::Rule(RuleErrorCode::NameTaken),
+        RulesStoreError::NameInvalid => RefusalCode::Rule(RuleErrorCode::NameInvalid),
+        RulesStoreError::TooManyRules => RefusalCode::Rule(RuleErrorCode::LimitReached),
+        RulesStoreError::RegoTooLarge { .. } => RefusalCode::Rule(RuleErrorCode::TextTooLarge),
+        RulesStoreError::BuilderModelTooLarge { .. } => {
+            RefusalCode::Rule(RuleErrorCode::FormTooLarge)
+        }
+        RulesStoreError::RevisionsExhausted => RefusalCode::Rule(RuleErrorCode::RevisionsExhausted),
+        RulesStoreError::PositionOutOfRange => RefusalCode::Rule(RuleErrorCode::PositionInvalid),
         RulesStoreError::NulByte { .. }
         | RulesStoreError::PageTooLarge
-        | RulesStoreError::NumberTooLarge { .. } => RuleErrorCode::InvalidInput,
+        | RulesStoreError::NumberTooLarge { .. } => RefusalCode::InvalidInput,
         RulesStoreError::ValueTextTooLong
         | RulesStoreError::ValueMismatch { .. }
         | RulesStoreError::ModeMismatch { .. }
         | RulesStoreError::DueMismatch { .. }
-        | RulesStoreError::UnknownStored { .. } => RuleErrorCode::Internal,
+        | RulesStoreError::UnknownStored { .. } => RefusalCode::Internal,
     };
-    code.error(message)
+    graphql_error(code, message)
 }
 
 // What the caller saw is no longer so: `params` has both numbers.

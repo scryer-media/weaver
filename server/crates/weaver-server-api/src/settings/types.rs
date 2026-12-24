@@ -457,7 +457,7 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
             upload_bytes_per_sec: limit.upload,
         };
         match change.fault() {
-            Some(fault) => Err(fault.into()),
+            Some(fault) => Err(fault.to_string()),
             None => Ok(change),
         }
     }

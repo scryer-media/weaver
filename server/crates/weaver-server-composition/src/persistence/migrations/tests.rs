@@ -160,7 +160,7 @@ active = true
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     db.set_setting(
         weaver_server_base::security::SETTING_INSTALL_GENERATION,
-        weaver_server_base::security::AUTHENTICATED_INSTALL_GENERATION,
+        weaver_server_base::security::InstallGeneration::Authenticated.as_str(),
     )
     .unwrap();
     assert!(db.is_empty().unwrap());
@@ -204,7 +204,7 @@ active = true
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     db.set_setting(
         weaver_server_base::security::SETTING_INSTALL_GENERATION,
-        weaver_server_base::security::AUTHENTICATED_INSTALL_GENERATION,
+        weaver_server_base::security::InstallGeneration::Authenticated.as_str(),
     )
     .unwrap();
     crate::operations::backup::record_started_version_for(&db, env!("CARGO_PKG_VERSION")).unwrap();

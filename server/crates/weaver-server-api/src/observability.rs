@@ -12,6 +12,7 @@ use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Refusal, StateError};
 
 use crate::auth::graphql_error;
+use crate::refusal_code::RefusalCode;
 
 const SLOW_CONFIG_READ_WAIT_THRESHOLD: Duration = Duration::from_millis(50);
 const SLOW_CONFIG_WRITE_WAIT_THRESHOLD: Duration = Duration::from_millis(50);
@@ -118,8 +119,8 @@ pub(crate) trait DbTaskError: Display {
         None
     }
 
-    fn code(&self) -> &'static str {
-        "INTERNAL"
+    fn code(&self) -> RefusalCode {
+        RefusalCode::Internal
     }
 }
 
@@ -128,7 +129,7 @@ impl DbTaskError for StateError {
         StateError::refusal(self)
     }
 
-    fn code(&self) -> &'static str {
+    fn code(&self) -> RefusalCode {
         state_code(self)
     }
 }
@@ -136,19 +137,22 @@ impl DbTaskError for StateError {
 // The one code of a state failure that is not a refusal: a write that lost
 // to another is a conflict, a disk with no room is full, and the rest are
 // faults inside Weaver.
-pub(crate) fn state_code(error: &StateError) -> &'static str {
+pub(crate) fn state_code(error: &StateError) -> RefusalCode {
     match error {
-        StateError::Refused(refusal) => refusal.code,
-        StateError::Conflict(_) => "CONFLICT",
-        StateError::OutOfSpace(_) => "STORAGE_FULL",
+        StateError::Refused(refusal) => refusal.into(),
+        StateError::Conflict(_) => RefusalCode::Conflict,
+        StateError::OutOfSpace(_) => RefusalCode::StorageFull,
         StateError::Database(_)
         | StateError::Io(_)
         | StateError::I2p(_)
         | StateError::Network(_)
         | StateError::Torrent(_)
         | StateError::ApiKey(_)
+        | StateError::Server(_)
+        | StateError::Schedule(_)
+        | StateError::Confirmation(_)
         | StateError::TaskEnded(_)
-        | StateError::NoRandomBytes(_) => "INTERNAL",
+        | StateError::NoRandomBytes(_) => RefusalCode::Internal,
     }
 }
 
@@ -168,7 +172,9 @@ pub(crate) fn watch_folder_error(
     use weaver_server_core::watch_folder::WatchFolderServiceError;
     let code = match &error {
         WatchFolderServiceError::State(state) => state_code(state),
-        WatchFolderServiceError::Watcher(_) | WatchFolderServiceError::Scanner(_) => "INTERNAL",
+        WatchFolderServiceError::Watcher(_) | WatchFolderServiceError::Scanner(_) => {
+            RefusalCode::Internal
+        }
     };
     graphql_error(code, error.to_string())
 }
@@ -188,40 +194,38 @@ pub(crate) fn scheduler_error(error: weaver_server_core::SchedulerError) -> Erro
 // attribute bound does, also gives it under `reason`, as a submission's
 // refusal does.
 pub(crate) fn reasoned_refusal_error(refusal: Refusal) -> Error {
-    let reason = refusal
-        .params
-        .get("reason")
-        .and_then(|reason| reason.as_str())
-        .map(str::to_owned);
+    let reason = refusal.reason;
     let error = refusal_error(refusal);
     match reason {
-        Some(reason) => error.extend_with(|_, extensions| extensions.set("reason", reason)),
+        Some(reason) => {
+            error.extend_with(|_, extensions| extensions.set("reason", reason.as_str()))
+        }
         None => error,
     }
 }
 
 // The code a pipeline refusal or failure answers with.
-pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> &'static str {
+pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> RefusalCode {
     use weaver_server_core::SchedulerError;
     match error {
-        SchedulerError::JobNotFound(_) => "NOT_FOUND",
+        SchedulerError::JobNotFound(_) => RefusalCode::NotFound,
         SchedulerError::JobExists(_)
         | SchedulerError::Conflict(_)
-        | SchedulerError::FilesUnsettled(_) => "CONFLICT",
-        SchedulerError::SemanticSuperseded => "PARKED",
-        SchedulerError::InvalidInput(_) => "INVALID_INPUT",
+        | SchedulerError::FilesUnsettled(_) => RefusalCode::Conflict,
+        SchedulerError::SemanticSuperseded => RefusalCode::Parked,
+        SchedulerError::InvalidInput(_) => RefusalCode::InvalidInput,
         SchedulerError::State(state) => state_code(state),
         SchedulerError::Internal(_)
         | SchedulerError::Other(_)
         | SchedulerError::ChannelClosed
         | SchedulerError::Assembly(_)
-        | SchedulerError::Io(_) => "INTERNAL",
+        | SchedulerError::Io(_) => RefusalCode::Internal,
     }
 }
 
 // A blocking task that failed to run to its end: a fault, worded as it stands.
 pub(crate) fn join_error(error: tokio::task::JoinError) -> Error {
-    graphql_error("INTERNAL", error.to_string())
+    graphql_error(RefusalCode::Internal, error.to_string())
 }
 
 pub(crate) async fn spawn_blocking_db<T, E, F>(operation: &'static str, task: F) -> Result<T, Error>

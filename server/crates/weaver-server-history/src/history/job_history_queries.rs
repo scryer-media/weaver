@@ -11,6 +11,7 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_jobs::jobs::model::HistoryStatus;
 use weaver_server_jobs::jobs::share_send::OutputShare;
 
 pub use super::queries::HistoryFileState;
@@ -609,7 +610,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             .await?;
             row.map(|row| {
                 Ok(HistoryOutput {
-                    status: row.text("status")?,
+                    status: HistoryStatus::parse(&row.text("status")?),
                     output_dir: row.opt_text("output_dir")?,
                     protocol: history_protocol(&row.text("protocol")?)?,
                     archived_at: row.opt_i64("archived_at")?,
@@ -775,7 +776,10 @@ impl<D: HistoryDatabase> HistoryLocalQueries for D {
 
 #[cfg(any(test, feature = "test-support"))]
 pub trait HistoryUnpagedQueries {
-    fn list_job_history_ids_by_status(&self, statuses: &[&str]) -> Result<Vec<u64>, StateError>;
+    fn list_job_history_ids_by_status(
+        &self,
+        statuses: &[HistoryStatus],
+    ) -> Result<Vec<u64>, StateError>;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -783,7 +787,10 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
     // The ids of every history row, hidden ones too, whose status is one of
     // `statuses`, in the order `list_job_history` returns them by default:
     // newest first. The unpaged read the pages replace.
-    fn list_job_history_ids_by_status(&self, statuses: &[&str]) -> Result<Vec<u64>, StateError> {
+    fn list_job_history_ids_by_status(
+        &self,
+        statuses: &[HistoryStatus],
+    ) -> Result<Vec<u64>, StateError> {
         if statuses.is_empty() {
             return Ok(Vec::new());
         }
@@ -791,7 +798,7 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
         let placeholders = vec!["{}"; statuses.len()].join(", ");
         let args = statuses
             .iter()
-            .map(|status| SqlArg::Text((*status).to_owned()))
+            .map(|status| SqlArg::Text(status.as_str().to_owned()))
             .collect::<Vec<_>>();
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
@@ -811,11 +818,10 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
 }
 
 // A row's place among the states `HistoryOrderKey::State` orders by.
-fn history_state_rank(status: &str) -> i64 {
-    match status.to_ascii_lowercase().as_str() {
-        "complete" => 0,
-        "paused" => 2,
-        _ => 1,
+fn history_state_rank(status: Option<HistoryStatus>) -> i64 {
+    match status {
+        Some(HistoryStatus::Complete) => 0,
+        Some(HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled) | None => 1,
     }
 }
 
@@ -860,7 +866,7 @@ pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<(JobHistoryRow, Str
             HistoryOrderKey::CompletedAt => (row.completed_at, String::new()),
             HistoryOrderKey::TotalBytes => (row.total_bytes as i64, String::new()),
             HistoryOrderKey::Health => (i64::from(row.health as i32), String::new()),
-            HistoryOrderKey::State => (history_state_rank(&row.status), String::new()),
+            HistoryOrderKey::State => (history_state_rank(row.recorded_status()), String::new()),
             HistoryOrderKey::Name => (0, release_name.to_ascii_lowercase()),
             HistoryOrderKey::Category => (
                 0,

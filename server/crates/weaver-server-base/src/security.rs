@@ -105,7 +105,6 @@ pub const AUTHENTICATED_POLICY_REVISION: &str = PolicyRevision::Authenticated.as
 // Settings-table key stamped when a database is created, naming the access
 // model that release introduced. Absent on an install that predates it.
 pub const SETTING_INSTALL_GENERATION: &str = "auth.installation_generation";
-pub const AUTHENTICATED_INSTALL_GENERATION: &str = "authenticated-v1";
 // Settings-table key holding the trusted-network list (JSON array of CIDRs)
 // backing [`AccessMode::LoginExceptLocal`].
 pub const SETTING_TRUSTED_NETWORKS: &str = "trusted_networks";
@@ -127,7 +126,7 @@ pub enum StoredSwitch {
 
 impl StoredSwitch {
     pub fn parse(stored: &str) -> Self {
-        match stored.trim() {
+        match stored {
             "true" => Self::On,
             "false" => Self::Off,
             _ => Self::Damaged,
@@ -137,6 +136,29 @@ impl StoredSwitch {
     // `enabled` as it is stored.
     pub const fn stored(enabled: bool) -> &'static str {
         if enabled { "true" } else { "false" }
+    }
+}
+
+// What `SETTING_INSTALL_GENERATION` holds: the access model of the release
+// that created the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallGeneration {
+    Authenticated,
+}
+
+impl InstallGeneration {
+    // None for a generation this build does not know.
+    pub fn from_stored(stored: &str) -> Option<Self> {
+        match stored {
+            "authenticated-v1" => Some(Self::Authenticated),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Authenticated => "authenticated-v1",
+        }
     }
 }
 
@@ -194,7 +216,7 @@ impl AccessMode {
     }
 
     pub fn parse_setting_value(value: &str) -> Option<Self> {
-        match value.trim() {
+        match value {
             "login_required" => Some(AccessMode::LoginRequired),
             "login_except_local" => Some(AccessMode::LoginExceptLocal),
             "no_login" => Some(AccessMode::NoLogin),
@@ -1681,8 +1703,7 @@ mod tests {
         for (enabled, switch) in [(true, StoredSwitch::On), (false, StoredSwitch::Off)] {
             assert_eq!(StoredSwitch::parse(StoredSwitch::stored(enabled)), switch);
         }
-        assert_eq!(StoredSwitch::parse(" true "), StoredSwitch::On);
-        for damaged in ["", "yes", "TRUE", "1"] {
+        for damaged in ["", "yes", "TRUE", "1", " true "] {
             assert_eq!(StoredSwitch::parse(damaged), StoredSwitch::Damaged);
         }
     }

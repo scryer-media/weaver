@@ -11,6 +11,7 @@ use weaver_server_core::security::RuntimeSecurityConfig;
 use crate::auth::types::BrowserOrigin;
 use crate::auth::{graphql_error, internal_error, invalid_input};
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 const PASSKEYS_PAGE_DEFAULT: u32 = 50;
 const PASSKEYS_PAGE_MAX: u32 = 200;
@@ -143,7 +144,7 @@ fn refusal(error: PasskeyError) -> Error {
             if let PasskeyRefusal::Rejected(reason) = refusal {
                 tracing::info!(%reason, "passkey refused");
             }
-            graphql_error(refusal.code(), refusal.message())
+            graphql_error(RefusalCode::Passkey(refusal), refusal.message())
         }
         PasskeyError::Storage(error) => state_error(error),
         PasskeyError::Random => internal_error(error.to_string()),

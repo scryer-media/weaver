@@ -1941,7 +1941,7 @@ async fn a_provider_host_resolving_to_a_local_address_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_ADDRESS_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_ADDRESS_REFUSED");
         assert_eq!(refusal.params()["host"], "localhost");
     }
     runtime.stop_all().await;
@@ -1978,7 +1978,7 @@ async fn a_provider_that_drops_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_FAILED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_FAILED");
     }
     runtime.stop_all().await;
     task.abort();
@@ -2015,7 +2015,7 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
             },
             "post: {post}"
         );
-        assert_eq!(refusal.code(), "VPN_PROVIDER_CONNECTION_REFUSED");
+        assert_eq!(refusal.code().as_str(), "VPN_PROVIDER_CONNECTION_REFUSED");
     }
     runtime.stop_all().await;
     drop(held);

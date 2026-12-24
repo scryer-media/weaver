@@ -25,6 +25,7 @@ use super::{
 use crate::history::JobEvent;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldOrigin;
+use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::proxies::{TorrentRouteFault, TorrentScope};
 use crate::settings::Level;
@@ -574,9 +575,14 @@ impl TorrentJobSection {
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
         let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (row.status.as_str(), row.error_message.as_deref()) {
-            ("cancelled", _) => Some(FailureVerdict::Cancelled),
-            ("failed", message) => Some(FailureVerdict::classify(message.unwrap_or(""))),
+        section.failure = match (
+            HistoryStatus::parse(&row.status),
+            row.error_message.as_deref(),
+        ) {
+            (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
+            (Some(HistoryStatus::Failed), message) => {
+                Some(FailureVerdict::classify(message.unwrap_or("")))
+            }
             (_, Some(message)) if !message.trim().is_empty() => {
                 Some(FailureVerdict::classify(message))
             }

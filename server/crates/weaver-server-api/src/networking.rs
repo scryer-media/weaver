@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 use crate::{
     auth::{AdminGuard, ControlGuard, ReadGuard},
     observability::{refusal_error, spawn_blocking_db},
@@ -1779,10 +1780,9 @@ impl NetworkingMutation {
             db.create_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1814,10 +1814,9 @@ impl NetworkingMutation {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1845,10 +1844,9 @@ impl NetworkingMutation {
             db.update_egress_interface(&egress)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1893,10 +1891,9 @@ impl NetworkingMutation {
             .await?;
         }
         drop(schedules_guard);
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1911,10 +1908,9 @@ impl NetworkingMutation {
         let pool = input.pool(1);
         let saved =
             spawn_blocking_db("network.create_pool", move || db.create_proxy_pool(&pool)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1930,10 +1926,9 @@ impl NetworkingMutation {
         let pool = input.pool(id);
         let saved =
             spawn_blocking_db("network.update_pool", move || db.update_proxy_pool(&pool)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1942,10 +1937,9 @@ impl NetworkingMutation {
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_db("network.delete_pool", move || db.delete_proxy_pool(id)).await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1995,10 +1989,9 @@ impl NetworkingMutation {
             db.proxy_routing_policy(consumer)
         })
         .await?;
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
         // A posting route saved here gives its server a posting route of its
         // own, which only a new pool generation puts in force, as a server
         // save does.
@@ -2007,7 +2000,9 @@ impl NetworkingMutation {
             let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
             crate::system::runtime::rebuild_nntp_from_config(config, handle)
                 .await
-                .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+                .map_err(|error| {
+                    crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+                })?;
         }
         let rss = ctx.data::<crate::rss::RssService>()?;
         rss.routes_changed();
@@ -2101,7 +2096,7 @@ impl NetworkingMutation {
         .into_iter()
         .next()
         .map(Into::into)
-        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "the test tried no path"))
+        .ok_or_else(|| crate::auth::graphql_error(RefusalCode::Internal, "the test tried no path"))
     }
     #[graphql(
         guard = "AdminGuard",

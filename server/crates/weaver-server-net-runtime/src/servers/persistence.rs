@@ -9,8 +9,8 @@ use crate::servers::{
     ServerConfig, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod, record::ServerRecord,
 };
 use weaver_server_base::operations::usage_history::REMOVED_SERVER_ID_PREFIX;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlResult, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::{ServerStoreFault, StateError};
 
 // What a server save does to the server's posting route.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -434,6 +434,20 @@ async fn write_posting_route(
     }
 }
 
+// The code a refused news server answers with. Stable, and part of the API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerRefusalCode {
+    Limit,
+}
+
+impl ServerRefusalCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Limit => "SERVER_LIMIT",
+        }
+    }
+}
+
 // Weaver takes at most `MAX_PROVIDERS` news servers, counted active or not:
 // enabling one is an edit, never an insert, so the cap holds there too.
 async fn refuse_past_server_limit(
@@ -452,7 +466,8 @@ async fn refuse_past_server_limit(
         params.insert("max".to_string(), serde_json::Value::from(max));
         return Err(StateError::Refused(
             weaver_server_db::persistence::error::Refusal {
-                code: "SERVER_LIMIT",
+                code: ServerRefusalCode::Limit.as_str(),
+                reason: None,
                 message: format!("Weaver takes at most {max} servers"),
                 params,
             },
@@ -465,12 +480,10 @@ pub(crate) fn server_args(
     record: ServerRecord,
     password: Option<String>,
 ) -> Result<Vec<SqlArg>, StateError> {
-    let max_download_speed = i64::try_from(record.max_download_speed).map_err(|_| {
-        StateError::Database("server max download speed exceeds database range".to_string())
-    })?;
-    let quota_limit_bytes = i64::try_from(record.download_quota_limit_bytes).map_err(|_| {
-        StateError::Database("server download quota limit exceeds database range".to_string())
-    })?;
+    let max_download_speed =
+        i64::try_from(record.max_download_speed).map_err(|_| ServerStoreFault::SpeedRange)?;
+    let quota_limit_bytes = i64::try_from(record.download_quota_limit_bytes)
+        .map_err(|_| ServerStoreFault::QuotaRange)?;
 
     Ok(vec![
         SqlArg::I64(i64::from(record.id)),

@@ -8,8 +8,8 @@ use weaver_server_core::tags::TagsQueries;
 
 use super::types::{
     PostingJobInputGql, PostingPlanGql, PostingProfileGql, PostingSettingsGql,
-    TorrentCreatePlanGql, TorrentJobInputGql, UploadJobGql, UploadJobPageGql, UploadJobStatusGql,
-    UploadKindGql, UploadTorrentGql,
+    TorrentCreatePlanGql, TorrentJobInputGql, UploadJobField, UploadJobGql, UploadJobPageField,
+    UploadJobPageGql, UploadJobStatusGql, UploadKindGql, UploadTorrentGql,
 };
 use super::{
     built, creator, existing_creator, on, posting_error, request_of, required, torrent_error,
@@ -83,7 +83,8 @@ impl PostingQuery {
             item.page_servers = servers.clone();
             item.in_page = true;
         }
-        if ctx.look_ahead().field("items").field("progress").exists() {
+        let asked = UploadJobPageField::Items.within(&ctx.look_ahead());
+        if UploadJobField::Progress.within(&asked).exists() {
             let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
             for (item, live) in items.iter_mut().zip(service.live_of(&ids)) {
                 item.live = Some(live);
@@ -99,7 +100,7 @@ impl PostingQuery {
             .filter(|item| item.kind == UploadKindGql::Torrent)
             .map(|item| item.id)
             .collect();
-        let torrent = ctx.look_ahead().field("items").field("torrent");
+        let torrent = UploadJobField::Torrent.within(&asked);
         if torrent.exists() && !torrent_ids.is_empty() {
             // The page's rows by key, and their text only when a field that
             // shows it is selected: one batched read each.
@@ -128,7 +129,7 @@ impl PostingQuery {
                 }
             }
         }
-        if ctx.look_ahead().field("items").field("tags").exists() && !items.is_empty() {
+        if UploadJobField::Tags.within(&asked).exists() && !items.is_empty() {
             let db = ctx.data::<Database>()?.clone();
             let ids: Vec<JobId> = items.iter().map(|item| JobId(item.id)).collect();
             let mut tags = spawn_blocking_with(move || db.tags_of_jobs(&ids), state_error).await?;

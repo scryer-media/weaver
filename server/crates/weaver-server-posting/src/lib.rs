@@ -26,7 +26,7 @@ pub use retention::PRUNE_BATCH;
 pub use service::{
     CreateRequest, FolderSource, GENERATED_PASSWORD_CHARS, LiveProgress, MAX_PASSWORD_CHARS,
     NntpSource, PasswordRefusal, PlanPreview, PostingEnv, PostingError, PostingFolders,
-    PostingService, RunMemory, buffer_bytes_for, new_archive_password,
+    PostingRefusalCode, PostingService, RunMemory, buffer_bytes_for, new_archive_password,
 };
 pub use sizing::PlanSize;
 // The most files, empty files and empty folders one job may hold.

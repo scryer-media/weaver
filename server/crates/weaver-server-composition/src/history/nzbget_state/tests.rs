@@ -192,7 +192,10 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     };
     assert_eq!(
         refusal(db.update_job_history_fields(43, &grow).unwrap_err()),
-        ("INVALID_INPUT", AttributeLimit::Count.reason().into())
+        (
+            "INVALID_INPUT",
+            AttributeLimit::Count.reason().as_str().into()
+        )
     );
     assert_eq!(stored(&db, 43), oversized);
 
@@ -214,7 +217,10 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     };
     assert_eq!(
         refusal(db.update_job_history_fields(41, &long_key).unwrap_err()),
-        ("INVALID_INPUT", AttributeLimit::KeyBytes.reason().into())
+        (
+            "INVALID_INPUT",
+            AttributeLimit::KeyBytes.reason().as_str().into()
+        )
     );
     // Weaver's own keys are not counted: a rename always goes through.
     db.update_job_history_fields(
@@ -280,7 +286,7 @@ fn an_rss_jobs_history_edit_does_not_count_the_appended_pairs() {
     match edit(44, vec![("one-more".into(), Some("v".into()))]).unwrap_err() {
         crate::StateError::Refused(refusal) => assert_eq!(
             refusal.params["reason"],
-            serde_json::Value::from(AttributeLimit::Count.reason())
+            serde_json::Value::from(AttributeLimit::Count.reason().as_str())
         ),
         other => panic!("not a refusal: {other}"),
     }

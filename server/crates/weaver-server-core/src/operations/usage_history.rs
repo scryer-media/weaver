@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
 use crate::StateError;
+use crate::jobs::model::HistoryStatus;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 use crate::torrents::metrics::LedgerTotals;
@@ -1287,15 +1288,14 @@ impl OperationsUsageHistoryQueries for Database {
     }
 
     /// Jobs that finished in `[since, until)`, in epoch seconds, by how they
-    /// ended. History shows a cancelled job as failed, so it counts as one; a
-    /// paused row has not finished and is not counted.
+    /// ended. History shows a cancelled job as failed, so it counts as one.
     fn count_finished_jobs(
         &self,
         since_epoch_sec: Option<i64>,
         until_epoch_sec: i64,
     ) -> Result<FinishedJobCounts, StateError> {
         let mut sql = String::from(
-            "SELECT LOWER(status) AS status, COUNT(*) AS count
+            "SELECT status, COUNT(*) AS count
                FROM job_history
               WHERE completed_at < {}",
         );
@@ -1304,18 +1304,20 @@ impl OperationsUsageHistoryQueries for Database {
             sql.push_str(" AND completed_at >= {}");
             args.push(SqlArg::I64(since));
         }
-        sql.push_str(" GROUP BY LOWER(status)");
+        sql.push_str(" GROUP BY status");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             let mut counts = FinishedJobCounts::default();
             for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
                 let count = u32::try_from(row.i64("count")?).unwrap_or(u32::MAX);
-                match row.text("status")?.as_str() {
-                    "complete" => counts.complete = counts.complete.saturating_add(count),
-                    "partial" => counts.partial = counts.partial.saturating_add(count),
-                    "paused" => {}
-                    _ => counts.failed = counts.failed.saturating_add(count),
-                }
+                let counted = match HistoryStatus::parse(&row.text("status")?) {
+                    Some(HistoryStatus::Complete) => &mut counts.complete,
+                    Some(HistoryStatus::Partial) => &mut counts.partial,
+                    Some(HistoryStatus::Failed | HistoryStatus::Cancelled) | None => {
+                        &mut counts.failed
+                    }
+                };
+                *counted = counted.saturating_add(count);
             }
             Ok(counts)
         })
@@ -1361,9 +1363,7 @@ impl OperationsUsageHistoryQueries for Database {
             since_epoch_sec,
             until_epoch_sec,
         );
-        sql.push_str(
-            " AND LOWER(status) = 'failed' GROUP BY COALESCE(failure_kind, '') ORDER BY cause",
-        );
+        sql.push_str(" AND status = 'failed' GROUP BY COALESCE(failure_kind, '') ORDER BY cause");
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
@@ -1404,7 +1404,7 @@ fn finished_nzb_jobs(
     let mut sql = format!(
         "{select}
           WHERE protocol = 'nzb'
-            AND LOWER(status) IN ('complete', 'partial', 'failed')
+            AND status IN ('complete', 'partial', 'failed')
             AND completed_at < {{}}"
     );
     let mut args = vec![SqlArg::I64(until_epoch_sec)];
