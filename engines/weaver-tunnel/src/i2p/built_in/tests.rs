@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::i2p::contract::{I2pNetwork, LegUnderTest};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_i2p_proto::DestHash;
 use weaver_i2p_proto::session::{DatagramKind, Origin, Unsupported};
 use weaver_i2p_router::address::loopback::Network;
@@ -459,4 +460,60 @@ async fn a_raw_datagram_reaches_only_a_port_bound_for_raw_on_another_address() {
     from.send(Peer::Hash(asker_hash), 7001, Sender::Raw, b"last")
         .unwrap();
     assert_eq!(&replies.recv().await.unwrap().payload[..], b"last");
+}
+
+/// The marked reader is waiting before the first half is written, and one
+/// read gives it all eight bytes: it was not woken for the first four.
+async fn held(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+) {
+    let mut bytes = [0; 64];
+    let (read, ()) = tokio::join!(biased; reader.read(&mut bytes), async {
+        writer.write_all(b"half").await.unwrap();
+        writer.flush().await.unwrap();
+        writer.write_all(b"full").await.unwrap();
+        writer.flush().await.unwrap();
+    });
+    assert_eq!(&bytes[..read.unwrap()], b"halffull");
+}
+
+#[tokio::test]
+async fn built_in_streams_carry_the_router_read_mark() {
+    let network = Network::new();
+    let [dialer, peer] =
+        [(); 2].map(|()| BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap());
+    dialer.prepare().await.unwrap();
+    peer.prepare().await.unwrap();
+    let them = hash_of(&peer);
+    let listener = I2pLeg::listen(&peer).await.unwrap();
+    network.accepting(them, true).await;
+    let dialed = I2pLeg::open(
+        &dialer,
+        Peer::Hash(them),
+        80,
+        Caller::SHARED,
+        FirstBytes::NONE,
+    )
+    .await
+    .unwrap();
+    let mut outgoing = dialed.stream;
+    outgoing.write_all(b"open").await.unwrap();
+    outgoing.flush().await.unwrap();
+    let (accepted, _) = listener.accept_identified().await.unwrap();
+    let mut incoming = accepted.stream;
+    let mut open = [0; 4];
+    incoming.read_exact(&mut open).await.unwrap();
+    assert_eq!(&open, b"open");
+
+    let dialed_mark = dialed.read_mark.expect("a dialled stream carries a mark");
+    let accepted_mark = accepted
+        .read_mark
+        .expect("an accepted stream carries a mark");
+    accepted_mark.set(8);
+    held(&mut outgoing, &mut incoming).await;
+    dialed_mark.set(8);
+    held(&mut incoming, &mut outgoing).await;
+    dialer.shutdown().await;
+    peer.shutdown().await;
 }

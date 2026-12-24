@@ -459,6 +459,76 @@ fn a_length_tie_is_settled_by_name_first() {
     );
 }
 
+// A name is the same one whatever its case and its accents, so a file is not
+// given another of its length that comes before the one it names.
+#[test]
+fn a_name_settles_a_length_tie_whatever_its_case_and_accents() {
+    let searchee = torrent(
+        "here",
+        &content(&[
+            ("debian-12.iso", bytes(1, 40_000)),
+            ("ubuntu-24.04.iso", bytes(2, 40_000)),
+            ("notes.txt", bytes(3, 20_000)),
+            ("résumé.txt", bytes(4, 20_000)),
+        ]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    let candidate = torrent(
+        "there",
+        &content(&[
+            ("Resume.txt", bytes(4, 20_000)),
+            ("Ubuntu-24.04.ISO", bytes(2, 40_000)),
+        ]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    assert_eq!(
+        named(&candidate, &searchee, &by_length(&candidate, &searchee)),
+        [
+            ("Resume.txt", "résumé.txt", Some(Tie::ByName)),
+            ("Ubuntu-24.04.ISO", "ubuntu-24.04.iso", Some(Tie::ByName)),
+        ]
+    );
+    // One named exactly is not given to a name that is only alike, though
+    // that asks first, nor is its twin given in its place.
+    let twins = torrent(
+        "twins",
+        &content(&[
+            ("1/Ubuntu.iso", bytes(5, 40_000)),
+            ("2/ubuntu.iso", bytes(6, 40_000)),
+        ]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    let exact = torrent(
+        "exact",
+        &content(&[("ubuntu.iso", bytes(6, 40_000))]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    assert_eq!(
+        named(&exact, &twins, &by_length(&exact, &twins)),
+        [("ubuntu.iso", "2/ubuntu.iso", Some(Tie::ByName))]
+    );
+    let both = torrent(
+        "both",
+        &content(&[
+            ("a/UBUNTU.iso", bytes(5, 40_000)),
+            ("b/ubuntu.iso", bytes(6, 40_000)),
+        ]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    assert_eq!(
+        named(&both, &twins, &by_length(&both, &twins)),
+        [
+            ("a/UBUNTU.iso", "1/Ubuntu.iso", Some(Tie::ByName)),
+            ("b/ubuntu.iso", "2/ubuntu.iso", Some(Tie::ByName)),
+        ]
+    );
+}
+
 // A v2 root names the bytes themselves, so it pairs files before a path does,
 // and leaves no tie.
 #[test]

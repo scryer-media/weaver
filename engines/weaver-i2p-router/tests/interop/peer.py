@@ -116,6 +116,13 @@ def sam(host):
     return stream
 
 
+def create(control, command):
+    """Opens a SAM session on `control`; returns how long the router took."""
+    started = time.monotonic()
+    request(control, command, b"SESSION STATUS")
+    return time.monotonic() - started
+
+
 def destination(raw):
     require(re.fullmatch(rb"[a-zA-Z0-9~-]{516,1024}={0,2}", raw), "invalid destination")
     wire = base64.b64decode(raw, altchars=b"-~", validate=True)
@@ -232,11 +239,10 @@ def bulk_origin(host, op, size, remote, hops):
              b"inbound.length=0 outbound.length=0 inbound.quantity=1 outbound.quantity=1 "
              b"inbound.allowZeroHop=true outbound.allowZeroHop=true ")
     with closing(sam(host)) as control:
-        request(control, b"SESSION CREATE STYLE=STREAM " + handle + b" DESTINATION=TRANSIENT SIGNATURE_TYPE=7 "
-                + shape + b"inbound.lengthVariance=0 outbound.lengthVariance=0 "
-                b"i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4",
-                b"SESSION STATUS")
-        phase("origin session created", f"hops={hops}")
+        secs = create(control, b"SESSION CREATE STYLE=STREAM " + handle + b" DESTINATION=TRANSIENT SIGNATURE_TYPE=7 "
+                      + shape + b"inbound.lengthVariance=0 outbound.lengthVariance=0 "
+                      b"i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4")
+        phase("origin session created", f"hops={hops}", f"secs={secs:.1f}")
         return bulk_connect(host, handle, op, size, remote)
 
 
@@ -360,12 +366,11 @@ def serve(host):
     commands = queue.Queue(maxsize=1)
     threading.Thread(target=read_commands, args=(commands,), daemon=True).start()
     with closing(sam(host)) as control:
-        request(control, b"SESSION CREATE STYLE=STREAM " + session + b" DESTINATION=TRANSIENT SIGNATURE_TYPE=7 "
-                b"inbound.length=0 outbound.length=0 inbound.lengthVariance=0 outbound.lengthVariance=0 "
-                b"inbound.quantity=1 outbound.quantity=1 inbound.allowZeroHop=true outbound.allowZeroHop=true "
-                b"i2cp.dontPublishLeaseSet=false i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4",
-                b"SESSION STATUS")
-        phase("session created")
+        secs = create(control, b"SESSION CREATE STYLE=STREAM " + session + b" DESTINATION=TRANSIENT SIGNATURE_TYPE=7 "
+                      b"inbound.length=0 outbound.length=0 inbound.lengthVariance=0 outbound.lengthVariance=0 "
+                      b"inbound.quantity=1 outbound.quantity=1 inbound.allowZeroHop=true outbound.allowZeroHop=true "
+                      b"i2cp.dontPublishLeaseSet=false i2cp.leaseSetType=3 i2cp.leaseSetEncType=6,4")
+        phase("session created", f"secs={secs:.1f}")
         address = request(control, b"NAMING LOOKUP NAME=ME", b"NAMING REPLY")[b"VALUE"]
         peer = destination(address)
         print("READY", address.decode("ascii"), flush=True)

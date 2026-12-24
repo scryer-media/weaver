@@ -20,6 +20,77 @@ fn private_tunnels_java() {
     circuit("java", Mode::Probe)
 }
 
+/// lab.py transit and lab.py restart run this: it returns once every router
+/// named in `WEAVER_I2P_LAB_PEERS` has accepted a one-hop transit build.
+#[test]
+#[ignore = "run by lab.py transit against the isolated reference routers"]
+fn private_transit_ready() {
+    let names = std::env::var("WEAVER_I2P_LAB_PEERS").expect("lab.py names the routers");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for name in names.split(',') {
+        let name = match name {
+            "i2pd" => "i2pd",
+            "java" => "java",
+            "east" => "east",
+            "west" => "west",
+            "north" => "north",
+            _ => panic!("unknown reference router {name}"),
+        };
+        runtime.block_on(transit_ready(name));
+    }
+}
+
+/// Sends one inbound build through `name` at a time, until it agrees. A
+/// refused request is repeated at i2pd's pool interval of five seconds.
+async fn transit_ready(name: &'static str) {
+    let (net, wire) = pipe::peer(name);
+    let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
+    let mut env = Lab;
+    let (local, key) = identity(&mut env, None);
+    let budget = Budget::new(64).unwrap();
+    let tcp = Tcp::new(
+        net,
+        ROUTE,
+        &env,
+        budget.clone(),
+        Limits::default(),
+        local,
+        key,
+    )
+    .await
+    .unwrap();
+    let entropy = Entropy::draw(&mut env);
+    let mut link = tcp.connect_verified(&env, &peer, entropy).await.unwrap();
+    let mut pool = Pool::new(tcp.hash(), link.generation(), budget, 8).unwrap();
+    let mut refused = 0_u32;
+    loop {
+        pool.build(&mut env, Owner::Router, &[&peer], None, &mut link)
+            .unwrap();
+        link.flush(&env).await.unwrap();
+        let wire = next(&mut link, MessageType::ShortTunnelBuild)
+            .await
+            .pop()
+            .unwrap();
+        let reply = Message::parse(Header::Short, &wire, 2048).unwrap();
+        match pool.finish(&env, &link, None, &reply) {
+            Ok(_) => break,
+            Err(crate::tunnels::Error::Build(weaver_i2p_proto::build::Error::Rejected {
+                hop: 0,
+                code,
+            })) => {
+                refused += 1;
+                eprintln!("{name} refused transit: {code:?}");
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            Err(error) => panic!("{name} build failed: {error:?}"),
+        }
+    }
+    println!("{name} accepts transit after {refused} refusals");
+}
+
 mod measure;
 
 #[test]
