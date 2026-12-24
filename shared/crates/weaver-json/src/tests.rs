@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! What the module accepts, reads and writes is held to `serde_json` with
-//! the features Weaver's shipped build turns on.
+//! the features Weaver's shipped build turns on, for each backend.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -10,10 +10,51 @@ use std::io;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
-use weaver_json::{
-    ErrorKind, JsonError, MAX_DEPTH, Map, Value, from_slice, from_str, from_value, json, to_string,
-    to_string_pretty, to_value, to_vec, to_vec_pretty, to_writer, to_writer_pretty,
-};
+
+use crate::backend::{Backend, Layout, Portable, Vector};
+use crate::{ErrorKind, JsonError, MAX_DEPTH, Map, Value, from_value, json, to_value};
+
+macro_rules! on_each_backend {
+    ($($case:ident),* $(,)?) => {
+        mod vector {
+            $(
+                #[test]
+                fn $case() {
+                    super::$case::<super::Vector>();
+                }
+            )*
+        }
+
+        mod portable {
+            $(
+                #[test]
+                fn $case() {
+                    super::$case::<super::Portable>();
+                }
+            )*
+        }
+    };
+}
+
+on_each_backend!(
+    a_value_reads_and_writes_as_before,
+    skipped_text_is_accepted_as_before,
+    types_write_as_before,
+    types_read_as_before,
+    a_value_in_memory_reads_as_its_text_does,
+    bytes_that_are_not_utf8_are_refused_where_they_are_read,
+    an_error_says_where_and_never_what,
+    nesting_stops_at_the_bound_inside_a_two_mebibyte_stack,
+    an_object_keeps_the_order_it_was_built_in,
+    json_in_place_is_what_it_reads_as,
+    every_character_is_escaped_as_before,
+    a_long_string_takes_its_own_length,
+    a_writer_gets_its_own_error_back,
+);
+
+fn to_string<B: Backend, T: Serialize + ?Sized>(value: &T) -> Result<String, JsonError> {
+    B::to_vec(value, Layout::Compact).map(|bytes| String::from_utf8(bytes).unwrap())
+}
 
 const TEXTS: &[&str] = &[
     "null",
@@ -139,9 +180,9 @@ fn refused_alike(text: &str, read: &JsonError, expected: &serde_json::Error) {
 
 // Both read `text` as `T` to the same value, or both refuse it and call it
 // broken text or the wrong shape alike.
-fn reads_alike<T: DeserializeOwned + Debug + PartialEq>(text: &str) {
+fn reads_alike<B: Backend, T: DeserializeOwned + Debug + PartialEq>(text: &str) {
     let expected = serde_json::from_str::<T>(text);
-    for read in [from_str::<T>(text), from_slice::<T>(text.as_bytes())] {
+    for read in [B::from_str::<T>(text), B::from_slice::<T>(text.as_bytes())] {
         match (&expected, read) {
             (Ok(expected), Ok(read)) => assert_eq!(&read, expected, "{text:?}"),
             (Err(expected), Err(read)) => refused_alike(text, &read, expected),
@@ -150,16 +191,20 @@ fn reads_alike<T: DeserializeOwned + Debug + PartialEq>(text: &str) {
     }
 }
 
-fn values_alike(text: &str) {
+fn values_alike<B: Backend>(text: &str) {
     let expected = serde_json::from_str::<serde_json::Value>(text);
-    let read = from_str::<Value>(text);
+    let read = B::from_str::<Value>(text);
     match (expected, read) {
         (Ok(expected), Ok(read)) => {
-            assert_eq!(to_string(&read).unwrap(), expected.to_string(), "{text:?}");
+            assert_eq!(
+                to_string::<B, _>(&read).unwrap(),
+                expected.to_string(),
+                "{text:?}"
+            );
             assert_eq!(read.to_string(), expected.to_string());
             assert_eq!(format!("{read:#}"), format!("{expected:#}"));
             assert_eq!(
-                to_vec_pretty(&read).unwrap(),
+                B::to_vec(&read, Layout::Pretty).unwrap(),
                 serde_json::to_vec_pretty(&expected).unwrap()
             );
         }
@@ -168,19 +213,17 @@ fn values_alike(text: &str) {
     }
 }
 
-#[test]
-fn a_value_reads_and_writes_as_before() {
+fn a_value_reads_and_writes_as_before<B: Backend>() {
     for text in TEXTS {
-        values_alike(text);
+        values_alike::<B>(text);
     }
 }
 
-#[test]
-fn skipped_text_is_accepted_as_before() {
+fn skipped_text_is_accepted_as_before<B: Backend>() {
     // The one text of the list the skipper takes and did not before.
     for text in TEXTS.iter().filter(|text| !text.contains("\\uZZZZ")) {
         assert_eq!(
-            from_str::<IgnoredAny>(text).is_ok(),
+            B::from_str::<IgnoredAny>(text).is_ok(),
             serde_json::from_str::<IgnoredAny>(text).is_ok(),
             "{text:?}"
         );
@@ -262,15 +305,21 @@ fn shape() -> Shape {
     }
 }
 
-fn writes_alike<T: Serialize>(value: &T) {
+fn writes_alike<B: Backend, T: Serialize>(value: &T) {
     let expected = serde_json::to_string(value).unwrap();
     let pretty = serde_json::to_string_pretty(value).unwrap();
-    assert_eq!(to_string(value).unwrap(), expected);
-    assert_eq!(to_vec(value).unwrap(), expected.as_bytes());
-    assert_eq!(to_string_pretty(value).unwrap(), pretty);
+    assert_eq!(to_string::<B, _>(value).unwrap(), expected);
+    assert_eq!(
+        B::to_vec(value, Layout::Compact).unwrap(),
+        expected.as_bytes()
+    );
+    assert_eq!(
+        String::from_utf8(B::to_vec(value, Layout::Pretty).unwrap()).unwrap(),
+        pretty
+    );
     let (mut plain, mut indented) = (Vec::new(), Vec::new());
-    to_writer(&mut plain, value).unwrap();
-    to_writer_pretty(&mut indented, value).unwrap();
+    B::to_writer(&mut plain, value, Layout::Compact).unwrap();
+    B::to_writer(&mut indented, value, Layout::Pretty).unwrap();
     assert_eq!(plain, expected.as_bytes());
     assert_eq!(indented, pretty.as_bytes());
     assert_eq!(
@@ -279,18 +328,17 @@ fn writes_alike<T: Serialize>(value: &T) {
     );
 }
 
-#[test]
-fn types_write_as_before() {
-    writes_alike(&shape());
+fn types_write_as_before<B: Backend>() {
+    writes_alike::<B, _>(&shape());
     for kind in [Kind::Plain, Kind::One(3)] {
-        writes_alike(&kind);
+        writes_alike::<B, _>(&kind);
     }
-    writes_alike(&Tagged::First { size: 9 });
-    writes_alike(&Flat {
+    writes_alike::<B, _>(&Tagged::First { size: 9 });
+    writes_alike::<B, _>(&Flat {
         id: 1,
         rest: BTreeMap::from([("x".into(), 2)]),
     });
-    writes_alike(&[
+    writes_alike::<B, _>(&[
         f64::NAN,
         f64::INFINITY,
         -0.0,
@@ -300,20 +348,19 @@ fn types_write_as_before() {
         5e-324,
         1.5e-7,
     ]);
-    writes_alike(&[f32::NAN, f32::MAX, f32::MIN_POSITIVE, 16_777_216.0, 0.3]);
-    writes_alike(&BTreeMap::from([(true, 'x'), (false, '"')]));
-    writes_alike(&(u64::MAX, i64::MIN, i8::MIN, u8::MAX, Some("s"), None::<u8>));
-    writes_alike(&(
+    writes_alike::<B, _>(&[f32::NAN, f32::MAX, f32::MIN_POSITIVE, 16_777_216.0, 0.3]);
+    writes_alike::<B, _>(&BTreeMap::from([(true, 'x'), (false, '"')]));
+    writes_alike::<B, _>(&(u64::MAX, i64::MIN, i8::MIN, u8::MAX, Some("s"), None::<u8>));
+    writes_alike::<B, _>(&(
         Vec::<u8>::new(),
         BTreeMap::<String, u8>::new(),
         [[(); 1]; 2],
     ));
 }
 
-#[test]
-fn types_read_as_before() {
+fn types_read_as_before<B: Backend>() {
     let text = serde_json::to_string(&shape()).unwrap();
-    reads_alike::<Shape>(&text);
+    reads_alike::<B, Shape>(&text);
     for (from, to) in [
         ("4294967295", "4294967296"),
         ("4294967295", "-1"),
@@ -341,7 +388,7 @@ fn types_read_as_before() {
         ("\"letter\":\"", "\"letter\":\"xx"),
     ] {
         assert!(text.contains(from), "{from}");
-        reads_alike::<Shape>(&text.replacen(from, to, 1));
+        reads_alike::<B, Shape>(&text.replacen(from, to, 1));
     }
     for text in [
         "\"Plain\"",
@@ -356,7 +403,7 @@ fn types_read_as_before() {
         "{\"Named\":{\"left\":1}}",
         "{\"Named\":{}}",
     ] {
-        reads_alike::<Kind>(text);
+        reads_alike::<B, Kind>(text);
     }
     for text in [
         r#"{"type":"first","size":1}"#,
@@ -366,7 +413,7 @@ fn types_read_as_before() {
         "{}",
         "[]",
     ] {
-        reads_alike::<Tagged>(text);
+        reads_alike::<B, Tagged>(text);
     }
     for text in [
         "1",
@@ -377,22 +424,21 @@ fn types_read_as_before() {
         "-1",
         "[1,",
     ] {
-        reads_alike::<Either>(text);
+        reads_alike::<B, Either>(text);
     }
     for text in [
         r#"{"id":1,"a":2,"b":3}"#,
         r#"{"a":2}"#,
         r#"{"id":1,"a":"x"}"#,
     ] {
-        reads_alike::<Flat>(text);
+        reads_alike::<B, Flat>(text);
     }
     for text in [r#"{"a":1}"#, r#"{"a":1,"b":2}"#, r#"[1]"#, r#"{"a":1} x"#] {
-        reads_alike::<Strict>(text);
+        reads_alike::<B, Strict>(text);
     }
 }
 
-#[test]
-fn a_value_in_memory_reads_as_its_text_does() {
+fn a_value_in_memory_reads_as_its_text_does<B: Backend>() {
     let shape = shape();
     let value = to_value(&shape).unwrap();
     let expected: Shape = serde_json::from_str(&value.to_string()).unwrap();
@@ -417,11 +463,10 @@ fn a_value_in_memory_reads_as_its_text_does() {
         assert_eq!(kind, ErrorKind::Shape);
     }
     assert!(to_value(&BTreeMap::from([(vec![1], 1)])).is_err());
-    assert!(to_string(&BTreeMap::from([(vec![1], 1)])).is_err());
+    assert!(to_string::<B, _>(&BTreeMap::from([(vec![1], 1)])).is_err());
 }
 
-#[test]
-fn bytes_that_are_not_utf8_are_refused_where_they_are_read() {
+fn bytes_that_are_not_utf8_are_refused_where_they_are_read<B: Backend>() {
     #[derive(Debug, PartialEq, Deserialize)]
     struct Named {
         a: String,
@@ -434,16 +479,15 @@ fn bytes_that_are_not_utf8_are_refused_where_they_are_read() {
         b"\xff",
     ] {
         assert_eq!(
-            from_slice::<Named>(bytes).ok(),
+            B::from_slice::<Named>(bytes).ok(),
             serde_json::from_slice::<Named>(bytes).ok(),
             "{bytes:?}"
         );
-        assert!(from_slice::<Value>(bytes).is_err(), "{bytes:?}");
+        assert!(B::from_slice::<Value>(bytes).is_err(), "{bytes:?}");
     }
 }
 
-#[test]
-fn an_error_says_where_and_never_what() {
+fn an_error_says_where_and_never_what<B: Backend>() {
     #[derive(Debug, Deserialize)]
     #[expect(dead_code, reason = "only refused")]
     struct Typed {
@@ -459,9 +503,9 @@ fn an_error_says_where_and_never_what() {
         "{\"secret\":1,\"hunter2",
         "{\"hunter2\":1}",
     ] {
-        errors.push(from_str::<Typed>(text).unwrap_err());
+        errors.push(B::from_str::<Typed>(text).unwrap_err());
     }
-    errors.push(from_str::<Choice>("\"hunter2\"").unwrap_err());
+    errors.push(B::from_str::<Choice>("\"hunter2\"").unwrap_err());
     errors.push(from_value::<Typed>(json!({ "secret": "hunter2" })).unwrap_err());
     for error in errors {
         assert!(std::error::Error::source(&error).is_none());
@@ -470,7 +514,7 @@ fn an_error_says_where_and_never_what() {
         assert!(!shown.contains("hunter"), "{shown}");
     }
 
-    let error = from_str::<Value>("{\n  \"a\": ?}").unwrap_err();
+    let error = B::from_str::<Value>("{\n  \"a\": ?}").unwrap_err();
     assert_eq!((error.kind(), error.line()), (ErrorKind::Syntax, Some(2)));
     assert!(
         error
@@ -510,10 +554,9 @@ enum Step {
 struct Lists(#[expect(dead_code, reason = "only read")] Vec<Lists>);
 
 // The smallest stack a caller has: a test thread, with no optimisation.
-#[test]
-fn nesting_stops_at_the_bound_inside_a_two_mebibyte_stack() {
-    fn check<T: DeserializeOwned + Debug>(text: &str, allowed: bool) {
-        let read = from_str::<T>(text);
+fn nesting_stops_at_the_bound_inside_a_two_mebibyte_stack<B: Backend>() {
+    fn check<B: Backend, T: DeserializeOwned + Debug>(text: &str, allowed: bool) {
+        let read = B::from_str::<T>(text);
         assert_eq!(read.is_ok(), allowed, "{:?}", read.err());
         assert_eq!(serde_json::from_str::<T>(text).is_ok(), allowed);
         if let Err(error) = read {
@@ -525,23 +568,23 @@ fn nesting_stops_at_the_bound_inside_a_two_mebibyte_stack() {
         .spawn(|| {
             for (levels, allowed) in [(MAX_DEPTH, true), (MAX_DEPTH + 1, false)] {
                 let [lists, objects, _] = nested(levels);
-                check::<Value>(&lists, allowed);
-                check::<Value>(&objects, allowed);
-                check::<Lists>(&lists, allowed);
-                check::<Chain>(&objects, allowed);
-                check::<Either>(&objects.replace("\"a\"", "\"inner\""), allowed);
-                check::<Step>(
+                check::<B, Value>(&lists, allowed);
+                check::<B, Value>(&objects, allowed);
+                check::<B, Lists>(&lists, allowed);
+                check::<B, Chain>(&objects, allowed);
+                check::<B, Either>(&objects.replace("\"a\"", "\"inner\""), allowed);
+                check::<B, Step>(
                     &(r#"{"A":"#.repeat(levels) + "\"End\"" + &"}".repeat(levels)),
                     allowed,
                 );
             }
-            let deepest = from_str::<Value>(&nested(MAX_DEPTH)[1]).unwrap();
+            let deepest = B::from_str::<Value>(&nested(MAX_DEPTH)[1]).unwrap();
             let copy = from_value::<Value>(to_value(&deepest).unwrap()).unwrap();
             assert_eq!(copy, deepest);
             assert_eq!(copy.to_string(), nested(MAX_DEPTH)[1]);
             // What is skipped takes no stack, however deep.
             for text in nested(200_000) {
-                from_str::<IgnoredAny>(&text).unwrap();
+                B::from_str::<IgnoredAny>(&text).unwrap();
             }
         })
         .unwrap()
@@ -549,20 +592,21 @@ fn nesting_stops_at_the_bound_inside_a_two_mebibyte_stack() {
         .unwrap();
 }
 
-#[test]
-fn an_object_keeps_the_order_it_was_built_in() {
+fn an_object_keeps_the_order_it_was_built_in<B: Backend>() {
     let mut object = Map::new();
     object.insert("z", 1);
     object.insert("a", Value::Null);
     object.insert("m", "x");
     assert_eq!(object.insert("z", 2), Some(json!(1)));
-    assert_eq!(to_string(&object).unwrap(), r#"{"z":2,"a":null,"m":"x"}"#);
+    assert_eq!(
+        to_string::<B, _>(&object).unwrap(),
+        r#"{"z":2,"a":null,"m":"x"}"#
+    );
     assert_eq!(object.keys().collect::<Vec<_>>(), ["z", "a", "m"]);
     assert_eq!(Value::from(object), json!({ "a": null, "m": "x", "z": 2 }));
 }
 
-#[test]
-fn json_in_place_is_what_it_reads_as() {
+fn json_in_place_is_what_it_reads_as<B: Backend>() {
     const KEY: &str = "constant";
     let owned = String::from("owned");
     let list = vec!["a", "b"];
@@ -580,7 +624,7 @@ fn json_in_place_is_what_it_reads_as() {
     });
     let text = r#"{"z":null,"constant":[null,[],{},[1,-2.5],{"x":true}],"owned!":"owned","expression":3,"method":"a,b","list":["a","b"],"none":null,"nan":null,"some":"s","nested":{"y":"owned"}}"#;
     assert_eq!(built.to_string(), text);
-    assert_eq!(built, from_str::<Value>(text).unwrap());
+    assert_eq!(built, B::from_str::<Value>(text).unwrap());
     assert_eq!(json!([]).to_string(), "[]");
     assert_eq!(json!("x"), "x");
 
@@ -596,10 +640,9 @@ fn json_in_place_is_what_it_reads_as() {
 }
 
 // An escape at every place in a block, a word and what is left of them.
-#[test]
-fn every_character_is_escaped_as_before() {
+fn every_character_is_escaped_as_before<B: Backend>() {
     let all: String = (0..0x300).filter_map(char::from_u32).collect();
-    writes_alike(&all);
+    writes_alike::<B, _>(&all);
     for length in 0..70 {
         for at in 0..=length {
             for special in [
@@ -614,16 +657,19 @@ fn every_character_is_escaped_as_before() {
             ] {
                 let text = format!("{}{special}{}", "x".repeat(at), "!".repeat(length - at));
                 let expected = serde_json::to_vec(&text).unwrap();
-                assert_eq!(to_vec(&text).unwrap(), expected, "{text:?}");
+                assert_eq!(
+                    B::to_vec(&text, Layout::Compact).unwrap(),
+                    expected,
+                    "{text:?}"
+                );
             }
         }
     }
 }
 
-#[test]
-fn a_long_string_takes_its_own_length() {
+fn a_long_string_takes_its_own_length<B: Backend>() {
     let text = "A".repeat(8 * 1024 * 1024);
-    let written = to_vec(&text).unwrap();
+    let written = B::to_vec(&text, Layout::Compact).unwrap();
     assert_eq!(written.len(), text.len() + 2);
     assert!(written.capacity() <= 2 * text.len() + 256);
 
@@ -639,12 +685,11 @@ fn a_long_string_takes_its_own_length() {
         }
     }
     let mut largest = Largest(0);
-    to_writer(&mut largest, &text).unwrap();
+    B::to_writer(&mut largest, &text, Layout::Compact).unwrap();
     assert_eq!(largest.0, text.len());
 }
 
-#[test]
-fn a_writer_gets_its_own_error_back() {
+fn a_writer_gets_its_own_error_back<B: Backend>() {
     struct Full;
     impl io::Write for Full {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -657,7 +702,10 @@ fn a_writer_gets_its_own_error_back() {
             Ok(())
         }
     }
-    for result in [to_writer(Full, &[1, 2]), to_writer_pretty(Full, &[1, 2])] {
+    for result in [
+        B::to_writer(Full, &[1, 2], Layout::Compact),
+        B::to_writer(Full, &[1, 2], Layout::Pretty),
+    ] {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Io);
         let error = io::Error::from(error);
@@ -671,23 +719,27 @@ fn a_writer_gets_its_own_error_back() {
 #[test]
 fn the_parsers_own_differences_are_these() {
     for zero in ["-0", "-0.0", "-0e5"] {
-        assert!(!from_str::<f64>(zero).unwrap().is_sign_negative());
-        assert!(from_str::<f32>(zero).unwrap().is_sign_negative());
+        assert!(!Vector::from_str::<f64>(zero).unwrap().is_sign_negative());
+        assert!(Vector::from_str::<f32>(zero).unwrap().is_sign_negative());
         assert!(
             serde_json::from_str::<f64>(zero)
                 .unwrap()
                 .is_sign_negative()
         );
     }
-    assert!(from_str::<f64>("-0.5e-400").unwrap().is_sign_negative());
+    assert!(
+        Vector::from_str::<f64>("-0.5e-400")
+            .unwrap()
+            .is_sign_negative()
+    );
 
     let skipped = r#"{"skipped":"\uZZZZ"}"#;
-    from_str::<IgnoredAny>(skipped).unwrap();
+    Vector::from_str::<IgnoredAny>(skipped).unwrap();
     serde_json::from_str::<IgnoredAny>(skipped).unwrap_err();
-    from_str::<Value>(skipped).unwrap_err();
+    Vector::from_str::<Value>(skipped).unwrap_err();
 
     // A bad byte that is stepped over refuses the next string that is read.
     let bytes = b"[\"\xff\",\"x\"]";
-    from_slice::<(IgnoredAny, String)>(bytes).unwrap_err();
+    Vector::from_slice::<(IgnoredAny, String)>(bytes).unwrap_err();
     serde_json::from_slice::<(IgnoredAny, String)>(bytes).unwrap();
 }

@@ -4,8 +4,6 @@
 use std::fmt;
 use std::io;
 
-use sonic_rs::error::Category;
-
 use crate::read::MAX_DEPTH;
 
 /// What went wrong.
@@ -51,19 +49,9 @@ impl JsonError {
         }
     }
 
-    pub(crate) fn reading(error: &sonic_rs::Error, too_deep: bool) -> Self {
-        let kind = if too_deep {
-            ErrorKind::TooDeep
-        } else {
-            match error.classify() {
-                Category::Eof => ErrorKind::UnexpectedEnd,
-                Category::TypeUnmatched | Category::NotFound => ErrorKind::Shape,
-                Category::Io => ErrorKind::Io,
-                _ => ErrorKind::Syntax,
-            }
-        };
+    pub(crate) fn reading(kind: ErrorKind, line: usize, column: usize) -> Self {
         Self {
-            position: Some((error.line(), error.column())),
+            position: Some((line, column)),
             ..Self::new(kind)
         }
     }

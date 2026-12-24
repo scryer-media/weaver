@@ -20,12 +20,15 @@
 //! a few hundred bytes more at most. Nothing is kept between calls or per
 //! thread.
 
+mod backend;
 mod depth;
 mod error;
 mod macros;
 mod map;
 mod number;
 mod read;
+#[cfg(test)]
+mod tests;
 mod value;
 mod value_de;
 mod value_ser;

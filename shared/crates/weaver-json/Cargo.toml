@@ -10,7 +10,13 @@ repository.workspace = true
 [dependencies]
 indexmap = { workspace = true }
 serde = { workspace = true }
+
+# The same condition as in `src/backend/mod.rs`.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 sonic-rs = { workspace = true }
 
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
+
 [dev-dependencies]
-serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }
