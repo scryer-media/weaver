@@ -49,6 +49,11 @@ const TABS = "data-remote-tabs";
 /** Marks a strip of tabs: up and down come into it at the tab that is open. */
 export const remoteTabs = { [TABS]: "" };
 
+const HEADING = "data-heading";
+
+/** Marks a heading among what scrolls: the arrows never leave it cut in two. */
+export const remoteHeading = { [HEADING]: "" };
+
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
@@ -334,6 +339,41 @@ function goTo(control: Control) {
   control.focus();
   // Focus alone scrolls to a field's caret, and may leave the field cut off.
   control.scrollIntoView({ block: "nearest" });
+  for (
+    let area = control.parentElement;
+    area !== null;
+    area = area.parentElement
+  )
+    if (scrolls(area)) wholeHeading(area, control);
+}
+
+/**
+ * Moves an area by the part of a heading its top edge cuts off. A held one
+ * that the next pushes out goes the rest of the way, or comes back at the end
+ * of the area; any other comes whole into view. `control` stays in sight.
+ */
+function wholeHeading(area: HTMLElement, control: Control | null) {
+  const seen = area.getBoundingClientRect();
+  const box = control?.getBoundingClientRect();
+  const below = area.scrollHeight - area.clientHeight - area.scrollTop;
+  for (const heading of area.querySelectorAll<HTMLElement>(`[${HEADING}]`)) {
+    const { top, bottom } = heading.getBoundingClientRect();
+    // A held one stands a pixel over the edge.
+    if (top >= seen.top - 1.5 || bottom <= seen.top - 0.5) continue;
+    const back = top - seen.top;
+    const steps =
+      getComputedStyle(heading).position === "sticky"
+        ? [bottom - seen.top + 1, back]
+        : [back];
+    const step = steps.find(
+      (by) =>
+        by <= below &&
+        (box === undefined ||
+          (box.top - by >= seen.top && box.bottom - by <= seen.bottom)),
+    );
+    if (step !== undefined) area.scrollBy(0, step);
+    return;
+  }
 }
 
 /**
@@ -375,7 +415,10 @@ function moveFocus(from: Control, direction: Direction): boolean {
     if (scope !== null && scope !== limit) {
       const more = unseen(scope, direction);
       if (more > 0) scope.scrollBy(scrollStep(scope, direction));
+      if (more > 0 && more < LINE) wholeHeading(scope, from);
       if (more >= LINE) {
+        // The end of the text comes before the heading at its top.
+        if (unseen(scope, direction) >= LINE) wholeHeading(scope, null);
         if (readsOn && inView(scope, next)) goTo(next);
         // Focus stays in sight: the area has it once its text has moved the
         // control away.

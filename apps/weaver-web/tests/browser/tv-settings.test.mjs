@@ -1245,6 +1245,83 @@ test("the arrows go down a dialog from its field to its action, not to Close", a
   await close();
 });
 
+/**
+ * The headings drawn at the top of the scrolling area around the focused
+ * control that it shows only a part of, and what stands over the area's edge
+ * in place of a heading that is held there.
+ */
+const cutHeadings = (page) =>
+  page.evaluate(() => {
+    let area = document.activeElement.parentElement;
+    const scrolls = (box) =>
+      /auto|scroll/.test(getComputedStyle(box).overflowY) &&
+      box.scrollHeight > box.clientHeight;
+    while (area !== null && !scrolls(area)) area = area.parentElement;
+    if (area === null) return [];
+    const edge = area.getBoundingClientRect().top;
+    return [...area.querySelectorAll("[data-heading]")]
+      .map((heading) => [heading, heading.getBoundingClientRect()])
+      .filter(([heading, box]) =>
+        getComputedStyle(heading).position === "sticky" && area.scrollTop > 1
+          ? // Pushed out by the next one, or held on the edge itself, where a
+            // rounded pixel of what is under it shows.
+            Math.abs(box.top - edge) < 30 &&
+            Math.abs(box.top - edge + 1) > 0.5 &&
+            box.top <= edge + 0.5
+          : box.top < edge - 1.01 && box.bottom > edge,
+      )
+      .map(([heading, box]) => `${heading.textContent} at ${box.top - edge}`);
+  });
+
+test("no heading of a scrolled panel is cut in two, at any stop down it and back up", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("TorrentSettings", {
+      settings: {
+        seeding: null,
+        uploadCap: null,
+        torrent: { enabled: true, stunServer: "" },
+      },
+    });
+    answer("TorrentRoutes", { torrentRoutes: [] });
+    answer("TrackerRules", { trackerRules: [] });
+  });
+  await settings(page);
+  for (const [slug, last] of [
+    ["general", "field-intermediateDir"],
+    ["torrents/general", "field-dhtBootstrapNodes"],
+    ["backup", "field-autoTime"],
+  ]) {
+    await panel(page, slug);
+    await page.getByTestId(last).waitFor();
+    await page.keyboard.press("ArrowRight");
+    let held = 0;
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      for (;;) {
+        const before = await page.evaluateHandle(() => document.activeElement);
+        await page.keyboard.press(key);
+        assert.deepEqual(await cutHeadings(page), [], `${slug}, ${key}`);
+        held += await page.evaluate(
+          () =>
+            [...document.querySelectorAll("[data-heading]")].filter(
+              (heading) => getComputedStyle(heading).position === "sticky",
+            ).length,
+        );
+        const stays = await page.evaluate((before) => {
+          const now = document.activeElement;
+          if (now !== before) return false;
+          return true;
+        }, before);
+        if (stays) break;
+      }
+    }
+    assert.ok(held > 0, `${slug} has headings held at its top`);
+    await page.locator(`[data-testid="tv-settings-${slug}"]`).focus();
+  }
+  await close();
+});
+
 test("Back from a webhook's deliveries comes to its row, on the tab it was opened from", async () => {
   const { page, close } = await open();
   await webhooks(page);

@@ -12,7 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { useBackDismiss } from "@/lib/android-back";
 import { androidApp } from "@/lib/android-bridge";
-import { useRemoteFocusScope } from "@/lib/android-focus";
+import { remoteHeading, useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { TextField } from "./controls";
@@ -158,6 +158,7 @@ export function TvSection({
       className={cn("flex flex-none flex-col gap-2", TEXT)}
     >
       <div
+        {...remoteHeading}
         className={cn(
           "flex items-center justify-between text-wv-muted",
           TEXT_LABEL,
