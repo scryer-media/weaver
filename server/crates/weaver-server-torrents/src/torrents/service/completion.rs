@@ -632,7 +632,7 @@ impl TorrentService {
             let was_seeding = torrent.seeding();
             // What it held to download in this run goes back only if it
             // downloaded in this run.
-            let downloaded = torrent.counters.downloaded_bytes > torrent.downloaded_at_start;
+            let downloaded = torrent.counters.downloaded_bytes > torrent.start.downloaded_bytes;
             // Its finish is told as qBittorrent runs its program on finish:
             // for every torrent that becomes finished, one added with its
             // data in place and checked whole or wanting no file among them

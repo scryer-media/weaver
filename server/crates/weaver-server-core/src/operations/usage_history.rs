@@ -23,6 +23,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use crate::StateError;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use crate::torrents::metrics::LedgerTotals;
 
 #[cfg(test)]
 mod tests;
@@ -395,10 +396,11 @@ pub struct TorrentUsageReading {
     pub job_id: u64,
     /// The tracker hosts it lists, each once.
     pub trackers: Vec<String>,
+    /// What its ledger held when this run took it, by an add, an import or a
+    /// start: a torrent first seen counts from there.
+    pub start: LedgerTotals,
     /// Over the torrent's whole kept life.
-    pub downloaded_bytes: u64,
-    pub uploaded_bytes: u64,
-    pub seeding_seconds: u64,
+    pub now: LedgerTotals,
 }
 
 /// Every running total the ledger reads, at one moment.
@@ -421,20 +423,13 @@ struct ServerBaseline {
     articles_succeeded: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct TorrentBaseline {
-    downloaded_bytes: u64,
-    uploaded_bytes: u64,
-    seeding_seconds: u64,
-}
-
-impl TorrentBaseline {
-    fn of(torrent: &TorrentUsageReading) -> Self {
-        Self {
-            downloaded_bytes: torrent.downloaded_bytes,
-            uploaded_bytes: torrent.uploaded_bytes,
-            seeding_seconds: torrent.seeding_seconds,
-        }
+/// The later of two totals of one torrent. A ledger only grows, so an older
+/// reading that lands last moves nothing back.
+fn furthest(one: LedgerTotals, other: LedgerTotals) -> LedgerTotals {
+    LedgerTotals {
+        downloaded_bytes: one.downloaded_bytes.max(other.downloaded_bytes),
+        uploaded_bytes: one.uploaded_bytes.max(other.uploaded_bytes),
+        seeding_seconds: one.seeding_seconds.max(other.seeding_seconds),
     }
 }
 
@@ -455,7 +450,7 @@ struct RecorderState {
     jobs_finished: u64,
     jobs_repaired: u64,
     stages: HashMap<&'static str, (u64, u64)>,
-    torrents: HashMap<u64, TorrentBaseline>,
+    torrents: HashMap<u64, LedgerTotals>,
     states: HashMap<u32, StateMark>,
     last_tick_epoch_sec: Option<i64>,
     pending: HashMap<PendingKey, UsageCounts>,
@@ -632,7 +627,9 @@ impl UsageRecorder {
         state.reused.insert(server_id);
     }
 
-    /// Take `reading` as the starting point: nothing in it is counted.
+    /// Take `reading` as the starting point: nothing in it is counted, but
+    /// what a torrent has moved since this run took it, which the next
+    /// reading that shows it counts.
     ///
     /// Called once before downloads start, so a server's kept lifetime bytes
     /// are not read as one day's download.
@@ -671,7 +668,7 @@ impl UsageRecorder {
         state.torrents = reading
             .torrents
             .iter()
-            .map(|torrent| (torrent.job_id, TorrentBaseline::of(torrent)))
+            .map(|torrent| (torrent.job_id, torrent.start))
             .collect();
         state.last_tick_epoch_sec = Some(now_epoch_sec);
         state.primed = true;
@@ -679,11 +676,12 @@ impl UsageRecorder {
 
     /// Count what moved since the last reading against `today`.
     ///
-    /// A total that went backwards restarts from where it is now. A server
-    /// first seen after priming counts its articles from zero, since those
-    /// counters start with the process, but its bytes from now, since those
-    /// carry its kept lifetime. A server down at this reading and the last
-    /// counts the time between them as down.
+    /// A total that went backwards restarts from where it is now, but a
+    /// torrent's, which only grows. A server first seen after priming counts
+    /// its articles from zero, since those counters start with the process,
+    /// but its bytes from now, since those carry its kept lifetime. A torrent
+    /// first seen counts from its start. A server down at this reading and
+    /// the last counts the time between them as down.
     pub fn observe(&self, reading: &UsageReading, today: NaiveDate, now_epoch_sec: i64) {
         let mut state = self.lock();
         if !state.primed {
@@ -830,13 +828,18 @@ impl UsageRecorder {
         }
 
         // A torrent's ledger carries its kept lifetime, so a torrent first
-        // seen counts from now. A torrent gone from the reading is dropped.
+        // seen counts from what it held when this run took it. A torrent
+        // gone from the reading is dropped.
         let mut torrents = HashMap::with_capacity(reading.torrents.len());
         let mut whole = UsageCounts::default();
         for torrent in &reading.torrents {
-            let now = TorrentBaseline::of(torrent);
-            let before = state.torrents.get(&torrent.job_id).copied().unwrap_or(now);
-            torrents.insert(torrent.job_id, now);
+            let now = torrent.now;
+            let before = state
+                .torrents
+                .get(&torrent.job_id)
+                .copied()
+                .unwrap_or(torrent.start);
+            torrents.insert(torrent.job_id, furthest(before, now));
             let counts = UsageCounts {
                 bytes: forward(before.downloaded_bytes, now.downloaded_bytes),
                 bytes_uploaded: forward(before.uploaded_bytes, now.uploaded_bytes),

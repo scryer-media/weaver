@@ -52,6 +52,7 @@ mod batch_intents;
 mod checkpoints;
 mod completion;
 mod cross_seed;
+mod departures;
 mod disk_room;
 mod import;
 mod intake;

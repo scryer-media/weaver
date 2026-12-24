@@ -18,7 +18,7 @@ use crate::tags::TagsQueries;
 use crate::torrents::file_paths::{TorrentFilePathsQueries, name_under};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
-    Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
+    LedgerTotals, Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
 use crate::torrents::model::{CrossSeed, LinkedFault, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -667,6 +667,7 @@ const COMPLETED_CHUNK: usize = 4096;
 
 // What the exporter reads of a torrent beside its view.
 struct Unviewed {
+    start: LedgerTotals,
     wanted_bytes: u64,
     hash_failed_bytes: u64,
     redundant_bytes: u64,
@@ -692,6 +693,7 @@ impl Unviewed {
             pieces: view.pieces,
             downloaded_bytes: view.downloaded_bytes,
             uploaded_bytes: view.uploaded_bytes,
+            start: self.start,
             hash_failed_bytes: self.hash_failed_bytes,
             redundant_bytes: self.redundant_bytes,
             active_seconds: view.active_seconds,
@@ -766,15 +768,15 @@ impl TorrentService {
         });
         let sessions = with_routes_of(sessions, &torrents);
         {
-            let mut at = super::locked(&self.inner.published_at);
-            *at = torrents
-                .iter()
-                .enumerate()
-                .map(|(place, torrent)| (torrent.job_id, place))
-                .collect();
-            self.inner
-                .published
-                .send_replace(Arc::new(Published { torrents, sessions }));
+            // Two publishes may cross: the figures of the older reading,
+            // landing last, would take away a torrent added since and bring
+            // back one that left.
+            let mut shelf = super::locked(&self.inner.published_at);
+            if shelf.put(stamp, torrents.iter().map(|torrent| torrent.job_id)) {
+                self.inner
+                    .published
+                    .send_replace(Arc::new(Published { torrents, sessions }));
+            }
         }
         if let Some(queue) = self.queue() {
             let views = rows.into_iter().map(|(view, _)| view).collect();
@@ -844,11 +846,11 @@ impl TorrentService {
         }
         self.inner.snapshot.put_some(&rows, stamp);
         {
-            let at = super::locked(&self.inner.published_at);
+            let shelf = super::locked(&self.inner.published_at);
             self.inner.published.send_if_modified(|published| {
                 let mut moved = false;
                 for figures in series {
-                    let Some(&place) = at.get(&figures.job_id) else {
+                    let Some(place) = shelf.place(figures.job_id, stamp) else {
                         continue;
                     };
                     if published.torrents.get(place) != Some(&figures) {
@@ -1816,6 +1818,7 @@ impl TorrentService {
             &reading.file_have,
         );
         Unviewed {
+            start: torrent.start,
             wanted_bytes,
             hash_failed_bytes: reading.counters.failed_bytes,
             redundant_bytes: reading.counters.redundant_bytes,

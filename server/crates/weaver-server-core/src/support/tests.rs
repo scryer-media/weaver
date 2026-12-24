@@ -820,6 +820,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         }),
         downloaded_bytes: 2048,
         uploaded_bytes: 512,
+        start: Default::default(),
         hash_failed_bytes: 1024,
         redundant_bytes: 1024,
         active_seconds: 120,

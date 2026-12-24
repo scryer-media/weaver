@@ -90,6 +90,7 @@ pub mod settings;
 mod tick;
 pub mod trackers;
 pub mod updates;
+mod usage;
 pub mod views;
 pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
@@ -1071,9 +1072,9 @@ pub struct Inner {
     // The torrents and their sessions as last published, for the exporter.
     pub published: watch::Sender<Arc<Published>>,
     // Where each torrent sits in the published torrents, written with
-    // them: a publish of some torrents puts theirs in place. Held while the
-    // published torrents are written.
-    published_at: Mutex<HashMap<JobId, usize>>,
+    // them: a publish of some torrents puts theirs in place. Beside them,
+    // the torrents that left. Held while the published torrents are written.
+    published_at: Mutex<usage::Shelf>,
     pub counters: Counters,
     // The place in the download queue the next torrent added takes: past
     // every one kept (libtorrent puts a new torrent last in the queue).
@@ -1635,6 +1636,8 @@ impl TorrentService {
     fn unlive(&self, live: &mut BTreeMap<JobId, Live>, job_id: JobId) -> Option<(Live, Leaving)> {
         let torrent = live.remove(&job_id)?;
         locked(&self.inner.leaving).insert(job_id);
+        let usage = self.usage_of(&torrent);
+        locked(&self.inner.published_at).leaving(self.inner.snapshot.stamp(), usage);
         let leaving = Leaving {
             inner: Some(self.inner.clone()),
             job_id,
@@ -2025,6 +2028,7 @@ impl Drop for Leaving {
 /// `job_id` is no longer on its way to the finished jobs: `retired` rings.
 pub(super) fn left(inner: &Inner, job_id: JobId) {
     locked(&inner.leaving).remove(&job_id);
+    locked(&inner.published_at).left(job_id, None);
     inner.retired.send_modify(|retired| *retired += 1);
 }
 

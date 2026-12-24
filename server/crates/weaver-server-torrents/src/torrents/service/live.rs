@@ -16,6 +16,7 @@ use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::metrics::LedgerTotals;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
@@ -171,9 +172,9 @@ pub struct Live {
     pub held: Option<Held>,
     pub(super) about: About,
     pub counters: TorrentCounters,
-    // The payload its ledger held as downloaded when this run of weaver took
-    // it: more since means it downloaded in this run.
-    pub(super) downloaded_at_start: u64,
+    // What its ledger held when this run of weaver took it: more downloaded
+    // since means it downloaded in this run.
+    pub(super) start: LedgerTotals,
     // What the session reported at the last kept reading, for the ledger's
     // deltas; the next session it runs in counts on from here.
     pub seen: TorrentTotals,
@@ -432,7 +433,7 @@ impl Live {
             route: RouteSlot::default(),
             held: None,
             about: About::default(),
-            downloaded_at_start: counters.downloaded_bytes,
+            start: LedgerTotals::of(&counters),
             counters,
             seen: TorrentTotals::default(),
             timed: Timed::at(now),

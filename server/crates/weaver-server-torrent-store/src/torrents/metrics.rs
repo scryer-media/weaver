@@ -302,6 +302,57 @@ impl Published {
     }
 }
 
+/// What a torrent's ledger counted by one moment of its life, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LedgerTotals {
+    pub downloaded_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub seeding_seconds: u64,
+}
+
+impl LedgerTotals {
+    pub fn of(counters: &TorrentCounters) -> Self {
+        Self {
+            downloaded_bytes: counters.downloaded_bytes,
+            uploaded_bytes: counters.uploaded_bytes,
+            seeding_seconds: counters.finished_duration_s,
+        }
+    }
+}
+
+/// One torrent's ledger as the data-used-per-day ledger counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentUsage {
+    pub job_id: JobId,
+    /// The name of the tracker rule its trackers match, if one does.
+    pub tracker_rule: Option<String>,
+    /// The hosts of its trackers, each once.
+    pub hosts: Vec<String>,
+    /// Its ledger as this run took it, by an add, an import or a start.
+    pub start: LedgerTotals,
+    pub now: LedgerTotals,
+}
+
+impl TorrentUsage {
+    pub fn of(series: &TorrentSeries) -> Self {
+        Self {
+            job_id: series.job_id,
+            tracker_rule: series.tracker_rule.clone(),
+            hosts: series
+                .trackers
+                .iter()
+                .map(|tracker| tracker.host.clone())
+                .collect(),
+            start: series.start,
+            now: LedgerTotals {
+                downloaded_bytes: series.downloaded_bytes,
+                uploaded_bytes: series.uploaded_bytes,
+                seeding_seconds: series.seeding_seconds,
+            },
+        }
+    }
+}
+
 /// One torrent's figures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TorrentSeries {
@@ -320,6 +371,8 @@ pub struct TorrentSeries {
     /// The ledger: every byte fetched from peers, and sent to them.
     pub downloaded_bytes: u64,
     pub uploaded_bytes: u64,
+    /// The ledger as this run took it, by an add, an import or a start.
+    pub start: LedgerTotals,
     /// Received and thrown away since it was added in this process: pieces
     /// that failed their check, and blocks it already had.
     pub hash_failed_bytes: u64,
