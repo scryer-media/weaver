@@ -145,6 +145,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
         feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
@@ -642,11 +643,27 @@ fn a_loss_recovery_can_cover_raises_no_attention() {
         let mut job = base_job(JobStatus::Downloading);
         job.download_state = state;
         job.failed_bytes = 100;
-        job.health = 900;
-        let item = queue_item_from_job(&job);
-        assert_eq!(item.attention, None);
-        assert_eq!(item.failed_bytes, 100);
+        for (health, critical) in [(900, None), (900, Some(850)), (850, Some(850))] {
+            job.health = health;
+            job.critical_health = critical;
+            let item = queue_item_from_job(&job);
+            assert_eq!(item.attention, None, "{health} {critical:?}");
+            assert_eq!(item.failed_bytes, 100);
+        }
     }
+}
+
+// A loss past what recovery covers asks for attention though the feed never
+// gave the post up.
+#[test]
+fn a_loss_past_recovery_raises_attention_with_no_stop() {
+    let mut job = base_job(JobStatus::Downloading);
+    job.failed_bytes = 151;
+    job.health = 849;
+    job.critical_health = Some(850);
+    let attention = queue_item_from_job(&job).attention.expect("attention");
+    assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+    assert_eq!(attention.lost_bytes, Some(151));
 }
 
 // The code is typed inside the server and answers with the released word.

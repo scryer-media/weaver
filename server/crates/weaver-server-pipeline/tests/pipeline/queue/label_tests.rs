@@ -41,6 +41,7 @@ fn downloading(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
         feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 1,

@@ -30,6 +30,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
         feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 3,

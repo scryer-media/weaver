@@ -954,6 +954,7 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
         feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 1,

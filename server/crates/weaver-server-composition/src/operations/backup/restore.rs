@@ -39,6 +39,7 @@ pub fn job_info_from_history(row: crate::JobHistoryRow) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: row.failed_bytes,
         health: row.health,
+        critical_health: None,
         feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,

@@ -51,6 +51,7 @@ use weaver_model::files::{FileRole, archive_base_name};
 use weaver_nntp::client::ProbeBatchResult;
 use weaver_nntp::pool::ServerId;
 
+use crate::JobState;
 use crate::jobs::feed_verdict::{FeedStop, FeedVerdict, Sampled};
 use crate::jobs::model::{FileSpec, JobSpec, SegmentSpec};
 use crate::pipeline::download::queue::QueuedWork;
@@ -344,6 +345,10 @@ pub(crate) struct Probes {
     // The posts whose health would give them up, held until every file
     // that may yet bind as recovery has its first article in or lost.
     pub(crate) held: std::collections::HashSet<JobId>,
+    // Jobs whose row reads below the line their recovery draws now, while a
+    // file that may yet bind as recovery has its first article to come: the
+    // line is read again as each of those arrives.
+    pub(crate) line_waits: std::collections::HashSet<JobId>,
     pub(crate) verdicts: HashMap<JobId, FeedVerdict>,
     // The jobs whose dead files are being abandoned now, and whether one of
     // the refusals booked since asked for the post to be weighed again.
@@ -364,6 +369,7 @@ impl Default for Probes {
             states: HashMap::new(),
             dead: HashMap::new(),
             held: std::collections::HashSet::new(),
+            line_waits: std::collections::HashSet::new(),
             verdicts: HashMap::new(),
             abandoning: HashMap::new(),
             waiting: VecDeque::new(),
@@ -400,6 +406,7 @@ impl Probes {
     pub(crate) fn retire(&mut self, job_id: JobId) {
         self.states.remove(&job_id);
         self.held.remove(&job_id);
+        self.line_waits.remove(&job_id);
         self.lane_rounds.remove(&job_id);
         self.waiting.retain(|batch| batch.job_id != job_id);
     }
@@ -873,14 +880,61 @@ impl Pipeline {
         if verdict.is_some() {
             self.post_probes.held.remove(&job_id);
         }
-        // Kept only beside the graph it was read from: a sample read with no
-        // graph in place holds nothing in hand, and is read again whole.
+        self.keep_first_articles(job_id, first_articles);
+        verdict.flatten()
+    }
+
+    // Kept only beside the graph it was read from: a sample read with no
+    // graph in place holds nothing in hand, and is read again whole.
+    fn keep_first_articles(&mut self, job_id: JobId, first_articles: FirstArticles) {
+        if let Some(state) = self.jobs.get(&job_id)
+            && first_articles.unresolved() > 0
+            && below_critical(
+                health_milli(state.spec.total_bytes, state.failed_bytes),
+                self.critical_health_at(job_id, &state.spec, first_articles.recovery()),
+            )
+        {
+            self.post_probes.line_waits.insert(job_id);
+        } else {
+            self.post_probes.line_waits.remove(&job_id);
+        }
         if self.graph_jobs.contains_key(&job_id)
             && let Some(given_up) = self.given_up.get_mut(&job_id)
         {
             given_up.keep_first_articles(first_articles);
         }
-        verdict.flatten()
+    }
+
+    // The critical line `recovery` draws, on the scale the job's row gives
+    // its health: a volume the post declares again is in the row's size, so
+    // the line leaves room to lose the copies.
+    fn critical_health_at(&self, job_id: JobId, spec: &JobSpec, recovery: u64) -> u32 {
+        let post = self.post_bytes(job_id, spec);
+        let critical = Self::critical_health_milli(post, recovery);
+        if post == spec.total_bytes {
+            return critical;
+        }
+        (u128::from(critical) * u128::from(post))
+            .checked_div(u128::from(spec.total_bytes))
+            .unwrap_or(0) as u32
+    }
+
+    // The health below which the job's recovery cannot make its losses
+    // whole, against which its row's health is read. While a file may yet
+    // bind as recovery it counts as recovery here, so the line only rises to
+    // what is known. `None` until the job has lost an article.
+    pub(in crate::pipeline) fn critical_health(&self, state: &JobState) -> Option<u32> {
+        let sample = self
+            .given_up
+            .get(&state.job_id)
+            .and_then(GivenUp::first_articles)?;
+        let recovery = self.reach(
+            state.job_id,
+            &state.spec,
+            sample.recovery(),
+            sample.unresolved_reach(),
+        );
+        Some(self.critical_health_at(state.job_id, &state.spec, recovery))
     }
 
     // The job's first-article sample brought up to date: the files whose
@@ -1459,10 +1513,12 @@ impl Pipeline {
     // An article of the post arrived. When the post's health verdict is
     // held and the article is its file's first, the post is weighed again:
     // that file may have bound as recovery, or was the last the hold waited
-    // for. Any other article costs one lookup.
+    // for. When only the row's critical line waits on it, the line is read
+    // again and the feed rules nothing. Any other article costs a lookup.
     pub(in crate::pipeline) fn post_article_came(&mut self, segment: SegmentId) {
         let job_id = segment.file_id.job_id;
-        if !self.post_probes.held.contains(&job_id)
+        let held = self.post_probes.held.contains(&job_id);
+        if !(held || self.post_probes.line_waits.contains(&job_id))
             || !self
                 .jobs
                 .get(&job_id)
@@ -1476,6 +1532,13 @@ impl Pipeline {
             .and_then(GivenUp::first_articles)
             .and_then(|sample| sample.first(segment.file_id.file_index));
         if first != Some(segment.segment_number) {
+            return;
+        }
+        if !held {
+            if let Some(first_articles) = self.read_first_articles(job_id) {
+                self.keep_first_articles(job_id, first_articles);
+                self.reports_due.insert(job_id);
+            }
             return;
         }
         if let Some(stop) = self.post_health_verdict(job_id) {

@@ -88,7 +88,7 @@ means writes wait for buffered data to reach disk.
 | `CANCELLED` | history | Cancelled |
 | `WAITING_FOR_VOLUMES` | live | Unpack waits for archive volumes still to arrive |
 | `AWAITING_REPAIR` | live | Unpack waits for a repair |
-| `UNHEALTHY_ARTICLES` | live | More was lost than recovery can cover, so the files that lost an article are no longer fetched; `lostBytes` is how much. A smaller loss shows in `failedBytes` and `health` alone |
+| `UNHEALTHY_ARTICLES` | live | More was lost than recovery can cover; `lostBytes` is how much. When the servers say the articles are gone, the files that lost one are no longer fetched. A smaller loss shows in `failedBytes` and `health` alone |
 
 ## Failed sends (`failure.code`)
 

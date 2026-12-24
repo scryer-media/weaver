@@ -251,6 +251,7 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes,
             health,
+            critical_health: self.critical_health(state),
             feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards,
             total_files: state.total_file_count() as u32,

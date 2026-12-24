@@ -2775,9 +2775,12 @@ fn attention_for_live_job(
         _ => {}
     }
 
-    // A loss recovery may still cover is no reason to act: only one the feed
-    // gave the post up over is.
-    if info.feed_stop.is_some() && state != QueueItemState::Completed {
+    // A loss recovery may still cover is no reason to act: only one past it,
+    // or one the feed gave the post up over, is.
+    let past_recovery = info
+        .critical_health
+        .is_some_and(|critical| info.health < critical);
+    if (past_recovery || info.feed_stop.is_some()) && state != QueueItemState::Completed {
         return Some(QueueAttention {
             code: AttentionCode::UnhealthyArticles,
             message: format!(

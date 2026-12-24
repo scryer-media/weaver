@@ -656,6 +656,10 @@ pub struct JobInfo {
     // counter, which knows nothing of the repairs and discards that answered
     // its misses.
     pub health: u32,
+    // The health below which the job's recovery cannot make its losses whole.
+    // `None` until the job has lost an article, and for a torrent.
+    #[serde(default)]
+    pub critical_health: Option<u32>,
     // Why the feed gave the post up, once its loss is past what recovery can
     // make whole. `None` while recovery may cover what is lost.
     #[serde(default)]
@@ -778,6 +782,7 @@ impl std::fmt::Debug for JobInfo {
             phase_progress,
             failed_bytes,
             health,
+            critical_health,
             feed_stop,
             terminal_discards,
             total_files,
@@ -824,6 +829,7 @@ impl std::fmt::Debug for JobInfo {
             .field("phase_progress", phase_progress)
             .field("failed_bytes", failed_bytes)
             .field("health", health)
+            .field("critical_health", critical_health)
             .field("feed_stop", feed_stop)
             .field("terminal_discards", terminal_discards)
             .field("total_files", total_files)
