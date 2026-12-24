@@ -1997,8 +1997,15 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
         dns_lists: db.list_dns_server_lists().expect("lists"),
         dns_profiles: db.list_dns_profiles().expect("profiles"),
         feeds: db.list_rss_feeds().expect("feeds"),
+        webhooks: weaver_server_core::webhooks::webhook_identities(db).expect("webhooks"),
         script_dirs: script_dir.into_iter().collect(),
         scripts,
+        rules: weaver_server_rules_store::RulesStore::new(db.clone())
+            .rules()
+            .expect("rules")
+            .into_iter()
+            .map(|rule| (rule.id, rule.name))
+            .collect(),
     }
 }
 
@@ -2925,4 +2932,78 @@ async fn a_whole_read_keeps_panic_config_and_host_lines() {
         .find(|file| file.name == "weaver.log")
         .expect("the log ships");
     assert!(entry.partial.is_none(), "{entry:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernels_send_buffer_limits_are_shown_or_told_unreadable() {
+    let shown = |sizes| serde_json::to_value(sizes).unwrap();
+    assert_eq!(
+        shown(KernelSizes::parse("4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_194_304] })
+    );
+    assert_eq!(
+        shown(KernelSizes::parse("4096\t16384\t4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_096, 16_384, 4_194_304] })
+    );
+    let unreadable = serde_json::json!({ "state": "not_readable" });
+    assert_eq!(shown(KernelSizes::parse("")), unreadable);
+    assert_eq!(shown(KernelSizes::parse("many")), unreadable);
+    let absent = tempfile::tempdir().unwrap().path().join("wmem_max");
+    assert_eq!(
+        shown(KernelSizes::read(absent.to_str().unwrap())),
+        unreadable
+    );
+}
+
+// A rule goes into the package by its number: its name stays on the host,
+// and its text is not read.
+#[tokio::test]
+async fn a_rule_ships_under_a_stand_in_without_its_text() {
+    let db = Database::open_in_memory().expect("database");
+    let rule = weaver_server_rules_store::RulesStore::new(db.clone())
+        .create_rule(
+            "Olaf's harbour rule",
+            weaver_server_rules_store::RuleFamily::Job,
+            "package rule\n".to_owned(),
+            [0; 32],
+            None,
+            1,
+            0,
+            1,
+        )
+        .expect("rule");
+    let names = stored_names(&db).await;
+    let (members, _) = package_of(
+        vec![
+            Component::json(
+                "rules.json",
+                &serde_json::json!({ "rules": [{ "id": rule.id.0, "name": rule.name }] }),
+            ),
+            Component::text("weaver.log", "INFO Olaf's harbour rule is put back\n"),
+        ],
+        names,
+    )
+    .await;
+    let stand_in = format!("rule-{}", rule.id.0);
+    assert_eq!(
+        package_member_json(&members, "rules.json")["rules"][0]["name"],
+        stand_in
+    );
+    assert_eq!(
+        member_text(&members, "weaver.log"),
+        format!("INFO {stand_in} is put back\n")
+    );
+
+    let shape = SchemaShape::current().expect("the shipped schema parses");
+    let query = graphql::root_query(shape, "rules", None).expect("query");
+    let selected: Vec<&str> = query.split_whitespace().collect();
+    for field in [
+        "id", "name", "mode", "position", "revision", "health", "matches",
+    ] {
+        assert!(selected.contains(&field), "{field}: {query}");
+    }
+    for field in ["rego", "form", "model"] {
+        assert!(!selected.contains(&field), "{field}: {query}");
+    }
 }

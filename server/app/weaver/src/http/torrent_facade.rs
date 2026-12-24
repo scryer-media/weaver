@@ -4,6 +4,7 @@
 //! The torrent client compatibility facade: the WebUI API v2 shape that
 //! torrent automation drives, served beside the first-party GraphQL API.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -55,7 +56,9 @@ use weaver_server_core::settings::{
 use weaver_server_core::tags::split_tags;
 use weaver_server_core::torrent_create::TorrentCreateService;
 use weaver_server_core::torrents::metrics::{Published, SessionSeries};
-use weaver_server_core::torrents::model::{file_priority_number, file_priority_of};
+use weaver_server_core::torrents::model::{
+    file_priority_number, file_priority_of, reported_category,
+};
 use weaver_server_core::torrents::service::listing::{
     CategoryPick, FileTotals, Pick, RowPick, Shown, Window,
 };
@@ -1842,7 +1845,16 @@ fn steady_row(
         ("state", json!(state(view))),
         ("seq_dl", json!(view.sequential)),
         ("f_l_piece_prio", json!(view.first_last_piece_first)),
-        ("category", json!(view.category.clone().unwrap_or_default())),
+        (
+            "category",
+            json!(
+                reported_category(
+                    view.category.as_deref().map(Cow::Borrowed),
+                    view.cross_seed.as_ref()
+                )
+                .unwrap_or_default()
+            ),
+        ),
         // qBittorrent `serialize_torrent.cpp` joins them with ", ".
         ("tags", json!(view.tags.join(", "))),
         ("super_seeding", json!(view.super_seeding)),
@@ -2678,7 +2690,7 @@ fn renamed(result: Result<(), ActionError>) -> Response {
         Ok(()) => ok(),
         Err(ActionError::NotFound(_)) => not_found(),
         Err(ActionError::Forbidden(_)) => forbidden(),
-        Err(error @ (ActionError::Rename(_) | ActionError::Invalid(_))) => {
+        Err(error @ (ActionError::Rename(_) | ActionError::Invalid(_) | ActionError::Moving)) => {
             text(StatusCode::CONFLICT, error.to_string())
         }
         Err(error) => internal(error),
@@ -3867,7 +3879,7 @@ fn answered(views: &[TorrentView], outcome: BTreeMap<JobId, Result<(), ActionErr
     for view in views {
         match outcome.get(&view.job_id) {
             None | Some(Ok(()) | Err(ActionError::NotFound(_))) => {}
-            Some(Err(error @ ActionError::Invalid(_))) => {
+            Some(Err(error @ (ActionError::Invalid(_) | ActionError::Moving))) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Some(Err(ActionError::Forbidden(_))) => return forbidden(),
@@ -3889,7 +3901,7 @@ where
     for view in views {
         match action(torrents.clone(), view).await {
             Ok(()) | Err(ActionError::NotFound(_)) => {}
-            Err(error @ ActionError::Invalid(_)) => {
+            Err(error @ (ActionError::Invalid(_) | ActionError::Moving)) => {
                 return text(StatusCode::CONFLICT, error.to_string());
             }
             Err(ActionError::Forbidden(_)) => return forbidden(),
@@ -4077,6 +4089,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_connec": limit(torrent.connections_limit),
         "max_uploads": limit(torrent.unchoke_slots_limit),
         "connection_speed": torrent.connection_speed,
+        "socket_send_buffer_size": torrent.tcp_send_buffer_bytes,
         "enable_multi_connections_from_same_ip": torrent.allow_multiple_connections_per_ip,
         // qBittorrent's `BTProtocol`: 0 both, 1 TCP alone, 2 uTP alone.
         "bittorrent_protocol": match (torrent.transports.tcp, torrent.transports.utp) {
@@ -4198,6 +4211,11 @@ fn torrent_preferences(
     }
     if let Some(speed) = count("connection_speed")? {
         torrent.connection_speed = speed;
+    }
+    // In bytes, 0 for the host's own (qBittorrent
+    // `SessionImpl::setSocketSendBufferSize`).
+    if let Some(bytes) = unsigned("socket_send_buffer_size")? {
+        torrent.tcp_send_buffer_bytes = bytes;
     }
     if let Some(secs) = number("stop_tracker_timeout")? {
         torrent.stop_tracker_timeout_secs =
@@ -5436,7 +5454,8 @@ async fn interface_addresses(params: &Params) -> Response {
     }
 }
 
-// Move each torrent the `ids` parameter names to the folder `path` names
+// Move each torrent the `ids` parameter names to the folder `path` names,
+// one still downloading in its incomplete folder once it is complete
 // (qBittorrent `setLocationAction`, `setSavePathAction`).
 async fn set_location(
     ctx: &TorrentFacadeContext,
@@ -5931,7 +5950,12 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
         else {
             return Ok(Err(format!("Item doesn't exist: {path}.")));
         };
-        db.delete_rss_feed(feed.id).map(|_| Ok(()))
+        match db.delete_rss_feed(feed.id) {
+            Ok(_) => Ok(Ok(())),
+            // A webhook is sent on its route.
+            Err(weaver_server_core::StateError::Refused(refusal)) => Ok(Err(refusal.message)),
+            Err(error) => Err(error),
+        }
     })
     .await;
     match removed {

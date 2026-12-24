@@ -215,13 +215,13 @@ fn holes_encode_exactly_as_the_list_they_name() {
             7 => u64::MAX,
             d => (0..d).fold(0, |bits, _| bits | draw()),
         });
-        let holes = Holes::new(from, len, bits);
+        let holes = Box::new(Holes::new(from, len, bits));
         let list: Vec<u32> = (0..len)
             .filter(|&i| bits[i / 64] >> (i % 64) & 1 == 0)
             .map(|i| from + i as u32)
             .collect();
         assert!(
-            Nacks::Holes(holes).iter().eq(list.iter().copied()),
+            Nacks::Holes(holes.clone()).iter().eq(list.iter().copied()),
             "round {round}"
         );
         let packet = |nacks| Packet {
@@ -240,6 +240,55 @@ fn holes_encode_exactly_as_the_list_they_name() {
             encode(&packet(listed)),
             "round {round}"
         );
+    }
+}
+
+// i2pd and Java end an ACK on a packet they hold: i2pd's `SendQuickAck`
+// moves the ACK-through back to the last one whose holes it could list
+// (Streaming.cpp:1326-1350), and Java names the highest it holds
+// (`MessageInputStream.updateAcks`, 222-232). Weaver ends one on a packet
+// it lists missing when more are missing than fit, and both senders read
+// that as missing (Streaming.cpp:791-812, Connection.java:531-552).
+#[test]
+fn an_ack_is_read_whether_or_not_it_ends_on_a_packet_it_names_missing() {
+    let local = local();
+    let read = |ack: u32, nacks: &[u32], delay: u16| {
+        let mut wire = Vec::new();
+        for n in [9, 42, 0, ack] {
+            wire.extend(u32::to_be_bytes(n));
+        }
+        wire.push(nacks.len() as u8);
+        for n in nacks {
+            wire.extend(n.to_be_bytes());
+        }
+        wire.push(0);
+        for n in [DELAY, 2, delay] {
+            wire.extend(n.to_be_bytes());
+        }
+        decode(&compressed(&wire))
+            .unwrap()
+            .verify(local.hash(), local.hash(), None, 0)
+            .map(|received| received.packet)
+    };
+    let run: Vec<u32> = (100..355).collect();
+    for (ack, nacks, delay) in [
+        // i2pd: more missing than it can list, then a dropped packet.
+        (20, &[11, 13][..], 60_000),
+        (10, &[], 60_000),
+        (20, &[11, 13], 65_535),
+        // Java, choking.
+        (20, &[11, 12, 19], 61_000),
+        // Weaver: 255 listed, the last of them the ACK-through.
+        (354, &run, 60_001),
+    ] {
+        let packet = read(ack, nacks, delay).unwrap();
+        assert_eq!((packet.ack, packet.delay), (Some(ack), Some(delay)));
+        assert!(packet.nacks.iter().eq(nacks.iter().copied()));
+    }
+    // A packet past the ACK-through is no part of the report, and the list
+    // ascends.
+    for nacks in [&[21][..], &[11, 21], &[13, 11], &[11, 11]] {
+        assert!(matches!(read(20, nacks, 0), Err(Error::Ack)));
     }
 }
 

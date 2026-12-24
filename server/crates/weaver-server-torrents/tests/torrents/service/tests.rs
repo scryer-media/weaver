@@ -10,7 +10,7 @@ use sha1::{Digest, Sha1};
 use weaver_torrent::core::lengths::Lengths;
 use weaver_torrent::storage::TorrentStorage;
 
-use super::disk_room::Waiting;
+use super::disk_room::{OwedLanding, Waiting};
 use super::intake::{Resolving, absolute_placement, parse};
 use super::live::{count_waste, take_file_have};
 use super::moves::Moving;
@@ -51,8 +51,12 @@ use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 mod batch_intents;
 mod checkpoints;
 mod completion;
+mod cross_seed;
 mod disk_room;
+mod import;
 mod intake;
+mod kept_folders;
+mod landing;
 mod listing;
 mod magnet;
 mod magnet_metadata;
@@ -259,6 +263,33 @@ fn set_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::at_unix_ms(EPOCH_MS))
 }
 
+// The names straight in `dir`, a folder's marker among them.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// `finish_retiring` of a daemon that works in `work`, with its complete folder
+// beside it.
+fn finish_retiring(
+    db: &Database,
+    work: &Path,
+) -> Result<
+    Vec<weaver_server_torrent_store::torrents::history_persistence::RetiringHistory>,
+    crate::StateError,
+> {
+    let roots = weaver_server_torrent_store::torrents::protected::Roots {
+        complete: &work.with_file_name("complete"),
+        work,
+    };
+    weaver_server_torrent_store::torrents::service::finish_retiring(db, roots)
+}
+
 fn request(source: AddSource) -> AddRequest {
     AddRequest {
         source,
@@ -414,6 +445,48 @@ async fn upload_read(service: &TorrentService, job_id: JobId) -> anyhow::Result<
 // `fetch_every_piece`, or only the pieces `only` names, and `then` done to
 // the torrent before anything the service settles sees them.
 async fn fetch_pieces(
+    service: &TorrentService,
+    job_id: JobId,
+    whole: &[u8],
+    only: Option<&[u32]>,
+    then: impl FnOnce(&Live),
+) {
+    store_pieces(service, job_id, whole, only, |torrent| {
+        let count = torrent.layout.as_ref().unwrap().piece_count();
+        session_counts(
+            torrent,
+            (0..count).filter(|piece| only.is_none_or(|only| only.contains(piece))),
+        );
+        then(torrent);
+    })
+    .await;
+}
+
+// The torrent's session, running or paused, counts `pieces`, which its store
+// has, as it counts those it fetches itself once they are stored.
+fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {
+    if let Some(attached) = &torrent.attached {
+        for piece in pieces {
+            attached.handle.stored_by_hand(piece).unwrap();
+        }
+    }
+}
+
+// `session_counts` for a torrent whose pieces were written with nothing
+// held, once its session's check of it is over.
+async fn session_counted(
+    service: &TorrentService,
+    job_id: JobId,
+    pieces: impl IntoIterator<Item = u32>,
+) {
+    let handle = handle_of(service, job_id).await;
+    let _ = handle.wait_until_initialized().await;
+    session_counts(&service.inner.live.lock().await[&job_id], pieces);
+}
+
+// `fetch_pieces` as far as the torrent's store: its session has not counted
+// them yet.
+async fn store_pieces(
     service: &TorrentService,
     job_id: JobId,
     whole: &[u8],
@@ -771,7 +844,13 @@ async fn runs_with_every_piece(service: &TorrentService, job_id: JobId) {
 
 // The rig's torrents dial out on loopback.
 fn on_loopback(routes: &FakeRoutes) {
-    use crate::torrents::net::{LegKind, LegSockets};
+    on_loopback_as(routes, crate::torrents::net::LegKind::Ladder);
+}
+
+// The same, its leg a `kind`: one bound to an address listens there and runs
+// the DHT.
+fn on_loopback_as(routes: &FakeRoutes, kind: crate::torrents::net::LegKind) {
+    use crate::torrents::net::LegSockets;
 
     let loopback = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(
         weaver_tunnel::pipe::Egress::new(
@@ -781,10 +860,8 @@ fn on_loopback(routes: &FakeRoutes) {
             std::time::Duration::MAX,
         ),
     )));
-    routes.set_leg(
-        LegKind::Ladder,
-        Arc::new(LegSockets::new(loopback, &LegKind::Ladder)),
-    );
+    let sockets = Arc::new(LegSockets::new(loopback, &kind));
+    routes.set_leg(kind, sockets);
 }
 
 // The torrent's place in its session.
@@ -1034,6 +1111,7 @@ async fn paused_by(service: &TorrentService, job_id: JobId) -> Option<HoldOrigin
 // any level but the global defaults.
 fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,

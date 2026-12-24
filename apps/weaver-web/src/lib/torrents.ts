@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { CrossSeedLink, CrossSeedOrigin } from "./cross-seeds.ts";
 import type { Translate } from "@/lib/context/translate-context";
 import type { ResolvedBy } from "./test-via.ts";
 
@@ -430,6 +431,10 @@ export interface TorrentData
   sequential: boolean;
   /** Whether each file's first and last pieces are fetched first. */
   firstLastPieceFirst: boolean;
+  /** The torrent its files were made from; null for one that is no cross-seed. */
+  crossSeedOf: number | null;
+  crossSeedOrigin: CrossSeedOrigin | null;
+  crossSeedLink: CrossSeedLink | null;
   trackers: TorrentTrackerData[];
 }
 
@@ -600,6 +605,9 @@ export const TORRENT_STATED_REASONS = [
   "FETCH_TRACKERS",
   "FETCH_DISCOVERY",
   "FETCH_WAITING",
+  "LINKED_FILES",
+  "LISTED_FILES",
+  "LISTERS_UNKNOWN",
 ] as const;
 
 export type TorrentStatedReason = (typeof TORRENT_STATED_REASONS)[number];

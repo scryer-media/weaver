@@ -2206,3 +2206,168 @@ async fn a_sign_in_request_trusts_the_authority_it_is_given() {
     runtime.stop_all().await;
     task.abort();
 }
+
+// A fetch that failed says whether its destination may have been asked: not
+// while no connection was made, and so once one was, or once an answer led
+// to a hop that could not be reached.
+#[tokio::test]
+async fn a_failed_fetch_says_whether_it_left() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // The port of a connection this test holds open: nothing listens on it.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let refusing = held.local_addr().unwrap();
+    let (dropping, _, dropping_task) = dropping().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let leading = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let answer = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{refusing}/\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    for (address, asked) in [(refusing, false), (dropping, true), (leading, true)] {
+        let url = format!("http://{address}/").parse().unwrap();
+        let failure = routed_fetch(
+            &runtime,
+            Consumer::Outbound,
+            &url,
+            &options(true),
+            |request, _, _| request,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.asked, asked, "{failure:?}");
+        assert_eq!(failure.never_left(), !asked, "{failure:?}");
+    }
+    runtime.stop_all().await;
+    task.abort();
+    dropping_task.abort();
+}
+
+fn told(url: &str) -> RoutedRequest {
+    RoutedRequest {
+        label: "TEST",
+        method: http::Method::POST,
+        url: url.parse().unwrap(),
+        headers: HeaderMap::from_iter([(
+            header::HeaderName::from_static("x-kept"),
+            header::HeaderValue::from_static("as sent"),
+        )]),
+        body: "a body".into(),
+        timeout: Duration::from_secs(30),
+        user_agent: "weaver-test",
+    }
+}
+
+// A request arrives as it was made, and an answer that points elsewhere is
+// the answer.
+#[tokio::test]
+async fn a_routed_send_arrives_whole_and_follows_nothing() {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let log = got.clone();
+    let app = Router::new().fallback(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: String| async move {
+            log.lock()
+                .unwrap()
+                .push((uri.path().to_owned(), headers, body));
+            (
+                StatusCode::TEMPORARY_REDIRECT,
+                [(header::LOCATION, "/elsewhere")],
+            )
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let db = Database::open_in_memory().unwrap();
+    let runtime = ProxyRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
+    let request = told(&format!("http://{addr}/start"));
+    let reply = routed_send(&runtime, Consumer::Outbound, &request)
+        .await
+        .unwrap();
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(reply.headers[header::LOCATION], "/elsewhere");
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 1);
+    let (path, headers, body) = &got[0];
+    assert_eq!((path.as_str(), body.as_str()), ("/start", "a body"));
+    assert_eq!(headers["x-kept"], "as sent");
+    assert_eq!(headers[header::USER_AGENT], "weaver-test");
+    task.abort();
+}
+
+// A route that is down carries nothing, and says so.
+#[tokio::test]
+async fn a_routed_send_never_leaves_beside_its_route() {
+    let (addr, log, task) = origin().await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let runtime = outbound_only_through(ProxyKind::Socks5, port);
+    let request = told(&format!("http://{addr}/start"));
+    let failure = routed_send(&runtime, Consumer::Outbound, &request)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.kind, FetchFailureKind::NoRoute);
+    assert_eq!(failure.at, FailedAt::Route);
+    assert!(failure.never_left());
+    assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+async fn told_failure(runtime: &ProxyRuntime, request: &RoutedRequest) -> FetchFailure {
+    routed_send(runtime, Consumer::Outbound, request)
+        .await
+        .err()
+        .unwrap()
+}
+
+// A receiver that refuses the connection failed on a route that was open.
+#[tokio::test]
+async fn a_receiver_that_refuses_a_routed_send_is_the_one_at_fault() {
+    // The port of a connection this test holds open: nothing listens on it.
+    let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let runtime = direct_runtime();
+    let request = told(&format!("http://{}/", held.local_addr().unwrap()));
+    let failure = told_failure(&runtime, &request).await;
+    assert_eq!(failure.kind, FetchFailureKind::Refused);
+    assert_eq!(failure.at, FailedAt::Destination);
+    assert!(failure.never_left());
+    runtime.stop_all().await;
+}
+
+// So has one that takes the request and says nothing.
+#[tokio::test]
+async fn a_receiver_that_never_answers_a_routed_send_is_the_one_at_fault() {
+    // Its connections wait in the backlog, never accepted.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let runtime = direct_runtime();
+    let request = RoutedRequest {
+        timeout: Duration::from_millis(1),
+        ..told(&format!("http://{}/", listener.local_addr().unwrap()))
+    };
+    let failure = told_failure(&runtime, &request).await;
+    assert_eq!(failure.kind, FetchFailureKind::TimedOut);
+    assert_eq!(failure.at, FailedAt::Destination);
+    assert!(!failure.never_left());
+    runtime.stop_all().await;
+}

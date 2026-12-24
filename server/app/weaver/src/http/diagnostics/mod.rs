@@ -140,7 +140,55 @@ struct HostFacts {
     memory_total_bytes: u64,
     memory_available_bytes: u64,
     memory_cgroup_limit_bytes: Option<u64>,
+    #[cfg(target_os = "linux")]
+    send_buffer_limits: SendBufferLimits,
     storage: Vec<HostStorage>,
+}
+
+// What the kernel holds a TCP socket's send buffer to.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Serialize)]
+struct SendBufferLimits {
+    // `net.core.wmem_max`: the most a socket gets of a size it asks for.
+    wmem_max: KernelSizes,
+    // `net.ipv4.tcp_wmem`: the least, the first and the most a socket holds
+    // that asks for no size.
+    tcp_wmem: KernelSizes,
+}
+
+#[cfg(target_os = "linux")]
+impl SendBufferLimits {
+    fn read() -> Self {
+        Self {
+            wmem_max: KernelSizes::read("/proc/sys/net/core/wmem_max"),
+            tcp_wmem: KernelSizes::read("/proc/sys/net/ipv4/tcp_wmem"),
+        }
+    }
+}
+
+// The byte counts one kernel setting holds, or that this process could not
+// read them.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum KernelSizes {
+    Read { bytes: Vec<u64> },
+    NotReadable,
+}
+
+#[cfg(target_os = "linux")]
+impl KernelSizes {
+    fn read(path: &str) -> Self {
+        std::fs::read_to_string(path).map_or(Self::NotReadable, |text| Self::parse(&text))
+    }
+
+    fn parse(text: &str) -> Self {
+        let sizes: Result<Vec<u64>, _> = text.split_ascii_whitespace().map(str::parse).collect();
+        match sizes {
+            Ok(bytes) if !bytes.is_empty() => Self::Read { bytes },
+            Ok(_) | Err(_) => Self::NotReadable,
+        }
+    }
 }
 
 // The caller a package is built for, or the coded refusal: a package holds
@@ -764,6 +812,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
         redact: true,
     },
     GraphqlComponent {
+        file: "rules.json",
+        fields: &[("rules", None)],
+        redact: true,
+    },
+    GraphqlComponent {
         file: SERVICE_LOG_FILE,
         fields: &[("serviceLogs", Some(SERVICE_LOG_ARGUMENTS))],
         redact: false,
@@ -861,6 +914,8 @@ fn collect_host_facts(
         memory_total_bytes: memory.total_bytes,
         memory_available_bytes: memory.available_bytes,
         memory_cgroup_limit_bytes: memory.cgroup_limit,
+        #[cfg(target_os = "linux")]
+        send_buffer_limits: SendBufferLimits::read(),
         storage,
     }
 }

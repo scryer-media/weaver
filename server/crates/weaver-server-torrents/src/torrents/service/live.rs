@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::checkpoints::{Ledger, OwedRow, Resume};
+use super::completion::HeldLanding;
 use super::disk_room::DiskHeld;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
@@ -20,8 +21,8 @@ use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::{
-    FilePriority, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord, TorrentState,
-    TrackerEntry, status,
+    FilePriority, KeptIntent, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord,
+    TorrentState, TrackerEntry, status,
 };
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -233,6 +234,9 @@ pub struct Live {
     // (`start_waits_on_move`): the move's end makes one pass over the
     // queue for it, and none otherwise.
     pub(super) start_held: bool,
+    // Its landing (`land_complete`) found that move under way: the move's
+    // end begins it.
+    pub(super) landing_held: Option<HeldLanding>,
     // Read from the database at start, and its start not judged yet in
     // this run: one that downloaded before is promised what it has left,
     // unjudged, whether its join or a pass judges it first. False for one
@@ -249,7 +253,10 @@ pub struct Live {
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
     // started again: it is in error, stopped.
-    pub(super) copy_error: Option<String>,
+    pub(super) copy_error: Option<Arc<std::io::Error>>,
+    // Why the move to its save folder, owed since it completed, failed: it
+    // seeds from where it is, and the next start moves it.
+    pub move_failed: Option<super::ActionError>,
     // How many pieces had passed their check in seed mode when they were
     // last kept.
     pub seed_verified: usize,
@@ -269,7 +276,7 @@ pub struct Live {
     pub(super) kept_pieces: u32,
     // What the boot read of its rows for its first store and its first
     // attach, each taken by the one it is for; a later one reads its row.
-    pub(super) kept_at_boot: Option<Option<Kept>>,
+    pub kept_at_boot: Option<Option<Kept>>,
     pub(super) stamps_at_boot: Option<Vec<(u32, i64)>>,
     pub(super) verified_at_boot: Option<Option<Vec<u8>>>,
     // Held while a session takes it and while it is removed, so the two
@@ -448,11 +455,13 @@ impl Live {
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
+            landing_held: None,
             restored_unjudged: false,
             removing: false,
             failed_removing: None,
             leveling: None,
             copy_error: None,
+            move_failed: None,
             seed_verified: 0,
             seed_left_refused: false,
             seed_verified_refused: false,
@@ -473,8 +482,9 @@ impl Live {
     }
 
     // Short of complete, with its store holding every file it wants whole:
-    // the next settle completes it. One that wants none has every file it
-    // wants, and completes too (libtorrent `piece_picker::is_finished` with
+    // the next settle completes it once its session counts them too
+    // (`session_counted`). One that wants none has every file it wants, and
+    // completes too (libtorrent `piece_picker::is_finished` with
     // every piece filtered, `update_peer_interest` -> `finished()`,
     // torrent.cpp:5880-5915 at v2.0.15; qBittorrent `handleTorrentFinished`
     // on the `torrent_finished_alert`).
@@ -483,6 +493,26 @@ impl Live {
         !self.complete()
             && self.store.as_ref().is_some_and(|store| {
                 store.has_files(|file| levels.get(file).copied().unwrap_or_default().wanted())
+            })
+    }
+
+    // Whether its session counts every file it wants whole, as its store
+    // does: the store has a piece before the session counts it, and a torrent
+    // complete in between would seed with its last piece still counted out.
+    // The session tells the storage of each file it makes whole, which brings
+    // the settle back. One in no session, or whose session gives no figures,
+    // as while it checks the files, goes by its store alone, as its row does.
+    pub(super) fn session_counted(&self) -> bool {
+        let (Some(attached), Some(layout)) = (&self.attached, &self.layout) else {
+            return true;
+        };
+        attached
+            .handle
+            .file_progress_of(0..layout.file_count())
+            .is_none_or(|counted| {
+                crate::torrents::store::has_files(layout, &counted, |file| {
+                    self.levels.get(file).copied().unwrap_or_default().wanted()
+                })
             })
     }
 
@@ -885,6 +915,71 @@ impl Live {
             .collect()
     }
 
+    // `whole_wanted` of a torrent complete or not: one short of a file does
+    // not hold what it has no figure for.
+    pub(super) fn whole_now(&self, files: std::ops::Range<usize>) -> Vec<usize> {
+        let mut whole = self.whole_wanted(files.clone());
+        if !self.complete()
+            && let Some(layout) = self.layout.as_deref()
+        {
+            let files = files.start.min(layout.file_count())..files.end.min(layout.file_count());
+            let have = self.file_have_page(files.clone());
+            whole.retain(|&index| {
+                let length = layout.file(index).map_or(0, |file| file.length);
+                have.get(index - files.start).copied().unwrap_or(0) >= length
+            });
+        }
+        whole
+    }
+
+    // The ledger with what the session, whose totals are `seen` now, moved
+    // since the last kept reading, and those bytes on the wire, received
+    // and sent: the blocks and every other message around them.
+    fn counted(&self, seen: &TorrentTotals, now: i64) -> (TorrentCounters, (u64, u64)) {
+        let (up, down) = (
+            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
+            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
+        );
+        let moved = (
+            down + seen
+                .fetched_protocol_bytes
+                .saturating_sub(self.seen.fetched_protocol_bytes),
+            up + seen
+                .uploaded_protocol_bytes
+                .saturating_sub(self.seen.uploaded_protocol_bytes),
+        );
+        let mut counters = self.counters;
+        counters.uploaded_bytes += up;
+        counters.downloaded_bytes += down;
+        count_waste(&mut counters, &self.seen, seen);
+        if up + down > 0 {
+            counters.last_activity_ms = Some(now);
+        }
+        (counters, moved)
+    }
+
+    // The torrent left the session it had in `left`: what that session
+    // moved after the last kept reading joins the ledger.
+    pub(super) fn count_last(&mut self, left: &Attached, now: i64) {
+        let seen = left.handle.totals();
+        let (counters, (received, sent)) = self.counted(&seen, now);
+        if let Some(leg) = &left.leg {
+            leg.network
+                .record_torrent_bytes(leg.egress_id, received, sent);
+        }
+        self.counters = counters;
+        self.seen = seen;
+    }
+
+    // Keep what is asked of the torrent. One asked to stop starts anew when
+    // it runs again, also while its route is down and no session holds it.
+    pub(super) fn keep_intent(&mut self, kept: KeptIntent) {
+        if kept != KeptIntent::Intent(TorrentIntent::Resumed) {
+            self.identity.starts_anew();
+        }
+        self.record.kept = kept;
+    }
+
     // The session's figures for the torrent now, over what was kept of it,
     // with its durations as last kept.
     fn sampled(&self, now: i64) -> Reading {
@@ -920,26 +1015,7 @@ impl Live {
         // The session counts on from what the torrent had moved when it
         // took it, through every pause.
         let seen = attached.handle.totals();
-        let (up, down) = (
-            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
-            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
-        );
-        // On the wire: the blocks and every other message around them.
-        let moved = (
-            down + seen
-                .fetched_protocol_bytes
-                .saturating_sub(self.seen.fetched_protocol_bytes),
-            up + seen
-                .uploaded_protocol_bytes
-                .saturating_sub(self.seen.uploaded_protocol_bytes),
-        );
-        let mut counters = self.counters;
-        counters.uploaded_bytes += up;
-        counters.downloaded_bytes += down;
-        count_waste(&mut counters, &self.seen, &seen);
-        if up + down > 0 {
-            counters.last_activity_ms = Some(now);
-        }
+        let (mut counters, moved) = self.counted(&seen, now);
         // The session's sighting of a complete copy, ours or a connected
         // peer's (libtorrent `torrent::status`'s `last_seen_complete`, the
         // `m_swarm_last_seen_complete` of `second_tick`); the latest kept
@@ -980,6 +1056,23 @@ impl Live {
         self.store.is_none() && self.layout.is_some()
     }
 
+    // Where it moves now that it is complete, while it owes that move.
+    pub(super) fn landing_to(&self) -> Option<&String> {
+        self.record.move_to.as_ref().filter(|_| self.complete())
+    }
+
+    // It downloads where it is not to stay: a location asked for is where
+    // it moves once complete.
+    pub(super) fn lands_later(&self) -> bool {
+        self.record.move_to.is_some() && !self.complete()
+    }
+
+    // It owes no move to its save folder from here.
+    pub(super) fn landed(&mut self) {
+        self.record.move_to = None;
+        self.move_failed = None;
+    }
+
     // Everything the state is read from, with the session reporting
     // `engine`.
     pub fn observed(&self, engine: Engine) -> Observed {
@@ -995,12 +1088,27 @@ impl Live {
             Some(DiskHeld::Starting) => true,
             None => false,
         };
-        let engine = self
-            .run_error
-            .clone()
-            .or_else(|| self.copy_error.clone())
-            .or_else(|| self.restore_held.clone())
-            .map_or(engine, Engine::Error);
+        // Stopped in its session for files it may not write: the store
+        // knows which, where the session has words alone.
+        // A copy out of the side store that was refused for them stops it
+        // too.
+        let fault = (matches!(engine, Engine::Error(_)) || self.copy_error.is_some())
+            .then(|| self.store.as_ref()?.linked_fault())
+            .flatten();
+        let engine = match fault {
+            Some(fault) => Engine::Linked(fault),
+            None => self
+                .run_error
+                .clone()
+                .or_else(|| {
+                    let error = self.copy_error.as_ref()?;
+                    Some(format!(
+                        "could not copy a file's bytes out of the side store: {error}"
+                    ))
+                })
+                .or_else(|| self.restore_held.clone())
+                .map_or(engine, Engine::Error),
+        };
         Observed {
             // In no session while its job is yet to come back, it shows that
             // it starts from what was saved, as qBittorrent shows a torrent
@@ -1020,8 +1128,13 @@ impl Live {
             held: self.held.clone(),
             moving: self.moving.is_some(),
             restore_held: self.restore_held.clone(),
+            move_failed: self.move_failed.clone(),
             files_missing: self.files_missing,
             disk_space,
+            listers_unknown: self
+                .store
+                .as_ref()
+                .is_some_and(|store| store.listers_unknown()),
             // Its start was refused by a disk that never holds it.
             disk_too_small: disk_space
                 && self

@@ -1,0 +1,30 @@
+[package]
+name = "weaver-server-rules-jobs"
+description = "Torrents, queue jobs and upload jobs as the rules service reads and changes them"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+tracing = { workspace = true }
+weaver-rules = { workspace = true }
+weaver-server-composition = { path = "../weaver-server-composition" }
+weaver-server-jobs = { path = "../weaver-server-jobs" }
+weaver-server-pipeline = { path = "../weaver-server-pipeline" }
+weaver-server-posting = { path = "../weaver-server-posting" }
+weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-rules = { path = "../weaver-server-rules" }
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
+weaver-server-settings = { path = "../weaver-server-settings" }
+weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
+weaver-server-torrents = { path = "../weaver-server-torrents" }
+
+[dev-dependencies]
+async-trait = "0.1"
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+url = { workspace = true }
+weaver-server-pipeline = { path = "../weaver-server-pipeline", features = ["test-support"] }
+weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }

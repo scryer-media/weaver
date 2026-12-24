@@ -24,6 +24,8 @@ pub struct FetchAttempt {
     // The attempt's latest dial went through its path and was taken on the
     // leg: what a request on it fails of next is the destination's doing.
     carried: std::sync::atomic::AtomicBool,
+    // Told as a dial goes through.
+    connected: tokio::sync::Notify,
     setups: Mutex<Vec<weaver_tunnel::pipe::SetupHandle>>,
     last_member: bool,
     // The leg's final attempt this sync: no later rung, and no direct
@@ -57,6 +59,10 @@ impl FetchAttempt {
     // lookup on it since.
     pub fn carried(&self) -> bool {
         self.carried.load(std::sync::atomic::Ordering::Acquire)
+    }
+    // Waits for a dial of the attempt to go through its path.
+    pub async fn connected(&self) {
+        self.connected.notified().await;
     }
     // The proxy the attempt's path leaves through, when it leaves through
     // one.
@@ -213,6 +219,7 @@ impl TunnelProvider for FetchAttempt {
             .map_err(|error| self.dial_failed(error))?;
         self.carried
             .store(true, std::sync::atomic::Ordering::Release);
+        self.connected.notify_one();
         let outcome = dialed.outcome.clone();
         observed.on_failure(move || outcome.failed());
         let outcome = dialed.outcome.clone();
@@ -357,7 +364,10 @@ impl NetworkRuntime {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             // The search for SMB servers asks each one that answers what it is.
-            Consumer::Outbound | Consumer::SignIn | Consumer::ShareDiscovery => Purpose::Outbound,
+            Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::CrossSeedSearch
+            | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err("a server's route does not carry fetches".into());
             }
@@ -382,6 +392,7 @@ impl NetworkRuntime {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             Consumer::Outbound
             | Consumer::SignIn
+            | Consumer::CrossSeedSearch
             | Consumer::Server(_)
             | Consumer::Post(_)
             | Consumer::Share(_)
@@ -474,6 +485,7 @@ impl NetworkRuntime {
                         rung: rung_index,
                         transport_error: Mutex::new(None),
                         carried: Default::default(),
+                        connected: Default::default(),
                         setups: Mutex::new(Vec::new()),
                         last_member: true,
                         last_attempt: false,
@@ -537,6 +549,7 @@ impl NetworkRuntime {
                         rung: rung_index,
                         transport_error: Mutex::new(None),
                         carried: Default::default(),
+                        connected: Default::default(),
                         setups: Mutex::new(Vec::new()),
                         last_member: member_index + 1 == count,
                         last_attempt: false,
@@ -568,6 +581,7 @@ impl NetworkRuntime {
                     rung: direct_rung,
                     transport_error: Mutex::new(None),
                     carried: Default::default(),
+                    connected: Default::default(),
                     setups: Mutex::new(Vec::new()),
                     last_member: true,
                     last_attempt: false,

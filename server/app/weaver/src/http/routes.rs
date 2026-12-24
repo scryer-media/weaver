@@ -107,6 +107,28 @@ pub(super) fn build_backup_routes(backup_request_limit: usize) -> Router {
         .nest("/api/backup", uploads)
 }
 
+pub(super) fn build_torrent_import_routes(
+    imports: super::torrent_import::TorrentImports,
+) -> Router {
+    use super::torrent_import::{IMPORT_BODY_LIMIT_BYTES, QUEUE_BODY_LIMIT_BYTES};
+    use axum::extract::DefaultBodyLimit;
+
+    // A limit the handler reads the body under, not one in front of it: the
+    // caller is checked first, and a body past it is answered with a code.
+    Router::new()
+        .route(
+            "/api/import/qbittorrent/torrent",
+            post(super::torrent_import::torrent_import_handler)
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/api/import/qbittorrent/queue",
+            post(super::torrent_import::queue_import_handler)
+                .layer(DefaultBodyLimit::max(QUEUE_BODY_LIMIT_BYTES)),
+        )
+        .layer(Extension(imports))
+}
+
 pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
     let super::ServerRuntime {
         schema,
@@ -176,6 +198,25 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         security: Arc::clone(&request_security),
         oauth: Default::default(),
     };
+    let job_torrents = super::jobs::JobTorrents(torrents.clone());
+    let torrent_imports = super::torrent_import::TorrentImports::new(torrents.clone());
+    let gate_auth = Arc::new(request_auth.clone());
+    let gate_base_url = base_url_ext.clone();
+    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
+        super::pairing::refuse_other_devices(
+            Arc::clone(&gate_auth),
+            gate_base_url.clone(),
+            req,
+            next,
+        )
+    });
+    let metrics_of_metadata = http_metrics.clone();
+    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone())
+        .layer(other_devices_gate.clone())
+        .layer(middleware::from_fn(move |req, next| {
+            let http_metrics = metrics_of_metadata.clone();
+            async move { super::request_metrics::track_requests(http_metrics, req, next).await }
+        }));
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -192,6 +233,24 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         super::torrent_facade::Api::LATEST,
         Some(Arc::clone(&disk_space)),
     );
+    let sabnzbd_context = super::sabnzbd::SabnzbdFacadeContext::new(
+        db.clone(),
+        handle.clone(),
+        pipeline_state.clone(),
+        config.clone(),
+        auth_cache.clone(),
+        api_key_cache.clone(),
+        session_token.clone(),
+        security.clone(),
+        rss.clone(),
+        watch_folder.clone(),
+        scheduled_resume.clone(),
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Complete),
+        super::sabnzbd::Api::LATEST,
+    )
+    .with_download_capacity(
+        disk_space.reader(weaver_server_core::operations::StorageRoot::Intermediate),
+    );
     let nzbget_context = super::nzbget::NzbgetFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -201,7 +260,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         api_key_cache.clone(),
         session_token.clone(),
         security.clone(),
-        rss,
+        rss.clone(),
         watch_folder,
         scheduled_resume,
         disk_space.reader(weaver_server_core::operations::StorageRoot::Complete),
@@ -229,17 +288,6 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             stored_names: Default::default(),
         },
     );
-
-    let gate_auth = Arc::new(request_auth.clone());
-    let gate_base_url = base_url_ext.clone();
-    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
-        super::pairing::refuse_other_devices(
-            Arc::clone(&gate_auth),
-            gate_base_url.clone(),
-            req,
-            next,
-        )
-    });
 
     let inner = Router::new()
         .route("/metrics", get(super::metrics::metrics_handler))
@@ -271,6 +319,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 .post(super::jobs::job_output_file_download_handler),
         )
         .merge(build_backup_routes(backup_request_limit))
+        .merge(build_torrent_import_routes(torrent_imports))
+        .route("/api/announce", post(super::announce::announce_handler))
         .route("/api/system/restart", post(super::system::restart_handler))
         .route(
             "/api/system/diagnostics",
@@ -291,6 +341,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
         .merge(super::oidc::routes())
+        .merge(super::passkey::routes())
         .merge(super::oauth::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
@@ -300,6 +351,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         // is asking.
         .merge(
             nzbget_rpc_routes
+                .merge(super::sabnzbd::build_sabnzbd_routes(sabnzbd_context))
                 .merge(super::torrent_facade::build_torrent_facade_routes(
                     torrent_availability,
                     torrent_facade,
@@ -325,13 +377,23 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 .data::<weaver_server_core::auth::pairing::PairingService>()
                 .cloned(),
         ))
+        // The ceremonies under way are shared with the settings that add
+        // passkeys.
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::Passkeys>()
+                .cloned()
+                .unwrap_or_default(),
+        ))
         .layer(Extension(schema))
         .layer(Extension(backup))
+        .layer(Extension(rss))
         .layer(Extension(db))
         .layer(Extension(auth_cache))
         .layer(Extension(login_limiter))
         .layer(Extension(api_key_cache))
         .layer(Extension(request_auth))
+        .layer(Extension(job_torrents))
         .layer(Extension(metrics_exporter))
         // The diagnostics package reads the configured storage roots, so the
         // shared config is published alongside the collectors below rather than
@@ -359,7 +421,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         inner
     };
     if base_url.is_empty() {
-        inner
+        inner.merge(oauth_metadata)
     } else {
         // The inner router's `.route("/", ...)` is hoisted as an exact match for
         // `{base_url}` by axum's nest, but `{base_url}/` (trailing slash) falls
@@ -372,6 +434,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                     .layer(other_devices_gate),
             )
             .nest(&base_url, inner)
+            .merge(oauth_metadata)
             .merge(script_callbacks.expect("nonempty base URL has script callback routes"))
     }
 }
@@ -548,6 +611,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn torrent_import_routes_resolve_at_the_root_and_under_a_base() {
+        for prefix in ["", "/weaver"] {
+            let routes = build_torrent_import_routes(
+                super::super::torrent_import::TorrentImports::new(None),
+            );
+            let app = if prefix.is_empty() {
+                routes
+            } else {
+                Router::new().nest(prefix, routes)
+            }
+            .route_layer(middleware::from_fn(
+                |path: axum::extract::MatchedPath, _request: Request<Body>, _next: Next| async move {
+                    path.as_str().to_owned()
+                },
+            ));
+            for path in ["torrent", "queue"] {
+                let uri = format!("{prefix}/api/import/qbittorrent/{path}");
+                let response = app
+                    .clone()
+                    .oneshot(Request::post(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(body.as_ref(), uri.as_bytes());
+            }
+        }
+    }
+
     fn guarded_router(security: RuntimeSecurityConfig, hits: Arc<AtomicUsize>) -> Router {
         let router = Router::new().fallback(move || {
             let hits = Arc::clone(&hits);
@@ -578,6 +673,8 @@ mod tests {
             (Method::GET, "/graphql/ws"),
             (Method::POST, "/jsonrpc"),
             (Method::POST, "/api/backup/restore"),
+            (Method::POST, "/api/import/qbittorrent/torrent"),
+            (Method::POST, "/api/import/qbittorrent/queue"),
             (Method::GET, "/metrics"),
         ] {
             let request = Request::builder()

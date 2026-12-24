@@ -227,9 +227,11 @@ fn refused(error: weaver_torrent::TooManyBans) -> ActionError {
 // The trackers `edit` makes of the torrent's list, as they are kept, or why
 // the edit is refused. One held because its stored secrets do not decrypt
 // lists no tracker it could not open: an edit would write the list back
-// without them, so none is taken until the key is back.
+// without them, so none is taken until the key is back. A tracker the list
+// did not hold is one `named_by` names.
 fn edited(
     torrent: &super::Live,
+    named_by: NamedBy,
     edit: impl FnOnce(Vec<TrackerEntry>) -> Result<Vec<TrackerEntry>, ActionError>,
 ) -> Result<TrackerEdit, ActionError> {
     if let Some(why) = &torrent.sealed {
@@ -242,16 +244,28 @@ fn edited(
     tracker_urls(&trackers)?;
     // An earlier session could have marked the torrent before the mark
     // reached its row. Preserve it even if this edit removes that tracker.
-    let was_i2p = torrent.record.i2p
-        || torrent.attached.as_ref().map_or_else(
-            || super::on_i2p(listed),
-            |attached| attached.handle.is_i2p(),
-        );
+    let was_i2p = is_on_i2p(torrent);
     Ok(TrackerEdit::new(
         torrent.record.job_id,
-        named_as_listed(listed, tidy_trackers(trackers)),
+        named_as_listed(listed, tidy_trackers(trackers), named_by),
         was_i2p,
     ))
+}
+
+// Whether the torrent is on the I2P network.
+fn is_on_i2p(torrent: &super::Live) -> bool {
+    torrent.record.i2p
+        || torrent.attached.as_ref().map_or_else(
+            || super::on_i2p(&torrent.trackers),
+            |attached| attached.handle.is_i2p(),
+        )
+}
+
+// What a torrent took of the trackers another metainfo of it names.
+pub(super) struct Merged {
+    pub(super) added: usize,
+    // Those it does not list that are of the other network.
+    pub(super) left_out: usize,
 }
 
 // The web seeds a magnet holds until its metainfo, with `removed` taken
@@ -306,9 +320,13 @@ pub fn without_urls(mut trackers: Vec<TrackerEntry>, urls: &[String]) -> Vec<Tra
     trackers
 }
 
-// Each of `trackers` as whoever first named its URL in `listed`, and as the
-// operator when `listed` does not name it.
-pub fn named_as_listed(listed: &[TrackerEntry], trackers: Vec<TrackerEntry>) -> Vec<TrackerEntry> {
+// Each of `trackers` as whoever first named its URL in `listed`, and as
+// `newly` when `listed` does not name it.
+pub fn named_as_listed(
+    listed: &[TrackerEntry],
+    trackers: Vec<TrackerEntry>,
+    newly: NamedBy,
+) -> Vec<TrackerEntry> {
     let mut named: HashMap<&str, NamedBy> = HashMap::with_capacity(listed.len());
     for known in listed {
         named.entry(known.url.as_str()).or_insert(known.named_by);
@@ -316,10 +334,7 @@ pub fn named_as_listed(listed: &[TrackerEntry], trackers: Vec<TrackerEntry>) -> 
     trackers
         .into_iter()
         .map(|tracker| TrackerEntry {
-            named_by: named
-                .get(tracker.url.as_str())
-                .copied()
-                .unwrap_or(NamedBy::Operator),
+            named_by: named.get(tracker.url.as_str()).copied().unwrap_or(newly),
             ..tracker
         })
         .collect()
@@ -872,15 +887,67 @@ impl TorrentService {
         self.ensure(&[job_id]).await;
         let (live, admission) = self.live_for_trackers(&[job_id]).await;
         let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
-        let edit = edited(torrent, edit)?;
-        let stored = self
-            .commit_trackers(live, admission, vec![edit])
-            .await
-            .map_err(ActionError::State)?;
+        let edit = edited(torrent, NamedBy::Operator, edit)?;
+        let stored = self.commit_trackers(live, admission, vec![edit]).await?;
         if !stored.contains(&job_id) {
             return Err(ActionError::NotFound(job_id));
         }
         Ok(())
+    }
+
+    /// Adds those of `trackers`, the ones another metainfo of the torrent
+    /// names, that it does not list yet, after its last tier and in tiers of
+    /// their own. They are asked as any its own metainfo names, not as the
+    /// operator's. A private torrent gains none, and none changes the network
+    /// a torrent is on.
+    pub(super) async fn merge_trackers(
+        &self,
+        job_id: JobId,
+        trackers: Vec<TrackerEntry>,
+    ) -> Result<Merged, ActionError> {
+        self.ensure(&[job_id]).await;
+        let (live, admission) = self.live_for_trackers(&[job_id]).await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        if torrent.record.private {
+            return Ok(Merged {
+                added: 0,
+                left_out: 0,
+            });
+        }
+        let listed: HashSet<&str> = torrent
+            .trackers
+            .iter()
+            .map(|tracker| tracker.url.as_str())
+            .collect();
+        let mut new = tidy_trackers(trackers);
+        new.retain(|tracker| !listed.contains(tracker.url.as_str()));
+        let named = new.len();
+        let i2p = is_on_i2p(torrent);
+        new.retain(|tracker| super::on_i2p(std::slice::from_ref(tracker)) == i2p);
+        let merged = Merged {
+            added: new.len(),
+            left_out: named - new.len(),
+        };
+        if new.is_empty() {
+            return Ok(merged);
+        }
+        let edit = edited(torrent, NamedBy::Torrent, |mut trackers| {
+            let next = trackers
+                .iter()
+                .map(|tracker| tracker.tier + 1)
+                .max()
+                .unwrap_or(0);
+            trackers.extend(new.into_iter().map(|tracker| TrackerEntry {
+                tier: next.saturating_add(tracker.tier),
+                ..tracker
+            }));
+            Ok(trackers)
+        })?;
+        let stored = self.commit_trackers(live, admission, vec![edit]).await?;
+        if !stored.contains(&job_id) {
+            return Err(ActionError::NotFound(job_id));
+        }
+        Ok(merged)
     }
 
     /// `add_trackers` on each of `job_ids`, as one unit (`edit_trackers_many`).
@@ -943,7 +1010,7 @@ impl TorrentService {
                     outcome.insert(job_id, Err(ActionError::NotFound(job_id)));
                     continue;
                 };
-                match edited(torrent, &edit) {
+                match edited(torrent, NamedBy::Operator, &edit) {
                     Ok(edit) => edits.push(edit),
                     Err(error) => {
                         outcome.insert(job_id, Err(error));
@@ -960,7 +1027,7 @@ impl TorrentService {
                 let result = match &stored {
                     Ok(stored) if stored.contains(&id) => Ok(()),
                     Ok(_) => Err(ActionError::NotFound(id)),
-                    Err(error) => Err(ActionError::State(error.clone())),
+                    Err(error) => Err(error.clone()),
                 };
                 outcome.insert(id, result);
             }
@@ -975,13 +1042,13 @@ impl TorrentService {
         mut live: TrackerWrite,
         admission: tokio::sync::OwnedMutexGuard<()>,
         edits: Vec<TrackerEdit>,
-    ) -> Result<HashSet<JobId>, String> {
+    ) -> Result<HashSet<JobId>, ActionError> {
         if self
             .inner
             .stopping
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            return Err("the torrent service is stopping".to_owned());
+            return Err(ActionError::Stopping);
         }
         let service = self.clone();
         tokio::spawn(async move {
@@ -1064,8 +1131,8 @@ impl TorrentService {
             Ok::<_, crate::StateError>(written)
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(state_error)
+        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(state_error(error)))
     }
 
     // Never use either set of trackers until their stored authority is

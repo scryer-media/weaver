@@ -1932,6 +1932,7 @@ fn nzbget_script_result(
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1,
+        confinement: Default::default(),
     }
 }
 
@@ -5258,6 +5259,8 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
     )
     .unwrap();
     handle.set_proxy_runtime(proxies.clone());
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     let application_upgrade =
@@ -5295,6 +5298,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
             config.clone(),
         ),
         update_check,
+        starter_lists,
         application_upgrade,
         schedules: Arc::new(RwLock::new(vec![])),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity(),
@@ -5329,9 +5333,12 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        script_runtimes: None,
         posting: None,
         torrent_create: None,
+        rules: None,
         oidc_sign_in: None,
+        webhooks: None,
     });
     let app = nzbget_test_router(
         db.clone(),

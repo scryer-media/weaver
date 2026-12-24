@@ -1,0 +1,12 @@
+# Write. Switches the search of the indexers for cross-seeds on or off.
+# On, complete torrents are searched for on every enabled indexer, over the
+# cross-seed search route, and what matches is added and announced. Needs the
+# operator's yes. Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetCrossSeedSearch($enabled: Boolean!) {
+  updateSettings(input: { torrent: { crossSeedSearch: $enabled } }) {
+    torrent {
+      crossSeedSearch
+    }
+  }
+}

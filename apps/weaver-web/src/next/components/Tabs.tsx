@@ -10,6 +10,8 @@ export interface TabDefinition<T extends string> {
   label: string;
   /** Rendered 6px after the label in mono. Omit for tabs that have no count. */
   count?: number;
+  /** Shown and not offered. */
+  disabled?: boolean;
 }
 
 /**
@@ -61,13 +63,16 @@ export function Tabs<T extends string>({
               data-testid={
                 testId === undefined ? undefined : testIds.tab(testId, tab.id)
               }
+              disabled={tab.disabled}
               onClick={() => onSelect(tab.id)}
               aria-pressed={isActive}
               className={cn(
                 "relative h-[39px] flex-none text-[13px] whitespace-nowrap wv-touch:h-11 wv-touch:text-[14px]",
                 isActive
                   ? "font-medium text-wv-strong"
-                  : "text-wv-muted hover:text-wv-secondary",
+                  : tab.disabled
+                    ? "cursor-default text-wv-disabled opacity-50"
+                    : "text-wv-muted hover:text-wv-secondary",
               )}
             >
               {tab.label}

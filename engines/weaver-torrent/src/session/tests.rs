@@ -1659,7 +1659,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(private.is_private());
     assert_eq!(private.shared().tracker_tiers(), own_tiers());
     assert_eq!(
-        session.announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE),
+        session
+            .announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE)
+            .tiers,
         own_tiers()
     );
 
@@ -1671,7 +1673,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     let mut with_session = with_added.clone();
     with_session.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(public.shared().tracker_tiers(), public.networks()),
+        session
+            .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .tiers,
         with_session
     );
 
@@ -1684,7 +1688,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(!all_off.is_private());
     assert_eq!(all_off.shared().tracker_tiers(), with_added);
     assert_eq!(
-        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.networks()),
+        session
+            .announce_tiers(all_off.shared().tracker_tiers(), all_off.networks())
+            .tiers,
         with_session
     );
 
@@ -1744,6 +1750,7 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     assert_eq!(
         session
             .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .tiers
             .concat(),
         announced
     );
@@ -1765,6 +1772,7 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     assert_eq!(
         session
             .announce_tiers(private.shared().tracker_tiers(), private.networks())
+            .tiers
             .concat(),
         vec![Tracker::torrent(url(own))]
     );
@@ -1774,7 +1782,9 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     let mut announced = own_tiers();
     announced.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(off.shared().tracker_tiers(), off.networks()),
+        session
+            .announce_tiers(off.shared().tracker_tiers(), off.networks())
+            .tiers,
         announced
     );
 
@@ -2521,7 +2531,7 @@ async fn a_torrent_on_i2p_announces_to_its_i2p_trackers_alone() {
         &["http://c.I2P./announce"],
     ]);
     assert_eq!(
-        session.announce_tiers(own, super::Networks::I2P),
+        session.announce_tiers(own, super::Networks::I2P).tiers,
         tiers(&[&["http://a.i2p/announce"], &["http://c.I2P./announce"]])
     );
 }

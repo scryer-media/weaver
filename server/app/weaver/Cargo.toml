@@ -33,10 +33,14 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 weaver-server-api = { path = "../../crates/weaver-server-api", default-features = false }
+weaver-server-import = { path = "../../crates/weaver-server-import" }
+weaver-server-import-torrents = { path = "../../crates/weaver-server-import-torrents" }
+weaver-server-rules-jobs = { path = "../../crates/weaver-server-rules-jobs" }
+weaver-server-rules-store = { path = "../../crates/weaver-server-rules-store" }
 # The tray resolves the running `.app` bundle with the shared classifier, and
 # the Windows upgrade helper runs from a copy of this binary. Pinned to the same
 # signed tag the server core uses, so one version lands in the lock file.
-application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.4" }
+application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.6" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 weaver-log-throttle = { workspace = true }
@@ -89,6 +93,8 @@ aws-lc-rs = { workspace = true }
 weaver-server-oidc = { path = "../../crates/weaver-server-oidc" }
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false, features = ["test-support"] }
 tower = { workspace = true, default-features = false }
+# The piece hashes of the torrents the tests make.
+sha1 = { workspace = true }
 # `test-util` for the paused clocks in this crate's own tests, which must not
 # compile only when another workspace member's dev-dependencies are built too.
 tokio = { workspace = true, features = ["test-util"] }

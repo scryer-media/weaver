@@ -218,6 +218,34 @@ fn settings_bound_concurrency_and_require_a_grace_period() {
 }
 
 #[test]
+fn a_sandbox_that_is_off_cannot_be_required() {
+    use crate::post_processing::confinement::CONFINE_SCRIPTS_DEFAULT;
+    use crate::post_processing::model::PostProcessingValidationError;
+
+    let mut settings = PostProcessingSettings::default();
+    assert_eq!(settings.confine_scripts, CONFINE_SCRIPTS_DEFAULT);
+    for (confine, require, saved) in [
+        (true, true, Ok(())),
+        (true, false, Ok(())),
+        (false, false, Ok(())),
+        (
+            false,
+            true,
+            Err(PostProcessingValidationError::RequiredSandboxOff),
+        ),
+    ] {
+        settings.confine_scripts = confine;
+        settings.require_confinement = require;
+        assert_eq!(settings.validate(), saved);
+    }
+    // Settings stored before there was a choice take the default.
+    let mut stored = serde_json::to_value(PostProcessingSettings::default()).unwrap();
+    stored.as_object_mut().unwrap().remove("confine_scripts");
+    let read: PostProcessingSettings = serde_json::from_value(stored).unwrap();
+    assert_eq!(read.confine_scripts, CONFINE_SCRIPTS_DEFAULT);
+}
+
+#[test]
 fn unacceptable_extension_patterns_are_normalized_and_match_final_extensions() {
     let settings = PostProcessingSettings {
         unacceptable_extensions: vec![

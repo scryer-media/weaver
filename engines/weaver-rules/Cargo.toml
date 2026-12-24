@@ -1,0 +1,13 @@
+[package]
+name = "weaver-rules"
+description = "Rules written in Rego, judged against one subject at a time"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+# `time` stays off: a rule must not read the clock.
+regorus = { version = "=0.14.1", default-features = false, features = ["arc", "std", "regex", "cache"] }
+thiserror = { workspace = true }
+blake3 = { workspace = true }

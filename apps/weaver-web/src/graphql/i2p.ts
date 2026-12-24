@@ -93,6 +93,24 @@ export const I2P_PROPOSED_QUERY = gql`
   }
 `;
 
+export const I2P_SIGNED_QUERY = gql`
+  query I2pSignedList {
+    i2pSignedList {
+      release
+      json
+    }
+  }
+`;
+
+export const I2P_FETCH_MUTATION = gql`
+  mutation FetchI2pList {
+    fetchI2pList {
+      release
+      json
+    }
+  }
+`;
+
 export const I2P_PREVIEW_QUERY = gql`
   query PreviewI2pList($json: String!) {
     previewI2pList(json: $json) {

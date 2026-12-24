@@ -25,10 +25,6 @@ pub(super) struct Probes {
     pending: HashMap<(TunnelId, [u8; 8]), Test>,
     expires: Option<Instant>,
     confirmed: HashSet<TunnelId>,
-    // The demand sample: cells each tunnel carried this round, our own
-    // sends included, and the most any one carried.
-    flowed: HashMap<TunnelId, u32>,
-    busiest: u32,
     // Inbound tunnels that delivered a message this round. Only arrival
     // proves a tunnel: a send into an outbound tunnel proves nothing about
     // its far hops, which only a returned test does.
@@ -57,8 +53,6 @@ impl Probes {
             pending: HashMap::new(),
             expires: None,
             confirmed: HashSet::new(),
-            flowed: HashMap::new(),
-            busiest: 0,
             delivered: HashSet::new(),
             missed: HashSet::new(),
         }
@@ -66,23 +60,11 @@ impl Probes {
     pub fn deadline(&self) -> Instant {
         self.expires.map_or(self.next, |at| self.next.min(at))
     }
-    /// Counts `cells` carried by tunnel `id` in the demand sample.
-    pub fn flow(&mut self, id: TunnelId, cells: u8) {
-        let count = self.flowed.entry(id).or_default();
-        *count = count.saturating_add(u32::from(cells));
-        self.busiest = self.busiest.max(*count);
-    }
-    /// A message arrived through inbound tunnel `id`: it is counted in the
-    /// demand sample and is alive this round.
+    /// A message arrived through inbound tunnel `id`: it is alive this
+    /// round.
     fn arrived(&mut self, id: TunnelId) {
-        self.flow(id, 0);
         self.delivered.insert(id);
         self.missed.remove(&id);
-    }
-    // Only a new probe round resets activity. Reply timeouts and
-    // individual path changes must not shorten the demand sample.
-    pub fn outbound_sample(&self, now: Instant) -> Option<u64> {
-        (now >= self.next).then_some(u64::from(self.busiest) * 1024)
     }
     pub(super) fn detach(&mut self, id: TunnelId) {
         self.pending
@@ -90,7 +72,6 @@ impl Probes {
         if self.pending.is_empty() {
             self.expires = None;
         }
-        self.flowed.remove(&id);
         self.delivered.remove(&id);
         self.confirmed.remove(&id);
         self.missed.remove(&id);
@@ -170,9 +151,7 @@ impl Probes {
         let [ins, outs] = live;
         let active: HashSet<_> = ins.iter().chain(outs).copied().collect();
         self.missed.retain(|id| active.contains(id));
-        self.flowed.clear();
         self.delivered.clear();
-        self.busiest = 0;
         if ins.is_empty() || outs.is_empty() {
             return failed;
         }
@@ -242,65 +221,6 @@ fn pairings<'a>(
             outs[index % outs.len()],
         )
     })
-}
-
-#[test]
-fn idle_tunnels_and_early_probe_expiry_do_not_reduce_renewal_demand() {
-    let sim = crate::sim::Simulation::new(UNIX_EPOCH);
-    let mut env = sim.env(31);
-    let mut probes = Probes::new(env.now());
-    let mut demand = Demand::new(env.now());
-    let mut pool = tunnels::Pool::new(
-        RouterHash::new([1; 32]),
-        Generation(1),
-        Budget::new(64).unwrap(),
-        8,
-    )
-    .unwrap();
-    let live = [
-        vec![TunnelId::fixture(1)],
-        (2..=4).map(TunnelId::fixture).collect(),
-    ];
-    let links = Links::default();
-    let mut requests = Vec::new();
-    let mut now = env.now();
-    let mut update = |probes: &mut Probes| {
-        probes.update(
-            Owner::Router,
-            &live,
-            &mut pool,
-            &links,
-            &mut env,
-            &mut requests,
-        );
-    };
-    for &active in &live[1][..2] {
-        let round = probes.next - now;
-        // One sticky sender sustains 300 cells/s. A different path has
-        // a little traffic and the third is idle.
-        for _ in 0..round.as_secs() * 3 {
-            probes.flow(active, 50);
-        }
-        probes.expires = Some(now + Duration::from_secs(15));
-        sim.advance(Duration::from_secs(15));
-        update(&mut probes);
-        assert!(
-            probes
-                .outbound_sample(now + Duration::from_secs(15))
-                .is_none()
-        );
-        for _ in 0..round.as_secs() * 3 {
-            probes.flow(active, 50);
-        }
-        probes.flow(live[1][2], 2);
-        sim.advance(round - Duration::from_secs(15));
-        now += round;
-        demand.sample(now, 0, 1, probes.outbound_sample(now).unwrap());
-        assert_eq!(demand.per_tunnel[1], 300 * 1024);
-        update(&mut probes);
-        assert!(probes.outbound_sample(now).is_none());
-    }
-    assert_eq!(probes.outbound_sample(probes.next), Some(0));
 }
 
 /// A test message: a DeliveryStatus clove sealed under a fresh one-time
@@ -561,10 +481,9 @@ mod liveness {
         let mut rig = Rig::new([vec![inbound], vec![outbound]]);
         for round in 0..2u8 {
             rig.open_round(inbound, outbound, [round; 8]);
-            // We keep sending into the outbound tunnel, and the inbound
-            // one keeps delivering.
+            // The inbound tunnel keeps delivering. What we send into the
+            // outbound one is no evidence and is not told to the probes.
             for _ in 0..30 {
-                rig.probes.flow(outbound, 50);
                 rig.probes.arrived(inbound);
             }
             let failed = rig.lapse();
@@ -589,14 +508,13 @@ mod liveness {
     }
 
     #[test]
-    fn a_send_clears_no_mark_and_a_returned_test_does() {
+    fn only_a_returned_test_clears_an_outbound_mark() {
         let (inbound, outbound) = (TunnelId::fixture(1), TunnelId::fixture(2));
         let mut rig = Rig::new([vec![inbound], vec![outbound]]);
         rig.open_round(inbound, outbound, [1; 8]);
         assert!(rig.lapse().is_empty());
         assert!(rig.probes.missed.contains(&outbound));
         rig.open_round(inbound, outbound, [2; 8]);
-        rig.probes.flow(outbound, 50);
         assert!(rig.probes.missed.contains(&outbound));
         let reply = sealed(&[3; 32], [2; 8], MessageType::DeliveryStatus);
         let reply = Message::parse(Header::Standard, &reply, 256).unwrap();
@@ -617,62 +535,6 @@ mod liveness {
             for id in ins.iter().chain(&outs) {
                 assert!(pairs.iter().any(|&(i, o)| i == *id || o == *id));
             }
-        }
-    }
-
-    // The demand sample as it was kept before arrival and sends were told
-    // apart: every send and every arrival counted, cleared each round.
-    #[derive(Default)]
-    struct Before {
-        flowed: HashMap<TunnelId, u32>,
-        busiest: u32,
-    }
-
-    impl Before {
-        fn flow(&mut self, id: TunnelId, cells: u8) {
-            let count = self.flowed.entry(id).or_default();
-            *count = count.saturating_add(u32::from(cells));
-            self.busiest = self.busiest.max(*count);
-        }
-    }
-
-    #[test]
-    fn the_demand_sample_is_the_same_as_before_for_the_same_traffic() {
-        let ids: Vec<_> = (1..=6).map(TunnelId::fixture).collect();
-        let mut rig = Rig::new([ids[..3].to_vec(), ids[3..].to_vec()]);
-        let mut before = Before::default();
-        let mut seed = 0x9e37_79b9_u32;
-        for step in 0..2000 {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let id = ids[(seed >> 8) as usize % ids.len()];
-            let cells = (seed >> 16) as u8;
-            match (seed >> 24) % 16 {
-                0..=8 => {
-                    rig.probes.flow(id, cells);
-                    before.flow(id, cells);
-                }
-                9..=13 => {
-                    rig.probes.arrived(id);
-                    before.flow(id, 0);
-                }
-                14 => {
-                    rig.probes.detach(id);
-                    before.flowed.remove(&id);
-                }
-                _ => {
-                    let due = rig.probes.next;
-                    rig.sim.advance(due - rig.env.now());
-                    assert_eq!(
-                        rig.probes.outbound_sample(due),
-                        Some(u64::from(before.busiest) * 1024),
-                        "step {step}"
-                    );
-                    rig.update();
-                    before = Before::default();
-                }
-            }
-            assert!(rig.probes.flowed == before.flowed, "step {step}");
-            assert_eq!(rig.probes.busiest, before.busiest, "step {step}");
         }
     }
 }

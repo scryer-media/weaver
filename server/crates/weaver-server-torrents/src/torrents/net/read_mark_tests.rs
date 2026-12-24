@@ -62,7 +62,7 @@ async fn a_tunnel_stream_with_a_mark_hands_the_readers_marks_to_its_socket() {
     let (ours, fd, mut theirs) = pair().await;
     let (stream, mark) = weaver_tunnel::marked(ours);
     assert!(mark.is_some(), "a kernel socket here takes a mark");
-    let (read, _write) = halves(DialedStream::Tunnel(stream), mark);
+    let (read, _write) = halves(DialedStream::Tunnel(stream), mark, &Arc::default());
     let mut read = Counted {
         read,
         outcome: Arc::new(ConnectionOutcome::default()),
@@ -92,7 +92,7 @@ async fn a_tunnel_stream_with_a_mark_hands_the_readers_marks_to_its_socket() {
 async fn a_tunnel_stream_without_a_mark_reads_as_before() {
     let (ours, fd, mut theirs) = pair().await;
     let before = low_water(fd);
-    let (read, _write) = halves(DialedStream::Tunnel(Box::new(ours)), None);
+    let (read, _write) = halves(DialedStream::Tunnel(Box::new(ours)), None, &Arc::default());
     let mut read = Counted {
         read,
         outcome: Arc::new(ConnectionOutcome::default()),

@@ -255,8 +255,8 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT job_id, output_dir, archived_at, archived_file_count,
-                                archived_file_bytes
+                        "SELECT job_id, protocol, output_dir, archived_at,
+                                archived_file_count, archived_file_bytes
                            FROM job_history
                           WHERE job_id IN ({placeholders})"
                     ),
@@ -267,6 +267,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
                     states.insert(
                         weaver_server_base::jobs::ids::JobId(row.i64("job_id")? as u64),
                         HistoryFileState {
+                            protocol: history_protocol(&row.text("protocol")?)?,
                             output_dir: row.opt_text("output_dir")?,
                             archived_at: row.opt_i64("archived_at")?,
                             archived_file_count: row

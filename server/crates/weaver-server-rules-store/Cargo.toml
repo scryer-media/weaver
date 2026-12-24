@@ -1,0 +1,14 @@
+[package]
+name = "weaver-server-rules-store"
+description = "Rules, the downloads that match them and what was done"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+weaver-server-db = { path = "../weaver-server-db" }
+
+[dev-dependencies]
+weaver-server-composition = { path = "../weaver-server-composition" }

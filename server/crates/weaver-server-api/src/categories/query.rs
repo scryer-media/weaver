@@ -10,7 +10,7 @@ pub(crate) struct CategoriesQuery;
 #[Object]
 impl CategoriesQuery {
     /// List all configured categories.
-    #[graphql(guard = "AdminGuard")]
+    #[graphql(guard = "ControlGuard")]
     async fn categories(&self, ctx: &Context<'_>) -> Result<Vec<Category>> {
         let config = ctx.data::<SharedConfig>()?;
         Ok(

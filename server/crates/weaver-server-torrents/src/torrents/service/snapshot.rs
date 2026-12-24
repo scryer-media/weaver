@@ -13,9 +13,10 @@
 //! libtorrent's state update names, not every torrent).
 //!
 //! A row holds the fields a list shows, the totals of its files and what its
-//! trackers come to, not its files, the bytes of each file or its trackers.
+//! trackers come to, their hosts among it, not its files, the bytes of each
+//! file or its trackers.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -27,6 +28,7 @@ use super::fingerprint::ViewParts;
 use super::listing::{FileTotals, RowPick, Window};
 use crate::jobs::JobId;
 use crate::torrents::{TorrentState, TorrentTracker, TrackerStatus};
+use weaver_server_settings::settings::model::tracker_host;
 
 // The removals kept for a reader to learn from by revision. A reader that
 // last read before the oldest kept is answered as one that never read.
@@ -57,6 +59,8 @@ pub struct TorrentRow {
     // alone can move the row.
     steady: u64,
     whole: u64,
+    // A print of its trackers' addresses: while it stands, so do the hosts.
+    addresses: u64,
 }
 
 // The stamps of the reading a row's view came from, and of the one its tags
@@ -66,6 +70,65 @@ pub struct TorrentRow {
 struct Stamps {
     read: u64,
     tagged: u64,
+}
+
+/// The states some trackers are in, each once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct TrackerStatuses(u8);
+
+impl TrackerStatuses {
+    fn bit(status: TrackerStatus) -> u8 {
+        1 << status as u8
+    }
+
+    pub fn contains(self, status: TrackerStatus) -> bool {
+        self.0 & Self::bit(status) != 0
+    }
+
+    /// Those in it, in the order the states are declared.
+    pub fn iter(self) -> impl Iterator<Item = TrackerStatus> {
+        std::iter::successors(Some(TrackerStatus::NotContacted), |status| match status {
+            TrackerStatus::NotContacted => Some(TrackerStatus::Working),
+            TrackerStatus::Working => Some(TrackerStatus::NotWorking),
+            TrackerStatus::NotWorking => Some(TrackerStatus::TrackerError),
+            TrackerStatus::TrackerError => Some(TrackerStatus::Unreachable),
+            TrackerStatus::Unreachable => Some(TrackerStatus::Disabled),
+            TrackerStatus::Disabled => Some(TrackerStatus::Unsupported),
+            TrackerStatus::Unsupported => None,
+        })
+        .filter(move |status| self.contains(*status))
+    }
+}
+
+impl FromIterator<TrackerStatus> for TrackerStatuses {
+    fn from_iter<I: IntoIterator<Item = TrackerStatus>>(statuses: I) -> Self {
+        Self(
+            statuses
+                .into_iter()
+                .fold(0, |held, status| held | Self::bit(status)),
+        )
+    }
+}
+
+// The host of each tracker, once each, in the order of the tiers.
+fn hosts(trackers: &[TorrentTracker]) -> Arc<[Box<str>]> {
+    let mut seen = HashSet::new();
+    trackers
+        .iter()
+        .filter_map(|tracker| tracker_host(&tracker.url))
+        .filter(|host| seen.insert(host.clone()))
+        .map(String::into_boxed_str)
+        .collect()
+}
+
+// A print of the trackers' addresses, in their order.
+fn addresses(trackers: &[TorrentTracker]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    trackers.len().hash(&mut hasher);
+    for tracker in trackers {
+        tracker.url.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// What a torrent's trackers come to, as a list shows them.
@@ -80,10 +143,20 @@ pub struct TrackerSummary {
     pub error: bool,
     /// A tracker could not be announced to.
     pub other_error: bool,
+    /// The host of each tracker, once each, in lower case and in the order
+    /// of the tiers; no other part of an address. One with none is left out.
+    pub hosts: Arc<[Box<str>]>,
+    /// The states its trackers are in.
+    pub statuses: TrackerStatuses,
 }
 
 impl TrackerSummary {
     pub fn of(view: &TorrentView) -> Self {
+        Self::on(view, hosts(&view.trackers))
+    }
+
+    // `of` with the trackers' hosts in hand.
+    fn on(view: &TorrentView, hosts: Arc<[Box<str>]>) -> Self {
         let any = |pick: fn(&TorrentTracker) -> bool| view.trackers.iter().any(pick);
         Self {
             count: view.trackers.len(),
@@ -104,6 +177,8 @@ impl TrackerSummary {
                         | TrackerStatus::Unsupported
                 )
             }),
+            hosts,
+            statuses: view.trackers.iter().map(|tracker| tracker.status).collect(),
         }
     }
 }
@@ -112,17 +187,29 @@ impl TorrentRow {
     // The row of `view`, read with its trackers, its tags and the bytes of
     // each file, with the totals of its files and its prints. Its
     // attributes are in its prints, not in the row: no reader of the rows
-    // shows them.
-    fn of(view: &TorrentView, totals: FileTotals, (steady, whole): (u64, u64)) -> Self {
+    // shows them. The hosts of its trackers are those of `before`, its row
+    // until now, while their addresses stand.
+    fn of(
+        view: &TorrentView,
+        totals: FileTotals,
+        (steady, whole): (u64, u64),
+        before: Option<&TorrentRow>,
+    ) -> Self {
+        let addresses = addresses(&view.trackers);
+        let hosts = match before {
+            Some(row) if row.addresses == addresses => Arc::clone(&row.trackers.hosts),
+            _ => hosts(&view.trackers),
+        };
         Self {
             view: view.listed(),
             totals,
-            trackers: TrackerSummary::of(view),
+            trackers: TrackerSummary::on(view, hosts),
             listed: 0,
             moved: 0,
             files_moved: 0,
             steady,
             whole,
+            addresses,
         }
     }
 
@@ -144,7 +231,7 @@ impl TorrentRow {
 }
 
 // The view's prints, its tags and files left out, each with its files'
-// totals: the same for a view read with its files and one read without.
+// totals (its trackers are whole in both, so a new host or state moves them): the same for a view read with its files and one read without.
 fn prints(view: &TorrentView, totals: FileTotals) -> (u64, u64) {
     let print = |parts| {
         let mut hasher = DefaultHasher::new();
@@ -169,10 +256,11 @@ pub struct Snapshot {
     // Whether the rows are every torrent's: false from the start of a load
     // of the stored torrents until a publish after it ends.
     unready: AtomicBool,
-    // The stamp of the last reading begun: a reading takes one before it
-    // reads a torrent, and a row is never set from a reading older than the
-    // one it holds, so a publish that read every torrent and lands after a
-    // newer reading of one does not take that torrent back.
+    // The stamp of the last reading begun: a reading takes one under the
+    // live lock it reads the torrents under, so the order of the stamps is
+    // the order of the readings, and a row is never set from a reading older
+    // than the one it holds, so a publish that read every torrent and lands
+    // after a newer reading of one does not take that torrent back.
     stamps: AtomicU64,
     // How many times `rows_of` has read the rows, for tests that count it.
     #[cfg(any(test, feature = "test-support"))]
@@ -283,7 +371,8 @@ impl Snapshot {
         self.unready.store(true, Ordering::Release);
     }
 
-    // A stamp for a reading about to begin, newer than every one before.
+    // A stamp for a reading about to begin, newer than every one before:
+    // taken under the live lock the torrents are read under.
     pub fn stamp(&self) -> u64 {
         self.stamps.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -396,7 +485,7 @@ impl Snapshot {
         self.replace(views, true, self.stamp());
     }
 
-    // `stamp` is the one taken before the views were read.
+    // `stamp` is the one taken under the lock the views were read under.
     pub fn replace(&self, views: &[(TorrentView, FileTotals)], every: bool, stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;
@@ -427,7 +516,8 @@ impl Snapshot {
     }
 
     // The rows of some torrents, read as a publish of every torrent reads
-    // them; the others stand. `stamp` is the one taken before they were read.
+    // them; the others stand. `stamp` is the one taken under the lock they
+    // were read under.
     pub fn put_some(&self, views: &[(TorrentView, FileTotals)], stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;
@@ -439,7 +529,7 @@ impl Snapshot {
     }
 
     // One torrent's view, read whole, or none when it is gone; `stamp` is
-    // the one taken before it was read.
+    // the one taken under the lock it was read under.
     pub fn put_one(&self, job_id: JobId, view: Option<&TorrentView>, stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;
@@ -557,7 +647,7 @@ impl Rows {
             Some(row) if row.steady == prints.0 => row.listed,
             _ => next,
         };
-        let mut row = TorrentRow::of(view, totals, prints);
+        let mut row = TorrentRow::of(view, totals, prints, before.as_deref());
         if &row.view.tags != tags {
             row.view.tags.clone_from(tags);
         }

@@ -1625,11 +1625,13 @@ mod tests {
     }
 
     fn app_security(stored: Option<&str>) -> RuntimeSecurityConfig {
-        let mut security = RuntimeSecurityConfig::default();
-        security.http_bind_address = "127.87.86.1".parse().unwrap();
-        security.bind_address_source = BindAddressSource::Environment;
-        security.device_session = DeviceSession::Open {
-            verifier: "00".repeat(32),
+        let mut security = RuntimeSecurityConfig {
+            http_bind_address: "127.87.86.1".parse().unwrap(),
+            bind_address_source: BindAddressSource::Environment,
+            device_session: DeviceSession::Open {
+                verifier: "00".repeat(32),
+            },
+            ..Default::default()
         };
         security.apply_stored_access_policy_revision(None, None, false);
         security.apply_stored_other_devices(stored);

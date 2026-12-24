@@ -7,6 +7,7 @@
 // connect, an accept and a counter echoed both ways, clean and with loss.
 
 mod bottleneck;
+mod lost_fin;
 mod shallow_receiver;
 mod small_window;
 
@@ -41,6 +42,7 @@ use crate::{
 };
 
 type Datagram = (Instant, SocketAddr, Vec<u8>);
+type Path = Box<dyn FnMut(&crate::raw::UtpHeader) -> bool + Send>;
 
 struct ForcedTimeout {
     dropped_seq_nr: Option<crate::seq_nr::SeqNr>,
@@ -66,6 +68,8 @@ pub(crate) struct LinkEnd {
     pub(crate) acks: AtomicU64,
     pub(crate) data: AtomicU64,
     forced_timeout: Mutex<Option<ForcedTimeout>>,
+    // Sees every datagram this end sends and says whether it is lost.
+    path: Mutex<Option<Path>>,
     // How many datagrams this end takes in one call, and the calls that
     // took more than one.
     run_most: AtomicU64,
@@ -94,6 +98,7 @@ pub(crate) fn link(
         acks: AtomicU64::new(0),
         data: AtomicU64::new(0),
         forced_timeout: Mutex::new(None),
+        path: Mutex::new(None),
         run_most: AtomicU64::new(1),
         runs: AtomicU64::new(0),
     };
@@ -166,6 +171,13 @@ impl LinkEnd {
                 }
             }
             _ => {}
+        }
+        if let Some(loses) = self.path.lock().as_mut() {
+            let (header, _) = crate::raw::UtpHeader::deserialize(buf).unwrap();
+            if loses(&header) {
+                self.lost.fetch_add(1, Ordering::Relaxed);
+                return Ok(buf.len());
+            }
         }
         if self.drop_every > 0 && n > 3 && self.drops(n) {
             self.lost.fetch_add(1, Ordering::Relaxed);

@@ -15,9 +15,10 @@ use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::events::{EventContext, run_event};
+use super::events::{About, EventContext, EventRun, launch_event};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::model::{ScriptEventLabel, ScriptTaskTime};
+use super::offer::ExecutionRefusal;
 use super::runner::CompatibilityFacts;
 use weaver_server_db::persistence::StateError;
 use weaver_server_net::bandwidth::Weekday;
@@ -183,7 +184,7 @@ pub fn spawn_script_evaluator<D: PostprocDatabase>(db: D, config: SharedConfig) 
                 let job = id.clone();
                 let task = tokio::spawn(async move {
                     match run_scheduled_script(&db, &config, &job).await {
-                        Ok(Scheduled::Ran | Scheduled::Gone) => {}
+                        Ok(Scheduled::Ran | Scheduled::Gone | Scheduled::Refused(_)) => {}
                         Err(error) => {
                             tracing::warn!(instance = %job, %error, "scheduled script failed");
                         }
@@ -197,13 +198,15 @@ pub fn spawn_script_evaluator<D: PostprocDatabase>(db: D, config: SharedConfig) 
 
 // What came of a job's occurrence.
 #[derive(Debug, Eq, PartialEq)]
-enum Scheduled {
+pub enum Scheduled {
     Ran,
     // Deleted, turned off or moved to another trigger since it was due.
     Gone,
+    // Scripts may not run: nothing was started.
+    Refused(ExecutionRefusal),
 }
 
-async fn run_scheduled_script<D: PostprocDatabase>(
+pub async fn run_scheduled_script<D: PostprocDatabase>(
     db: &D,
     config: &SharedConfig,
     instance_id: &str,
@@ -226,6 +229,7 @@ async fn run_scheduled_script<D: PostprocDatabase>(
     let config = config.read().await;
     let cwd = PathBuf::from(&config.data_dir);
     let mut context = EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scheduler(task_id),
         category: None,
@@ -245,7 +249,7 @@ async fn run_scheduled_script<D: PostprocDatabase>(
     drop(config);
     let mut nonce = [0_u8; 16];
     getrandom::fill(&mut nonce).map_err(|error| StateError::Database(error.to_string()))?;
-    run_event(
+    let run = launch_event(
         db,
         &mut context,
         &format!("scheduler:{instance_id}:{}", hex::encode(nonce)),
@@ -253,5 +257,8 @@ async fn run_scheduled_script<D: PostprocDatabase>(
         None,
     )
     .await?;
-    Ok(Scheduled::Ran)
+    Ok(match run {
+        EventRun::Ran(_) => Scheduled::Ran,
+        EventRun::Refused(refusal) => Scheduled::Refused(refusal),
+    })
 }

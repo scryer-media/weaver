@@ -197,6 +197,14 @@ impl SocketFactory for ProbeSockets {
         self.inner.bind_udp(addr)
     }
 
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.inner.bind_buffered_udp(addr, receive_buffer)
+    }
+
     fn bind_utp<'a>(
         &'a self,
         addr: SocketAddr,

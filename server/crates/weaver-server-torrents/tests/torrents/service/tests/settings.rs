@@ -821,6 +821,7 @@ async fn a_wound_down_seed_whose_goal_is_met_stays_stopped_when_torrents_are_on(
 #[test]
 fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_default() {
     let mut record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,

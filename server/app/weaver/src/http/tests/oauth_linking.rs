@@ -16,7 +16,8 @@ use weaver_server_core::auth::oauth_server::{
 use weaver_server_core::auth::oidc_sign_in::Clock;
 use weaver_server_core::auth::pairing::PairingService;
 use weaver_server_core::auth::{
-    MAX_UNLINKED_CLIENTS, OauthQueries, OauthScope, UNLINKED_CLIENT_TTL_SECS,
+    ConnectedApp, DEAD_GRANT_BATCH, MAX_UNLINKED_CLIENTS, OauthQueries, OauthScope,
+    UNLINKED_CLIENT_TTL_SECS,
 };
 use weaver_server_core::runtime::restart::{RestartCapability, RestartController};
 use weaver_server_core::security::RuntimeSecurityConfig;
@@ -76,6 +77,17 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    pub(super) async fn of(response: axum::response::Response) -> Self {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        Self {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
     fn assert_error(&self, code: &str) {
         assert_eq!(self.status, StatusCode::BAD_REQUEST, "{}", self.body);
         assert_eq!(self.body["error"], code, "{}", self.body);
@@ -138,6 +150,7 @@ impl Server {
                 &jwt::SigningKeys::for_database(&db).unwrap(),
             )));
         }
+        let oauth_server = OauthServer::with_parts(Box::new(SetClock(Arc::clone(&now))), random);
         let pairing =
             PairingService::with_parts(Box::new(SetClock(Arc::clone(&now))), pairing_random);
         let schema: weaver_server_api::WeaverSchema = async_graphql::Schema::build(
@@ -148,6 +161,7 @@ impl Server {
         .data(db.clone())
         .data(security.clone())
         .data(auth_cache.clone())
+        .data(oauth_server.clone())
         .data(ApiKeyCache::default())
         .data(pairing.clone())
         .finish();
@@ -158,11 +172,19 @@ impl Server {
             api_key_cache: ApiKeyCache::default(),
             session_token: session_token.clone(),
             security: Arc::new(security.clone()),
-            oauth: OauthServer::with_parts(Box::new(SetClock(Arc::clone(&now))), random),
+            oauth: oauth_server,
         };
         let gate_auth = Arc::new(request_auth.clone());
         let base_url = assets::BaseUrl(Arc::new(BASE.to_owned()));
         let gate_base_url = base_url.clone();
+        let other_devices_gate = axum::middleware::from_fn(move |request, next| {
+            super::super::pairing::refuse_other_devices(
+                Arc::clone(&gate_auth),
+                gate_base_url.clone(),
+                request,
+                next,
+            )
+        });
         let inner = Router::new()
             .merge(oauth::routes())
             .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -177,25 +199,18 @@ impl Server {
             .route("/api/auth/csrf", get(auth::csrf_handler))
             .route("/api/auth/status", get(auth::auth_status_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
-            .layer(axum::middleware::from_fn(move |request, next| {
-                super::super::pairing::refuse_other_devices(
-                    Arc::clone(&gate_auth),
-                    gate_base_url.clone(),
-                    request,
-                    next,
-                )
-            }))
+            .layer(other_devices_gate.clone())
             .layer(Extension(RestartController::with_capability_source(
                 RestartCapability::supported,
             )))
             .layer(Extension(Some(pairing)))
             .layer(Extension(schema))
-            .layer(Extension(request_auth))
+            .layer(Extension(request_auth.clone()))
             .layer(Extension(db.clone()))
             .layer(Extension(security))
             .layer(Extension(auth::LoginRateLimiter::default()))
             .layer(Extension(ApiKeyCache::default()))
-            .layer(Extension(base_url))
+            .layer(Extension(base_url.clone()))
             .layer(Extension(session_token))
             .layer(Extension(auth_cache));
         Self {
@@ -203,7 +218,9 @@ impl Server {
             now,
             host,
             peer,
-            app: Router::new().nest(BASE, inner),
+            app: Router::new()
+                .nest(BASE, inner)
+                .merge(oauth::metadata_routes(&base_url, request_auth).layer(other_devices_gate)),
         }
     }
 
@@ -221,6 +238,17 @@ impl Server {
         self.send_from(self.peer, method, path, headers, body).await
     }
 
+    // `path` from the root of the host, outside the base path.
+    async fn send_to(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Answer {
+        self.request(self.peer, method, path, headers, body).await
+    }
+
     pub(super) async fn send_from(
         &self,
         peer: SocketAddr,
@@ -229,9 +257,21 @@ impl Server {
         headers: &[(&str, &str)],
         body: String,
     ) -> Answer {
+        self.request(peer, method, &format!("{BASE}{path}"), headers, body)
+            .await
+    }
+
+    async fn request(
+        &self,
+        peer: SocketAddr,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Answer {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("{BASE}{path}"))
+            .uri(uri)
             .extension(axum::extract::ConnectInfo(peer))
             .header(header::HOST, self.host);
         for (name, value) in headers {
@@ -243,14 +283,7 @@ impl Server {
             .oneshot(request.body(Body::from(body)).unwrap())
             .await
             .unwrap();
-        let status = response.status();
-        let headers = response.headers().clone();
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        Answer {
-            status,
-            headers,
-            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        }
+        Answer::of(response).await
     }
 
     async fn post_json(&self, path: &str, body: &Value) -> Answer {
@@ -368,6 +401,14 @@ impl Server {
         .await
     }
 
+    async fn revoke(&self, client_id: &str, token: &str) -> Answer {
+        self.post_form(
+            "/oauth/revoke",
+            &[("client_id", client_id), ("token", token)],
+        )
+        .await
+    }
+
     // Registers and links an app; its id and its first tokens.
     async fn link(&self, browser: &Browser, scope: OauthScope) -> (String, Answer) {
         let client_id = self.register().await;
@@ -399,8 +440,13 @@ impl Server {
         }
     }
 
+    fn connected(&self) -> Vec<ConnectedApp> {
+        let now = self.now.load(Ordering::SeqCst);
+        self.db.oauth_connected_apps(200, 0, now).unwrap()
+    }
+
     fn links(&self) -> usize {
-        self.db.oauth_connected_apps(200, 0).unwrap().len()
+        self.connected().len()
     }
 }
 
@@ -470,17 +516,17 @@ pub(in crate::http) async fn linked_app(db: &Database) -> (i64, String) {
         )
         .await
         .unwrap_or_else(|refusal| panic!("{refusal}"));
-    let link = db.oauth_connected_apps(1, 0).unwrap().remove(0);
+    let link = oauth.connected_apps(db, 1, 0).await.unwrap().remove(0);
     (link.grant_id, issued.access_token.expose().to_owned())
 }
 
 #[tokio::test]
-async fn the_metadata_names_every_endpoint_under_the_base_path() {
+async fn the_metadata_is_at_the_well_known_path_and_names_every_endpoint() {
     let server = Server::start();
     let answer = server
-        .send(
+        .send_to(
             "GET",
-            "/.well-known/oauth-authorization-server",
+            &format!("/.well-known/oauth-authorization-server{BASE}"),
             &[("referer", &format!("{ORIGIN}{BASE}/settings"))],
             String::new(),
         )
@@ -695,6 +741,9 @@ async fn an_access_token_does_what_its_scope_allows() {
             .graphql(&access, "mutation { pauseJob(id: 1) }")
             .await;
         assert_eq!(forbidden(&paused), !controls, "{}", paused.body);
+        // Control is enough to read the categories it files jobs under.
+        let categories = server.graphql(&access, "{ categories { id } }").await;
+        assert_eq!(forbidden(&categories), !controls, "{}", categories.body);
         let keys = server.graphql(&access, "{ apiKeys { id } }").await;
         assert_eq!(forbidden(&keys), !administers, "{}", keys.body);
         // No linked app makes a credential that would outlive its link.
@@ -1029,7 +1078,7 @@ async fn refreshing_hands_out_a_new_pair_and_a_used_token_ends_the_link() {
     assert_ne!(second.text("access_token"), first.text("access_token"));
     let second_refresh = second.text("refresh_token");
     assert_ne!(second_refresh, first_refresh);
-    let link = server.db.oauth_connected_apps(1, 0).unwrap().remove(0);
+    let link = server.connected().remove(0);
     assert_eq!((link.created_at, link.last_used_at), (START, START + 60));
 
     let third = server.refresh(&client_id, &second_refresh).await;
@@ -1083,6 +1132,104 @@ async fn tokens_expire_and_each_refresh_starts_the_time_anew() {
         .assert_error("invalid_grant");
 }
 
+// How many of `apps` are still stored with their link. Removing a link that is
+// already gone answers false.
+fn stored(server: &Server, apps: &[ConnectedApp]) -> usize {
+    apps.iter()
+        .filter(|app| server.db.delete_oauth_grant(app.grant_id).unwrap())
+        .count()
+}
+
+#[tokio::test]
+async fn a_link_past_its_time_is_removed_with_its_rows() {
+    let _turn = login_turn().await;
+    let list = "{ oauthConnectedApps { grantId } }";
+    enum Write {
+        Register,
+        Code,
+        Rotate,
+    }
+    for write in [Write::Register, Write::Code, Write::Rotate] {
+        let server = Server::start();
+        let browser = server.sign_in().await;
+        let (dead_client, dead) = server.link(&browser, OauthScope::Read).await;
+        let dead_link = server.connected();
+        server.pass(1);
+        let (live_client, live) = server.link(&browser, OauthScope::Read).await;
+        let live_link = server.connected().remove(0);
+        server
+            .db
+            .insert_api_key("admin", &hash_api_key("an-admin-key"), "admin")
+            .unwrap();
+
+        // The second the first link ends, it is no longer listed.
+        server.pass(REFRESH_TOKEN_TTL_SECS - 1);
+        assert_eq!(server.connected(), std::slice::from_ref(&live_link));
+        let answer = server.graphql("an-admin-key", list).await;
+        assert_eq!(
+            answer.body["data"]["oauthConnectedApps"],
+            json!([{"grantId": live_link.grant_id}]),
+            "{}",
+            answer.body
+        );
+
+        match write {
+            Write::Register => {
+                server.register().await;
+                assert!(server.db.oauth_client(&dead_client).unwrap().is_none());
+            }
+            Write::Code => {
+                server.code(&browser, &live_client, OauthScope::Read).await;
+            }
+            Write::Rotate => {
+                let answer = server
+                    .refresh(&live_client, &live.text("refresh_token"))
+                    .await;
+                assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            }
+        }
+        assert!(server.db.oauth_client(&live_client).unwrap().is_some());
+        assert_eq!(stored(&server, &dead_link), 0);
+        // Its token names nothing now, not even a link past its time.
+        let hash = hash_api_key(&dead.text("access_token"));
+        assert_eq!(server.db.oauth_access_grant(&hash, START).unwrap(), None);
+        assert_eq!(stored(&server, &[live_link]), 1);
+    }
+}
+
+#[tokio::test]
+async fn refreshing_a_link_past_its_time_removes_it() {
+    let _turn = login_turn().await;
+    let server = Server::start();
+    let browser = server.sign_in().await;
+    let (client_id, tokens) = server.link(&browser, OauthScope::Read).await;
+    let link = server.connected();
+    server.pass(REFRESH_TOKEN_TTL_SECS);
+    server
+        .refresh(&client_id, &tokens.text("refresh_token"))
+        .await
+        .assert_error("invalid_grant");
+    assert_eq!(stored(&server, &link), 0);
+}
+
+#[tokio::test]
+async fn one_write_removes_a_bounded_number_of_dead_links() {
+    let _turn = login_turn().await;
+    let server = Server::start();
+    let browser = server.sign_in().await;
+    for _ in 0..=DEAD_GRANT_BATCH {
+        server.link(&browser, OauthScope::Read).await;
+        server.pass(1);
+    }
+    let links = server.connected();
+    server.pass(REFRESH_TOKEN_TTL_SECS);
+    assert_eq!(server.links(), 0);
+    server.register().await;
+    // The newest is left for the next write.
+    assert_eq!(stored(&server, &links[1..]), 0);
+    assert_eq!(stored(&server, &links[..1]), 1);
+}
+
 #[tokio::test]
 async fn revoking_either_token_ends_the_link() {
     let _turn = login_turn().await;
@@ -1091,15 +1238,11 @@ async fn revoking_either_token_ends_the_link() {
     for token in ["access_token", "refresh_token"] {
         let (client_id, tokens) = server.link(&browser, OauthScope::Read).await;
         for unknown in ["", "unknown", &format!("wvat_{}", "a".repeat(43))] {
-            let answer = server
-                .post_form("/oauth/revoke", &[("token", unknown)])
-                .await;
+            let answer = server.revoke(&client_id, unknown).await;
             assert_eq!(answer.status, StatusCode::OK);
         }
         assert_eq!(server.links(), 1);
-        let answer = server
-            .post_form("/oauth/revoke", &[("token", &tokens.text(token))])
-            .await;
+        let answer = server.revoke(&client_id, &tokens.text(token)).await;
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(server.links(), 0);
         assert!(!server.accepts(&tokens.text("access_token")).await);
@@ -1108,6 +1251,31 @@ async fn revoking_either_token_ends_the_link() {
             .await
             .assert_error("invalid_grant");
     }
+}
+
+#[tokio::test]
+async fn an_app_revokes_only_its_own_tokens() {
+    let _turn = login_turn().await;
+    let server = Server::start();
+    let browser = server.sign_in().await;
+    let (_, tokens) = server.link(&browser, OauthScope::Read).await;
+    let other = server.register().await;
+    let access = tokens.text("access_token");
+    let unknown = server.revoke(&other, "unknown").await;
+    for token in ["access_token", "refresh_token"] {
+        for client_id in [other.as_str(), "nobody"] {
+            let answer = server.revoke(client_id, &tokens.text(token)).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(answer.headers, unknown.headers);
+            assert_eq!(answer.body, unknown.body);
+        }
+        server
+            .post_form("/oauth/revoke", &[("token", &tokens.text(token))])
+            .await
+            .assert_error("invalid_client");
+    }
+    assert_eq!(server.links(), 1);
+    assert!(server.accepts(&access).await);
 }
 
 #[tokio::test]

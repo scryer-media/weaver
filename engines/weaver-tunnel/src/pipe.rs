@@ -48,6 +48,7 @@ use std::{
     cell::Cell,
     io,
     net::{IpAddr, SocketAddr},
+    num::NonZeroU32,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -71,6 +72,7 @@ use crate::{
         Account, Lookup, Replicate, ResolutionCache, Ttl,
         record::{self, Asker, LookupFailure},
     },
+    send_buffer,
     transport::{ConnectFailure, Reply, TransportProxy},
 };
 
@@ -130,6 +132,9 @@ pub enum Purpose {
     ShareHost,
     // A torrent session's peers over TCP.
     Torrent,
+    // The built-in I2P router's transport links to other routers over TCP:
+    // each carries many tunnels' traffic, so none is a torrent peer's.
+    I2pRouterLink,
     // A torrent session's trackers and metainfo downloads over HTTP.
     TorrentHttp,
     // A torrent session's web seed transfers over HTTP: long-lived, as a
@@ -756,12 +761,14 @@ pub enum DialError {
     Fatal(TunnelError),
 }
 
-// What ran out of time: a stage of the path, as it describes itself, or a
-// pool member's session preparation ahead of a dial.
+// What ran out of time: a stage of the path, as it describes itself, a pool
+// member's session preparation ahead of a dial, or a dial through a member
+// whose session was up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimedOut {
     Stage(String),
     Preparation { member: u32 },
+    Member { member: u32 },
 }
 
 impl std::fmt::Display for TimedOut {
@@ -769,6 +776,7 @@ impl std::fmt::Display for TimedOut {
         match self {
             Self::Stage(stage) => f.write_str(stage),
             Self::Preparation { member } => write!(f, "pool member {member} preparation"),
+            Self::Member { member } => write!(f, "pool member {member}"),
         }
     }
 }
@@ -874,6 +882,32 @@ impl DialError {
             | Self::I2p(_)
             | Self::Timeout { .. }
             | Self::Fatal(_) => None,
+        }
+    }
+    // Whether the dial failed past a path that was open: the far end could
+    // not be reached, by the path's own dial or its proxy's word, or has no
+    // address the path can dial. False when the path itself is closed, down,
+    // full or changing.
+    pub fn is_destinations(&self) -> bool {
+        match self {
+            Self::Refused(_) | Self::Destination(_) => true,
+            Self::Hop { source, .. } => crate::transport::is_destination_unreachable(source),
+            Self::I2p(fault) => fault.is_destinations(),
+            Self::Skipped(
+                Skip::NoneOfCheckedAddresses { .. }
+                | Skip::NoCompatibleAddress
+                | Skip::NoDestination,
+            ) => true,
+            Self::Timeout { stage } => match stage {
+                TimedOut::Member { .. } => true,
+                TimedOut::Stage(_) | TimedOut::Preparation { .. } => false,
+            },
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Bind(_)
+            | Self::Egress(_)
+            | Self::Fatal(_) => false,
         }
     }
     pub fn is_evidence(&self) -> bool {
@@ -1398,19 +1432,32 @@ impl Egress {
         let looked_up = runtime.block_on(Names::scope(names, self.lookup(host, false)));
         looked_up.map_err(blocking_lookup_failed)
     }
+    pub async fn connect_address(&self, peer: SocketAddr) -> Result<Dialed, DialError> {
+        self.connect_sized(peer, None).await
+    }
+    // Dial `peer` from a socket that asks for `send_buffer`, when given one.
     #[expect(
         clippy::disallowed_methods,
         reason = "an egress leg dials the destination"
     )]
-    pub async fn connect_address(&self, peer: SocketAddr) -> Result<Dialed, DialError> {
-        let stream = tokio::time::timeout(self.timeout, self.binding.connect(peer))
+    async fn connect_sized(
+        &self,
+        peer: SocketAddr,
+        send_buffer: Option<NonZeroU32>,
+    ) -> Result<Dialed, DialError> {
+        let dial = self.binding.connect(peer, send_buffer);
+        let (stream, sized) = tokio::time::timeout(self.timeout, dial)
             .await
             .map_err(|_| destination_timed_out(crate::DestinationWait::Connect))?
             .map_err(|error| self.connect_error(error))?;
         let source = stream.local_addr().ok();
+        let outcome = ConnectionOutcome::default();
+        if let Some(sized) = sized {
+            outcome.sized(sized);
+        }
         Ok(Dialed {
             stream: DialedStream::Socket(stream),
-            outcome: Arc::new(ConnectionOutcome::default()),
+            outcome: Arc::new(outcome),
             path: DialPath {
                 egress: self.id,
                 ..Default::default()
@@ -1441,6 +1488,7 @@ impl Dialer for Egress {
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         let endpoint = matches!(target.purpose, Purpose::ProxyEndpoint { .. });
+        let send_buffer = send_buffer::send_bytes(&target.purpose);
         let attempt = async {
             let peers: Vec<_> = if target.addresses.is_empty() {
                 self.lookup(&target.host, endpoint).await?
@@ -1467,7 +1515,7 @@ impl Dialer for Egress {
                     naming: None,
                     keeper: Keeper::default(),
                 };
-                match attempt.connect_address(*peer).await {
+                match attempt.connect_sized(*peer, send_buffer).await {
                     Ok(stream) => {
                         record::connected(&target.host, peer.ip());
                         return Ok(stream);

@@ -10,6 +10,7 @@ use super::*;
 use crate::post_processing::events::EventContext;
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use crate::post_processing::handler_fixture::ToldEvents;
 #[cfg(unix)]
 use crate::post_processing::model::ScriptEventLabel;
 use crate::post_processing::model::{QueueEvent, vars};
@@ -390,6 +391,86 @@ async fn a_torrent_that_meets_its_goals_raises_seeding_finished_once() {
     assert!(rig.db.get_torrent(views[1].job_id).unwrap().is_none());
 }
 
+// Torrents asked to stop seeding end as a met goal ends them: stopped, with
+// one SEEDING_FINISHED each, the paused one too. One still downloading, one
+// being checked, one forced and one already stopped are refused, and one that
+// is not here is not found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn torrents_asked_to_stop_seeding_end_as_their_goals_end_them() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let mut ids = Vec::new();
+    for (seed, name) in ["one", "two", "paused", "checking", "down", "forced"]
+        .into_iter()
+        .enumerate()
+    {
+        let job_id = rig
+            .service
+            .add_opened(request(AddSource::Metainfo(plain(name, seed as u8 + 1))))
+            .await
+            .unwrap();
+        ids.push(job_id);
+    }
+    let [one, two, paused, checking, down, forced] = ids[..] else {
+        unreachable!("six were added");
+    };
+    for job_id in [one, two, paused, checking, forced] {
+        complete(&rig, job_id).await;
+    }
+    rig.service.pause(paused).await.unwrap();
+    rig.service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&checking)
+        .unwrap()
+        .record
+        .kept = KeptIntent::AwaitingCheck;
+    rig.service.set_forced(forced, true).await.unwrap();
+    let missing = JobId(999_999);
+    let named = [one, down, two, paused, checking, forced, one, missing];
+
+    let outcome = rig.service.stop_seeding(&named).await;
+    assert_eq!(outcome.len(), 7, "{outcome:?}");
+    for job_id in [one, two, paused] {
+        assert_eq!(outcome[&job_id], Ok(()));
+        let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(row.kept, KeptIntent::Intent(TorrentIntent::Stopped));
+        let row = rig.service.snapshot().row(job_id).unwrap();
+        assert_eq!(row.view.state, TorrentState::Stopped);
+    }
+    for job_id in [down, checking, forced] {
+        assert!(
+            matches!(outcome[&job_id], Err(ActionError::Invalid(_))),
+            "{outcome:?}"
+        );
+        let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(row.kept, KeptIntent::Intent(TorrentIntent::Resumed));
+    }
+    assert_eq!(outcome[&missing], Err(ActionError::NotFound(missing)));
+
+    let again = rig.service.stop_seeding(&[one]).await;
+    assert!(matches!(again[&one], Err(ActionError::Invalid(_))));
+
+    rig.db.admitted_so_far().await;
+    let finished = rig.db.queued_script_events(QueueEvent::SeedingFinished);
+    let jobs: Vec<_> = finished.iter().map(|context| context.job_id).collect();
+    assert_eq!(jobs, [one, two, paused].map(|job_id| Some(job_id.0)));
+    for context in &finished {
+        assert_eq!(context.env[vars::SEEDING_ACTION], "stop");
+    }
+
+    // A resume runs it again, and no goal of its own ends it.
+    rig.service.resume(one).await.unwrap();
+    rig.service.tick().await;
+    let row = rig.db.get_torrent(one).unwrap().unwrap();
+    assert_eq!(row.kept, KeptIntent::Intent(TorrentIntent::Resumed));
+    rig.service.stop().await;
+}
+
 // A torrent whose goal removes it queues SEEDING_FINISHED once its row is
 // gone, and the queue worker still runs it. Its TORRENT_ADDED, run only now,
 // is skipped: the file its script writes comes from SEEDING_FINISHED.
@@ -501,6 +582,133 @@ async fn a_torrents_queue_script_is_told_its_jobs_tags() {
         std::fs::read_to_string(out.join(job_id.0.to_string())).unwrap(),
         "iso,linux"
     );
+    rig.service.stop().await;
+}
+
+// A rule's script for a torrent is told what a queue event tells but the
+// event, and there is nothing to tell of a job that is no torrent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rules_script_is_told_of_a_torrent_as_a_queue_events_is() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.db.admitted_so_far().await;
+    let mut added = rig.db.queued_script_events(QueueEvent::TorrentAdded);
+    let mut queued = added.pop().unwrap();
+    let ruled = rig.service.rule_script_context(job_id).await.unwrap();
+    assert_eq!(
+        ruled.event,
+        crate::post_processing::model::ScriptEventLabel::Rule
+    );
+    let view = rig.service.torrent(job_id).await.unwrap();
+    assert_torrent_vars(&ruled, &view);
+    assert_eq!(
+        queued.env.remove("NZBNA_EVENT").as_deref(),
+        Some("TORRENT_ADDED")
+    );
+    assert_eq!(ruled.env, queued.env);
+    assert_eq!(ruled.cwd, queued.cwd);
+    assert!(
+        rig.service
+            .rule_script_context(crate::jobs::JobId(job_id.0 + 1))
+            .await
+            .is_none()
+    );
+    rig.service.stop().await;
+}
+
+#[cfg(unix)]
+fn config(data: &Path) -> crate::settings::SharedConfig {
+    Arc::new(tokio::sync::RwLock::new(crate::settings::Config {
+        upload_cap: None,
+        seeding: None,
+        torrent: Default::default(),
+        posting: Default::default(),
+        data_dir: data.to_string_lossy().into_owned(),
+        intermediate_dir: None,
+        complete_dir: None,
+        servers: vec![],
+        categories: vec![],
+        retry: None,
+        bandwidth: Default::default(),
+        cleanup_after_extract: None,
+        delete_failed_job_files: None,
+        history_retention_days: None,
+        propagation_delay_secs: None,
+        max_concurrent_nzbs: None,
+        watch_folder: Default::default(),
+        duplicate_policy: Default::default(),
+        direct_store: None,
+        delivery_naming: None,
+        hardware_profile: None,
+        metrics: Default::default(),
+        config_path: None,
+    }))
+}
+
+// A rule's run for a live torrent runs the script with the job's tags, and
+// the run is kept for the torrent: its row in `torrents` is what keeps it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_runs_its_script_for_a_live_torrent() {
+    use crate::post_processing::instances::{
+        InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
+    };
+    use crate::post_processing::model::{ScriptName, ScriptStatus};
+    use crate::post_processing::output::PostProcessingOutputQueries;
+    use crate::post_processing::rule::{RuleRun, run_rule_instance};
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    let out = rig.dir.path().join("told");
+    let supervisor = rig.db.tag_reporting_queue_script_for_test(&out);
+    let instance = rig
+        .db
+        .create_script_instance(ScriptInstanceDraft::new(
+            ScriptName::new("queue.sh").unwrap(),
+            InstanceTrigger::Rule,
+        ))
+        .unwrap();
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            tags: vec!["linux".into()],
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+    let context = rig.service.rule_script_context(job_id).await.unwrap();
+    let result = run_rule_instance(
+        &rig.db,
+        &config(rig.dir.path()),
+        context,
+        RuleRun {
+            rule_id: 9,
+            rule_name: "Tidy up".into(),
+            instance_id: instance.id,
+        },
+        None,
+        Some(supervisor),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.status, ScriptStatus::Succeeded);
+    assert_eq!(
+        std::fs::read_to_string(out.join(job_id.0.to_string())).unwrap(),
+        "linux"
+    );
+    let runs = rig.db.script_runs(Default::default(), None, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].job_id, Some(job_id.0));
+    assert_eq!(runs[0].result.output_id, result.output_id);
     rig.service.stop().await;
 }
 
@@ -739,4 +947,175 @@ async fn each_file_of_a_torrent_queues_file_downloaded_one_waiting_at_a_time() {
         before
     );
     rig.service.stop().await;
+}
+
+// JOB_FINISHED of a torrent whose download ends: once, complete, with the
+// files it holds whole and no word of its passkey.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_that_completes_is_told_finished_once_with_its_files() {
+    let (metainfo, data) = placed_torrent();
+    let rig = rig(set_clock());
+    let mut told = ToldEvents::of(&rig.db);
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("placed-here");
+    std::fs::create_dir_all(save.join("placed")).unwrap();
+    std::fs::write(save.join("placed/a.bin"), &data).unwrap();
+    let (job_id, _) = completed_placed(
+        &rig,
+        metainfo,
+        Placement {
+            save_path: Some(save.to_string_lossy().into_owned()),
+            ..Placement::default()
+        },
+    )
+    .await;
+    let finished = told.next_of(QueueEvent::JobFinished).await;
+    assert_eq!(finished.job_id, Some(job_id.0));
+    assert_eq!(finished.facts["protocol"], "torrent");
+    assert_eq!(finished.facts["status"], "complete");
+    assert_eq!(finished.facts["message"], serde_json::Value::Null);
+    assert_eq!(finished.facts["size"], 65_536);
+    assert_eq!(finished.facts["file_count"], 1);
+    assert_eq!(finished.facts["files"].as_array().unwrap().len(), 1);
+    assert!(
+        finished.facts["files"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("a.bin")
+    );
+    // Removed as a complete seed, it stops seeding and ends no second time.
+    rig.service.remove(job_id, false).await.unwrap();
+    let after = told.next().await;
+    assert_eq!(after.event, QueueEvent::SeedingStopped);
+    assert_eq!(after.facts["reason"], "removed");
+    rig.db.admitted_so_far().await;
+    assert_eq!(told.next().await.event, QueueEvent::UrlCompleted);
+    rig.service.stop().await;
+}
+
+// A torrent that fails short of complete is told finished as failed, with
+// the failure in words and no files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_that_fails_is_told_finished_as_failed() {
+    let rig = rig(set_clock());
+    let mut told = ToldEvents::of(&rig.db);
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.fail(job_id, "no room".into()).await;
+    let finished = told.next_of(QueueEvent::JobFinished).await;
+    assert_eq!(finished.job_id, Some(job_id.0));
+    assert_eq!(finished.facts["status"], "failed");
+    assert_eq!(finished.facts["message"], "no room");
+    assert_eq!(finished.facts["file_count"], serde_json::Value::Null);
+    assert_eq!(finished.facts["files"], serde_json::json!([]));
+    rig.service.stop().await;
+}
+
+// One removed by hand short of complete was deleted, not finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_removed_short_of_complete_is_not_told_finished() {
+    let rig = rig(set_clock());
+    let mut told = ToldEvents::of(&rig.db);
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.remove(job_id, false).await.unwrap();
+    rig.db.admitted_so_far().await;
+    let mut events = Vec::new();
+    loop {
+        match told.next().await {
+            heard if heard.event == QueueEvent::UrlCompleted => break,
+            heard => events.push(heard.event),
+        }
+    }
+    assert_eq!(
+        events,
+        [
+            QueueEvent::TorrentAdded,
+            QueueEvent::JobAdded,
+            QueueEvent::TorrentDeleted,
+            QueueEvent::JobDeleted,
+        ]
+    );
+    rig.service.stop().await;
+}
+
+// JOB_FINISHED of a torrent of `files` that unpacks, and what the queue held
+// of the unpacking as it was told.
+async fn finish_of_unpacking(files: &[(&str, &[u8])]) -> serde_json::Value {
+    let rig = rig(set_clock());
+    let mut told = ToldEvents::of(&rig.db);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set", files, 128, false,
+        ))))
+        .await
+        .unwrap();
+    let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
+    fetch_pieces(&rig.service, job_id, &whole, None, |_| {}).await;
+    let finished = told.next_of(QueueEvent::JobFinished).await;
+    let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(row.unpack_over, "told before its unpacking ended");
+    // Told once: its removal is the next that ends anything.
+    rig.service.remove(job_id, false).await.unwrap();
+    let after = told.next().await;
+    assert_eq!(after.event, QueueEvent::SeedingStopped);
+    rig.service.stop().await;
+    finished.facts
+}
+
+const STORED_RAR: &[u8] = include_bytes!(concat!(
+    std::env!("CARGO_MANIFEST_DIR"),
+    "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+));
+
+// A torrent that unpacks is told finished once its unpacking has ended, with
+// what that made among its files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_that_unpacks_is_told_finished_with_what_it_unpacked() {
+    let sample = vec![0x5a_u8; 300];
+    let told = finish_of_unpacking(&[("set.rar", STORED_RAR), ("sample.mkv", &sample)]).await;
+    assert_eq!(told["status"], "complete");
+    assert_eq!(told["stage"], serde_json::Value::Null);
+    assert_eq!(told["message"], serde_json::Value::Null);
+    assert_eq!(told["file_count"], 3);
+    assert_eq!(
+        told["files"],
+        serde_json::json!(["set.rar", "sample.mkv", "small.txt"])
+    );
+}
+
+// One whose unpacking failed is complete all the same, with its own files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_whose_unpacking_fails_is_told_finished_as_complete() {
+    let told = finish_of_unpacking(&[("set.rar", &STORED_RAR[..STORED_RAR.len() / 2])]).await;
+    assert_eq!(told["status"], "complete");
+    assert_eq!(told["stage"], serde_json::Value::Null);
+    assert_eq!(told["message"], serde_json::Value::Null);
+    assert_eq!(told["files"], serde_json::json!(["set.rar"]));
+}
+
+// Every file it delivered is listed, the unpacking failed or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_short_of_its_unpacking_is_told_complete_with_its_files() {
+    let sample = vec![0x5a_u8; 300];
+    let archive = &STORED_RAR[..STORED_RAR.len() / 2];
+    let told = finish_of_unpacking(&[("set.rar", archive), ("sample.mkv", &sample)]).await;
+    assert_eq!(told["status"], "complete");
+    assert_eq!(told["stage"], serde_json::Value::Null);
+    assert_eq!(told["message"], serde_json::Value::Null);
+    assert_eq!(told["file_count"], 2);
+    assert_eq!(told["files"], serde_json::json!(["set.rar", "sample.mkv"]));
 }

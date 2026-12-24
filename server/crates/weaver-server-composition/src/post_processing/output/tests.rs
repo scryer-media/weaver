@@ -84,6 +84,7 @@ fn result(event: ScriptEventLabel) -> ScriptResult {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 1,
+        confinement: Default::default(),
     }
 }
 
@@ -557,6 +558,84 @@ async fn deleted_jobs_cannot_recreate_output() {
     assert!(db.event_script_results(1).unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn a_live_torrent_keeps_its_runs_until_it_is_removed() {
+    use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(
+        &crate::torrents::tests::torrent(1, Some([1; 20]), None),
+        &[],
+    )
+    .unwrap();
+    let kept = retain_output(
+        db.clone(),
+        Some(1),
+        result(ScriptEventLabel::Rule),
+        b"from a rule".to_vec(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(kept.output_id.is_some());
+    assert_eq!(db.trim_script_outputs().unwrap(), 0);
+    assert_eq!(tails(&runs_of(&db, Some(1))), ["from a rule"]);
+
+    assert!(db.delete_torrent(crate::JobId(1)).unwrap());
+    let late = retain_output(
+        db.clone(),
+        Some(1),
+        result(ScriptEventLabel::Rule),
+        b"late".to_vec(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(late.output_id.is_none());
+    assert_eq!(db.trim_script_outputs().unwrap(), 1);
+    assert!(runs_of(&db, Some(1)).is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_keeps_its_runs_until_it_is_removed() {
+    use weaver_server_posting_store::{NewUploadJob, PostingStore, UploadKind};
+    let db = Database::open_in_memory().unwrap();
+    let store = PostingStore::new(db.clone());
+    let id = store
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "an upload".to_owned(),
+            created_at: 1,
+            profile_name: None,
+            base_dir: "/posting".to_owned(),
+            total_bytes: 1,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 2,
+            plan: vec![0],
+            tags: Vec::new(),
+            servers: Vec::new(),
+            password: None,
+        })
+        .unwrap();
+    let run = |output: &[u8]| {
+        retain_output(
+            db.clone(),
+            Some(id),
+            result(ScriptEventLabel::Rule),
+            output.to_vec(),
+            Default::default(),
+        )
+    };
+    assert!(run(b"from a rule").await.unwrap().output_id.is_some());
+    assert_eq!(db.trim_script_outputs().unwrap(), 0);
+    assert_eq!(tails(&runs_of(&db, Some(id))), ["from a rule"]);
+
+    assert!(store.remove(id).unwrap().is_some());
+    assert!(run(b"late").await.unwrap().output_id.is_none());
+    assert_eq!(db.trim_script_outputs().unwrap(), 1);
+    assert!(runs_of(&db, Some(id)).is_empty());
+}
+
 fn named(event: ScriptEventLabel, script: &str) -> ScriptResult {
     ScriptResult {
         script: ScriptName::new(script).unwrap(),
@@ -710,6 +789,7 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
         (None, ScriptEventLabel::Scheduler(4), "nightly.sh"),
         (None, ScriptEventLabel::Feed(9), "feed.sh"),
         (Some(2), ScriptEventLabel::PostProcessing, "pass.sh"),
+        (Some(2), ScriptEventLabel::Rule, "rule.sh"),
     ];
     for (job_id, event, script) in recorded.clone() {
         retain_output(
@@ -745,9 +825,9 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
     // The history row names a finished job. A job still in the queue has
     // no stored name: the API names it from the live queue.
     assert_eq!(all[0].job_name.as_deref(), Some("finished job"));
-    assert_eq!(all[5].job_name, None);
+    assert_eq!(all[6].job_name, None);
     assert_eq!(
-        db.script_output(&all[2].id).unwrap().as_deref(),
+        db.script_output(&all[3].id).unwrap().as_deref(),
         Some("nightly.sh"),
         "a run that belongs to no job still has its output"
     );
@@ -776,12 +856,17 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
         [(None, "nightly.sh".into())]
     );
     assert_eq!(by(kind(ScriptKind::Feed)), [(None, "feed.sh".into())]);
+    assert_eq!(by(kind(ScriptKind::Rule)), [(Some(2), "rule.sh".into())]);
     assert_eq!(
         by(ScriptRunFilter {
             job_id: Some(2),
             ..Default::default()
         }),
-        [(Some(2), "pass.sh".into()), (Some(2), "queue.sh".into())]
+        [
+            (Some(2), "rule.sh".into()),
+            (Some(2), "pass.sh".into()),
+            (Some(2), "queue.sh".into())
+        ]
     );
     assert_eq!(
         by(ScriptRunFilter {

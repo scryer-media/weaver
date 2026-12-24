@@ -820,7 +820,7 @@ fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
         // A listing copies the queue's row, and says the same.
         let queue = weaver_server_core::pipeline::queue::Queue::new(vec![job.clone()]);
         let listed = queue.read(|inner| {
-            let row = inner.jobs.iter().next().unwrap();
+            let row = inner.jobs.first().unwrap();
             queue_item_from_job(&row.view(&inner.globals).list_info())
         });
         assert_eq!(listed.wait_reason, item.wait_reason);

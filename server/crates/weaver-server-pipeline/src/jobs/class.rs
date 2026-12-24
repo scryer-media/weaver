@@ -10,14 +10,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use crate::ingest::Kind;
+use crate::ingest::{Kind, TorrentFetchError};
 use crate::jobs::error::SchedulerError;
 use crate::jobs::handle::JobInfo;
 use crate::jobs::handle::{CancellationOrigin, QueueAction};
 use crate::jobs::model::Protocol;
 use crate::pipeline::queue::Queue;
+use crate::proxies::ProxyRuntime;
 use crate::settings::SeedingPolicy;
+use crate::torrents::cross_seed::Reached;
+use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::snatches::{SnatchDecision, SnatchKey};
+use tokio::sync::{broadcast, watch};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_torrent::core::hash_id::InfoHashes;
 
 /// One `T` for each protocol, indexed by protocol: a protocol added to the
 /// table adds its entry here with no site of its own.
@@ -135,6 +141,9 @@ pub enum RefusalReason {
     /// The same job is still being removed; it may be added again once
     /// that ends.
     Removing,
+    /// Files of it are being removed with another job; it may be added once
+    /// that ends.
+    FilesLeaving,
     /// The job is already in the queue, as this id.
     Duplicate(JobId),
     /// Nothing can carry it now.
@@ -181,6 +190,7 @@ impl AddRefusal {
             | RefusalReason::Off
             | RefusalReason::Unavailable
             | RefusalReason::NoNetwork
+            | RefusalReason::FilesLeaving
             | RefusalReason::State => true,
             RefusalReason::Invalid
             | RefusalReason::Refused
@@ -191,6 +201,121 @@ impl AddRefusal {
     }
 }
 
+/// Who asks for a cross-seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossSeedAsker {
+    pub origin: CrossSeedOrigin,
+    /// The source of that origin, for one that has several.
+    pub id: Option<u32>,
+    /// The item it is asked for by: what comes of it is kept with the torrent
+    /// that is added.
+    pub item: Option<SnatchKey>,
+}
+
+impl CrossSeedAsker {
+    pub const OPERATOR: Self = Self {
+        origin: CrossSeedOrigin::Operator,
+        id: None,
+        item: None,
+    };
+
+    pub const ANNOUNCE: Self = Self {
+        origin: CrossSeedOrigin::Announce,
+        id: None,
+        item: None,
+    };
+
+    pub const fn feed(id: u32) -> Self {
+        Self {
+            origin: CrossSeedOrigin::Feed,
+            id: Some(id),
+            item: None,
+        }
+    }
+
+    pub const fn indexer(id: u32) -> Self {
+        Self {
+            origin: CrossSeedOrigin::Indexer,
+            id: Some(id),
+            item: None,
+        }
+    }
+
+    pub const fn for_item(self, item: SnatchKey) -> Self {
+        Self {
+            item: Some(item),
+            ..self
+        }
+    }
+}
+
+/// A torrent whose download ended, under the name it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishedTorrent {
+    pub job_id: JobId,
+    pub name: String,
+}
+
+/// What came of a .torrent handed over to be a cross-seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossSeedAnswer {
+    /// The torrent's, once its metainfo is read.
+    pub hashes: Option<InfoHashes>,
+    pub came: CrossSeedCame,
+    /// What need not be read again when it is handed over again.
+    pub reached: Reached,
+}
+
+/// What came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrossSeedCame {
+    Made(CrossSeedMade),
+    /// It is no cross-seed, whenever it is asked for.
+    Refused(SnatchDecision),
+    /// Nothing is decided of it yet, for `cause`: another look may be, once
+    /// one of the torrents `on` changes or, with `on_index`, once the files
+    /// of every torrent stored before there was an index are in it.
+    Waits {
+        cause: CrossSeedWait,
+        on: Vec<JobId>,
+        on_index: bool,
+    },
+}
+
+/// Why nothing is decided yet of a .torrent asked for as a cross-seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CrossSeedWait {
+    #[error("its route is down")]
+    NoNetwork,
+    #[error("the same torrent is being removed")]
+    Removing,
+    #[error("a torrent that may have its files is not brought back yet")]
+    SourceNotRestored,
+    #[error("a torrent that may have its files could not be brought back")]
+    SourceHeld,
+    #[error("a torrent that may have its files is not complete")]
+    SourceIncomplete,
+    #[error("a torrent that may have its files is not checked yet")]
+    SourceUnchecked,
+    #[error("the files of a torrent that may have them could not be read")]
+    SourceUnread,
+    #[error("its files could not be placed")]
+    NotPlaced,
+    #[error("the files of the torrents stored before are still being indexed")]
+    Indexing,
+    #[error("the database could not be read or written")]
+    Store,
+    #[error("it was stopped")]
+    Stopped,
+}
+
+/// A .torrent added as a cross-seed: its job, and how it was added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossSeedMade {
+    pub job_id: JobId,
+    pub decision: SnatchDecision,
+}
+
 /// How a class takes new jobs from the intakes.
 #[async_trait::async_trait]
 pub trait ClassIntake: Send + Sync {
@@ -199,6 +324,40 @@ pub trait ClassIntake: Send + Sync {
     fn takes_new(&self) -> Result<(), AddRefusal>;
     /// Add the job `submission` asks for.
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal>;
+    /// The .torrent at `url`, asked for with `cookie`, on the route a torrent
+    /// added by that URL takes. The outer error is for a class that fetches
+    /// none now.
+    async fn fetch(
+        &self,
+        proxies: &ProxyRuntime,
+        url: &reqwest::Url,
+        cookie: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal>;
+    /// Add the torrent whose .torrent `metainfo` is as a cross-seed of one
+    /// held here, or not at all; `reached` is what an earlier answer to it
+    /// said. The error is for a class that looks at none now.
+    async fn cross_seed(
+        &self,
+        metainfo: Vec<u8>,
+        asker: CrossSeedAsker,
+        reached: Reached,
+    ) -> Result<CrossSeedAnswer, AddRefusal>;
+    /// Whether the class takes new jobs, rung when that changes; None for a
+    /// class whose answer never does.
+    fn taking(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+    /// Each torrent whose download ends from now on; None for a class of no
+    /// torrents.
+    fn finished(&self) -> Option<broadcast::Receiver<FinishedTorrent>> {
+        None
+    }
+    /// Each torrent that from now on becomes what a cross-seed may be made
+    /// of: brought back, complete, or checked; None for a class of no
+    /// torrents.
+    fn ready(&self) -> Option<broadcast::Receiver<JobId>> {
+        None
+    }
 }
 
 /// One class of job. Each job id has one class: the one that published it,

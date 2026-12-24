@@ -60,6 +60,26 @@ impl Tracker {
     }
 }
 
+/// Which trackers of a tier (BEP 12) are announced to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TierRule {
+    /// One, the first that works: a private torrent's rule, whatever its
+    /// trackers are on.
+    #[default]
+    OnePerTier,
+    /// Every tracker on I2P, each as if it were alone in its tier, and one
+    /// of the others. A public torrent's rule, as i2psnark announces to
+    /// every tracker of a torrent that is not private.
+    EveryI2p,
+}
+
+/// The tiers a torrent announces to, and the rule it announces to them by.
+#[derive(Clone, Debug, Default)]
+pub struct AnnounceTiers {
+    pub tiers: Vec<Vec<Tracker>>,
+    pub rule: TierRule,
+}
+
 /// `tiers` with every tracker kept where its URL is first named, as it was
 /// named there, and no tier left empty.
 pub fn tidy_tiers(tiers: impl IntoIterator<Item = Vec<Tracker>>) -> Vec<Vec<Tracker>> {

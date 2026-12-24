@@ -12,9 +12,10 @@
 // One table, one rule, one pass:
 //
 // - The table is read from the database once, after the package is
-//   collected: the servers, categories, schedules, proxies, SMB shares, proxy pools,
-//   egress interfaces, scripts, feeds, the login, the sign-in provider and
-//   every account; every
+//   collected: the servers, categories, schedules, proxies, SMB shares,
+//   proxy pools, egress interfaces, scripts, rules, feeds, webhooks, the
+//   login, the
+//   sign-in provider and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
 //   derives from each name; and the host's directories, user and host name.
@@ -89,6 +90,7 @@ use weaver_server_core::proxies::{
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::shares::ShareConfig;
+use weaver_server_rules_store::RuleId;
 
 use super::archive::{Component, Form};
 
@@ -108,8 +110,8 @@ const LOG_STEM_STAND_IN: &str = "weaver";
 
 // What the manifest says about the stand-ins, so a reader knows the names in
 // the package are not real.
-pub(super) const SANITIZED_NOTE: &str = "Provider, proxy, egress, schedule, script, feed, \
-     job, file, title, category, metadata, directory, login, user and host names are stable \
+pub(super) const SANITIZED_NOTE: &str = "Provider, proxy, egress, schedule, script, rule, feed, \
+     webhook, job, file, title, category, metadata, directory, login, user and host names are stable \
      stand-ins: the same name is the same stand-in in every file, and a spelling two names \
      share is the first one's stand-in. Names are read for every active job and the 2,000 most \
      recently finished; history_jobs_total counts the whole history. Every field that carries \
@@ -277,10 +279,12 @@ pub(super) struct StoredNames {
     pub(super) dns_lists: Vec<DnsServerList>,
     pub(super) dns_profiles: Vec<DnsProfile>,
     pub(super) feeds: Vec<RssFeedRow>,
+    pub(super) webhooks: Vec<weaver_server_core::webhooks::WebhookIdentity>,
     pub(super) script_dirs: Vec<String>,
     // Every script file in the scripts directory, every script an instance
     // runs, and every instance's own name.
     pub(super) scripts: Vec<String>,
+    pub(super) rules: Vec<(RuleId, String)>,
 }
 
 // What the read did not cover, when it did not cover everything: the jobs
@@ -478,7 +482,9 @@ const STAND_IN_WORDS: &[&str] = &[
     "dns-list",
     "dns-profile",
     "script",
+    "rule",
     "feed",
+    "webhook",
     "name",
     "host",
     "dir",
@@ -1478,6 +1484,9 @@ impl StandIns {
         for (index, script) in scripts.into_iter().enumerate() {
             table.name(script, &format!("script-{}", index + 1));
         }
+        for (id, name) in &stored.rules {
+            table.name(name, &format!("rule-{}", id.0));
+        }
         for dir in &stored.script_dirs {
             for spelling in dir_spellings(Path::new(dir)) {
                 table.dir(&spelling, "<scripts>", false);
@@ -1491,6 +1500,20 @@ impl StandIns {
             }
             if let Some(host) = feed
                 .url
+                .split_once("://")
+                .and_then(|(_, rest)| url_host(rest.as_bytes()))
+            {
+                table.name(&host, &format!("{stand_in}-host"));
+            }
+        }
+        for webhook in &stored.webhooks {
+            let stand_in = format!("webhook-{}", webhook.id.0);
+            table.name(&webhook.name, &stand_in);
+            if let Some(username) = &webhook.username {
+                table.identity(username, &format!("{stand_in}/account"));
+            }
+            if let Some(host) = webhook
+                .destination
                 .split_once("://")
                 .and_then(|(_, rest)| url_host(rest.as_bytes()))
             {
@@ -3580,6 +3603,36 @@ mod json_log_spellings {
         let text = table.sanitize_str(&failed_handshake(&own_key));
         assert!(!text.contains(&own_key), "{text}");
         assert!(text.contains("public key proxy-1/key."), "{text}");
+    }
+
+    // A webhook is told from the others by its number: not by its name, the
+    // host it is sent to or the user it is sent as.
+    #[test]
+    fn a_webhook_is_named_by_its_number() {
+        let stored = StoredNames {
+            webhooks: vec![weaver_server_core::webhooks::WebhookIdentity {
+                id: weaver_server_core::webhooks::WebhookId(3),
+                name: "Household chat".into(),
+                destination: "https://chat.household.example:8443".into(),
+                username: Some("household-user".into()),
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let text = table.sanitize_str(
+            "webhook Household chat as household-user to https://chat.household.example:8443",
+        );
+        assert!(!text.to_lowercase().contains("household"), "{text}");
+        assert!(text.contains("webhook-3"), "{text}");
+    }
+
+    // The guard takes a webhook's stand-in for one the pass wrote, not for a
+    // name read from the operator.
+    #[test]
+    fn a_webhooks_stand_in_is_known_as_one() {
+        assert!(is_stand_in_stem(b"webhook-3"));
+        assert!(!holds_unknown_dotted_name(b"wrote webhook-3.json"));
+        assert!(holds_unknown_dotted_name(b"wrote household-3.json"));
     }
 
     // A volume's label names the disk it is mounted from. Wherever the

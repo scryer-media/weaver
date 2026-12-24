@@ -281,11 +281,11 @@ impl ProxyRuntime {
     }
     // Everyone who owns a route, each with its name and how many connections
     // it holds: every server and feed, each server's posting route when one
-    // is saved, default outbound, the default torrent route, each category and
-    // tracker rule that routes its torrents itself, each SMB share, and
-    // the search for SMB servers. A category
-    // or rule without its own route is no consumer, nor is a server's
-    // posting without one.
+    // is saved, default outbound, cross-seed search, the default torrent
+    // route, each category and tracker rule that routes its torrents itself,
+    // each SMB share, and the search for SMB servers. A category or rule
+    // without its own route is no consumer, nor is a server's posting without
+    // one.
     pub fn consumer_labels(
         db: &weaver_server_db::persistence::connection::Database,
     ) -> Result<Vec<(Consumer, String, u16)>, weaver_server_db::persistence::StateError> {
@@ -317,6 +317,11 @@ impl ProxyRuntime {
             .chain(std::iter::once((
                 Consumer::SignIn,
                 "Sign-in provider".to_owned(),
+                1,
+            )))
+            .chain(std::iter::once((
+                Consumer::CrossSeedSearch,
+                "Cross-seed search".to_owned(),
                 1,
             )))
             .chain(std::iter::once((
@@ -402,7 +407,7 @@ impl ProxyRuntime {
             .expect("proxy policies")
             .get(&consumer.key())
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
     }
     pub fn route(
         &self,
@@ -541,7 +546,10 @@ impl ProxyRuntime {
                     !consumers.contains(*consumer)
                         || legacy_policy_changed(
                             &route.policy,
-                            &policies.get(&consumer.key()).cloned().unwrap_or_default(),
+                            &policies
+                                .get(&consumer.key())
+                                .cloned()
+                                .unwrap_or_else(|| RoutingPolicy::unsaved(**consumer)),
                         )
                 })
                 .map(|(consumer, _)| *consumer)

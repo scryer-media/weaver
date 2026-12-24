@@ -35,6 +35,7 @@ useful; never parse it.
 | `CONFLICT` | The item already exists, changed underneath, or a batch selection no longer matches the confirmed count (`matched`) | Re-read, show the new state or count, get a new yes. |
 | `DUPLICATE` | An add that takes an NZB or a torrent matched a torrent Weaver already has. `submitTorrent` answers `status` `DUPLICATE` instead | Report; the operator decides. |
 | `NAME_TAKEN` | A name already exists | Pick another name. |
+| `SHARED_FILE` | A rename would take a file on disk from another torrent that has it too, or may have | Report; nothing was renamed. The file keeps its name while both torrents have it. |
 | `ENV_PINNED` | An environment variable on the host sets this value, so it cannot be saved | Host setting; report and stop. |
 | `SECRET_IN_USE` | A stored secret is still used | Report what uses it. |
 | `BATCH_TOO_LARGE` | Too many items in one call | Split the call. |
@@ -72,6 +73,7 @@ useful; never parse it.
 | `TLS_NAME_MISMATCH` | The same, and the provider's certificate names another host | Report; trusting it is the operator's call in the web UI. |
 | `STRICT_SECURITY` | `WEAVER_STRICT_SECURITY=1` on the host refuses the setting | Host setting; report and stop. |
 | `SCRIPT_HEADER_INVALID` | A script's header or manifest cannot be read, or declares nothing | Wire the script by hand (`weaver-migrate`). |
+| `SCRIPTS_NOT_OFFERED` | This server's platform runs no scripts (`scriptOffer`) | No setting changes it; report and stop. |
 | `SCRIPT_TEST_BUSY` | Four script tests are already running | Ask again when one ends. |
 
 Other codes are refusals with a code of their own (settings, network access,

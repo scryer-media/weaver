@@ -428,7 +428,7 @@ async fn a_torrent_added_at_a_save_path_has_the_files_already_there() {
 }
 
 // qBittorrent `NoSubfolder`: the files sit straight in the save path, with no
-// folder of the torrent's own, and are found there.
+// folder of the torrent's own made anywhere, and are found there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() {
     let (metainfo, data) = placed_torrent();
@@ -455,7 +455,10 @@ async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() 
         view.files_dir.as_deref(),
         Some(save.to_string_lossy().as_ref())
     );
+    assert_eq!(view.storage_dir, None);
     assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), data);
+    assert_eq!(names_in(&save), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     rig.service.stop().await;
 }
 
@@ -836,6 +839,57 @@ async fn a_torrent_completes_out_of_the_incomplete_folder() {
     rig.service.stop().await;
 }
 
+// A torrent whose files, one of them or all, are already where they go is
+// checked there, with no folder made under the incomplete one; with none of
+// them there it downloads in a folder of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_already_in_place_keep_a_torrent_out_of_the_incomplete_folder() {
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let files: [(&str, &[u8]); 2] = [("a.bin", &[1; 300]), ("b.bin", &[2; 300])];
+    for there in 0..=files.len() {
+        let name = format!("show{there}");
+        let asked = rig.dir.path().join("asked");
+        std::fs::create_dir_all(asked.join(&name)).unwrap();
+        for (file, bytes) in &files[..there] {
+            std::fs::write(asked.join(&name).join(file), bytes).unwrap();
+        }
+        let job_id = rig
+            .service
+            .add_opened(AddRequest {
+                paused: true,
+                placement: Placement {
+                    save_path: Some(asked.to_string_lossy().into_owned()),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Metainfo(metainfo(&name, &files, 16_384, true)))
+            })
+            .await
+            .unwrap();
+        let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+        let folder = incomplete.join(job_id.0.to_string());
+        let (dir, moves) = match there {
+            0 => (
+                folder.join(&name),
+                Some(asked.to_string_lossy().into_owned()),
+            ),
+            _ => (asked.join(&name), None),
+        };
+        assert_eq!(folder.exists(), there == 0, "{there} there");
+        assert_eq!(
+            stored.storage_dir.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(stored.move_to, moves);
+    }
+    rig.service.stop().await;
+}
+
 // A torrent whose removal with its files is finished at a start takes the
 // folder made for it under the incomplete folder, and nothing beside it: an
 // unmarked folder there stays, and so does the incomplete folder.
@@ -881,7 +935,8 @@ async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
 
 // A single file under `Original` or `NoSubfolder`, added with no save path,
 // goes straight into its category's directory, and a copy of it already
-// there is taken as its own: the check as it is added finds every piece.
+// there is taken as its own: the check as it is added finds every piece,
+// and nothing is made beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_single_file_already_in_its_category_folder_is_found_whole() {
     let data: Vec<u8> = (0..65_536u32).map(|at| (at % 239) as u8).collect();
@@ -919,14 +974,16 @@ async fn a_single_file_already_in_its_category_folder_is_found_whole() {
         view.files_dir.as_deref(),
         Some(folder.to_string_lossy().as_ref())
     );
+    assert_eq!(view.storage_dir, None);
     assert_eq!(std::fs::read(folder.join("film.mkv")).unwrap(), data);
+    assert_eq!(names_in(&folder), ["film.mkv"]);
     rig.service.stop().await;
 }
 
 // qBittorrent `TorrentImpl::setSavePath`, libtorrent `torrent::move_storage`:
 // files that sat straight in their save path move straight into the new
-// one, the torrent's save path and files directory follow them, and it
-// seeds on from there.
+// one, the torrent's save path and files directory follow them, no folder is
+// made for its job, and it seeds on from there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn placed_files_move_to_a_new_location_and_the_record_follows() {
     let (metainfo, data) = placed_torrent();
@@ -960,7 +1017,9 @@ async fn placed_files_move_to_a_new_location_and_the_record_follows() {
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(stored.files_dir.as_deref(), Some(moved_text.as_str()));
     assert_eq!(stored.save_path.as_deref(), Some(moved_text.as_str()));
-    assert_eq!(stored.storage_dir, before.storage_dir);
+    assert_eq!((stored.storage_dir, before.storage_dir), (None, None));
+    assert_eq!(names_in(&moved), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.files_dir.as_deref(), Some(moved_text.as_str()));
     assert_eq!(view.paths().0, moved_text);
@@ -1091,12 +1150,7 @@ async fn a_move_that_will_keep_a_file_forgets_the_pieces_before_it_moves() {
     );
     assert_eq!(stats.progress_bytes, 0, "it still has pieces");
     // The move owns the torrent's check until it ends.
-    assert_eq!(
-        rig.service.recheck(job_id).await,
-        Err(ActionError::Invalid(
-            "the torrent is already moving".to_owned()
-        ))
-    );
+    assert_eq!(rig.service.recheck(job_id).await, Err(ActionError::Moving));
     assert_eq!(std::fs::read(taken.join("a.bin")).unwrap(), b"theirs");
     assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), data);
 

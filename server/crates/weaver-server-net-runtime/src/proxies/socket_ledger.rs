@@ -417,6 +417,7 @@ pub fn socket_ledger(
                         Consumer::Rss(_)
                         | Consumer::Outbound
                         | Consumer::SignIn
+                        | Consumer::CrossSeedSearch
                         | Consumer::Share(_)
                         | Consumer::ShareDiscovery => {}
                     }

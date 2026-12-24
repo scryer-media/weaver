@@ -879,7 +879,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         {
                             debug!(timeouts, self.fin_sends, "FIN unacknowledged, giving up");
                             self.socket.stats.streams_given_up.increment(1);
-                            return Err(Error::TimedOut);
+                            return Err(Error::FinUnacknowledged);
                         }
                         trace!("RTO: rewinding self.last_sent_seq_nr to retransmit FIN");
                         self.last_sent_seq_nr -= 1;
@@ -1916,10 +1916,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         // A stream that fails tells the remote with a reset, so the remote
         // ends its side now instead of retransmitting into its own timeout.
         // A reset the remote sent needs no answer, and a remote that went
-        // quiet after our FIN is the ordinary end of a close.
+        // quiet after our FIN, acknowledged or not, is the ordinary end of a
+        // close: libtorrent sends nothing then (v2.1.2 utp_stream.cpp:3495).
         let closing = self.state.is_local_fin_or_later();
         if error.is_some_and(|error| match error {
-            Error::StResetReceived => false,
+            Error::StResetReceived | Error::FinUnacknowledged => false,
             Error::RemoteInactiveForTooLong => !closing,
             _ => true,
         }) {
@@ -2936,9 +2937,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 return Poll::Ready(Ok(()));
             }
 
-            // If we are done and there's nothing outstanding to send, give the remote last chance to
-            // send a meaningful update (their FIN) or die.
-            if self.state.is_local_fin_or_later() {
+            // Once our FIN is acknowledged, give the remote a last chance to
+            // send its own, or die. Until then the FIN's timer and its count
+            // of sends end the stream: the remote may still resend data whose
+            // ACK was lost, and would fail with nobody here to acknowledge it.
+            if self.state.is_local_fin_or_later() && self.state.our_fin_if_unacked().is_none() {
                 const SHUTDOWN_FINAL_CHANCE_DELAY: Duration = Duration::from_secs(1);
                 self.timers.remote_inactivity_timer.arm(
                     self.this_poll.now,

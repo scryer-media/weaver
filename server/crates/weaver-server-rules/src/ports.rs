@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What the service needs of the rest of the server: jobs to judge, a way to
+// change one, and the time.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use weaver_rules::job::RateLimit;
+use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, JobId, RuleId};
+
+use crate::facts::{FactMask, JobFacts};
+
+pub trait JobSource: Send + Sync + 'static {
+    /// Rings when any job may have changed, and when the source gets ready.
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// False until the source holds every job (start-up).
+    fn ready(&self) -> bool;
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Jobs changed after `revision`, at most `limit`, gathering only the
+    /// entries in `wanted`.
+    ///
+    /// - `revision == 0` asks for every job. The answer's revision is asked
+    ///   with next, until `more` is false.
+    /// - `removed` may omit a job removed long ago: once every source has given
+    ///   all its jobs from revision 0, the service drops those no source has.
+    /// - The source may pace its own rings. A change it has not rung for yet is
+    ///   taken up with the next ring.
+    fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed;
+    /// The jobs of `ids` that exist, gathering only the entries in `wanted`.
+    fn facts_of(&self, ids: &[JobId], wanted: FactMask) -> Vec<JobFacts>;
+}
+
+// Sources of several kinds go in one list behind a shared pointer.
+impl<T: JobSource + ?Sized> JobSource for Arc<T> {
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        (**self).subscribe()
+    }
+
+    fn ready(&self) -> bool {
+        (**self).ready()
+    }
+
+    fn len(&self) -> usize {
+        (**self).len()
+    }
+
+    fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed {
+        (**self).changed_since(revision, wanted, limit)
+    }
+
+    fn facts_of(&self, ids: &[JobId], wanted: FactMask) -> Vec<JobFacts> {
+        (**self).facts_of(ids, wanted)
+    }
+}
+
+pub struct Changed {
+    /// What to ask with next.
+    pub revision: u64,
+    pub jobs: Vec<JobFacts>,
+    pub removed: Vec<JobId>,
+    /// Whether more jobs changed than fitted.
+    pub more: bool,
+}
+
+pub trait JobActions: Send + Sync + 'static {
+    /// Applies each in order and answers for each. Never panics on a job that
+    /// is gone.
+    fn apply(&self, planned: Vec<Planned>) -> impl Future<Output = Vec<ActionResult>> + Send;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    /// The rule that decided it.
+    pub rule: RuleId,
+    pub job: JobId,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    AddTag(Arc<str>),
+    RemoveTag(Arc<str>),
+    SetUploadLimit(RateLimit),
+    SetDownloadLimit(RateLimit),
+    Pause,
+    Resume,
+    StopSeeding,
+    RunScript(Arc<str>),
+}
+
+// A limit taken away is recorded as 0.
+fn rate(limit: RateLimit) -> ActionValue {
+    ActionValue::Uint(match limit {
+        RateLimit::None => 0,
+        RateLimit::BytesPerSecond(rate) => rate.get(),
+    })
+}
+
+impl From<Action> for (ActionKind, ActionValue) {
+    fn from(action: Action) -> Self {
+        let text = |text: Arc<str>| ActionValue::Text(text.as_ref().to_owned());
+        match action {
+            Action::AddTag(tag) => (ActionKind::AddTag, text(tag)),
+            Action::RemoveTag(tag) => (ActionKind::RemoveTag, text(tag)),
+            Action::SetUploadLimit(limit) => (ActionKind::SetUploadLimit, rate(limit)),
+            Action::SetDownloadLimit(limit) => (ActionKind::SetDownloadLimit, rate(limit)),
+            Action::Pause => (ActionKind::Pause, ActionValue::None),
+            Action::Resume => (ActionKind::Resume, ActionValue::None),
+            Action::StopSeeding => (ActionKind::StopSeeding, ActionValue::None),
+            Action::RunScript(name) => (ActionKind::RunScript, text(name)),
+        }
+    }
+}
+
+pub trait Clock: Send + Sync + 'static {
+    /// Milliseconds since the Unix epoch.
+    fn now_ms(&self) -> i64;
+    /// Rings when the hour changes.
+    fn hours(&self) -> tokio::sync::watch::Receiver<u64>;
+}

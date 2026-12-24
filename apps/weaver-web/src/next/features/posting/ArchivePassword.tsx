@@ -7,7 +7,7 @@ import { UPLOAD_JOB_PASSWORD_QUERY } from "@/graphql/posting";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
 import { postingIds } from "@/next/testids";
-import { TextField } from "../../components/controls";
+import { RevealField } from "../../components/RevealField";
 import { RowIconButton } from "../../components/rows";
 
 /** What a hidden password shows: the same length whatever it is. */
@@ -18,12 +18,10 @@ function PasswordButtons({
   shown,
   onToggle,
   onCopy,
-  disabled = false,
 }: {
   shown: boolean;
   onToggle: () => void;
   onCopy: () => Promise<boolean>;
-  disabled?: boolean;
 }) {
   const t = useTranslate();
   const [copied, setCopied] = useState(false);
@@ -36,14 +34,12 @@ function PasswordButtons({
             ? t("next.posting.hidePassword")
             : t("next.posting.showPassword")
         }
-        disabled={disabled}
         onClick={onToggle}
         testId={postingIds.passwordShow}
       />
       <RowIconButton
         icon={copied ? "copied" : "copy"}
         label={t("next.posting.copyPassword")}
-        disabled={disabled}
         onClick={() => void onCopy().then(setCopied)}
         testId={postingIds.passwordCopy}
       />
@@ -62,23 +58,23 @@ export function PasswordInput({
   const t = useTranslate();
   const [shown, setShown] = useState(false);
   return (
-    <span className="flex items-center gap-1">
-      <TextField
-        value={value}
-        onChange={onChange}
-        label={t("next.posting.archivePassword")}
-        type={shown ? "text" : "password"}
-        secret
-        className="w-[268px] max-w-full"
-        testId={postingIds.password}
-      />
-      <PasswordButtons
-        shown={shown}
-        onToggle={() => setShown(!shown)}
-        onCopy={() => copyText(value)}
-        disabled={value === ""}
-      />
-    </span>
+    <RevealField
+      value={value}
+      onChange={onChange}
+      shown={shown}
+      onShown={setShown}
+      label={t("next.posting.archivePassword")}
+      words={{
+        show: t("next.posting.showPassword"),
+        hide: t("next.posting.hidePassword"),
+        copy: t("next.posting.copyPassword"),
+      }}
+      testIds={{
+        field: postingIds.password,
+        show: postingIds.passwordShow,
+        copy: postingIds.passwordCopy,
+      }}
+    />
   );
 }
 

@@ -125,6 +125,10 @@ pub enum NetworkRefusal {
         pool: u32,
     },
     ProxyInUse(Consumer),
+    // The feed cannot go while this webhook is sent on its route.
+    FeedRouteInUse {
+        webhook: String,
+    },
     ProxyHostKeyNotSsh,
 
     // DNS server lists and DNS profiles. Each in-use refusal names what
@@ -353,6 +357,7 @@ impl NetworkRefusal {
             Self::ProxyGone | Self::ProxyNotFound => "PROXY_NOT_FOUND",
             Self::ProxyInPool { .. } => "PROXY_IN_POOL",
             Self::ProxyInUse(_) => "PROXY_IN_USE",
+            Self::FeedRouteInUse { .. } => "FEED_ROUTE_IN_USE",
             Self::ProxyHostKeyNotSsh => "PROXY_HOST_KEY_NOT_SSH",
 
             Self::DnsListNameLength => "DNS_LIST_NAME_LENGTH",
@@ -425,6 +430,7 @@ impl NetworkRefusal {
             | Self::PoolInUseEmpty(holder)
             | Self::ProxyInUse(holder)
             | Self::RouteI2pTorrentOnly(holder) => serde_json::json!({ "consumer": holder.key() }),
+            Self::FeedRouteInUse { webhook } => serde_json::json!({ "webhook": webhook }),
             Self::ProxyI2pQuantityRange => serde_json::json!({
                 "min": super::I2pTunnels::QUANTITY.start(),
                 "max": super::I2pTunnels::QUANTITY.end(),
@@ -650,6 +656,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyInUse(holder) => {
                 return write!(f, "proxy is used by {}", RouteHolder(*holder));
             }
+            Self::FeedRouteInUse { webhook } => {
+                return write!(f, "the feed's route is used by webhook {webhook}");
+            }
             Self::ProxyHostKeyNotSsh => "only SSH profiles have host-key trust",
 
             Self::DnsListNameLength => "DNS server list name must contain 1–128 characters",
@@ -806,6 +815,7 @@ impl std::fmt::Display for RouteHolder {
             Consumer::Rss(id) => write!(f, "RSS feed {id}"),
             Consumer::Outbound => f.write_str("the default outbound route"),
             Consumer::SignIn => f.write_str("the sign-in provider route"),
+            Consumer::CrossSeedSearch => f.write_str("the cross-seed search route"),
             Consumer::Share(id) => write!(f, "SMB share {id}"),
             Consumer::ShareDiscovery => f.write_str("the SMB server search route"),
             Consumer::Torrent(TorrentScope::Default) => f.write_str("the default torrent route"),

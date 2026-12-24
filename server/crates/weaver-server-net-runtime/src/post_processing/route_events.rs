@@ -13,7 +13,9 @@ use super::quota_events::QuotaEventDirs;
 use weaver_server_net::proxies::route_health::follow_routes;
 use weaver_server_net::proxies::route_health::{RouteChange, RouteEvent, RouteHealth};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
-use weaver_server_postproc::post_processing::events::EventContext;
+use weaver_server_postproc::post_processing::events::{About, EventContext};
+use weaver_server_postproc::post_processing::facts::{EventFacts, RouteDownFacts, RouteUpFacts};
+use weaver_server_postproc::post_processing::handlers::RaisedEvent;
 use weaver_server_postproc::post_processing::model::{QueueEvent, ScriptEventLabel, vars};
 use weaver_server_postproc::post_processing::runner::CompatibilityFacts;
 
@@ -26,10 +28,31 @@ pub fn spawn_route_events<D: PostprocDatabase>(
     dirs: QuotaEventDirs,
 ) -> tokio::task::JoinHandle<()> {
     follow_routes(health, move |event| {
-        if db.queue_scripts_possible() {
-            drop(db.admit_queue_script_event(route_event(event, &dirs), false));
+        if db.queue_events_possible() {
+            drop(db.admit_queue_script_event(
+                RaisedEvent::new(route_event(event, &dirs), route_facts(event)),
+                false,
+            ));
         }
     })
+}
+
+fn route_facts(route: &RouteEvent) -> EventFacts {
+    let facts = EventFacts::jobless();
+    let route = route.clone();
+    match route.change {
+        RouteChange::Down => facts.route_down(RouteDownFacts {
+            egress_id: route.egress_id,
+            route_kind: route.kind,
+            route_name: route.name,
+            reason: route.reason,
+        }),
+        RouteChange::Up => facts.route_up(RouteUpFacts {
+            egress_id: route.egress_id,
+            route_kind: route.kind,
+            route_name: route.name,
+        }),
+    }
 }
 
 // The event for `route`. It belongs to no job, and only a down has a reason.
@@ -41,6 +64,7 @@ pub fn route_event(route: &RouteEvent, dirs: &QuotaEventDirs) -> EventContext {
     let reason =
         (route.change == RouteChange::Down).then(|| (vars::ROUTE_REASON, route.reason.clone()));
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Queue(event),
         category: None,

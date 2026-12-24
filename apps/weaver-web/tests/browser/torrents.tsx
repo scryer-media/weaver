@@ -464,6 +464,9 @@ const torrent = (
   seedingGoalLeft: null,
   routeKey: null,
   routeConsumer: "torrent:default",
+  crossSeedOf: null,
+  crossSeedOrigin: null,
+  crossSeedLink: null,
   seedingOverride: override,
   seedingPolicy: {
     ratioGoal: override?.ratioGoal.value ?? (level === "CATEGORY" ? 1.5 : 1),

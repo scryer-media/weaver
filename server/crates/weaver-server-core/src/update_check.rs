@@ -33,6 +33,7 @@ use tracing::{debug, warn};
 
 use crate::persistence::Database;
 use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use crate::script_runtimes::ScriptRuntimes;
 
 // Releases API for this project's public repository.
 //
@@ -224,6 +225,8 @@ struct UpdateCheckInner {
     // check is refused inside this window; the background loop already
     // sleeps through it.
     backoff_until: std::sync::Mutex<Option<tokio::time::Instant>>,
+    // How many passes the background loop has completed.
+    ticks: watch::Sender<u64>,
 }
 
 impl UpdateCheckService {
@@ -294,6 +297,7 @@ impl UpdateCheckService {
                 off,
                 check_lock: tokio::sync::Mutex::new(()),
                 backoff_until: std::sync::Mutex::new(None),
+                ticks: watch::channel(0).0,
             }),
         }
     }
@@ -317,7 +321,15 @@ impl UpdateCheckService {
         self.inner.off.is_none()
     }
 
-    pub fn start_background_loop(&self) -> JoinHandle<()> {
+    // Changes after every pass of the background loop, whatever it found, for
+    // work that runs on the same schedule. A check that is off never ticks.
+    pub fn ticks(&self) -> watch::Receiver<u64> {
+        self.inner.ticks.subscribe()
+    }
+
+    // Checks on a schedule, and with each check has `runtimes` look for
+    // updates of the script toolchains it installed.
+    pub fn start_background_loop(&self, runtimes: Option<ScriptRuntimes>) -> JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             if let Some(reason) = service.inner.off {
@@ -333,6 +345,10 @@ impl UpdateCheckService {
                         CHECK_INTERVAL
                     }
                 };
+                if let Some(runtimes) = &runtimes {
+                    runtimes.check().await;
+                }
+                service.inner.ticks.send_modify(|ticks| *ticks += 1);
                 tokio::time::sleep(wait.clamp(MIN_CHECK_INTERVAL, MAX_RETRY_AFTER)).await;
             }
         })

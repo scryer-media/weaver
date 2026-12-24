@@ -39,6 +39,7 @@ use crate::Identity;
 use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+use crate::tracker::{AnnounceTiers, TierRule};
 
 pub(super) fn http(name: &str) -> SupportedTracker {
     let url = Url::parse(&format!("http://{name}/announce")).unwrap();
@@ -112,11 +113,14 @@ pub(super) fn inert() -> TrackerProtocols {
 
 // Tiers of trackers the operator named: the test trackers listen on
 // loopback.
-pub(super) fn op(tiers: Vec<Vec<Url>>) -> Vec<Vec<Tracker>> {
-    tiers
-        .into_iter()
-        .map(|tier| tier.into_iter().map(Tracker::operator).collect())
-        .collect()
+pub(super) fn op(tiers: Vec<Vec<Url>>) -> AnnounceTiers {
+    AnnounceTiers {
+        tiers: tiers
+            .into_iter()
+            .map(|tier| tier.into_iter().map(Tracker::operator).collect())
+            .collect(),
+        rule: TierRule::OnePerTier,
+    }
 }
 
 /// A private tracker's URL: a user, a passkey in the path, one in the
@@ -692,6 +696,84 @@ fn the_trackers_in_use_hear_completed_at_once_and_only_once() {
         due(&mut list, t1 + s(1800), ToldPorts::default(), &seed),
         [(http("b"), None), (http("c"), None)]
     );
+}
+
+// Departs from libtorrent 2.1.2, whose torrent::tracker_response writes the
+// answer's interval over what tracker_list::completed made due.
+#[test]
+fn a_tracker_waiting_as_the_torrent_completes_is_due_once_it_answers() {
+    let t0 = Instant::now();
+    let mut list = list(&[&["a"]], t0);
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+    let delay = ReannounceDelay {
+        floor: Duration::from_secs(900),
+        ..ANSWERED
+    };
+    assert_eq!(
+        due(&mut list, t0, port, &live(0, 90, false)),
+        [(http("a"), STARTED)]
+    );
+    list.completed(t0);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+
+    // At once after the answer, inside the interval and the min interval.
+    list.on_success(&http("a"), answered(STARTED), t0, &delay);
+    assert_eq!(due(&mut list, t0, port, &seed), [(http("a"), COMPLETED)]);
+
+    // Once: an answer to it that takes no `completed` in brings no other
+    // before the interval is up.
+    list.on_success(&http("a"), answered(None), t0, &delay);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+    assert_eq!(list.next_due(), Some(t0 + delay.regular));
+}
+
+// The answer to an announce that itself carried `completed` leaves nothing
+// owed, and neither does another tracker's.
+#[test]
+fn a_waiting_tracker_owed_no_completed_keeps_its_interval() {
+    let t0 = Instant::now();
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+
+    let mut carried = list(&[&["a"]], t0);
+    due(&mut carried, t0, port, &live(0, 90, false));
+    carried.on_success(&http("a"), answered(STARTED), t0, &ANSWERED);
+    let t1 = t0 + ANSWERED.regular;
+    assert_eq!(due(&mut carried, t1, port, &seed), [(http("a"), COMPLETED)]);
+    carried.completed(t1);
+    carried.on_success(&http("a"), answered(COMPLETED), t1, &ANSWERED);
+    assert_eq!(due(&mut carried, t1, port, &seed), []);
+    assert_eq!(carried.next_due(), Some(t1 + ANSWERED.regular));
+
+    let mut other = list(&[&["a"], &["b"]], t0);
+    due(&mut other, t0, port, &live(0, 90, false));
+    other.on_success(&http("a"), answered(STARTED), t0, &ANSWERED);
+    other.completed(t0);
+    assert_eq!(due(&mut other, t0, port, &seed), [(http("a"), COMPLETED)]);
+    other.on_success(&http("a"), answered(COMPLETED), t0, &ANSWERED);
+    other.on_success(&http("b"), answered(STARTED), t0, &ANSWERED);
+    assert_eq!(due(&mut other, t0, port, &seed), []);
+    assert_eq!(other.next_due(), Some(t0 + ANSWERED.regular));
+}
+
+// A failed announce backs off whatever became due while it was out, and the
+// `completed` goes with the first the tracker takes in after it.
+#[test]
+fn a_waiting_tracker_that_fails_as_the_torrent_completes_backs_off() {
+    let t0 = Instant::now();
+    let mut list = list(&[&["a"]], t0);
+    let seed = live(90, 0, true);
+    let port = ToldPorts::default();
+    due(&mut list, t0, port, &live(0, 90, false));
+    list.completed(t0);
+    list.on_failure(&http("a"), t0, Duration::ZERO);
+    let t1 = t0 + retry_delay(1, Duration::ZERO);
+    assert_eq!(due(&mut list, t0, port, &seed), []);
+    assert_eq!(list.next_due(), Some(t1));
+    assert_eq!(due(&mut list, t1, port, &seed), [(http("a"), STARTED)]);
+    list.on_success(&http("a"), answered(STARTED), t1, &ANSWERED);
+    assert_eq!(due(&mut list, t1, port, &seed), [(http("a"), COMPLETED)]);
 }
 
 #[test]
@@ -1739,10 +1821,7 @@ async fn test_http_tracker_hears_started_completed_and_stopped() {
     })
     .peers;
 
-    // The torrent completes only once `started` is answered: an answer
-    // that comes in after it completed puts the next announce, and with
-    // it `completed`, an interval away (libtorrent
-    // torrent::tracker_response).
+    // The torrent completes once `started` is answered.
     let q = answer_with_a_peer(
         &listener,
         &mut peers,

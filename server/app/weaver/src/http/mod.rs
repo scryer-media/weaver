@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+mod announce;
 mod assets;
 mod auth;
 mod backup;
 mod diagnostics;
+mod facade_shared;
 mod graphql;
 mod health;
 mod jobs;
@@ -14,11 +16,14 @@ mod nzbget;
 mod oauth;
 mod oidc;
 mod pairing;
+mod passkey;
 mod request_metrics;
 mod routes;
+mod sabnzbd;
 mod setup_code;
 mod system;
 mod torrent_facade;
+mod torrent_import;
 mod upgrade_splash;
 
 use std::sync::Arc;

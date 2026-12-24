@@ -3222,6 +3222,7 @@ impl Pipeline {
             result: Ok(crate::post_processing::executor::JobPostProcessingReport {
                 summary,
                 results,
+                refused: None,
             }),
         });
         true

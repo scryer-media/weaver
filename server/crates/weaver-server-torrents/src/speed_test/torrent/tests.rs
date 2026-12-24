@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::settings::TorrentEncryption;
 use crate::speed_test::torrent_fixture::{Answer, CONTENT_LEN, LISTED, PIECE_LEN, TorrentFixture};
 
 fn loopback() -> Arc<dyn Dialer> {
@@ -21,11 +22,15 @@ fn source_address() -> LegKind {
 }
 
 // Torrent settings whose sessions reach no host: no DHT bootstrap node and
-// no port mapping.
+// no port mapping. The fixture's seeder and leecher both listen on
+// 127.0.0.1. With one connection per address, a probe that dials the leecher
+// first holds the seeder back until that connection closes, which the idle
+// leecher leaves to the peer timeout.
 fn quiet() -> TorrentConfig {
     TorrentConfig {
         upnp: false,
         dht_bootstrap_nodes: String::new(),
+        allow_multiple_connections_per_ip: true,
         ..TorrentConfig::default()
     }
 }
@@ -46,9 +51,13 @@ fn leg(kind: LegKind) -> P2pLeg {
 }
 
 async fn run_probe(fixture: &TorrentFixture, kind: LegKind, budget: Option<u64>) -> P2pReport {
+    run_probe_on(fixture, leg(kind), budget).await
+}
+
+async fn run_probe_on(fixture: &TorrentFixture, leg: P2pLeg, budget: Option<u64>) -> P2pReport {
     let stop = std::pin::pin!(std::future::pending::<()>());
     probe(
-        P2pPath::open(leg(kind)).await.unwrap(),
+        P2pPath::open(leg).await.unwrap(),
         &P2pPlan {
             source: fixture.source.clone(),
             upload_budget: budget,
@@ -241,7 +250,10 @@ async fn the_piece_is_served_to_a_leecher_the_tracker_sends() {
 }
 
 // A leecher that speaks encrypted alone is served the piece, and the bytes
-// it took are counted as for a plain one.
+// it took are counted as for a plain one. The leg prefers encryption, so the
+// first dial to each peer is encrypted and each is answered. A leg that only
+// allows it dials plain first, and the encrypted dial that follows the
+// refusal waits out the reconnect time, longer than a run waits for demand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_piece_is_served_to_a_leecher_that_speaks_encrypted() {
     let fixture = TorrentFixture::start(true).await;
@@ -252,8 +264,20 @@ async fn the_piece_is_served_to_a_leecher_that_speaks_encrypted() {
         leechers: 1,
         ..Answer::default()
     });
-    let report = run_probe(&fixture, LegKind::Ladder, Some(u64::from(PIECE_LEN))).await;
+    let prefers = P2pLeg {
+        torrent: TorrentConfig {
+            encryption: TorrentEncryption::Preferred,
+            ..quiet()
+        },
+        ..leg(LegKind::Ladder)
+    };
+    let report = run_probe_on(&fixture, prefers, Some(u64::from(PIECE_LEN))).await;
 
+    // Neither peer refused a dial.
+    assert_eq!(
+        outcome(&report, P2pStep::Handshake),
+        &P2pOutcome::Passed("2 of 2 peers answered".into())
+    );
     match &report.upload {
         Some(PeerUpload::Measured { bytes, .. }) => {
             assert_eq!(*bytes, u64::from(PIECE_LEN));

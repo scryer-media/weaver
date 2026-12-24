@@ -299,7 +299,6 @@ export function useProviderAccountsBlock({
     <>
       {linking === null ? null : (
         <LinkAccountDialog
-          providers={providers}
           account={linking === "new" ? null : linking}
           onClose={() => setLinking(null)}
           onDone={() => {
@@ -344,20 +343,23 @@ export function useProviderAccountsBlock({
  * password, then a two-factor code or a verification when it asks for one.
  * What is typed to sign in is sent once and kept nowhere.
  */
-function LinkAccountDialog({
-  providers,
+export function LinkAccountDialog({
   account,
   onClose,
   onDone,
+  helperLines = true,
 }: {
-  providers: VpnProvider[];
   /** The account to sign in again, or null to link a new one. */
   account: VpnAccount | null;
   onClose: () => void;
   onDone: () => void;
+  /** Whether the fields carry the sentences that explain them. */
+  helperLines?: boolean;
 }) {
   const t = useTranslate();
+  const helper = (line: string) => (helperLines ? line : undefined);
   const namedRefusal = useNamedRefusal();
+  const providers = useProviders();
   const [, link] = useMutation(LINK_VPN_ACCOUNT_MUTATION);
   const [, signInAgain] = useMutation(SIGN_IN_VPN_ACCOUNT_MUTATION);
   const [providerId, setProviderId] = useState<VpnProvider["id"] | "">(
@@ -494,7 +496,7 @@ function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          help: provider ? providerHelp(t, provider.id) : undefined,
+          help: provider ? helper(providerHelp(t, provider.id)) : undefined,
           control: {
             kind: "select",
             value: providerId,
@@ -525,7 +527,7 @@ function LinkAccountDialog({
           {
             id: "vpnLabel",
             label: t("next.vpn.label"),
-            help: t("next.vpn.labelHelp"),
+            help: helper(t("next.vpn.labelHelp")),
             control: {
               kind: "text" as const,
               mono: false,
@@ -537,7 +539,7 @@ function LinkAccountDialog({
           {
             id: "vpnConfig",
             label: t("next.vpn.config"),
-            help: t("next.vpn.configHelp"),
+            help: helper(t("next.vpn.configHelp")),
             stacked: true,
             control: {
               kind: "custom" as const,
@@ -705,7 +707,7 @@ function LinkAccountDialog({
           {
             id: "vpnSignIn",
             title: t("next.vpn.signIn"),
-            note: t("next.vpn.signInNote"),
+            note: helper(t("next.vpn.signInNote")),
             fields: signInFields,
           },
         ]
@@ -741,8 +743,8 @@ export function VpnServerPicker({
   onCreated,
 }: {
   accounts: readonly Pick<VpnAccount, "id" | "label" | "provider">[];
-  /** The proxies were made. */
-  onCreated: () => void;
+  /** The proxies were made, with these ids. */
+  onCreated: (ids: number[]) => void;
 }) {
   const t = useTranslate();
   const namedRefusal = useNamedRefusal();
@@ -755,9 +757,9 @@ export function VpnServerPicker({
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [{ fetching: creating }, create] = useMutation(
-    CREATE_PROXIES_FROM_VPN_SERVERS_MUTATION,
-  );
+  const [{ fetching: creating }, create] = useMutation<{
+    createProxiesFromVpnServers: { id: number }[];
+  }>(CREATE_PROXIES_FROM_VPN_SERVERS_MUTATION);
 
   const account = accounts.find((entry) => entry.id === accountId) ?? null;
   const provider = providers.find((entry) => entry.id === account?.provider);
@@ -806,7 +808,9 @@ export function VpnServerPicker({
       setError(await namedRefusal(result.error));
       return;
     }
-    onCreated();
+    onCreated(
+      (result.data?.createProxiesFromVpnServers ?? []).map(({ id }) => id),
+    );
   };
 
   return (

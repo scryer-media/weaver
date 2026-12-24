@@ -15,6 +15,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
   closedPath,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
   SIGN_IN_CONSUMER,
   SHARE_CONSUMER_PREFIX,
@@ -99,13 +100,14 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
 
 /**
  * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed, the sign-in provider, a share, the search for one or
- * Default outbound opens one only for a moment, so its legs show no count,
- * speed or plan of connections.
+ * server's do. A feed, the sign-in provider, a share, a search or Default
+ * outbound opens one only for a moment, so its legs show no count, speed or
+ * plan of connections.
  */
 export const sustained = (consumer: string) =>
   consumer !== OUTBOUND_CONSUMER &&
   consumer !== SIGN_IN_CONSUMER &&
+  consumer !== CROSS_SEED_SEARCH_CONSUMER &&
   consumer !== SHARE_DISCOVERY_CONSUMER &&
   !consumer.startsWith(SHARE_CONSUMER_PREFIX) &&
   !consumer.startsWith("rss:");
@@ -229,7 +231,7 @@ export function hopState(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
+/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
 export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "SMB" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
@@ -241,6 +243,7 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
     case "RSS":
     case "OUTBOUND":
     case "SIGN_IN":
+    case "CROSS_SEED_SEARCH":
       return "HTTP";
     case "SHARE":
     case "SHARE_DISCOVERY":

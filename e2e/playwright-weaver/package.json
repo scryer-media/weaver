@@ -6,7 +6,7 @@
     "typecheck": "tsc --noEmit",
     "test:ui-settings-crud": "playwright test tests/ui-settings-crud.spec.ts",
     "test:ui-security": "playwright test tests/ui-security.spec.ts",
-    "test:ui-ingress-automation": "playwright test tests/ui-ingress-automation.spec.ts",
+    "test:ui-ingress-automation": "playwright test tests/ui-ingress-automation.spec.ts tests/ui-webhooks.spec.ts",
     "test:ui-post-processing": "playwright test tests/ui-post-processing.spec.ts",
     "test:ui-runtime-observability": "playwright test tests/ui-runtime-observability.spec.ts",
     "test:ui-backup-restore": "playwright test tests/ui-backup-restore.spec.ts",

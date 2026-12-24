@@ -22,6 +22,9 @@ use super::model::{
 pub enum ManifestError {
     InvalidJson,
     InvalidShape,
+    /// Past the largest a manifest may be.
+    TooLarge,
+    NotUtf8,
     Validation(PostProcessingValidationError),
 }
 
@@ -30,6 +33,8 @@ impl std::fmt::Display for ManifestError {
         let message = match self {
             Self::InvalidJson => "invalid script manifest JSON",
             Self::InvalidShape => "invalid script manifest shape",
+            Self::TooLarge => "script manifest exceeds the 1 MiB limit",
+            Self::NotUtf8 => "script manifest is not valid UTF-8",
             Self::Validation(error) => return error.fmt(f),
         };
         f.write_str(message)

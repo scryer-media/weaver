@@ -97,7 +97,7 @@ fn bstr(out: &mut Vec<u8>, bytes: &[u8]) {
 
 // A one-file torrent's metainfo, base64. Nothing is fetched, so the piece
 // hashes only need the right length.
-fn metainfo(name: &str, length: usize) -> String {
+pub(super) fn metainfo(name: &str, length: usize) -> String {
     let mut info = b"d".to_vec();
     bstr(&mut info, b"length");
     info.extend_from_slice(format!("i{length}e").as_bytes());
@@ -141,7 +141,16 @@ fn profile() -> SystemProfile {
 
 // The endpoint as the server mounts it, over a schema built with `torrents`.
 async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService) -> Router {
-    let handle = test_scheduler_handle();
+    endpoint_over(dir, db, torrents, test_scheduler_handle()).await
+}
+
+// `endpoint` over the queue of `handle`.
+pub(super) async fn endpoint_over(
+    dir: &std::path::Path,
+    db: Database,
+    torrents: TorrentService,
+    handle: TestQueue,
+) -> Router {
     let config = test_config();
     torrents.make_categories_in(config.clone());
     let server_transfer_policy = Arc::new(
@@ -157,6 +166,8 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
     )
     .unwrap();
     handle.set_proxy_runtime(proxies.clone());
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     let application_upgrade =
@@ -200,6 +211,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             config.clone(),
         ),
         update_check,
+        starter_lists,
         application_upgrade,
         schedules: Arc::new(RwLock::new(vec![])),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity(),
@@ -214,9 +226,12 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        script_runtimes: None,
         posting: None,
         torrent_create: None,
+        rules: None,
         oidc_sign_in: None,
+        webhooks: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -231,7 +246,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         }))
 }
 
-async fn graphql(app: &Router, query: &str) -> serde_json::Value {
+pub(super) async fn graphql(app: &Router, query: &str) -> serde_json::Value {
     let body = serde_json::json!({ "query": query }).to_string();
     let response = app
         .clone()
@@ -250,7 +265,7 @@ async fn graphql(app: &Router, query: &str) -> serde_json::Value {
 }
 
 // A torrent client under the global seeding policy `seeding`, started.
-async fn started(
+pub(super) async fn started(
     dir: &std::path::Path,
     db: &Database,
     seeding: Option<SeedingPolicy>,

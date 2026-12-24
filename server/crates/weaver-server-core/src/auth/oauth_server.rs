@@ -17,10 +17,11 @@ use weaver_server_db::persistence::connection::Database;
 use weaver_server_oidc::pkce::{S256, random_urlsafe, s256_challenge};
 use weaver_server_oidc::{OidcError, OsRandom, RandomSource, Secret};
 
-use super::oidc_sign_in::{Clock, SystemClock, unix};
+use super::clock::{Clock, SystemClock, unix};
 use super::{
-    AccessGrant, CodeRefusal, NewClient, NewCode, NewTokenPair, OauthQueries, OauthScope,
-    PresentedCode, PresentedToken, RefreshRefusal, StoredClient, hash_api_key,
+    AccessGrant, CodeRefusal, ConnectedApp, NewClient, NewCode, NewTokenPair, OauthQueries,
+    OauthScope, PresentedCode, PresentedToken, RefreshRefusal, RevocationOutcome, StoredClient,
+    hash_api_key,
 };
 
 pub const CODE_TTL_SECS: i64 = 60;
@@ -588,18 +589,22 @@ impl OauthServer {
         }
     }
 
-    // Removes the link `token` belongs to. A token that names none is fine.
-    pub async fn revoke(&self, db: &Database, token: &str) -> Result<(), Failure> {
+    // Removes the link `token` belongs to, when it was issued to `client_id`.
+    pub async fn revoke(
+        &self,
+        db: &Database,
+        client_id: String,
+        token: &str,
+    ) -> Result<RevocationOutcome, Failure> {
         let hash = hash_api_key(token);
         let presented = if is_token(token, ACCESS_PREFIX) {
             PresentedToken::Access(hash)
         } else if is_token(token, REFRESH_PREFIX) {
             PresentedToken::Refresh(hash)
         } else {
-            return Ok(());
+            return Ok(RevocationOutcome::UnknownToken);
         };
-        blocking(db, move |db| db.revoke_oauth_token(presented)).await?;
-        Ok(())
+        blocking(db, move |db| db.revoke_oauth_token(&client_id, presented)).await
     }
 
     // The link `bearer` speaks for, `None` when it is no live access token.
@@ -615,6 +620,17 @@ impl OauthServer {
         let hash = hash_api_key(bearer);
         let now = self.now();
         blocking(db, move |db| db.oauth_access_grant(&hash, now)).await
+    }
+
+    // One page of the links that can still be used, newest first.
+    pub async fn connected_apps(
+        &self,
+        db: &Database,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<ConnectedApp>, Failure> {
+        let now = self.now();
+        blocking(db, move |db| db.oauth_connected_apps(limit, offset, now)).await
     }
 
     fn random(&self, bytes: usize) -> Result<String, Failure> {

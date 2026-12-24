@@ -233,7 +233,6 @@ fn inbound_tunnels_take_the_lowest_free_index() {
         inbound,
         until: Instant::now() + LIFETIME,
         layers: vec![],
-        grant: None,
         recorded: Default::default(),
         slot: SLOTS,
         _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
@@ -332,7 +331,6 @@ fn scope_cancellation_and_ten_minute_lifetime() {
                 inbound: true,
                 until,
                 layers: vec![],
-                grant: Some(42_000),
                 recorded: Default::default(),
                 slot: SLOTS,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
@@ -340,16 +338,13 @@ fn scope_cancellation_and_ten_minute_lifetime() {
         );
     }
     assert_eq!(pool.snapshot().inbound, 2);
-    assert_eq!(
-        pool.bandwidth(id(1), owner, true, now).unwrap(),
-        Some(42_000)
-    );
+    assert!(pool.details(id(1), owner, true, now).is_ok());
     assert!(matches!(
-        pool.bandwidth(id(1), Owner::Router, true, now),
+        pool.details(id(1), Owner::Router, true, now),
         Err(Error::Scope)
     ));
-    assert!(pool.bandwidth(id(1), owner, false, now).is_err());
-    assert!(pool.bandwidth(id(1), owner, true, now + LIFETIME).is_err());
+    assert!(pool.details(id(1), owner, false, now).is_err());
+    assert!(pool.details(id(1), owner, true, now + LIFETIME).is_err());
     assert!(!pool.ready(owner));
     assert!(matches!(
         pool.gateway(id(1), Owner::Router, now),

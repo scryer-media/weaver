@@ -137,6 +137,7 @@ const REDACTED: &str = "<redacted>";
 // `variables` for the operator to read. Secret-named values are hidden, a
 // `value` beside `secret: true` is hidden, and URL-named values show only
 // scheme, host and port, since a URL can carry a key in its path or query.
+// So is an `address`, and of `headers` only the names are shown.
 pub(crate) fn redacted(value: &Value) -> Value {
     match value {
         Value::Object(fields) => {
@@ -151,7 +152,9 @@ pub(crate) fn redacted(value: &Value) -> Value {
                             field.clone()
                         } else if is_secret_name(key) || (secret_value && key == "value") {
                             Value::String(REDACTED.into())
-                        } else if is_url_name(key) {
+                        } else if key == "headers" {
+                            header_names(field)
+                        } else if is_url_name(key) || key == "address" {
                             url_origins(field)
                         } else {
                             redacted(field)
@@ -163,6 +166,33 @@ pub(crate) fn redacted(value: &Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
         scalar => scalar.clone(),
+    }
+}
+
+// The headers of a request by name, each value hidden.
+fn header_names(value: &Value) -> Value {
+    let hidden = |header: &Value| match header {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, field)| {
+                    let shown = if key == "name" || field.is_null() {
+                        field.clone()
+                    } else {
+                        Value::String(REDACTED.into())
+                    };
+                    (key.clone(), shown)
+                })
+                .collect(),
+        ),
+        Value::Null => Value::Null,
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Value::String(REDACTED.into())
+        }
+    };
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(hidden).collect()),
+        header => hidden(header),
     }
 }
 
@@ -483,6 +513,30 @@ mod tests {
         assert_eq!(shown["input"]["url"], Value::Null);
         assert!(!shown.to_string().contains("fixture-secret"));
         assert!(!shown.to_string().contains("fixture-pass"));
+    }
+
+    #[test]
+    fn summaries_of_a_webhook_hide_its_secrets() {
+        let shown = redacted(&json!({"input": {
+            "name": "Chat",
+            "address": "https://chat.fixture.invalid/hooks/fixture-secret?for={name}",
+            "headers": [
+                {"name": "X-Key", "value": "fixture-secret"},
+                {"name": "X-Kept"},
+            ],
+            "username": "fixture-user",
+            "password": "fixture-secret",
+            "signingSecret": "fixture-secret",
+        }}));
+        let input = &shown["input"];
+        assert_eq!(input["address"], "https://chat.fixture.invalid:443");
+        assert_eq!(
+            input["headers"],
+            json!([{"name": "X-Key", "value": "<redacted>"}, {"name": "X-Kept"}])
+        );
+        assert_eq!(input["password"], "<redacted>");
+        assert_eq!(input["signingSecret"], "<redacted>");
+        assert!(!shown.to_string().contains("fixture-secret"));
     }
 
     #[test]

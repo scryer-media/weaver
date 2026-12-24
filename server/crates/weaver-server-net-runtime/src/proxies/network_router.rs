@@ -479,7 +479,7 @@ impl RouterNet for Sockets {
                 host: to.ip().to_string(),
                 port: to.port(),
                 addresses: vec![to.ip()],
-                purpose: Purpose::Torrent,
+                purpose: Purpose::I2pRouterLink,
             };
             let dialed = self.dial(&target).await?;
             self.routed(stream(dialed))

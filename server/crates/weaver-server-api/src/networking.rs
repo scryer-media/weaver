@@ -461,6 +461,32 @@ impl BandwidthInput {
         }
     }
 }
+
+// Saves the global limits `change` makes of the stored ones, and puts them in
+// force.
+pub(crate) async fn save_bandwidth(
+    ctx: &Context<'_>,
+    change: impl FnOnce(core::Bandwidth) -> core::Bandwidth,
+) -> Result<core::Bandwidth> {
+    let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
+    let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
+    let db = ctx.data::<Database>()?;
+    let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let bandwidth = change(config.read().await.bandwidth);
+    handle
+        .save_bandwidth(db, config, bandwidth)
+        .await
+        .map_err(|error| match error {
+            weaver_server_core::SchedulerError::State(error) => {
+                crate::observability::state_error(error)
+            }
+            error => crate::observability::scheduler_error(error),
+        })?;
+    Ok(bandwidth)
+}
+
 /// The usenet/torrent split as it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "BandwidthSplitState")]
@@ -1055,6 +1081,9 @@ pub enum NetworkConsumerKind {
     Rss,
     // Default outbound. There is one, so its id is ignored.
     Outbound,
+    // Everything asked of the indexers searched for cross-seeds; closed until
+    // a route is saved. There is one, so its id is ignored.
+    CrossSeedSearch,
     // The torrent route every category without its own takes. There is one,
     // so its id is ignored.
     TorrentDefault,
@@ -1080,6 +1109,7 @@ impl NetworkConsumerKind {
             Self::Rss => core::Consumer::Rss(id),
             Self::Outbound => core::Consumer::Outbound,
             Self::SignIn => core::Consumer::SignIn,
+            Self::CrossSeedSearch => core::Consumer::CrossSeedSearch,
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
@@ -1095,6 +1125,7 @@ impl NetworkConsumerKind {
             core::Consumer::Rss(id) => (Self::Rss, id),
             core::Consumer::Outbound => (Self::Outbound, 0),
             core::Consumer::SignIn => (Self::SignIn, 0),
+            core::Consumer::CrossSeedSearch => (Self::CrossSeedSearch, 0),
             core::Consumer::Torrent(core::TorrentScope::Default) => (Self::TorrentDefault, 0),
             core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
                 (Self::TorrentCategory, id)
@@ -1830,23 +1861,9 @@ impl NetworkingMutation {
         ctx: &Context<'_>,
         input: BandwidthInput,
     ) -> Result<BandwidthGql> {
-        let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
-        let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
-        let db = ctx.data::<Database>()?;
-        let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
-            .lock()
-            .await;
-        let bandwidth = input.into_bandwidth(config.read().await.bandwidth);
-        handle
-            .save_bandwidth(db, config, bandwidth)
+        save_bandwidth(ctx, |stored| input.into_bandwidth(stored))
             .await
-            .map_err(|error| match error {
-                weaver_server_core::SchedulerError::State(error) => {
-                    crate::observability::state_error(error)
-                }
-                error => crate::observability::scheduler_error(error),
-            })?;
-        Ok(bandwidth.into())
+            .map(Into::into)
     }
     #[graphql(guard = "AdminGuard")]
     async fn delete_egress_interface(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
@@ -1959,6 +1976,7 @@ impl NetworkingMutation {
                 core::Consumer::Rss(id) => db.get_rss_feed(id)?.is_some(),
                 core::Consumer::Outbound
                 | core::Consumer::SignIn
+                | core::Consumer::CrossSeedSearch
                 | core::Consumer::Torrent(core::TorrentScope::Default)
                 | core::Consumer::ShareDiscovery => true,
                 core::Consumer::Torrent(core::TorrentScope::Category(id)) => db
@@ -1990,6 +2008,11 @@ impl NetworkingMutation {
             crate::system::runtime::rebuild_nntp_from_config(config, handle)
                 .await
                 .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
+        }
+        let rss = ctx.data::<crate::rss::RssService>()?;
+        rss.routes_changed();
+        if consumer == core::Consumer::CrossSeedSearch {
+            rss.search_changed();
         }
         Ok(NetworkRoute {
             consumer: consumer.key(),

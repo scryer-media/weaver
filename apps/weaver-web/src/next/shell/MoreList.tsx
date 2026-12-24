@@ -13,7 +13,8 @@ import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
-import { useTorrentsState } from "../data/use-torrents-shown";
+import { useScriptsOffered } from "../data/use-scripts-offered";
+import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
@@ -23,6 +24,7 @@ import {
   settingsPanels,
   settingsRail,
 } from "../pages/settings/panels";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { useSignOut } from "./use-sign-out";
 
@@ -30,11 +32,16 @@ import { useSignOut } from "./use-sign-out";
 export function useMoreSettings() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   return useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+      ),
+    [t, scripts, serverCount, torrents],
   );
 }
 
@@ -47,9 +54,19 @@ export function useMoreSettings() {
 export function MoreList({ pane = false }: { pane?: boolean }) {
   const t = useTranslate();
   const settings = useMoreSettings();
+  const torrents = useTorrentsShown();
   const tools: { to: string; label: string; icon: IconName }[] = [
     { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",
@@ -141,11 +158,7 @@ function StatusCard() {
   const canSignOut = useCanSignOut();
   const android = androidApp() !== null;
   const { busy, failed, run } = useSignOut();
-  const state = connection.isDisconnected
-    ? connection.isPolling
-      ? t("next.shell.reconnectingPolling")
-      : t("next.shell.reconnecting")
-    : t("next.shell.connected");
+  const state = t(CONNECTION_LABEL[shellConnectionState(connection)]);
   return (
     <Card className="flex flex-col gap-[14px] p-4">
       <div className="flex items-center gap-[14px]">

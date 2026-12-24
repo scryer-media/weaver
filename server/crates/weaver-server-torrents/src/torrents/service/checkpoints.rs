@@ -980,6 +980,7 @@ mod tests {
     fn record(job_id: JobId) -> crate::torrents::TorrentRecord {
         use crate::torrents::{KeptIntent, TorrentIntent, TorrentRecord, TorrentSource};
         TorrentRecord {
+            cross_seed: None,
             unpack_in_force: None,
             unpack_over: false,
             unpack_end: None,
@@ -1063,14 +1064,14 @@ mod tests {
                     "magnet",
                     b"d4:infod4:name6:magnetee",
                     false,
-                    "/torrents/magnet",
+                    Some("/torrents/magnet"),
                     None,
                     &[],
                     &[],
-                    &Default::default(),
                     Some(&written),
                     &[],
                 )
+                .map(|paths| paths == crate::torrents::file_paths::PathsWritten::Written)
             }));
             Ok(())
         })

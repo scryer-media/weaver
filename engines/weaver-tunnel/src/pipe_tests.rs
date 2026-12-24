@@ -416,6 +416,94 @@ async fn chained_connect_hops_preserve_source_path_and_destination_name() {
     second_task.await.unwrap();
 }
 
+// A torrent peer's dial, straight or through a proxy, says what its kernel
+// socket got of the send buffer in force; any other dial asks for none.
+#[tokio::test]
+async fn a_torrent_dial_says_what_send_buffer_its_socket_got() {
+    use crate::send_buffer::{SendBuffer, set_torrent_send_bytes};
+
+    const ASKED: u32 = 64 * 1024;
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = origin.local_addr().unwrap();
+    let to = |purpose| Target {
+        purpose,
+        ..target(address)
+    };
+    let got = async |pipe: Arc<dyn Dialer>, purpose| {
+        let dialed = pipe.dial(&to(purpose)).await.unwrap();
+        dialed.outcome.send_buffer()
+    };
+    let nntp = Purpose::Nntp {
+        server: 1,
+        leg: 0,
+        probing: false,
+        direction: NntpDirection::Upload,
+    };
+    assert_eq!(got(bottom(), Purpose::Torrent).await, None);
+
+    set_torrent_send_bytes(ASKED);
+    let granted = Some(SendBuffer::Granted {
+        asked: NonZeroU32::new(ASKED).unwrap(),
+        granted: ASKED,
+    });
+    assert_eq!(got(bottom(), Purpose::Torrent).await, granted);
+    for other in [nntp.clone(), Purpose::TorrentHttp, Purpose::Probe] {
+        assert_eq!(got(bottom(), other).await, None);
+    }
+    for (purpose, expected) in [
+        (Purpose::Torrent, granted),
+        (Purpose::TorrentWebSeed, granted),
+        (Purpose::TorrentHttp, None),
+        (nntp, None),
+    ] {
+        let (proxy, _task) = connect_proxy(address.to_string(), address).await;
+        assert_eq!(got(hop(7, proxy, bottom()), purpose).await, expected);
+    }
+}
+
+// With 16 MiB in force, a link of the I2P router asks its host for no send
+// buffer, straight or through one proxy or two, and is counted in no result;
+// a torrent peer dialled the same way asks and is counted.
+#[tokio::test]
+async fn an_i2p_router_link_asks_for_no_send_buffer_where_a_torrent_peer_does() {
+    use crate::send_buffer::{PeerSendTotals, PeerSends, set_torrent_send_bytes};
+
+    const ASKED: u32 = 16 * 1024 * 1024;
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = origin.local_addr().unwrap();
+    set_torrent_send_bytes(ASKED);
+    for proxies in 0..=2 {
+        for (purpose, asks) in [(Purpose::I2pRouterLink, false), (Purpose::Torrent, true)] {
+            // The proxies from the one nearest the origin back.
+            let mut endpoints = vec![address];
+            for _ in 0..proxies {
+                let next = *endpoints.last().unwrap();
+                endpoints.push(connect_proxy(next.to_string(), next).await.0);
+            }
+            let mut pipe: Arc<dyn Dialer> = bottom();
+            for (id, proxy) in (7..).zip(endpoints[1..].iter().rev()) {
+                pipe = hop(id, *proxy, pipe);
+            }
+            let dialed = pipe
+                .dial(&Target {
+                    purpose: purpose.clone(),
+                    ..target(address)
+                })
+                .await
+                .unwrap();
+            let sends = PeerSends::default();
+            sends.opened(dialed.outcome.send_buffer());
+            let totals = sends.totals();
+            if asks {
+                assert_eq!(totals.asked, NonZeroU32::new(ASKED), "{proxies} proxies");
+                assert_eq!(totals.granted + totals.capped, 1, "{proxies} proxies");
+            } else {
+                assert_eq!(totals, PeerSendTotals::default(), "{proxies} proxies");
+            }
+        }
+    }
+}
+
 // A stage whose streams reach a proxy that has already sent `reply`.
 struct Answered {
     reply: Mutex<&'static [u8]>,
@@ -1358,6 +1446,28 @@ async fn a_fallback_rung_whose_proxy_resolves_is_handed_the_name() {
     assert_eq!(second.dialled(), [Vec::<IpAddr>::new()]);
 }
 
+// An open our own I2P session had no tunnels for is the route's failure,
+// not the destination's, and cools neither the leg nor the rung. One the
+// destination left unanswered is the destination's.
+#[test]
+fn an_i2p_open_with_no_tunnels_is_the_routes_failure_and_no_path_evidence() {
+    use crate::metrics::DialResult;
+    use weaver_i2p_proto::session::{Fault, Unreached};
+    for (cause, far, counted) in [
+        (Unreached::NoTunnels, None, DialResult::Hop),
+        (
+            Unreached::Unanswered,
+            Some(crate::DialCause::Unreachable),
+            DialResult::Destination,
+        ),
+    ] {
+        let error = DialError::I2p(Fault::Unreached(cause));
+        assert_eq!(error.dial_cause(), far);
+        assert!(!error.is_path_evidence());
+        assert_eq!(DialResult::of::<()>(&Err(error)), counted);
+    }
+}
+
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1389,6 +1499,52 @@ fn unresolved_destination_and_bound_route_failures_have_distinct_evidence() {
                 .connect_error(io::Error::from(kind))
                 .is_path_evidence()
         );
+    }
+}
+
+// A dial failed for its destination where the path was open, by the path's
+// own word or its proxy's; for the path where that was closed or silent.
+#[test]
+fn a_dial_tells_its_destinations_failure_from_its_paths() {
+    use crate::pipe::TimedOut;
+    let hop = |source| DialError::Hop { proxy: 7, source };
+    let destinations = [
+        DialError::destination(io::ErrorKind::ConnectionRefused.into()),
+        DialError::destination(io::ErrorKind::HostUnreachable.into()),
+        destination_timed_out(crate::DestinationWait::Connect),
+        hop(crate::HopFault::ProxyUnreachable {
+            protocol: crate::ProxyProtocol::Socks,
+            target: "receiver.test:443".into(),
+            reply: Reply::Socks(4),
+        }
+        .engine()),
+        DialError::Skipped(crate::Skip::NoCompatibleAddress),
+        DialError::Timeout {
+            stage: TimedOut::Member { member: 7 },
+        },
+    ];
+    for error in destinations {
+        assert!(error.is_destinations(), "{error:?}");
+    }
+    let paths = [
+        DialError::Egress(io::ErrorKind::HostUnreachable.into()),
+        DialError::Bind(io::ErrorKind::AddrNotAvailable.into()),
+        hop(crate::transport::hop_before(
+            "proxy.test",
+            1080,
+            Reply::Silent,
+        )),
+        DialError::Skipped(crate::Skip::LegRevoked),
+        DialError::SessionBudget,
+        DialError::Timeout {
+            stage: TimedOut::Stage("proxy 7".into()),
+        },
+        DialError::Timeout {
+            stage: TimedOut::Preparation { member: 7 },
+        },
+    ];
+    for error in paths {
+        assert!(!error.is_destinations(), "{error:?}");
     }
 }
 
@@ -2833,6 +2989,7 @@ async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
     for purpose in [
         Purpose::Outbound,
         Purpose::Torrent,
+        Purpose::I2pRouterLink,
         Purpose::TorrentHttp,
         Purpose::TorrentWebSeed,
         Purpose::Feed { feed: 1 },
@@ -2890,7 +3047,7 @@ async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
 #[tokio::test]
 async fn other_dials_over_a_full_tunnel_go_on_to_the_next_rung() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    for purpose in [Purpose::Torrent, Purpose::Outbound] {
+    for purpose in [Purpose::Torrent, Purpose::I2pRouterLink, Purpose::Outbound] {
         let mut target = target(listener.local_addr().unwrap());
         target.purpose = purpose;
         let ladder = Fallback::new(vec![
@@ -3460,6 +3617,13 @@ async fn a_full_socket_share_is_at_capacity_and_leaves_the_others_alone() {
         session.dial(&target(Purpose::Torrent)).await,
         Err(DialError::AtCapacity(_))
     ));
+    // An I2P router's link counts on the torrents' side, as a peer does.
+    assert!(!session.has_room(&Purpose::I2pRouterLink));
+    assert!(matches!(
+        session.dial(&target(Purpose::I2pRouterLink)).await,
+        Err(DialError::AtCapacity(_))
+    ));
+    assert_eq!(session.sockets.held(SocketClass::I2pRouterLink), stream);
     // A web seed transfer and the DHT are torrents' too.
     assert!(matches!(
         session.dial(&target(Purpose::TorrentWebSeed)).await,
@@ -4939,6 +5103,7 @@ async fn a_dial_through_a_tunnel_asks_for_the_buffers_of_its_traffic() {
         (Purpose::Feed { feed: 2 }, None),
         (Purpose::Outbound, None),
         (Purpose::Torrent, None),
+        (Purpose::I2pRouterLink, None),
         (Purpose::TorrentHttp, None),
         (Purpose::Probe, None),
         (Purpose::Dns, None),

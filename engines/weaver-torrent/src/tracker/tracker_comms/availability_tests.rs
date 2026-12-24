@@ -133,7 +133,10 @@ async fn disabled_websocket_trackers_are_visible_but_never_scheduled() {
 async fn a_route_move_retires_the_old_websocket_without_reporting_webrtc_disabled() {
     let token = CancellationToken::new();
     let task = task(Ok(Arc::new(NoUdp::default())), &token).await;
-    assert!(task.status.hand_over().is_some());
+    let announcing = crate::Announcing::default();
+    let leave = announcing.leaving();
+    let status = &task.status;
+    assert!(status.hand_over(&announcing, leave, Id20::default(), Default::default()));
     untouched(&task.status, crate::rtc::Unavailable::Moved);
     token.cancel();
 }
@@ -178,7 +181,7 @@ async fn restricted(i2p: bool) {
             AddTorrent::from_bytes(bytes),
             Some(AddTorrentOptions {
                 i2p,
-                tracker_tiers: Some(op(vec![vec![ws()]])),
+                tracker_tiers: Some(op(vec![vec![ws()]]).tiers),
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 ..Default::default()
             }),

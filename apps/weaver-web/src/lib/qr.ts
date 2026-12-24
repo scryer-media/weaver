@@ -3,7 +3,8 @@
 
 /**
  * A QR code of a short text: byte mode, error correction level M, versions 1
- * to 5, which hold 84 bytes. That is every address the TV app shows.
+ * to 9, which hold 180 bytes. That is every address the TV app shows, and what
+ * an authenticator app takes for a user name of ordinary length.
  */
 
 interface Version {
@@ -12,16 +13,28 @@ interface Version {
   /** Error correction codewords in each block. */
   correction: number;
   blocks: number;
+  /** How many of the blocks, the last ones, hold one data codeword more. */
+  longer?: number;
+  /** Where the middle alignment patterns sit; 7 and up have more than one. */
+  middle?: number;
 }
 
-/** Versions 1 to 5 at level M, whose blocks are all of one size. */
+/** Versions 1 to 9 at level M. */
 const VERSIONS: readonly Version[] = [
   { data: 16, correction: 10, blocks: 1 },
   { data: 28, correction: 16, blocks: 1 },
   { data: 44, correction: 26, blocks: 1 },
   { data: 32, correction: 18, blocks: 2 },
   { data: 43, correction: 24, blocks: 2 },
+  { data: 27, correction: 16, blocks: 4 },
+  { data: 31, correction: 18, blocks: 4, middle: 22 },
+  { data: 38, correction: 22, blocks: 4, longer: 2, middle: 24 },
+  { data: 36, correction: 22, blocks: 5, longer: 2, middle: 26 },
 ];
+
+function capacity({ data, blocks, longer = 0 }: Version): number {
+  return data * blocks + longer;
+}
 
 /** Product in the code's field, GF(256) over x^8 + x^4 + x^3 + x^2 + 1. */
 function multiply(a: number, b: number): number {
@@ -76,8 +89,11 @@ function dataCodewords(bytes: Uint8Array, capacity: number): number[] {
 
 /** The blocks' data and then their correction, each taken a codeword at a time. */
 function interleaved(codewords: readonly number[], version: Version): number[] {
+  const { longer = 0 } = version;
+  const plain = version.blocks - longer;
+  let at = 0;
   const blocks = Array.from({ length: version.blocks }, (_, block) =>
-    codewords.slice(block * version.data, (block + 1) * version.data),
+    codewords.slice(at, (at += version.data + (block < plain ? 0 : 1))),
   );
   const corrections = blocks.map((block) =>
     correctionCodewords(block, version.correction),
@@ -85,6 +101,7 @@ function interleaved(codewords: readonly number[], version: Version): number[] {
   const out: number[] = [];
   for (let i = 0; i < version.data; i += 1)
     for (const block of blocks) out.push(block[i]!);
+  for (const block of blocks.slice(plain)) out.push(block[version.data]!);
   for (let i = 0; i < version.correction; i += 1)
     for (const block of corrections) out.push(block[i]!);
   return out;
@@ -109,6 +126,14 @@ function formatBits(mask: number): number {
   return ((mask << 10) | remainder) ^ 0x5412;
 }
 
+/** The version with its BCH check, as the 18 bits versions 7 and up carry. */
+function versionBits(version: number): number {
+  let remainder = version;
+  for (let i = 0; i < 12; i += 1)
+    remainder = (remainder << 1) ^ ((remainder >> 11) * 0x1f25);
+  return (version << 12) | remainder;
+}
+
 class Grid {
   readonly size: number;
   readonly dark: boolean[][];
@@ -130,7 +155,7 @@ class Grid {
     this.fixed[row]![column] = true;
   }
 
-  patterns() {
+  patterns(middle?: number) {
     const { size } = this;
     for (let i = 0; i < size; i += 1) {
       this.fix(6, i, i % 2 === 0);
@@ -148,15 +173,38 @@ class Grid {
           const ring = Math.max(Math.abs(dy), Math.abs(dx));
           this.fix(row, column, ring !== 2 && ring !== 4);
         }
-    // Version 1 has no alignment pattern; 2 to 5 have one, near the corner.
-    if (size > 21)
+    // Version 1 has no alignment pattern; 2 to 6 have one, near the corner; 7
+    // and up have one wherever two of the three lines cross with no finder.
+    const near = size - 7;
+    const centres: [number, number][] =
+      middle === undefined
+        ? size > 21
+          ? [[near, near]]
+          : []
+        : [
+            [6, middle],
+            [middle, 6],
+            [middle, middle],
+            [middle, near],
+            [near, middle],
+            [near, near],
+          ];
+    for (const [row, column] of centres)
       for (let dy = -2; dy <= 2; dy += 1)
         for (let dx = -2; dx <= 2; dx += 1)
           this.fix(
-            size - 7 + dy,
-            size - 7 + dx,
+            row + dy,
+            column + dx,
             Math.max(Math.abs(dy), Math.abs(dx)) !== 1,
           );
+    if (middle === undefined) return;
+    const bits = versionBits((size - 17) / 4);
+    for (let i = 0; i < 18; i += 1) {
+      const [far, line] = [size - 11 + (i % 3), Math.floor(i / 3)];
+      const dark = ((bits >> i) & 1) === 1;
+      this.fix(far, line, dark);
+      this.fix(line, far, dark);
+    }
   }
 
   format(mask: number) {
@@ -252,16 +300,16 @@ export function qrModules(text: string): boolean[][] | null {
   const bytes = new TextEncoder().encode(text);
   // The mode and the length take a codeword and a half; the end takes the rest.
   const index = VERSIONS.findIndex(
-    ({ data, blocks }) => bytes.length + 2 <= data * blocks,
+    (version) => bytes.length + 2 <= capacity(version),
   );
   const version = VERSIONS[index];
   if (version === undefined) return null;
   const codewords = interleaved(
-    dataCodewords(bytes, version.data * version.blocks),
+    dataCodewords(bytes, capacity(version)),
     version,
   );
   const grid = new Grid(21 + index * 4);
-  grid.patterns();
+  grid.patterns(version.middle);
   grid.format(0);
   grid.fill(codewords);
   let best = 0;

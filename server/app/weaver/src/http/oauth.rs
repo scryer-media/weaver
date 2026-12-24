@@ -17,12 +17,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use weaver_server_core::auth::OauthScope;
 use weaver_server_core::auth::oauth_server::{
     ACCESS_TOKEN_TTL_SECS, AuthorizationRequest, CHALLENGE_METHOD, CLIENT_AUTH_METHOD,
     ClientMetadata, ClientRefusal, GrantType, OauthErrorCode, RESPONSE_TYPE, RegistrationRefusal,
     TokenRefusal, TokenRequest,
 };
+use weaver_server_core::auth::{OauthScope, RevocationOutcome};
 
 use super::assets::BaseUrl;
 use super::auth::{carries_machine_credential, require_fresh_admin, validate_browser_csrf};
@@ -32,12 +32,23 @@ const REGISTRATION_BODY_LIMIT_BYTES: usize = 16 * 1024;
 const DECISION_BODY_LIMIT_BYTES: usize = 16 * 1024;
 const TOKEN_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
-pub(super) fn routes() -> Router {
+// Where an app asks what this server supports.
+pub(super) const METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
+
+// The metadata of a server under `base_url`. RFC 8414 puts the base URL after
+// the well-known path, so this route belongs outside the base URL's own.
+pub(super) fn metadata_routes(base_url: &BaseUrl, request_auth: RequestAuthContext) -> Router {
     Router::new()
         .route(
-            "/.well-known/oauth-authorization-server",
+            &format!("{METADATA_PATH}{}", base_url.0),
             get(metadata_handler),
         )
+        .layer(Extension(request_auth))
+        .layer(Extension(base_url.clone()))
+}
+
+pub(super) fn routes() -> Router {
+    Router::new()
         .route(
             "/oauth/register",
             post(register_handler).layer(DefaultBodyLimit::max(REGISTRATION_BODY_LIMIT_BYTES)),
@@ -354,6 +365,7 @@ fn token_refused(refusal: &TokenRefusal) -> Response {
 
 #[derive(Deserialize)]
 struct RevocationForm {
+    client_id: Option<String>,
     token: String,
 }
 
@@ -371,12 +383,20 @@ async fn revoke_handler(
             });
         }
     };
+    let Some(client_id) = form.client_id else {
+        return token_refused(&TokenRefusal::ClientMissing);
+    };
     match request_auth
         .oauth
-        .revoke(&request_auth.db, &form.token)
+        .revoke(&request_auth.db, client_id, &form.token)
         .await
     {
-        Ok(()) => unstored(StatusCode::OK),
+        // One answer for all three: an app learns nothing of another's token.
+        Ok(
+            RevocationOutcome::Revoked
+            | RevocationOutcome::UnknownToken
+            | RevocationOutcome::OtherClient,
+        ) => unstored(StatusCode::OK),
         // The token still works, so the app is not told otherwise.
         Err(failure) => token_refused(&TokenRefusal::Failed(failure)),
     }

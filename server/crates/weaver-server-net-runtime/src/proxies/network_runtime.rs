@@ -954,7 +954,7 @@ impl NetworkRuntime {
             .policies
             .get(&consumer.key())
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
             .route();
         let cap = self
             .routes
@@ -1130,7 +1130,7 @@ impl NetworkRuntime {
                         .policies
                         .get(&consumer.key())
                         .cloned()
-                        .unwrap_or_default(),
+                        .unwrap_or_else(|| RoutingPolicy::unsaved(*consumer)),
                 )
             })
             .collect()
@@ -1159,7 +1159,7 @@ impl NetworkRuntime {
                 .policies
                 .get(&key)
                 .cloned()
-                .unwrap_or_default()
+                .unwrap_or_else(|| RoutingPolicy::unsaved(*consumer))
                 .route();
             for (position, leg) in definition.legs.into_iter().enumerate() {
                 let health = LegHealthState::of_egress(config.egress_health(
@@ -1836,7 +1836,7 @@ impl NetworkRuntime {
             .policies
             .get(&consumer.key())
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
             .route();
         // A route its consumer may not run on gives no path at all.
         consumer
@@ -2099,7 +2099,7 @@ impl NetworkRuntime {
                 .policies
                 .get(&route.consumer.key())
                 .cloned()
-                .unwrap_or_default()
+                .unwrap_or_else(|| RoutingPolicy::unsaved(route.consumer))
                 .route();
             if !next.consumers.contains(&route.consumer.key())
                 || route.consumer.validate_route(&saved).is_err()

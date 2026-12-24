@@ -73,3 +73,39 @@ impl From<tokio::task::JoinError> for ReloadError {
         Self::Interrupted
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_words_itself_as_the_sentence_it_replaced() {
+        let refusal = NetworkRefusal::BuiltInRouterPathConflict;
+        let cases = [
+            (
+                ReloadError::from(StateError::Database("disk gone".into())),
+                StateError::Database("disk gone".into()).to_string(),
+            ),
+            (ReloadError::from(refusal.clone()), refusal.to_string()),
+            (
+                ReloadError::from(RouteError::ConsumerGone),
+                RouteError::ConsumerGone.to_string(),
+            ),
+            (
+                ReloadError::from(AllocationError::LegCount),
+                "a dialer is required for every leg".to_string(),
+            ),
+            (
+                ReloadError::InProgress,
+                "proxy runtime reload already in progress".to_string(),
+            ),
+            (
+                ReloadError::Interrupted,
+                "the network reload stopped before it finished".to_string(),
+            ),
+        ];
+        for (error, sentence) in cases {
+            assert_eq!(error.to_string(), sentence);
+        }
+    }
+}

@@ -2383,6 +2383,7 @@ fn leg(kind: LegKind) -> OpenLeg {
         http,
         leg: None,
         tunnels: None,
+        sends: Arc::default(),
     }
 }
 

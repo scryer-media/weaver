@@ -731,7 +731,7 @@ async fn a_pause_with_blocks_queued_writes_none_after_it_and_returns_their_buffe
     // The pause waits for the write under way.
     assert!(!pausing.is_finished());
     let run = h.live.shared.ending_run.lock().clone().unwrap();
-    let mut ended = Box::pin(run.wait());
+    let mut ended = Box::pin(run.tasks.wait());
     assert!(futures::poll!(ended.as_mut()).is_pending());
 
     release.send(()).unwrap();
@@ -1048,7 +1048,7 @@ async fn a_pause_waits_for_the_check_under_way_and_drops_the_one_queued() {
     release.send(()).unwrap();
     let paused = pausing.await.unwrap();
     let run = h.live.shared.ending_run.lock().clone().unwrap();
-    run.wait().await;
+    run.tasks.wait().await;
 
     let chunks = &paused.chunk_tracker;
     assert!(chunks.is_piece_have(h.piece(0)), "the check under way");
@@ -1112,7 +1112,7 @@ async fn a_run_that_ends_leaves_the_rooms_of_its_waiting_pieces_to_the_next() {
     }
     // Every job of the run that ended is over.
     let run = h.live.shared.ending_run.lock().clone().unwrap();
-    run.wait().await;
+    run.tasks.wait().await;
     h.settled().await;
     assert_eq!(storage.checked_on.lock().len(), 1, "the queued check ran");
     assert_eq!(*storage.held.lock(), held, "a job of the run that ended");

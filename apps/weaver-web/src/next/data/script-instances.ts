@@ -14,7 +14,7 @@ import type { SecretRef } from "./secrets";
  */
 
 export type ScriptKind =
-  "POST_PROCESSING" | "QUEUE" | "SCAN" | "SCHEDULER" | "FEED";
+  "POST_PROCESSING" | "QUEUE" | "SCAN" | "SCHEDULER" | "FEED" | "RULE";
 
 /** The triggers, in the order every list and picker draws them. */
 export const SCRIPT_KINDS: readonly ScriptKind[] = [
@@ -23,6 +23,7 @@ export const SCRIPT_KINDS: readonly ScriptKind[] = [
   "SCAN",
   "SCHEDULER",
   "FEED",
+  "RULE",
 ];
 
 export const SCRIPT_KIND_LABELS: Record<ScriptKind, string> = {
@@ -31,6 +32,7 @@ export const SCRIPT_KIND_LABELS: Record<ScriptKind, string> = {
   SCAN: "next.postProcessing.kindScan",
   SCHEDULER: "next.schedules.schedule",
   FEED: "next.postProcessing.kindFeed",
+  RULE: "next.postProcessing.kindRule",
 };
 
 /** The queue events an instance can run on, in the order the daemon lists them. */
@@ -56,6 +58,7 @@ export const QUEUE_EVENTS = [
   "JOB_DOWNLOADED",
   "JOB_DELETED",
   "ROUTE_UP",
+  "JOB_FINISHED",
 ] as const;
 
 export type QueueEvent = (typeof QUEUE_EVENTS)[number];
@@ -149,9 +152,25 @@ export interface ScriptInstance {
 /** The longest an instance may be given: seven days. */
 export const MAX_TIMEOUT_SECONDS = 7 * 24 * 60 * 60;
 
-/** Only a download has a category, so only these triggers can be narrowed to one. */
+/**
+ * Whether a job on this trigger can be narrowed to some categories. Only a
+ * download has one, and a rule names the job it runs whatever the category.
+ */
 export function categoryScoped(trigger: ScriptKind): boolean {
-  return trigger === "POST_PROCESSING" || trigger === "QUEUE";
+  switch (trigger) {
+    case "POST_PROCESSING":
+    case "QUEUE":
+      return true;
+    case "SCAN":
+    case "SCHEDULER":
+    case "FEED":
+    case "RULE":
+      return false;
+    default: {
+      const unhandled: never = trigger;
+      return unhandled;
+    }
+  }
 }
 
 /** A trigger in words; a queue trigger keeps the event it runs on. */

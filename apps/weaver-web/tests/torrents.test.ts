@@ -180,6 +180,9 @@ const torrent = (overrides: Partial<TorrentData> = {}): TorrentData => ({
   unpackOverride: null,
   route: null,
   routeConsumer: "torrent:default",
+  crossSeedOf: null,
+  crossSeedOrigin: null,
+  crossSeedLink: null,
   trackers: [],
   ...overrides,
 });

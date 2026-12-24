@@ -230,7 +230,7 @@ impl Member {
         let result = tokio::time::timeout(self.dialer.budget().min(ADDRESS_ATTEMPT_LIMIT), open())
             .await
             .map_err(|_| DialError::Timeout {
-                stage: weaver_tunnel::pipe::TimedOut::Stage(format!("pool member {}", self.id)),
+                stage: weaver_tunnel::pipe::TimedOut::Member { member: self.id },
             })?;
         if let Err(DialError::Fatal(error)) = &result {
             self.block(error);
@@ -647,6 +647,7 @@ impl PoolState {
                                     &error,
                                     DialError::Timeout {
                                         stage: weaver_tunnel::pipe::TimedOut::Stage(_)
+                                            | weaver_tunnel::pipe::TimedOut::Member { .. }
                                     }
                                 ) {
                                     slow.push(id);

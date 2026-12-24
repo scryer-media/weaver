@@ -3,6 +3,7 @@
 
 use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use chrono::{DateTime, TimeZone, Utc};
+use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
 use weaver_server_core::post_processing::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft,
 };
@@ -47,6 +48,63 @@ pub struct PostProcessingSettingsGql {
     /// Whether script jobs for every category also run for a category that has
     /// script jobs of its own.
     pub global_scripts_run: GlobalScriptsRunGql,
+    /// Whether scripts are sandboxed where the kernel can.
+    pub confine_scripts: bool,
+    /// Whether a script that cannot be sandboxed is refused instead of run.
+    pub require_confinement: bool,
+    /// Folders every script may write, beside the ones its run brings.
+    pub confinement_paths: Vec<String>,
+}
+
+/// Whether a script run was sandboxed.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "ScriptConfinement")]
+pub enum ScriptConfinementGql {
+    /// The kernel kept the script to its own folders.
+    Enforced,
+    /// The script could reach whatever Weaver can, or was refused for it.
+    Unconfined,
+    /// Not known: an older run, or one that ended before its script started.
+    NotRecorded,
+}
+
+/// Why a script run could not be sandboxed.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Enum)]
+#[graphql(name = "ScriptUnconfinedCause")]
+pub enum ScriptUnconfinedCauseGql {
+    /// Only Linux can.
+    NotLinux,
+    /// The kernel has no Landlock support.
+    KernelTooOld,
+    /// Landlock is turned off in this kernel.
+    Disabled,
+    /// The kernel answered with another error.
+    Refused,
+    /// `confineScripts` is off.
+    TurnedOff,
+}
+
+impl From<UnconfinedCause> for ScriptUnconfinedCauseGql {
+    fn from(value: UnconfinedCause) -> Self {
+        match value {
+            UnconfinedCause::NotLinux => Self::NotLinux,
+            UnconfinedCause::KernelTooOld => Self::KernelTooOld,
+            UnconfinedCause::Disabled => Self::Disabled,
+            UnconfinedCause::Refused => Self::Refused,
+            UnconfinedCause::TurnedOff => Self::TurnedOff,
+        }
+    }
+}
+
+// A run's confinement as its two fields.
+fn confinement_fields(
+    value: Confinement,
+) -> (ScriptConfinementGql, Option<ScriptUnconfinedCauseGql>) {
+    match value {
+        Confinement::Enforced => (ScriptConfinementGql::Enforced, None),
+        Confinement::Unconfined(cause) => (ScriptConfinementGql::Unconfined, Some(cause.into())),
+        Confinement::NotRecorded => (ScriptConfinementGql::NotRecorded, None),
+    }
 }
 
 /// When script jobs that are not narrowed to a category run.
@@ -111,6 +169,7 @@ impl PostProcessingSettingsGql {
     pub fn from_settings(
         value: PostProcessingSettings,
         script_directory: impl Into<String>,
+        confinement_paths: &[std::path::PathBuf],
         strict_security: bool,
     ) -> Self {
         Self {
@@ -132,6 +191,12 @@ impl PostProcessingSettingsGql {
             unwanted_extension_action: value.unwanted_extension_action.into(),
             strict_security_refuses_execution: strict_security,
             global_scripts_run: value.global_scripts_run.into(),
+            confine_scripts: value.confine_scripts,
+            require_confinement: value.require_confinement,
+            confinement_paths: confinement_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
         }
     }
 }
@@ -157,6 +222,14 @@ pub struct PostProcessingSettingsInput {
     pub unacceptable_extensions: MaybeUndefined<Vec<String>>,
     /// Omission keeps the present choice.
     pub global_scripts_run: Option<GlobalScriptsRunGql>,
+    /// Omission keeps the present choice.
+    pub confine_scripts: Option<bool>,
+    /// Refused while `confineScripts` is off. Omission keeps the present
+    /// choice.
+    pub require_confinement: Option<bool>,
+    /// Absolute paths, at most 32, none of them holding or inside Weaver's
+    /// data or config folder. A supplied list replaces the saved one; omission keeps it.
+    pub confinement_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Enum)]
@@ -662,7 +735,8 @@ pub struct ScriptInstanceInput {
     pub name: String,
     pub script: String,
     pub trigger: ScriptKindGql,
-    /// Required when `trigger` is `QUEUE`, ignored otherwise.
+    /// Required when `trigger` is `QUEUE`, refused when it is `RULE`, ignored
+    /// otherwise.
     pub queue_event: Option<QueueEventGql>,
     #[graphql(default)]
     pub inputs: Vec<ScriptInstanceValueInput>,
@@ -674,7 +748,8 @@ pub struct ScriptInstanceInput {
     #[graphql(default = true)]
     pub blocking: bool,
     pub timeout_seconds: Option<u64>,
-    /// When a schedule script job runs; ignored for every other trigger.
+    /// When a schedule script job runs; refused when `trigger` is `RULE`,
+    /// ignored for every other one.
     /// Omitted on an update, the saved one is kept.
     pub schedule: Option<ScriptInstanceScheduleGql>,
 }
@@ -691,6 +766,12 @@ impl ScriptInstanceInput {
             ScriptKindGql::Scan => InstanceTrigger::Scan,
             ScriptKindGql::Scheduler => InstanceTrigger::Schedule,
             ScriptKindGql::Feed => InstanceTrigger::Feed,
+            ScriptKindGql::Rule => {
+                if self.queue_event.is_some() {
+                    return Err("a script job a rule runs has no queue event".into());
+                }
+                InstanceTrigger::Rule
+            }
         };
         Ok(ScriptInstanceDraft {
             name: self.name,
@@ -779,10 +860,15 @@ pub struct ScriptResultGql {
     pub output_truncated: bool,
     pub error_message: Option<String>,
     pub finished_at_epoch_ms: i64,
+    /// Whether the run was kept to its own folders.
+    pub confinement: ScriptConfinementGql,
+    /// Why it was not, when `confinement` is `UNCONFINED`.
+    pub unconfined_cause: Option<ScriptUnconfinedCauseGql>,
 }
 
 impl From<ScriptResult> for ScriptResultGql {
     fn from(value: ScriptResult) -> Self {
+        let (confinement, unconfined_cause) = confinement_fields(value.confinement);
         Self {
             output_id: value.output_id,
             output_retained: false,
@@ -799,6 +885,8 @@ impl From<ScriptResult> for ScriptResultGql {
             output_truncated: value.output_truncated,
             error_message: value.error_message,
             finished_at_epoch_ms: value.finished_at_epoch_ms,
+            confinement,
+            unconfined_cause,
         }
     }
 }
@@ -811,6 +899,8 @@ pub enum ScriptKindGql {
     Scan,
     Scheduler,
     Feed,
+    /// Runs only when a rule names it.
+    Rule,
 }
 
 /// One recorded run of a script, whatever started it.
@@ -840,11 +930,16 @@ pub struct ScriptRunGql {
     pub output_retained: bool,
     pub error_message: Option<String>,
     pub finished_at_epoch_ms: i64,
+    /// Whether the run was kept to its own folders.
+    pub confinement: ScriptConfinementGql,
+    /// Why it was not, when `confinement` is `UNCONFINED`.
+    pub unconfined_cause: Option<ScriptUnconfinedCauseGql>,
 }
 
 impl From<ScriptRun> for ScriptRunGql {
     fn from(value: ScriptRun) -> Self {
         let result = value.result;
+        let (confinement, unconfined_cause) = confinement_fields(result.confinement);
         Self {
             id: value.id,
             job_id: value.job_id,
@@ -864,6 +959,8 @@ impl From<ScriptRun> for ScriptRunGql {
             output_retained: value.output_retained,
             error_message: result.error_message,
             finished_at_epoch_ms: result.finished_at_epoch_ms,
+            confinement,
+            unconfined_cause,
         }
     }
 }
@@ -897,6 +994,7 @@ impl From<ScriptKindGql> for weaver_server_core::post_processing::model::ScriptK
             ScriptKindGql::Scan => Self::Scan,
             ScriptKindGql::Scheduler => Self::Scheduler,
             ScriptKindGql::Feed => Self::Feed,
+            ScriptKindGql::Rule => Self::Rule,
         }
     }
 }
@@ -910,6 +1008,7 @@ impl From<weaver_server_core::post_processing::model::ScriptKind> for ScriptKind
             ScriptKind::Scan => Self::Scan,
             ScriptKind::Scheduler => Self::Scheduler,
             ScriptKind::Feed => Self::Feed,
+            ScriptKind::Rule => Self::Rule,
         }
     }
 }
@@ -938,6 +1037,7 @@ pub enum QueueEventGql {
     JobDownloaded,
     JobDeleted,
     RouteUp,
+    JobFinished,
 }
 
 impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEventGql {
@@ -965,6 +1065,7 @@ impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEvent
             QueueEvent::JobDownloaded => Self::JobDownloaded,
             QueueEvent::JobDeleted => Self::JobDeleted,
             QueueEvent::RouteUp => Self::RouteUp,
+            QueueEvent::JobFinished => Self::JobFinished,
         }
     }
 }
@@ -993,6 +1094,7 @@ impl From<QueueEventGql> for weaver_server_core::post_processing::model::QueueEv
             QueueEventGql::JobDownloaded => Self::JobDownloaded,
             QueueEventGql::JobDeleted => Self::JobDeleted,
             QueueEventGql::RouteUp => Self::RouteUp,
+            QueueEventGql::JobFinished => Self::JobFinished,
         }
     }
 }
@@ -1025,6 +1127,10 @@ pub struct ScriptTestRunGql {
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
     pub error_message: Option<String>,
+    /// Whether the run was kept to its own folders, once it has ended.
+    pub confinement: Option<ScriptConfinementGql>,
+    /// Why it was not, when `confinement` is `UNCONFINED`.
+    pub unconfined_cause: Option<ScriptUnconfinedCauseGql>,
     /// What the script has printed so far, or all of it once the run has ended.
     pub log: String,
     pub log_truncated: bool,
@@ -1041,6 +1147,10 @@ pub struct ScriptTestRunGql {
 impl From<ScriptTestSnapshot> for ScriptTestRunGql {
     fn from(value: ScriptTestSnapshot) -> Self {
         let outcome = value.outcome;
+        let (confinement, unconfined_cause) = outcome
+            .as_ref()
+            .map(|outcome| confinement_fields(outcome.confinement))
+            .unzip();
         Self {
             id: value.id,
             instance_id: value.instance_id,
@@ -1056,6 +1166,8 @@ impl From<ScriptTestSnapshot> for ScriptTestRunGql {
             exit_code: outcome.as_ref().and_then(|outcome| outcome.exit_code),
             duration_ms: outcome.as_ref().map(|outcome| outcome.duration_ms),
             error_message: outcome.and_then(|outcome| outcome.error_message),
+            confinement,
+            unconfined_cause: unconfined_cause.flatten(),
             log: value.log,
             log_truncated: value.log_truncated,
             inputs: value

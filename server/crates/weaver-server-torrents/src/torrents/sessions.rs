@@ -27,6 +27,7 @@ use weaver_torrent::{
     SocketFactory,
 };
 use weaver_tunnel::pipe::{Dialer, NamesSlot};
+use weaver_tunnel::send_buffer::{PeerSends, set_torrent_send_bytes};
 
 use crate::torrents::i2p_dht_nodes::{self, SqlI2pDhtNodes};
 use weaver_torrent::I2pDhtNodeStore;
@@ -290,6 +291,9 @@ pub struct OpenLeg {
     /// The path each of the session's live TCP peer connections rides, on a
     /// leg whose sockets are its dialer's.
     pub tunnels: Option<Arc<PeerTunnels>>,
+    /// What the session's TCP peer sockets got of the send buffer they asked
+    /// for, and what their writes waited on.
+    pub sends: Arc<PeerSends>,
 }
 
 impl OpenLeg {
@@ -304,15 +308,17 @@ impl OpenLeg {
         bridge: Option<crate::proxies::PathBridge>,
         leg: Option<Arc<TorrentLeg>>,
     ) -> Result<Self, String> {
-        let (factory, tunnels): (Arc<dyn SocketFactory>, _) = if kind.own_sockets() {
+        let (factory, tunnels, sends): (Arc<dyn SocketFactory>, _, _) = if kind.own_sockets() {
             let kernel =
                 KernelSockets::new(kind.bind_device()).map_err(|error| format!("{error:#}"))?;
-            (Arc::new(kernel), None)
+            let sends = Arc::<PeerSends>::default();
+            (Arc::new(kernel.counting(Arc::clone(&sends))), None, sends)
         } else {
             let stage = leg.as_ref().map(|leg| Arc::clone(&leg.stage));
             let sockets = LegSockets::on_stage(Arc::clone(&dialer), &kind, stage);
             let tunnels = sockets.tunnels();
-            (Arc::new(sockets), Some(tunnels))
+            let sends = sockets.sends();
+            (Arc::new(sockets), Some(tunnels), sends)
         };
         // A leg's web seed transfers ride its own seed bridge, started the
         // first time a web seed is asked. The clients hold the leg weakly, so
@@ -343,6 +349,7 @@ impl OpenLeg {
             kind,
             leg,
             tunnels,
+            sends,
         })
     }
 }
@@ -983,6 +990,8 @@ enum Slot {
         opening: Box<Opening>,
         // The path each of its live TCP peer connections rides.
         tunnels: Option<Arc<PeerTunnels>>,
+        // What its TCP peer sockets were granted and waited on.
+        sends: Arc<PeerSends>,
     },
     // `failed` when it holds closed because its session could not be built.
     Held {
@@ -1290,7 +1299,9 @@ impl Sessions {
     /// does not load holds them closed. The transports, the peer sources
     /// (DHT, local discovery, peer exchange), the DHT's bootstrap nodes and
     /// the stopped announce timeout are a session's from when it opens, so
-    /// each takes them when its route next opens. A session whose ports,
+    /// each takes them when its route next opens. The TCP send buffer is
+    /// asked for by each peer socket dialed and each listener opened from now
+    /// on. A session whose ports,
     /// port mapping, directory, transports or peer sources they change is
     /// `outdated` until it opens again.
     pub fn set_config(&self, config: TorrentConfig) {
@@ -1299,6 +1310,7 @@ impl Sessions {
         // while existing sessions still run through a wind-down.
         let active = config.enabled || (configured.given != 0 && self.on());
         self.routes.reserve_webrtc_ports(active && config.webrtc);
+        set_torrent_send_bytes(config.tcp_send_buffer_bytes);
         configured.torrent = config;
         configured.given += 1;
         let given = configured.given;
@@ -1683,13 +1695,13 @@ impl Sessions {
             let now = self
                 .off()
                 .or_else(|| slots.get(&plan.key).and_then(Slot::held));
-            if let Ok((session, leg, _, maps, _, _, _)) = built {
+            if let Ok((session, leg, _, maps, _, _, _, _)) = built {
                 self.closing.close(&plan.key, session, leg, maps);
             }
             return Err(SessionError::RouteDown(now.unwrap_or(REVOKED)));
         }
         match built {
-            Ok((session, leg, port, maps, opening, naming, tunnels)) => {
+            Ok((session, leg, port, maps, opening, naming, tunnels, sends)) => {
                 self.rates.add(
                     &session,
                     plan.egress_id,
@@ -1725,6 +1737,7 @@ impl Sessions {
                         mappings,
                         opening: Box::new(opening),
                         tunnels,
+                        sends,
                     },
                 );
                 Ok(session)
@@ -1793,6 +1806,7 @@ impl Sessions {
             Opening,
             Arc<LegNaming>,
             Option<Arc<PeerTunnels>>,
+            Arc<PeerSends>,
         ),
         RouteFailure,
     > {
@@ -1908,6 +1922,7 @@ impl Sessions {
                     opening,
                     leg.naming,
                     leg.tunnels,
+                    leg.sends,
                 ))
             }
             // A session that could not open on a leg whose path has a
@@ -2161,9 +2176,18 @@ impl Sessions {
 
     fn sample(key: &RouteKey, slot: &Slot) -> SessionSeries {
         match (slot, slot.held()) {
-            (Slot::Open { session, port, .. }, None) => {
-                SessionSeries::open(key.as_str(), session, *port)
-            }
+            (
+                Slot::Open {
+                    session,
+                    port,
+                    sends,
+                    ..
+                },
+                None,
+            ) => SessionSeries {
+                peer_sends: sends.totals(),
+                ..SessionSeries::open(key.as_str(), session, *port)
+            },
             _ => SessionSeries::held(key.as_str()),
         }
     }

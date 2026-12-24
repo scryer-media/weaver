@@ -9,6 +9,7 @@ import {
   isPairingOffered,
   noteAuthStatus,
   recheckLoginRequired,
+  signInWaysOf,
   watchForSignOut,
 } from "../src/lib/login-required.ts";
 import { signInActions } from "../src/lib/sign-in-actions.ts";
@@ -85,6 +86,8 @@ test("browser refusals recheck sign-in without replaying the refused request", a
       ["http://localhost:9090/graphql", 500],
       ["http://localhost:8080/graphql", 403],
       ["http://localhost:9090/api/login", 403],
+      ["http://localhost:9090/api/auth/passkey/start", 401],
+      ["http://localhost:9090/api/auth/passkey/finish", 401],
     ] as const) {
       status = responseStatus;
       calls.length = 0;
@@ -96,6 +99,29 @@ test("browser refusals recheck sign-in without replaying the refused request", a
     else Reflect.deleteProperty(globalThis, "window");
     if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
     else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("the Android app offers no provider or passkey, and leaves the password as the server says", () => {
+  for (const passwordLogin of [true, false]) {
+    const status = {
+      enabled: true,
+      oidc: { displayName: "Example" },
+      passwordLogin,
+      passkey: true,
+    };
+    assert.deepEqual(signInWaysOf(status, null), {
+      provider: "Example",
+      password: passwordLogin,
+      passkey: true,
+    });
+    for (const app of ["phone", "tv"] as const) {
+      assert.deepEqual(signInWaysOf(status, app), {
+        provider: null,
+        password: passwordLogin,
+        passkey: false,
+      });
+    }
   }
 });
 

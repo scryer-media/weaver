@@ -87,6 +87,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("auth_credentials", Export, Replace),
     // The sign-in provider is configuration; its secret travels sealed.
     table!("oidc_provider", Export, Replace),
+    // How the operator signs in is configuration: the one-time code secret
+    // travels sealed, the recovery codes as hashes.
+    table!("one_time_code", Export, Replace),
+    table!("one_time_recovery_codes", Export, Replace),
+    table!("passkeys", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),
@@ -101,10 +106,21 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("paired_devices", ResetOnRestore, Replace),
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
+    table!("webhooks", Export, RequireEmpty),
+    table!("webhook_headers", Export, RequireEmpty),
+    table!("webhook_events", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),
     table!("rss_feed_attributes", Export, RequireEmpty),
     table!("rss_rule_attributes", Export, RequireEmpty),
     table!("rss_seen_items", Export, RequireEmpty),
+    table!("cross_seed_snatches", Export, RequireEmpty),
+    // An indexer is configuration, and how long it asked not to be asked
+    // holds wherever it is asked from. What was searched on it goes with the
+    // torrents it was searched for.
+    table!("cross_seed_indexers", Export, RequireEmpty),
+    table!("cross_seed_indexer_categories", Export, RequireEmpty),
+    table!("cross_seed_indexer_state", Export, RequireEmpty),
+    table!("cross_seed_searches", ResetOnRestore, RequireEmpty),
     table!("job_history", Export, RequireEmpty),
     table!("job_history_attributes", Export, RequireEmpty),
     table!("job_events", Export, RequireEmpty),
@@ -140,6 +156,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("secrets", Export, Replace),
     table!("script_instance_inputs", Export, Replace),
     table!("script_instance_categories", Export, Replace),
+    // Folders the operator opens to scripts.
+    table!("script_confinement_paths", Export, Replace),
     table!("feed_scripts", Export, RequireEmpty),
     table!("duplicate_job_snapshots", Export, RequireEmpty),
     table!("job_fingerprints", Export, RequireEmpty),
@@ -189,6 +207,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_file_stamps", ResetOnRestore, RequireEmpty),
     table!("torrent_file_names", ResetOnRestore, RequireEmpty),
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_lengths", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_roots", ResetOnRestore, RequireEmpty),
+    table!("torrent_file_paths", ResetOnRestore, RequireEmpty),
+    table!("torrent_cross_seeds", ResetOnRestore, RequireEmpty),
+    table!("cross_seed_snatch_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     table!("torrent_operator_web_seeds", ResetOnRestore, RequireEmpty),
     table!("torrent_bans", ResetOnRestore, RequireEmpty),
@@ -203,6 +226,13 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("upload_torrent_texts", ResetOnRestore, RequireEmpty),
     table!("upload_job_passwords", ResetOnRestore, RequireEmpty),
     table!("posting_profiles", Export, Replace),
+    // Rules are configuration, each with its text. What matched one and what
+    // was done name jobs a restore does not bring back, so an enabled rule
+    // comes back as a dry run.
+    table!("rules", Export, Replace),
+    table!("rule_sources", Export, Replace),
+    table!("rule_candidates", ResetOnRestore, Replace),
+    table!("rule_actions", ResetOnRestore, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),

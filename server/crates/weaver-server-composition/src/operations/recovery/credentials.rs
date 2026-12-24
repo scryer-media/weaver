@@ -21,6 +21,9 @@ const VPN_ACCOUNT_TUNNELS_SQL: &str = "SELECT id, tunnel AS password FROM vpn_pr
 // The sign-in provider's client secret: at most one row.
 const OIDC_CLIENT_SECRET_SQL: &str = "SELECT id, client_secret AS password FROM oidc_provider";
 
+// The one-time code secret: at most one row.
+const ONE_TIME_CODE_SECRET_SQL: &str = "SELECT id, secret AS password FROM one_time_code";
+
 // Each column the sealing pass seals: what it holds, whether its table has
 // a row that holds one, and one stored value of it. A seen item does not
 // count: its id is a digest no key is needed for, and a link that does not
@@ -74,9 +77,15 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM smb_shares WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
+                "SELECT api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                "SELECT address AS password FROM webhooks",
+                "SELECT password FROM webhooks WHERE password IS NOT NULL",
+                "SELECT signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                "SELECT value AS password FROM webhook_headers",
                 VPN_ACCOUNT_SESSIONS_SQL,
                 VPN_ACCOUNT_TUNNELS_SQL,
                 OIDC_CLIENT_SECRET_SQL,
+                ONE_TIME_CODE_SECRET_SQL,
                 ACTIVE_JOB_PASSWORDS_SQL,
                 ACTIVE_JOB_PASSWORD_CANDIDATES_SQL,
                 "SELECT source_password AS password FROM semantic_duplicate_candidates WHERE source_password IS NOT NULL",
@@ -151,9 +160,30 @@ impl StoredCredentialQueries for Database {
                     "proxy",
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
                 ),
+                (
+                    "cross-seed indexer",
+                    "SELECT id, api_key AS password FROM cross_seed_indexers WHERE api_key IS NOT NULL",
+                ),
+                (
+                    "webhook address",
+                    "SELECT id, address AS password FROM webhooks",
+                ),
+                (
+                    "webhook password",
+                    "SELECT id, password FROM webhooks WHERE password IS NOT NULL",
+                ),
+                (
+                    "webhook signing secret",
+                    "SELECT id, signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                ),
+                (
+                    "webhook header",
+                    "SELECT webhook_id AS id, value AS password FROM webhook_headers",
+                ),
                 ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
                 ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),
                 ("sign-in provider", OIDC_CLIENT_SECRET_SQL),
+                ("one-time code", ONE_TIME_CODE_SECRET_SQL),
                 (
                     "archive job",
                     ACTIVE_JOB_PASSWORDS_SQL,

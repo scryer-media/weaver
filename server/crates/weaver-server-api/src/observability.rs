@@ -144,7 +144,9 @@ pub(crate) fn state_code(error: &StateError) -> &'static str {
         StateError::Database(_)
         | StateError::Io(_)
         | StateError::I2p(_)
-        | StateError::Network(_) => "INTERNAL",
+        | StateError::Network(_)
+        | StateError::Torrent(_)
+        | StateError::NoRandomBytes(_) => "INTERNAL",
     }
 }
 
@@ -201,7 +203,9 @@ pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> &'st
     use weaver_server_core::SchedulerError;
     match error {
         SchedulerError::JobNotFound(_) => "NOT_FOUND",
-        SchedulerError::JobExists(_) | SchedulerError::Conflict(_) => "CONFLICT",
+        SchedulerError::JobExists(_)
+        | SchedulerError::Conflict(_)
+        | SchedulerError::FilesUnsettled(_) => "CONFLICT",
         SchedulerError::SemanticSuperseded => "PARKED",
         SchedulerError::InvalidInput(_) => "INVALID_INPUT",
         SchedulerError::State(state) => state_code(state),

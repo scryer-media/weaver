@@ -21,6 +21,7 @@ import { Dialog } from "../components/Dialog";
 import { Icon, type IconName } from "../components/icons";
 import { useSettingsPanes, useTablet } from "../components/use-panes";
 import { AddNzbDialog } from "../features/AddNzbDialog";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { MoreList } from "./MoreList";
 
 /**
@@ -88,6 +89,7 @@ function besideMore(pathname: string): boolean {
     pathname.startsWith("/settings") ||
     pathname === "/system-info" ||
     pathname === "/logs" ||
+    pathname === "/cross-seeds" ||
     pathname.startsWith("/tools/")
   );
 }
@@ -535,11 +537,7 @@ export function PhoneIconButton({
 const ConnectionBar = memo(function ConnectionBar() {
   const t = useTranslate();
   const { connection } = useNextData("connection");
-  const state = connection.isDisconnected
-    ? connection.isPolling
-      ? "polling"
-      : "reconnecting"
-    : "connected";
+  const state = shellConnectionState(connection);
   return (
     <footer
       data-testid={testIds.shellFooter}
@@ -558,11 +556,7 @@ const ConnectionBar = memo(function ConnectionBar() {
           data-testid={testIds.shellConnectionState(state)}
           className="size-1.5 flex-none bg-current"
         />
-        {state === "polling"
-          ? t("next.shell.reconnectingPolling")
-          : state === "reconnecting"
-            ? t("next.shell.reconnecting")
-            : t("next.shell.connected")}
+        {t(CONNECTION_LABEL[state])}
       </span>
     </footer>
   );

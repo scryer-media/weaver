@@ -11,6 +11,7 @@ use crate::history::queries::HistoryInternalQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
+use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
@@ -18,6 +19,7 @@ use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQuerie
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use weaver_server_torrent_store::torrents::relocate::Carried;
 
 // A torrent removed while the database's disk has no room for its history
 // row is not lost: its row is kept by the owner that keeps an NZB job's
@@ -410,8 +412,10 @@ fn a_listed_path_outside_its_folder_is_never_removed() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &files,
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 2, "the two under it that were there");
     assert_eq!(
@@ -485,7 +489,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
 }
 
 // An archive from history of a torrent's entry, by its job.
-async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
+pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
     crate::history::delete_files::archive_history(
         &rig.db,
         &rig.dir.path().join("work"),
@@ -734,16 +738,17 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
 }
 
 // A torrent laid out with no folder of its own downloads into a shared save
-// path, into a folder that was there before it: an archive of its entry
-// takes nothing there, says so, and the empty folder claimed for it beside
-// them, which carries its marker, goes.
+// path, into a folder that was there before it, and none is made for it: an
+// archive of its entry takes the file it lists there and the folder that
+// empties. A file beside it stays, and so does the save path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_archive_of_a_torrent_in_a_shared_folder_takes_only_its_claimed_folder() {
+async fn an_archive_of_a_torrent_in_a_shared_folder_takes_its_files_there() {
     let data = [7_u8; 3000];
     let rig = rig(set_clock());
     rig.service.open().await.unwrap();
     let save = rig.dir.path().join("flat");
     std::fs::create_dir_all(save.join("sub")).unwrap();
+    std::fs::write(save.join("notes.txt"), b"notes").unwrap();
     let job_id = rig
         .service
         .add_opened(AddRequest {
@@ -763,9 +768,8 @@ async fn an_archive_of_a_torrent_in_a_shared_folder_takes_only_its_claimed_folde
         .unwrap();
     fetch_every_piece(&rig.service, job_id, &data).await;
     let view = rig.service.torrent(job_id).await.unwrap();
-    let claimed = PathBuf::from(view.storage_dir.unwrap());
-    assert_ne!(claimed, save);
-    assert!(claimed.is_dir());
+    assert_eq!(view.storage_dir, None);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     assert_eq!(std::fs::read(save.join("sub/a.bin")).unwrap(), data);
     rig.service.remove(job_id, false).await.unwrap();
     assert!(
@@ -778,14 +782,227 @@ async fn an_archive_of_a_torrent_in_a_shared_folder_takes_only_its_claimed_folde
     let archived = archive(&rig, job_id).await;
     assert_eq!(
         archived.outcome,
-        crate::ArchiveHistoryOutcome::NotManaged,
+        crate::ArchiveHistoryOutcome::Archived,
         "{:?}",
         archived.message
     );
-    assert_eq!(std::fs::read(save.join("sub/a.bin")).unwrap(), data);
-    assert!(save.join("sub").is_dir(), "a folder there before it stays");
-    assert!(!claimed.exists(), "its claimed folder goes");
+    assert!(!save.join("sub").exists(), "emptied, it goes");
+    assert_eq!(files_under(&save), vec![save.join("notes.txt")]);
     rig.service.stop().await;
+}
+
+// A removal with files stopped before it ran, of a torrent in a shared save
+// path, finished at the next start: its files go, and the save path stays,
+// with a file no torrent lists or with nothing left in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_finished_at_the_next_start_leaves_the_shared_folder() {
+    let data = [7_u8; 3000];
+    for beside in [true, false] {
+        let rig = rig(set_clock());
+        rig.service.open().await.unwrap();
+        let save = rig.dir.path().join("flat");
+        std::fs::create_dir_all(&save).unwrap();
+        if beside {
+            std::fs::write(save.join("notes.txt"), b"notes").unwrap();
+        }
+        let job_id = rig
+            .service
+            .add_opened(AddRequest {
+                placement: Placement {
+                    save_path: Some(save.to_string_lossy().into_owned()),
+                    layout: Some(ContentLayout::NoSubfolder),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Metainfo(metainfo(
+                    "placed",
+                    &[("sub/a.bin", &data)],
+                    1000,
+                    false,
+                )))
+            })
+            .await
+            .unwrap();
+        fetch_every_piece(&rig.service, job_id, &data).await;
+        assert!(save.join("sub/a.bin").is_file());
+        rig.service.stop().await;
+        rig.db.mark_torrent_retiring(job_id, true).unwrap();
+        let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
+        let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.len(), 1);
+        assert!(save.is_dir());
+        let left: &[&str] = if beside { &["notes.txt"] } else { &[] };
+        assert_eq!(names_in(&save), left);
+    }
+}
+
+// Two torrents set straight into one save path, each over a file of its
+// names that was there before it. A removal of the first with its files, and
+// a history delete with files of its entry after a removal that kept them,
+// take the files it lists and the folders that empties, whoever made them;
+// the other's files in the same folder, a file no torrent lists and the save
+// path stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_file_a_torrent_lists_goes_whoever_made_it() {
+    for live in [true, false] {
+        let rig = rig(set_clock());
+        on_loopback(&rig.routes);
+        rig.service.open().await.unwrap();
+        let save = rig.dir.path().join("flat");
+        std::fs::create_dir_all(save.join("sub/deep")).unwrap();
+        let (mine, theirs) = ([1_u8; 3000], [2_u8; 3000]);
+        std::fs::write(save.join("sub/a.bin"), mine).unwrap();
+        std::fs::write(save.join("sub/deep/b.bin"), mine).unwrap();
+        std::fs::write(save.join("sub/c.bin"), theirs).unwrap();
+        std::fs::write(save.join("notes.txt"), b"notes").unwrap();
+        let placement = || Placement {
+            save_path: Some(save.to_string_lossy().into_owned()),
+            layout: Some(ContentLayout::NoSubfolder),
+            ..Placement::default()
+        };
+        let (first, _) = seeding_placed(
+            &rig,
+            metainfo(
+                "first",
+                &[("sub/a.bin", &mine), ("sub/deep/b.bin", &mine)],
+                1000,
+                false,
+            ),
+            placement(),
+        )
+        .await;
+        let (second, _) = seeding_placed(
+            &rig,
+            metainfo("second", &[("sub/c.bin", &theirs)], 1000, false),
+            placement(),
+        )
+        .await;
+
+        if live {
+            rig.service.remove(first, true).await.unwrap();
+        } else {
+            rig.service.remove(first, false).await.unwrap();
+            assert!(save.join("sub/a.bin").exists());
+            delete_entry(&rig, first, true).await;
+        }
+        let mut left = files_under(&save);
+        left.sort();
+        assert_eq!(left, [save.join("notes.txt"), save.join("sub/c.bin")]);
+        assert!(!save.join("sub/deep").exists(), "emptied, it goes");
+        assert!(rig.service.torrent(second).await.is_some());
+
+        // With nothing else in it, the save path is emptied and stays.
+        std::fs::remove_file(save.join("notes.txt")).unwrap();
+        if live {
+            rig.service.remove(second, true).await.unwrap();
+        } else {
+            rig.service.remove(second, false).await.unwrap();
+            delete_entry(&rig, second, true).await;
+        }
+        assert_eq!(files_under(&save), Vec::<PathBuf>::new());
+        assert!(save.is_dir() && !save.join("sub").exists());
+        rig.service.stop().await;
+    }
+}
+
+// A torrent removed before it had every piece, its files kept in a save
+// path of others': its entry records no folder for them, and a history
+// delete with files takes the ones it lists and nothing beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_delete_of_an_unfinished_torrent_takes_what_it_lists_in_a_shared_folder() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(save.join("first")).unwrap();
+    std::fs::write(save.join("first/a.bin"), b"there before").unwrap();
+    std::fs::write(save.join("notes.txt"), b"notes").unwrap();
+    let files: [(&str, &[u8]); 2] = [("first/a.bin", &[1; 3000]), ("other/b.bin", &[2; 3000])];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            placement: Placement {
+                save_path: Some(save.to_string_lossy().into_owned()),
+                layout: Some(ContentLayout::NoSubfolder),
+                ..Placement::default()
+            },
+            ..request(AddSource::Metainfo(metainfo("set", &files, 1000, false)))
+        })
+        .await
+        .unwrap();
+    std::fs::create_dir_all(save.join("other")).unwrap();
+    std::fs::write(save.join("other/b.bin"), b"part").unwrap();
+    rig.service.remove(job_id, false).await.unwrap();
+    delete_entry(&rig, job_id, true).await;
+    assert_eq!(files_under(&save), vec![save.join("notes.txt")]);
+    assert!(!save.join("first").exists() && !save.join("other").exists());
+    rig.service.stop().await;
+}
+
+// A torrent's own folder that was there before it, and carries no marker,
+// goes with the last file in it; one that still holds a file no torrent
+// lists stays with it. A removal stopped before it ran, finished at the next
+// start, takes the same. A delete with files of its entry takes its files
+// and leaves the folder, empty: an entry's folder may be one the torrent
+// shared, and only a marker says it was not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_there_before_the_torrent_goes_once_its_files_empty_it() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum By {
+        Removal,
+        Start,
+        Entry,
+    }
+    let ways = [By::Removal, By::Start, By::Entry];
+    for (by, beside) in ways.into_iter().flat_map(|by| [(by, false), (by, true)]) {
+        let (metainfo, data) = placed_torrent();
+        let rig = rig(set_clock());
+        on_loopback(&rig.routes);
+        rig.service.open().await.unwrap();
+        let save = rig.dir.path().join("placed-here");
+        let own = save.join("placed");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("a.bin"), &data).unwrap();
+        if beside {
+            std::fs::write(own.join("notes.txt"), b"notes").unwrap();
+        }
+        let (job_id, _) = seeding_placed(
+            &rig,
+            metainfo,
+            Placement {
+                save_path: Some(save.to_string_lossy().into_owned()),
+                ..Placement::default()
+            },
+        )
+        .await;
+        match by {
+            By::Removal => {
+                rig.service.remove(job_id, true).await.unwrap();
+                rig.service.stop().await;
+            }
+            By::Start => {
+                rig.service.stop().await;
+                rig.db.mark_torrent_retiring(job_id, true).unwrap();
+                let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
+                let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(finished.len(), 1);
+            }
+            By::Entry => {
+                rig.service.remove(job_id, false).await.unwrap();
+                delete_entry(&rig, job_id, true).await;
+                rig.service.stop().await;
+            }
+        }
+        assert!(!own.join("a.bin").exists(), "{by:?}");
+        assert_eq!(own.join("notes.txt").exists(), beside, "{by:?}");
+        assert_eq!(own.exists(), beside || by == By::Entry, "{by:?}");
+        assert!(save.is_dir(), "the save path stays");
+    }
 }
 
 // A listed file under a link inside the torrent's folder stays, and so does
@@ -810,8 +1027,10 @@ fn a_listed_file_under_a_linked_folder_stays() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &[listed(dir.join("linked/a.bin")), listed(dir.join("b.bin"))],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 1);
     assert!(elsewhere.join("a.bin").exists());
@@ -969,7 +1188,11 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
 }
 
 // A history row of `protocol` for `job_id`, delivered to `dir`.
-fn history_row(job_id: JobId, dir: &Path, protocol: crate::jobs::Protocol) -> crate::JobHistoryRow {
+pub(super) fn history_row(
+    job_id: JobId,
+    dir: &Path,
+    protocol: crate::jobs::Protocol,
+) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
         output_share: None,
         job_id: job_id.0,
@@ -1360,12 +1583,14 @@ fn a_listed_file_under_a_link_two_folders_down_stays() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &[
             listed(dir.join("a/b/c/x.bin"), false),
             listed(dir.join("a/b/c"), true),
             listed(dir.join("a/own.bin"), false),
         ],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 1);
     assert!(elsewhere.join("c/x.bin").exists());
@@ -1390,11 +1615,13 @@ fn a_listed_whole_folder_that_is_a_link_leaves_its_target() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &[HistoryFile {
             path: dir.join("made").to_string_lossy().into_owned(),
             whole: true,
         }],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert!(elsewhere.join("x.bin").exists(), "its target stays whole");
 }
@@ -1415,11 +1642,13 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &[HistoryFile {
             path: dir.join("a.bin").to_string_lossy().into_owned(),
             whole: false,
         }],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 0);
     assert_eq!(removal.not_managed, vec![dir.clone()]);
@@ -1451,8 +1680,10 @@ fn a_history_removal_sweeps_the_copies_its_jobs_moves_left() {
         JobId(1),
         &root.path().join("work"),
         &dir,
+        &dir,
         &[listed("a/own.bin"), listed("top.bin")],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 2);
     assert!(!dir.join("a").exists(), "emptied, it went");
@@ -1651,6 +1882,69 @@ async fn a_crash_after_the_mark_leaves_what_a_live_torrent_holds() {
     assert!(rig.db.get_torrent(seeder).unwrap().is_some());
 }
 
+// A start while a live torrent whose files are not known has the folder the
+// retiring one's files are in: it lists none of them, and they go, as on a
+// live removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_after_the_mark_takes_the_files_a_magnet_beside_them_does_not_list() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (first, dir) = with_every_piece(&rig).await;
+    rig.service.stop().await;
+    let holder = TorrentRecord {
+        job_id: JobId(first.0 + 1),
+        infohash_v1: Some([7; 20]),
+        infohash_v2: None,
+        metainfo: None,
+        ..rig.db.get_torrent(first).unwrap().unwrap()
+    };
+    rig.db.insert_torrent(&holder, &[]).unwrap();
+    assert!(holds_all(&rig, &dir));
+    rig.db.mark_torrent_retiring(first, true).unwrap();
+    let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
+    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(files_under(&dir), Vec::<PathBuf>::new());
+}
+
+// A folder listed to go whole stays while a live torrent holds anything in
+// it; a file listed alone beside what one holds goes, as nothing here says
+// that one lists it.
+#[test]
+fn a_whole_folder_a_live_torrent_holds_something_in_stays() {
+    for below in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("set");
+        std::fs::create_dir_all(dir.join("made/in")).unwrap();
+        for name in ["made/in/a.bin", "c.bin"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let listed = [("made", true), ("c.bin", false)].map(|(name, whole)| HistoryFile {
+            path: dir.join(name).to_string_lossy().into_owned(),
+            whole,
+        });
+        let mut held = LiveHeld::default();
+        let at = dir.join(if below { "made/in" } else { "made" });
+        held.above
+            .extend(at.ancestors().skip(1).map(Path::to_path_buf));
+        held.paths.insert(at);
+        remove_history_files(
+            JobId(1),
+            &root.path().join("work"),
+            &dir,
+            &dir,
+            &listed,
+            &held,
+            &Default::default(),
+        );
+        assert!(dir.join("made/in/a.bin").exists(), "below {below}");
+        assert!(!dir.join("c.bin").exists());
+    }
+}
+
 // Whether the torrents row of `job_id` says its held paths are its own.
 fn held_set(rig: &Rig, job_id: JobId) -> bool {
     rig.db
@@ -1704,7 +1998,12 @@ async fn a_row_with_its_files_known_and_no_held_paths_is_written_at_the_next_sta
     rig.service.stop().await;
     rig.db.set_torrents_held(&[(job_id, Vec::new())]).unwrap();
     rig.db
-        .set_torrent_storage_dir(job_id, &dir.to_string_lossy())
+        .record_torrent_dir_move(
+            job_id,
+            &dir.to_string_lossy(),
+            Carried::Renamed,
+            OwedMove::Stays,
+        )
         .unwrap();
     assert!(!held_set(&rig, job_id), "a folder's write marks it");
     assert!(!holds_all(&rig, &dir));
@@ -1940,47 +2239,6 @@ async fn a_failure_while_a_removal_writes_its_mark_leaves_it_to_the_removal() {
     rig.service.stop().await;
 }
 
-// A retiring row whose files go takes them at the start only when what was
-// there before the torrent was written: one from before that was kept
-// (`adopted` never written) keeps every file, one written empty takes them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retiring_torrent_whose_prior_contents_are_unknown_keeps_its_files() {
-    for written in [true, false] {
-        let rig = rig(set_clock());
-        rig.service.open().await.unwrap();
-        let (job_id, dir) = with_every_piece(&rig).await;
-        let files = files_under(&dir);
-        rig.service.stop().await;
-        rig.db.mark_torrent_retiring(job_id, true).unwrap();
-        if !written {
-            rig.db.forget_torrent_adopted(job_id).unwrap();
-        }
-        let rows = rig.db.retiring_torrents().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].adopted,
-            written.then(crate::torrents::model::Adopted::default),
-            "written empty, or never written"
-        );
-
-        let db = rig.db.clone();
-        let work = rig.dir.path().join("work");
-        let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(finished.len(), 1);
-        if written {
-            assert!(
-                files_under(&dir).is_empty(),
-                "nothing was there: its files go"
-            );
-        } else {
-            assert_eq!(files_under(&dir), files, "not known: every file stays");
-        }
-    }
-}
-
 // An add of a torrent whose removal has not ended is refused as still
 // being removed, at once, never as a duplicate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2186,23 +2444,6 @@ async fn a_failure_held_by_a_removal_whose_mark_is_refused_fails_the_torrent() {
     rig.service.stop().await;
 }
 
-// A live removal of a torrent whose row never kept what was there before
-// it takes none of its files, as a start's finish of the same row would.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_removal_with_what_was_there_unknown_keeps_every_file() {
-    let rig = rig(set_clock());
-    rig.service.open().await.unwrap();
-    let (job_id, dir) = with_every_piece(&rig).await;
-    let files = files_under(&dir);
-    rig.db.forget_torrent_adopted(job_id).unwrap();
-    assert_eq!(rig.db.torrent_adopted(job_id).unwrap(), None);
-
-    rig.service.remove(job_id, true).await.unwrap();
-    assert!(rig.service.torrent(job_id).await.is_none(), "removed");
-    assert_eq!(files_under(&dir), files, "not known: every file stays");
-    rig.service.stop().await;
-}
-
 const SMALL_TXT: &[u8] = include_bytes!(concat!(
     std::env!("CARGO_MANIFEST_DIR"),
     "/../weaver-server-core/tests/fixtures/originals/small.txt"
@@ -2350,6 +2591,259 @@ async fn stored_complete(rig: &Rig, job_id: JobId) {
         .unwrap();
 }
 
+// Every turn of the settle loop under way is over, and one begun since has
+// looked at `job_id`: a turn may have taken what the torrent said before.
+async fn settled_since(service: &TorrentService, job_id: JobId) {
+    let mut settles = service.inner.settled.subscribe();
+    for _ in 0..2 {
+        service.inner.signal.look(job_id);
+        settles.changed().await.unwrap();
+    }
+}
+
+// Every piece of the torrent is in its store, its session short of one, and
+// nothing says it is done: not its record, its row, nor its queue job.
+async fn assert_still_downloading(rig: &Rig, jobs: &SchedulerHandle, job_id: JobId) {
+    settled_since(&rig.service, job_id).await;
+    rig.service.publish().await;
+    {
+        let live = rig.service.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        assert!(torrent.store.as_ref().unwrap().has_files(|_| true));
+        assert!(!torrent.attached.as_ref().unwrap().handle.stats().finished);
+        assert_eq!(torrent.record.completed_at_ms, None);
+    }
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.completed_at_ms, None);
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_ne!(row.view.state, TorrentState::Seeding);
+    assert!(row.view.progress < 1.0);
+    let job = jobs.state().get_job(job_id).unwrap();
+    assert_ne!(job.status, crate::jobs::model::JobStatus::Seeding);
+}
+
+// The store counts a torrent's last piece before its session does. The
+// torrent completes, and seeds, once both have: no row says it seeds while
+// its figures are a piece short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_seeds_once_its_session_counts_its_last_piece() {
+    let data = vec![0x5a_u8; 16_384];
+    let files = [("last/a.bin", data.as_slice())];
+    let bytes = metainfo("last", &files, 16_384, false);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &bytes, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let url = tracker(peer).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    // The one piece's way back to the session waits here. A test that ends
+    // early drops `open`, which lets it go.
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&rig.service.inner.holds.seams.piece_counted_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    at_gate.await.unwrap();
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    let mut rows = rig.service.snapshot().subscribe();
+    open.send(()).unwrap();
+    let row = loop {
+        rows.borrow_and_update();
+        let row = rig.service.snapshot().row(job_id).unwrap();
+        if row.view.state == TorrentState::Seeding {
+            break row;
+        }
+        rows.changed().await.unwrap();
+    };
+    assert_eq!(row.view.progress, 1.0);
+    assert_eq!(row.view.wanted_have_bytes, row.view.wanted_bytes);
+    assert_eq!(row.view.have_bytes, data.len() as u64);
+    stored_complete(&rig, job_id).await;
+    rig.service.stop().await;
+    seeding.stop().await;
+}
+
+// `answering_tracker` telling the query of each announce it answered, in
+// order, as its event, `downloaded` and `left`.
+async fn counting_tracker(
+    peer: std::net::SocketAddrV4,
+) -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(String, u64, u64)>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, request) = heard_request(&listener).await;
+            let query = request.split(['?', ' ']).nth(2).unwrap();
+            let param = |name: &str| {
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(key, value)| (key == name).then_some(value))
+            };
+            let announce = (
+                param("event").unwrap_or_default().to_owned(),
+                param("downloaded").unwrap().parse().unwrap(),
+                param("left").unwrap().parse().unwrap(),
+            );
+            let mut body = b"d8:intervali1800e5:peers6:".to_vec();
+            body.extend_from_slice(&peer.ip().octets());
+            body.extend_from_slice(&peer.port().to_be_bytes());
+            body.push(b'e');
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .await
+                .unwrap();
+            let _ = tell.send(announce);
+        }
+    });
+    (url, told)
+}
+
+// The operator pauses a torrent after its store wrote its last piece and
+// before its session counted it. The session counts it all the same, and
+// the torrent completes while it is paused, and stays paused. Resumed, it
+// seeds: it asks its peer for nothing, and its tracker hears `started` with
+// nothing left, then the `completed` it was owed at the next announce, once
+// (libtorrent `torrent::send_tracker_request`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_paused_before_its_session_counts_its_last_piece_completes_paused() {
+    let data = vec![0x5a_u8; 16_384];
+    let size = data.len() as u64;
+    let files = [("last/a.bin", data.as_slice())];
+    let bytes = metainfo("last", &files, 16_384, false);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &bytes, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let (url, mut announces) = counting_tracker(peer).await;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    // The one piece's way back to the session waits here. A test that ends
+    // early drops `open`, which lets it go.
+    let (reached, at_gate) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&rig.service.inner.holds.seams.piece_counted_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    at_gate.await.unwrap();
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("started".to_owned(), 0, size)
+    );
+    let handle = handle_of(&rig.service, job_id).await;
+    announces_answered(&rig.service, job_id).await;
+    rig.service.pause(job_id).await.unwrap();
+    assert!(handle.live().is_none());
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    let mut rows = rig.service.snapshot().subscribe();
+    open.send(()).unwrap();
+    loop {
+        rows.borrow_and_update();
+        if rig.service.snapshot().row(job_id).unwrap().view.progress == 1.0 {
+            break;
+        }
+        rows.changed().await.unwrap();
+    }
+    stored_complete(&rig, job_id).await;
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::Paused);
+    assert_eq!(row.view.have_bytes, size);
+    assert!(handle.stats().finished);
+    assert!(handle.live().is_none(), "its completion resumed it");
+    // What it lacked as it was paused.
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("stopped".to_owned(), size, size)
+    );
+
+    rig.service.resume(job_id).await.unwrap();
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("started".to_owned(), 0, 0)
+    );
+    announces_answered(&rig.service, job_id).await;
+    for event in ["completed", ""] {
+        rig.service.reannounce(job_id).await.unwrap();
+        assert_eq!(announces.recv().await.unwrap(), (event.to_owned(), 0, 0));
+        announces_answered(&rig.service, job_id).await;
+    }
+    settled_since(&rig.service, job_id).await;
+    rig.service.publish().await;
+    let row = rig.service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::Seeding);
+    rig.service.stop().await;
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        ("stopped".to_owned(), 0, 0)
+    );
+    assert_eq!(uploaded(&seeding), size, "the piece was asked for again");
+    seeding.stop().await;
+}
+
+// A torrent that leaves its session before the session counted its last
+// piece is told nothing more by it: it completes by what its store has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_out_of_its_session_completes_by_its_store() {
+    let rig = rig(set_clock());
+    let jobs = queue();
+    rig.service.publish_to(jobs.clone());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    store_pieces(&rig.service, job_id, &[1; 3000], None, |_| {}).await;
+    assert_still_downloading(&rig, &jobs, job_id).await;
+
+    rig.routes.set_down(Some("down"));
+    rig.service.tick().await;
+    assert!(
+        rig.service.inner.live.lock().await[&job_id]
+            .attached
+            .is_none()
+    );
+    stored_complete(&rig, job_id).await;
+    rig.service.stop().await;
+}
+
 // What `job_id` holds, as its rows say.
 fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<PathBuf> {
     rig.db
@@ -2362,8 +2856,8 @@ fn held_by(rig: &Rig, job_id: JobId) -> std::collections::HashSet<PathBuf> {
 
 // Two torrents unpack the same name into one folder: each ends with its
 // own file, the one name on its row and among what it holds, and never the
-// other's. A removal of either with its files takes its own and leaves the
-// other's as it was.
+// other's, and no folder is made for either. A removal of either with its
+// files takes its own and leaves the other's as it was, and the folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     let rig = rig(set_clock());
@@ -2376,6 +2870,13 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     fetched_and_completed(&rig, second, &second_bytes).await;
     assert_eq!(rig.db.torrent_outputs(first).unwrap(), ["small.txt"]);
     assert_eq!(rig.db.torrent_outputs(second).unwrap(), ["small (1).txt"]);
+    for job_id in [first, second] {
+        assert_eq!(
+            rig.db.get_torrent(job_id).unwrap().unwrap().storage_dir,
+            None
+        );
+    }
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     let base = resolved(&save);
     let (firsts, seconds) = (base.join("small.txt"), base.join("small (1).txt"));
     assert_eq!(std::fs::read(&firsts).unwrap(), SMALL_TXT);
@@ -2395,6 +2896,109 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
     assert!(save.join("first.rar").exists());
     rig.service.remove(first, true).await.unwrap();
     assert!(!firsts.exists());
+    assert!(save.is_dir() && names_in(&save).is_empty());
+    rig.service.stop().await;
+}
+
+// Two torrents that unpacked into one folder beside a file of nobody's: each
+// lists its own files and what its unpacking placed, and finds no other by
+// its path, live and by its history row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_of_two_torrents_in_one_folder_has_its_own_files_and_outputs_alone() {
+    use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("foreign.mkv"), b"nobody's").unwrap();
+    let (first, first_bytes) = added_flat(&rig, "first", &save).await;
+    let (second, second_bytes) = added_flat(&rig, "second", &save).await;
+    let short = rig.service.output_files(first, 0, 10).await.unwrap();
+    assert_eq!((short.root, short.files), (save.clone(), Vec::new()));
+    fetched_and_completed(&rig, first, &first_bytes).await;
+    fetched_and_completed(&rig, second, &second_bytes).await;
+    let rar = first_bytes.len() as u64 - 300;
+    let small = SMALL_TXT.len() as u64;
+    let jobs = [
+        (first, ["first.rar", "first.mkv", "small.txt"]),
+        (second, ["second.rar", "second.mkv", "small (1).txt"]),
+    ];
+    let named = |name: &str| Some((save.clone(), name.to_owned()));
+    for (job_id, own) in jobs {
+        let page = rig.service.output_files(job_id, 0, 10).await.unwrap();
+        assert_eq!((&page.root, page.next), (&save, None));
+        assert_eq!(
+            page.files,
+            [
+                (0, own[0].to_owned(), rar),
+                (1, own[1].to_owned(), 300),
+                (2, own[2].to_owned(), small)
+            ]
+        );
+        assert_eq!(
+            rig.service.output_totals(job_id).await.unwrap(),
+            (3, rar + 300 + small)
+        );
+        let find = async |path: String| rig.service.listed_file(job_id, path).await.unwrap();
+        for name in own {
+            assert_eq!(find(name.to_owned()).await, named(name));
+            let whole = save.join(name).to_string_lossy().into_owned();
+            assert_eq!(find(whole).await, named(name));
+        }
+        let others = jobs.iter().filter(|(other, _)| *other != job_id);
+        for name in others.flat_map(|(_, names)| *names).chain([
+            "foreign.mkv",
+            "",
+            ".",
+            "../flat/first.rar",
+            "FIRST.MKV",
+        ]) {
+            assert_eq!(find(name.to_owned()).await, None, "{name}");
+        }
+    }
+    for (job_id, _) in jobs {
+        rig.service.remove(job_id, false).await.unwrap();
+    }
+    for (job_id, own) in jobs {
+        let listed = rig.db.history_completed_files_page(job_id.0, 0, 10);
+        let names = listed.unwrap().unwrap().files.into_iter();
+        assert_eq!(names.map(|(_, name)| name).collect::<Vec<_>>(), own);
+        for (_, names) in jobs {
+            for name in names {
+                assert_eq!(
+                    rig.db.history_file_named(job_id, name).unwrap(),
+                    own.contains(&name).then(|| (save.clone(), name.to_owned())),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(
+            rig.db.history_file_named(job_id, "foreign.mkv").unwrap(),
+            None
+        );
+    }
+    rig.service.stop().await;
+}
+
+// A torrent with a folder of its own lists and finds its files there, and
+// not a file put beside them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_in_its_own_folder_has_its_own_files_alone() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, dir) = with_every_piece(&rig).await;
+    std::fs::write(dir.join("foreign.mkv"), b"nobody's").unwrap();
+    let page = rig.service.output_files(job_id, 0, 10).await.unwrap();
+    assert_eq!(page.root, dir);
+    assert!(!page.files.is_empty());
+    for (_, name, length) in &page.files {
+        assert_eq!(std::fs::metadata(dir.join(name)).unwrap().len(), *length);
+        let found = rig.service.listed_file(job_id, name.clone()).await;
+        assert_eq!(found.unwrap(), Some((dir.clone(), name.clone())));
+    }
+    assert!(page.files.iter().all(|(_, name, _)| name != "foreign.mkv"));
+    let found = rig.service.listed_file(job_id, "foreign.mkv".to_owned());
+    assert_eq!(found.await.unwrap(), None);
     rig.service.stop().await;
 }
 
@@ -2859,12 +3463,14 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
         completed,
         "outputs=[\"small.txt\"] over=true end=Some((Whole, None, None)) ends=1 \
          completed=true history=false state=Seeding work=false placed=Some(290) held=3 \
-         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"URL_COMPLETED\"]"
+         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \
+         \"URL_COMPLETED\"]"
     );
     assert_eq!(
         removed,
         "status=\"complete\" torrent=false small=false events=[\"TORRENT_DOWNLOADED\", \
-         \"JOB_DOWNLOADED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \"URL_COMPLETED\"]"
+         \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \
+         \"URL_COMPLETED\"]"
     );
     rig.service.stop().await;
 }
@@ -3237,10 +3843,9 @@ async fn a_move_that_is_not_recorded_puts_every_file_back() {
 // A move that ends unrecorded while someone else's files took the names two
 // of the torrent's files left: neither is replaced by the put-back, and
 // neither is the torrent's afterwards. The unpacked file's name leaves the
-// row, the torrent's own file's name is on the row as there before it, the
-// torrent's pieces are checked against what is at the old place (so the
-// file there is not served as the torrent's), and a removal with the
-// torrent's files leaves both.
+// row, the torrent's pieces are checked against what is at the old place (so
+// the file there is not served as the torrent's), and a removal with the
+// torrent's files leaves the one it does not list and takes the one it does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
@@ -3278,8 +3883,6 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
         rig.db.torrent_outputs(job_id).unwrap(),
         Vec::<String>::new()
     );
-    let adopted = rig.db.torrent_adopted(job_id).unwrap().unwrap();
-    assert_eq!(adopted.files, ["first.mkv"]);
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(
         stored.files_dir.as_deref(),
@@ -3298,20 +3901,16 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
 
     rig.service.remove(job_id, true).await.unwrap();
     assert_eq!(std::fs::read(save.join("small.txt")).unwrap(), b"theirs");
-    assert_eq!(
-        std::fs::read(save.join("first.mkv")).unwrap(),
-        b"theirs too"
-    );
-    assert!(!save.join("first.rar").exists(), "its own file goes");
+    assert!(!save.join("first.mkv").exists(), "a file it lists goes");
+    assert!(!save.join("first.rar").exists());
     rig.service.stop().await;
 }
 
-// A failed move whose row could not take back what the torrent made: the
-// files are back, and the row names none of them as the torrent's, so a
-// removal with the torrent's files deletes nothing. It errs to leaving a
-// file, never to deleting one that may not be the torrent's.
+// A failed move whose row could not take back what the torrent unpacked: the
+// files are back, and the row names no unpacked one, so a removal with the
+// torrent's files takes the files it lists and leaves the unpacked one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_move_whose_row_stays_set_aside_deletes_no_file() {
+async fn a_failed_move_whose_row_stays_set_aside_leaves_what_was_unpacked() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
     rig.service
         .inner
@@ -3335,27 +3934,23 @@ async fn a_failed_move_whose_row_stays_set_aside_deletes_no_file() {
         rig.db.torrent_outputs(job_id).unwrap(),
         Vec::<String>::new()
     );
-    let adopted = rig.db.torrent_adopted(job_id).unwrap().unwrap();
-    assert!(adopted.all_files);
-    assert!(adopted.dirs.contains(&String::new()), "{:?}", adopted.dirs);
-
     rig.service.remove(job_id, true).await.unwrap();
     assert_eq!(std::fs::read(save.join("small.txt")).unwrap(), SMALL_TXT);
-    assert!(save.join("first.rar").exists());
-    assert!(save.join("first.mkv").exists());
+    assert!(!save.join("first.rar").exists());
+    assert!(!save.join("first.mkv").exists());
     rig.service.stop().await;
 }
 
 // A crash between the write that sets the row aside and the write that
 // records the move, the files moved by then. Nothing undoes it at the next
-// start, and nothing of the torrent's is deleted by Weaver afterwards: what
-// it unpacked is off the row, the row still says the old place, so its
-// files show as missing, and a removal with its files deletes none at
-// either place. The operator sets the location to where the files went: the
-// move keeps them there, the torrent is checked and has every piece again,
-// and a removal with its files still deletes none.
+// start: what it unpacked is off the row, the row still says the old place,
+// so its files show as missing, and a removal with its files deletes none
+// where they went. The operator sets the location to where the files went:
+// the move keeps them there, the torrent is checked and has every piece
+// again, and a removal with its files takes those it lists there and leaves
+// what was unpacked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_move_cut_off_by_a_crash_deletes_nothing_and_is_set_right_by_a_new_location() {
+async fn a_move_cut_off_by_a_crash_is_set_right_by_a_new_location() {
     for set_right in [false, true] {
         let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
         let whole = handle_of(&rig.service, job_id).await.stats().total_bytes;
@@ -3389,7 +3984,6 @@ async fn a_move_cut_off_by_a_crash_deletes_nothing_and_is_set_right_by_a_new_loc
             rig.db.torrent_outputs(job_id).unwrap(),
             Vec::<String>::new()
         );
-        assert!(rig.db.torrent_adopted(job_id).unwrap().unwrap().all_files);
         assert_eq!(
             rig.db.get_torrent(job_id).unwrap().unwrap().files_dir,
             Some(save.to_string_lossy().into_owned())
@@ -3421,30 +4015,10 @@ async fn a_move_cut_off_by_a_crash_deletes_nothing_and_is_set_right_by_a_new_loc
             );
         }
         again.remove(job_id, true).await.unwrap();
-        assert_eq!(at(&there), all, "a removal with its files deletes none");
+        let left: &[PathBuf] = if set_right { &all[2..] } else { &all };
+        assert_eq!(at(&there), left);
         again.stop().await;
     }
-}
-
-// What was there before the torrent where its files were says nothing of
-// where a move put them: the row after a move to a folder the move made
-// names no folder as there before the torrent, though the folder it was
-// added in was. (The place itself stays at a removal either way, as the
-// shared folder the torrent's files were set in: `written_of`.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_moved_torrents_row_names_no_folder_of_its_old_place() {
-    let (rig, job_id, _, _) = unpacked_flat_and_a_taken_folder(&[]).await;
-    let before = rig.db.torrent_adopted(job_id).unwrap().unwrap();
-    assert!(before.dirs.contains(&String::new()), "{:?}", before.dirs);
-    let made = rig.dir.path().join("made");
-    rig.service
-        .set_location(job_id, made.to_string_lossy().into_owned())
-        .await
-        .unwrap();
-    assert!(made.join("first.rar").exists());
-    let adopted = rig.db.torrent_adopted(job_id).unwrap().unwrap();
-    assert_eq!(adopted.dirs, Vec::<String>::new());
-    rig.service.stop().await;
 }
 
 // A move onto a folder that already holds the torrent's file keeps that
@@ -3457,14 +4031,6 @@ async fn a_moved_torrents_row_names_no_folder_of_its_old_place() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_a_move_kept_is_deleted_with_the_torrents_files() {
     let (rig, job_id, data, save, taken) = super::moves::seeding_beside_a_taken_name().await;
-    // Its file is one it made, as one it downloaded is: the rig seeds it
-    // from bytes put there before the add, which the add adopts.
-    let made = crate::torrents::model::Adopted {
-        all_files: false,
-        files: Vec::new(),
-        dirs: vec![String::new()],
-    };
-    rig.db.set_torrent_adopted(job_id, &made).unwrap();
     // The file at the new place is the torrent's own, as when the operator
     // points the torrent at a folder its files are already in.
     std::fs::write(taken.join("a.bin"), &data).unwrap();
@@ -3476,9 +4042,6 @@ async fn a_file_a_move_kept_is_deleted_with_the_torrents_files() {
     let handle = handle_of(&rig.service, job_id).await;
     handle.wait_until_initialized().await.unwrap();
     assert_eq!(handle.stats().progress_bytes, data.len() as u64);
-    let adopted = rig.db.torrent_adopted(job_id).unwrap().unwrap();
-    assert!(!adopted.all_files);
-    assert!(adopted.files.is_empty(), "{:?}", adopted.files);
 
     // It seeds with no goal met: the removal is confirmed.
     rig.service.remove(job_id, true).await.unwrap();
@@ -3594,15 +4157,7 @@ async fn a_complete_torrents_completed_files_are_the_wanted_files_of_its_list() 
     let whole: Vec<u8> = [&a[..], &b, &c].concat();
     fetch_every_piece(&rig.service, job_id, &whole).await;
     super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
-    let claimed = PathBuf::from(
-        rig.service
-            .torrent(job_id)
-            .await
-            .unwrap()
-            .storage_dir
-            .unwrap(),
-    );
-    assert_ne!(claimed, save);
+    assert_eq!(rig.service.torrent(job_id).await.unwrap().storage_dir, None);
 
     let all = rig
         .service

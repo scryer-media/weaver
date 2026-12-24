@@ -27,8 +27,10 @@ import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
   useTorrentsEnabled,
+  useTorrentsShown,
   useTorrentsState,
 } from "../data/use-torrents-shown";
 import { torrentsAvailable } from "../data/torrents-shown";
@@ -49,6 +51,7 @@ import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
 import { settingsPanels, settingsRail } from "../pages/settings/panels";
 import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { PhoneShell } from "./PhoneShell";
 import { TvShell, type TvPlace } from "./TvShell";
@@ -205,6 +208,7 @@ function WideShell({
     "historyCount",
     "connection",
   );
+  const connectionState = shellConnectionState(connection);
   const downloadCount = useNextDataSelector(
     (data) => data.queue.summary.totalItems,
   );
@@ -469,23 +473,13 @@ function WideShell({
           >
             <span
               aria-hidden="true"
-              data-testid={testIds.shellConnectionState(
-                connection.isDisconnected
-                  ? connection.isPolling
-                    ? "polling"
-                    : "reconnecting"
-                  : "connected",
-              )}
+              data-testid={testIds.shellConnectionState(connectionState)}
               className={cn(
                 "size-1.5 flex-none",
                 connection.isDisconnected ? "bg-wv-warn" : "bg-wv-accent",
               )}
             />
-            {connection.isDisconnected
-              ? connection.isPolling
-                ? t("next.shell.reconnectingPolling")
-                : t("next.shell.reconnecting")
-              : t("next.shell.connected")}
+            {t(CONNECTION_LABEL[connectionState])}
           </span>
           {statusNote === undefined ? null : (
             // The note is the first thing to go: on a phone the connection chip
@@ -536,6 +530,7 @@ const RailHead = memo(function RailHead({
   onSettings?: () => void;
 }) {
   const t = useTranslate();
+  const torrents = useTorrentsShown();
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -557,6 +552,15 @@ const RailHead = memo(function RailHead({
     },
     { to: "/monitoring", label: t("next.nav.monitoring"), icon: "monitoring" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",
@@ -664,11 +668,16 @@ const RailHead = memo(function RailHead({
 function SettingsPeek() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   const items = useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+      ),
+    [t, scripts, serverCount, torrents],
   );
   return (
     <PanelListBlock

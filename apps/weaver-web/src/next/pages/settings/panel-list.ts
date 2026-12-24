@@ -3,7 +3,6 @@
 
 import type { IconName } from "../../components/icons";
 import type { PanelListItem } from "../../shell/rail-blocks";
-import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
 
 /**
  * The settings panels, in rail order, apart from what each draws: the rail,
@@ -13,7 +12,7 @@ import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
  * `SETTINGS_MOVED`), so existing bookmarks keep working.
  */
 
-export type PanelGroup = "networking" | "torrents" | "scripts";
+export type PanelGroup = "networking" | "torrents" | "scripts" | "webhooks";
 
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
@@ -32,6 +31,7 @@ export const PANEL_GROUPS: Record<
   },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
+  webhooks: { label: "next.webhooks.title", icon: "webhooks" },
 };
 
 export interface PanelEntry {
@@ -52,6 +52,14 @@ export interface PanelEntry {
   tvOnly?: true;
   /** The TV app opens the panel over the whole screen. */
   tvWholeScreen?: true;
+}
+
+/** What the server has that some panels are there for. */
+export interface PanelsFor {
+  /** The server has torrents, turned on or not. */
+  torrents: boolean;
+  /** The server offers scripts. */
+  scripts: boolean;
 }
 
 export const PANEL_ENTRIES = [
@@ -104,6 +112,13 @@ export const PANEL_ENTRIES = [
     torrentOnly: true,
   },
   {
+    slug: "torrents/import",
+    group: "torrents",
+    label: "next.torrentImport.title",
+    icon: "restore",
+    torrentOnly: true,
+  },
+  {
     slug: "networking/overview",
     group: "networking",
     label: "settings.networkOverview",
@@ -145,6 +160,12 @@ export const PANEL_ENTRIES = [
     icon: "schedules",
   },
   {
+    slug: "rules",
+    label: "next.settings.panel.rules",
+    tag: "beta",
+    icon: "rules",
+  },
+  {
     slug: "scripts/configuration",
     group: "scripts",
     label: "next.settings.panel.scriptsConfiguration",
@@ -169,6 +190,20 @@ export const PANEL_ENTRIES = [
     slug: "scripts/runs",
     group: "scripts",
     label: "next.settings.panel.scriptRuns",
+    tag: "beta",
+    icon: "scriptRuns",
+  },
+  {
+    slug: "webhooks/configuration",
+    group: "webhooks",
+    label: "next.settings.panel.scriptsConfiguration",
+    tag: "beta",
+    icon: "webhooks",
+  },
+  {
+    slug: "webhooks/deliveries",
+    group: "webhooks",
+    label: "next.webhooks.deliveries",
     tag: "beta",
     icon: "scriptRuns",
   },
@@ -207,24 +242,26 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
   ["torrents", "torrents/general"],
+  ["webhooks", "webhooks/configuration"],
 ];
 
 /**
- * The panels there are: every one while the server has torrents, and all
- * but the torrents' own while it lacks them or has not said. The rail, the
- * search and a direct visit all go by this list, so a panel left out of it
- * is, to each of them, a panel that does not exist. The TV app's own are
- * there only in it (`tv`).
+ * The panels there are: all but the torrents' own while the server lacks
+ * torrents or has not said, and all but the Scripts group's on a server that
+ * offers no scripts. The rail, the search and a direct visit all go by this
+ * list, so a panel left out of it is, to each of them, a panel that does not
+ * exist. The TV app's own are there only in it (`tv`).
  */
 export function availablePanels<T extends PanelEntry>(
   panels: readonly T[],
-  torrentsAvailable: boolean,
+  server: PanelsFor,
   tv = false,
 ): T[] {
-  return withoutTorrentOnly(
-    tv ? panels : panels.filter((panel) => panel.tvOnly !== true),
-    torrentsAvailable,
-    (panel) => panel.torrentOnly === true,
+  return panels.filter(
+    (panel) =>
+      (tv || panel.tvOnly !== true) &&
+      (server.torrents || panel.torrentOnly !== true) &&
+      (server.scripts || panel.group !== "scripts"),
   );
 }
 

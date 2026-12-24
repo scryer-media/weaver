@@ -2,11 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { useClient, useMutation, useQuery, useSubscription } from "urql";
 import {
   ADD_TORRENT_PEERS_MUTATION,
   ADD_TORRENT_TRACKERS_MUTATION,
   BAN_TORRENT_PEER_MUTATION,
+  CROSS_SEED_SOURCE_QUERY,
   DHT_ANNOUNCE_TORRENT_MUTATION,
   REANNOUNCE_TORRENT_MUTATION,
   REMOVE_TORRENT_TRACKERS_MUTATION,
@@ -18,12 +20,18 @@ import {
   SET_TORRENT_RATE_LIMITS_MUTATION,
   SET_TORRENT_SEEDING_MUTATION,
   SET_TORRENT_SEQUENTIAL_MUTATION,
+  TORRENT_CROSS_SEEDS_QUERY,
   TORRENT_FILE_UPDATES_SUBSCRIPTION,
   TORRENT_PEERS_QUERY,
   TORRENT_UNPACKED_FILES_QUERY,
   TORRENT_UPDATES_SUBSCRIPTION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import {
+  crossSeedStateKey,
+  type CrossSeedPage,
+  type CrossSeedRow,
+} from "@/lib/cross-seeds";
 import { usePageVisible } from "@/lib/page-visible";
 import {
   fileFolders,
@@ -42,7 +50,8 @@ import {
   type TorrentUnpackedFileData,
   type TorrentUnpackResult,
 } from "@/lib/torrents";
-import { DetailBlock, Field } from "@/next/components/chrome";
+import { announceHosts } from "@/lib/tracker-hosts";
+import { DetailBlock, Eyebrow, Field } from "@/next/components/chrome";
 import { BulkCluster, BulkMenu } from "@/next/components/BulkBar";
 import {
   CheckBox,
@@ -50,6 +59,7 @@ import {
   Select,
   Toggle,
 } from "@/next/components/controls";
+import { CursorPager } from "@/next/components/CursorPager";
 import { RecordEditor } from "@/next/components/RecordEditor";
 import { GridRow, RowIconButton } from "@/next/components/rows";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
@@ -242,7 +252,14 @@ function levelText(
 }
 
 /** A general section's rows in qBittorrent's three columns; a wide row spans them. */
-function GeneralGrid({ fields }: { fields: TorrentField[] }) {
+function GeneralGrid({
+  fields,
+  children,
+}: {
+  fields: TorrentField[];
+  /** Cells after the fields. */
+  children?: ReactNode;
+}) {
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-[13px] sm:grid-cols-3">
       {fields.map((field) => (
@@ -254,7 +271,147 @@ function GeneralGrid({ fields }: { fields: TorrentField[] }) {
           <Field label={field.label} value={field.value} title={field.value} />
         </div>
       ))}
+      {children}
     </div>
+  );
+}
+
+/** The torrent a cross-seed was made from, by its name, or its number until that is read. */
+function CrossSeedSource({ id }: { id: number }) {
+  const t = useTranslate();
+  const [{ data }] = useQuery<{
+    torrent: { id: number; name: string } | null;
+  }>({ query: CROSS_SEED_SOURCE_QUERY, variables: { id } });
+  const name = data?.torrent?.id === id ? data.torrent.name : `#${id}`;
+  return (
+    <div
+      data-testid={torrentIds.field("crossSeedOf")}
+      className="col-span-full min-w-0"
+    >
+      <Field
+        label={t("next.crossSeed.source")}
+        title={name}
+        value={
+          <Link to={`/jobs/${id}`} className="text-wv-accent hover:underline">
+            {name}
+          </Link>
+        }
+      />
+    </div>
+  );
+}
+
+const CROSS_SEED_COLUMNS = {
+  base: "minmax(0,1fr) max-content",
+  sm: "minmax(0,1.6fr) minmax(0,1fr) 150px",
+};
+const CROSS_SEED_PAGE_SIZE = 25;
+const NO_CROSS_SEEDS: CrossSeedRow[] = [];
+
+/**
+ * The torrents made from this one's files, a page at a time and none drawn
+ * when there are none. Read as it opens, as a page turns and as the tab is
+ * shown again.
+ */
+function CrossSeedsBlock({ id }: { id: number }) {
+  const t = useTranslate();
+  const visible = usePageVisible();
+  // Where each page reached so far starts; the last is the one shown.
+  const [starts, setStarts] = useState<(string | null)[]>([null]);
+  const [{ data, fetching }] = useQuery<{
+    torrent: { id: number; crossSeeds: CrossSeedPage } | null;
+  }>({
+    query: TORRENT_CROSS_SEEDS_QUERY,
+    variables: {
+      id,
+      first: CROSS_SEED_PAGE_SIZE,
+      after: starts[starts.length - 1],
+    },
+    requestPolicy: "network-only",
+    pause: !visible,
+  });
+  const page = data?.torrent?.crossSeeds;
+  const rows = page?.items ?? NO_CROSS_SEEDS;
+  if (page === undefined || (page.totalCount === 0 && starts.length === 1)) {
+    return null;
+  }
+  const before = (starts.length - 1) * CROSS_SEED_PAGE_SIZE;
+  const { nextCursor } = page;
+  return (
+    <DetailBlock
+      id="cross-seeds"
+      title={t("next.nav.crossSeeds")}
+      note={countLabel(t, "next.crossSeed.count", page.totalCount)}
+    >
+      <GridRow columns={CROSS_SEED_COLUMNS} gap={14} className="h-[28px]">
+        <Eyebrow tone="rail" className="truncate">
+          {t("next.files.name")}
+        </Eyebrow>
+        <Eyebrow tone="rail" className="truncate max-sm:hidden">
+          {t("next.torrentDash.tracker")}
+        </Eyebrow>
+        <Eyebrow tone="rail" className="truncate">
+          {t("next.networking.pools.state")}
+        </Eyebrow>
+      </GridRow>
+      <div className="flex min-w-0 flex-col">
+        {rows.map((row) => {
+          const hosts = announceHosts(
+            row.trackers.map((tracker) => tracker.url),
+          ).join(", ");
+          return (
+            <GridRow
+              key={row.id}
+              columns={CROSS_SEED_COLUMNS}
+              gap={14}
+              className="h-[38px] border-t border-wv-hairline"
+            >
+              <Link
+                to={`/jobs/${row.id}`}
+                title={row.name}
+                className="min-w-0 truncate text-[12.5px] text-wv-accent hover:underline"
+              >
+                {row.name}
+              </Link>
+              <span
+                title={hosts}
+                className="hidden min-w-0 truncate font-wv-mono text-[12px] text-wv-tertiary sm:block"
+              >
+                {hosts === "" ? EM_DASH : hosts}
+              </span>
+              <span className="truncate text-[12px] text-wv-muted">
+                {t(crossSeedStateKey(row.state))}
+              </span>
+            </GridRow>
+          );
+        })}
+      </div>
+      {starts.length > 1 || nextCursor !== null ? (
+        <div className="flex items-center justify-end gap-3 border-t border-wv-hairline pt-3">
+          <CursorPager
+            range={
+              rows.length === 0
+                ? undefined
+                : t("next.pagination.range", {
+                    from: formatCount(before + 1),
+                    to: formatCount(before + rows.length),
+                    total: formatCount(page.totalCount),
+                  })
+            }
+            onPrevious={
+              fetching || starts.length === 1
+                ? null
+                : () => setStarts(starts.slice(0, -1))
+            }
+            onNext={
+              fetching || nextCursor === null
+                ? null
+                : () => setStarts([...starts, nextCursor])
+            }
+          />
+        </div>
+      ) : null}
+    </DetailBlock>
   );
 }
 
@@ -1750,8 +1907,14 @@ export function TorrentDetail({
       <LimitsBlock key={torrent.id} torrent={torrent} onReport={onReport} />
 
       <DetailBlock id="information" title={t("next.torrent.information")}>
-        <GeneralGrid fields={informationFields(t, torrent, routeName)} />
+        <GeneralGrid fields={informationFields(t, torrent, routeName)}>
+          {torrent.crossSeedOf === null ? null : (
+            <CrossSeedSource id={torrent.crossSeedOf} />
+          )}
+        </GeneralGrid>
       </DetailBlock>
+
+      <CrossSeedsBlock key={`cross-seeds-${torrent.id}`} id={torrent.id} />
 
       <DetailBlock
         id="seeding"

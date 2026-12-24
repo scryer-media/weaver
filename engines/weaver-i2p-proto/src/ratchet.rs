@@ -26,7 +26,7 @@ mod tests;
 
 /// The I2NP payload length includes the four-byte garlic length.
 const MAX_WIRE: usize = u16::MAX as usize - 4;
-const REPLY_TAGS: usize = 12;
+pub const REPLY_TAGS: usize = 12;
 /// Two overlapping receive generations, each at its full look-ahead with
 /// as many tags kept behind.
 pub const MAX_TAGS: usize = 2 * 2 * chain::AHEAD;
@@ -466,7 +466,7 @@ impl Responder {
 
     /// Additional replies must use fresh ephemeral material. Retain each
     /// candidate session only until the initiator confirms one with an ES.
-    fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+    pub fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         payload::check(payload, Stage::Reply)?;
         self.seal_reply(e, payload)
     }

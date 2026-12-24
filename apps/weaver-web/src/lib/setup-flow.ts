@@ -3,8 +3,10 @@
 
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
+import { androidApp } from "@/lib/android-bridge";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
+import { offerSetupSignIn } from "@/lib/setup-sign-in";
 
 /**
  * First-run setup, shared by both interfaces' setup pages: the same choices,
@@ -222,6 +224,7 @@ async function requestSetup(
     }
     if (authenticatedAccess) {
       await refreshSessionCookie();
+      offerSetupSignIn(androidApp());
     }
     if (payload.restartRequiredForBind) {
       return {

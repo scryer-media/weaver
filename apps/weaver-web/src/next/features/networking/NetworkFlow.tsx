@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import {
   closedPath,
   isDown,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
   SIGN_IN_CONSUMER,
   type DownTarget,
@@ -316,9 +317,14 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's and the sign-in provider's are their name alone.
+// what it is; Default outbound's, the sign-in provider's and the cross-seed
+// search's are their names, which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
+const nameOnly = (consumer: string) =>
+  consumer === OUTBOUND_CONSUMER ||
+  consumer === SIGN_IN_CONSUMER ||
+  consumer === CROSS_SEED_SEARCH_CONSUMER;
 
 type EndpointCard = {
   cap: number;
@@ -330,10 +336,7 @@ type EndpointCard = {
 };
 
 /** Whether a route's card is a small one: a feed's or a share's, which counts no connections. */
-const brief = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER &&
-  consumer !== SIGN_IN_CONSUMER &&
-  !sustained(consumer);
+const brief = (consumer: string) => !nameOnly(consumer) && !sustained(consumer);
 
 /**
  * Where each route card sits, and where its legs meet it: halfway down, or on
@@ -351,12 +354,11 @@ function endpointCards(
     const cap = consumer.cap ?? own.reduce((sum, leg) => sum + leg.target, 0);
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
-    const height =
-      consumer.key === OUTBOUND_CONSUMER || consumer.key === SIGN_IN_CONSUMER
-        ? OUTBOUND_HEIGHT
-        : brief(consumer.key)
-          ? FEED_HEIGHT
-          : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
+    const height = nameOnly(consumer.key)
+      ? OUTBOUND_HEIGHT
+      : brief(consumer.key)
+        ? FEED_HEIGHT
+        : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
       cap,
       cells,
@@ -3064,10 +3066,7 @@ export const NetworkFlow = memo(function NetworkFlow({
               // A feed or a share says under its name what it is.
               const small = brief(consumer.key);
               const rss = consumer.key.startsWith("rss:");
-              // These two's names already say what they are.
-              const outbound =
-                consumer.key === OUTBOUND_CONSUMER ||
-                consumer.key === SIGN_IN_CONSUMER;
+              const outbound = nameOnly(consumer.key);
               // Only a server's card counts its connections.
               const server = !small && !outbound;
               const x = endpoints.x + 14;

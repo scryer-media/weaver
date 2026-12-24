@@ -175,6 +175,11 @@ pub struct NetworkRequestSecurityContext {
     pub headers: axum::http::HeaderMap,
 }
 
+// The origin of the browser page a request comes from. `None` for a caller
+// that is no browser.
+#[derive(Clone)]
+pub struct BrowserOrigin(pub Option<String>);
+
 /// The source controlling the trusted-network list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum NetworkAccessSource {

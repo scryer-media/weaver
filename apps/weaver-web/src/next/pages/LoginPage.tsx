@@ -14,6 +14,7 @@ import {
   oidcStartUrl,
   takeOidcReasonFromPage,
 } from "@/lib/oidc";
+import { passkeysSupported } from "@/lib/passkeys";
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import {
@@ -70,6 +71,21 @@ export default function LoginPage() {
       </ProviderButton>
     );
 
+  const passkeyButton =
+    ways.passkey && passkeysSupported() ? (
+      <SecondaryButton
+        icon="password"
+        onClick={form.signInWithPasskey}
+        disabled={form.busy}
+        className="w-full justify-center"
+        testId={settingsIds.loginPasskey}
+      >
+        {t("next.login.withPasskey")}
+      </SecondaryButton>
+    ) : null;
+  const recovery = form.step === "recoveryCode";
+  const codeLabel = t(recovery ? "next.login.recoveryCode" : "next.login.code");
+
   return (
     <div
       className={cn(
@@ -80,7 +96,51 @@ export default function LoginPage() {
       <div className="flex w-full max-w-[340px] flex-col items-stretch gap-8">
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
 
-        {ways.password ? (
+        {form.step !== "credentials" ? (
+          <form
+            onSubmit={form.submit}
+            className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
+          >
+            <Field label={codeLabel} htmlFor="code">
+              <TextField
+                key={form.step}
+                id="code"
+                label={codeLabel}
+                value={form.code}
+                onChange={form.setCode}
+                autoComplete={recovery ? "off" : "one-time-code"}
+                autoFocus
+                className="w-full"
+                testId={settingsIds.loginCode}
+              />
+            </Field>
+            {problem}
+            <PrimaryButton
+              type="submit"
+              disabled={!form.canSubmit}
+              className="mt-1 w-full justify-center"
+              testId={settingsIds.loginSubmit}
+            >
+              {form.busy ? t("next.login.signingIn") : t("next.login.submit")}
+            </PrimaryButton>
+            <SecondaryButton
+              onClick={() => form.askFor(recovery ? "code" : "recoveryCode")}
+              disabled={form.busy}
+              className="w-full justify-center"
+              testId={settingsIds.loginCodeKind}
+            >
+              {t(recovery ? "next.login.useCode" : "next.login.useRecovery")}
+            </SecondaryButton>
+            <SecondaryButton
+              onClick={() => form.askFor("credentials")}
+              disabled={form.busy}
+              className="w-full justify-center"
+              testId={settingsIds.loginCodeCancel}
+            >
+              {t("action.cancel")}
+            </SecondaryButton>
+          </form>
+        ) : ways.password ? (
           <form
             onSubmit={form.submit}
             className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
@@ -125,12 +185,14 @@ export default function LoginPage() {
             >
               {form.busy ? t("next.login.signingIn") : t("next.login.submit")}
             </PrimaryButton>
+            {passkeyButton}
             {providerButton}
           </form>
         ) : (
           <div className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
             {problem}
             {providerButton}
+            {passkeyButton}
           </div>
         )}
 

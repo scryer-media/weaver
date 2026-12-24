@@ -13,8 +13,8 @@ pub use model::{
     JobFailure, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES,
     MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob,
     PasswordPlace, RemovedFiles, RunTotals, SavedState, Settle, StatusCounts, TorrentJobFormat,
-    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
-    UploadTorrentRow,
+    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadOutline,
+    UploadStatus, UploadTorrentRow,
 };
 pub use settings::{
     BUILT_IN_GROUP, BUILT_IN_LANES, Layer, MAX_CHOSEN_SERVERS, MAX_PROFILE_NAME_BYTES,

@@ -289,6 +289,32 @@ const historyItem = (id: number, name: string, state: string) => ({
   deleteOperation: null,
 });
 
+const scriptSetup = {
+  scriptDirectory: "/data/scripts",
+  executionEnabled: false,
+  concurrency: 32,
+  terminationGraceSeconds: 10,
+  pythonInterpreter: "/usr/bin/python3",
+  powershellInterpreter: null,
+  batchInterpreter: null,
+  goInterpreter: null,
+};
+/** A toolchain the daemon offers to install. */
+const scriptRuntime = (runtime: "PYTHON" | "GO") => ({
+  runtime,
+  state: "NOT_INSTALLED",
+  version: null,
+  lineState: null,
+  received: null,
+  total: null,
+  error: null,
+  autoUpdate: false,
+  availableSafe: null,
+  availableUnsafe: null,
+  offered: [],
+  checking: false,
+  checkError: null,
+});
 // SMB shares: one saved, and what a test says of the network. A share the page
 // adds or removes is there, or gone, at the next read.
 let smbShares = [
@@ -417,6 +443,7 @@ const answers: Record<string, unknown> = {
     },
   },
   FirstRunSetup: { firstRunSetup: { pending: true } },
+  SaveFirstRunTorrents: { updateSettings: { torrent: { enabled: true } } },
   get OtherDevices() {
     return {
       otherDevices: { enabled: devices.enabled, devices: devices.paired },
@@ -444,6 +471,14 @@ const answers: Record<string, unknown> = {
         ]
       : [],
   },
+  FirstRunConnections: { proxyProfiles: [] },
+  Categories: { categories: [] },
+  SystemInfo: { systemInfo: { configuredStorage: [] } },
+  FirstRunScripts: {
+    postProcessingSettings: scriptSetup,
+    scriptRuntimes: [scriptRuntime("PYTHON"), scriptRuntime("GO")],
+  },
+  SetPostProcessingSettings: { setPostProcessingSettings: scriptSetup },
   UnacceptableExtensions: {
     postProcessingSettings: {
       unacceptableExtensions: ["exe"],
@@ -647,6 +682,8 @@ const nextData: NextData = {
     windingDown: false,
     windDown: null,
   },
+  // `?scripts=off` is a server that offers none.
+  scriptsOffered: query.get("scripts") !== "off",
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

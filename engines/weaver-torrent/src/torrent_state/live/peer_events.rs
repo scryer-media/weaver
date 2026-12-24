@@ -603,7 +603,7 @@ impl PeerHandler {
         let changed = match have {
             None | Some(peers::Have::Known) => false,
             Some(peers::Have::Completed) => true,
-            Some(peers::Have::Gained) => !self
+            Some(peers::Have::Gained | peers::Have::Reoffered) => !self
                 .state
                 .lock_read("on_have")
                 .get_chunks()

@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod backup;
 pub mod categories;
+pub mod client_import;
 pub mod context;
 pub mod dns;
 pub mod history;
@@ -17,8 +18,10 @@ pub mod post_processing;
 pub mod posting;
 pub mod proxies;
 pub mod rss;
+pub mod rules;
 pub mod scalars;
 pub mod schema;
+pub mod script_runtimes;
 pub mod servers;
 pub mod settings;
 pub mod smb_discovery;
@@ -28,6 +31,7 @@ pub mod system;
 pub mod tags;
 pub mod torrents;
 pub mod vpn_providers;
+pub mod webhooks;
 
 // Allocation counter for the tests that assert a page push allocates by its
 // page, not by the queue. Test builds only; it counts per thread, so tests

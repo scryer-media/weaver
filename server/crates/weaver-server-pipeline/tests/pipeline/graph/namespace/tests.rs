@@ -389,11 +389,20 @@ impl Segments for Source {
     }
 }
 
+// What the pretend set does with a fix it set aside.
+#[derive(Clone, Copy)]
+enum SetAside {
+    Kept,
+    Left,
+}
+
 // What the pretend recovery set saw: its evidence, and what it read when
 // asked to repair, and what happens between its two reads.
 #[derive(Default)]
 struct Seen {
     report_error: bool,
+    // Whether it sets its fix aside first, and what becomes of that.
+    aside: Option<SetAside>,
     proof: Option<ByteRange>,
     fed: Vec<Segment>,
     read: Option<Vec<u8>>,
@@ -679,8 +688,33 @@ impl Par {
         if access.read(member, fix.read, &mut bytes) {
             self.seen.lock().unwrap().read = Some(bytes);
         }
-        access.write_repaired(member, fix.fix.0, fix.fix.1);
-        RepairOutcome::Repaired { slices: 1 }
+        let short = RepairOutcome::Impossible {
+            damaged: 1,
+            reachable: 1,
+        };
+        let (at, bytes) = fix.fix;
+        let held = self.seen.lock().unwrap().aside;
+        let Some(held) = held else {
+            access.write_repaired(member, at, bytes);
+            return RepairOutcome::Repaired { slices: 1 };
+        };
+        let length = bytes.len() as u64;
+        let Some(aside) = access.set_aside(length) else {
+            return short;
+        };
+        if !access.write_aside(&aside, 0, bytes) {
+            return RepairOutcome::Waiting;
+        }
+        let mut back = Vec::new();
+        assert!(access.read_aside(&aside, ByteRange::new(0, length), &mut back));
+        assert_eq!(back, bytes);
+        match held {
+            SetAside::Kept => {
+                access.keep_aside(aside, member, length);
+                RepairOutcome::Repaired { slices: 1 }
+            }
+            SetAside::Left => short,
+        }
     }
 }
 

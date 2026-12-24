@@ -282,7 +282,7 @@ impl ShareSends {
     }
 
     // As if every planned retry were due now.
-    #[cfg(feature = "pipeline-test-fixtures")]
+    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(crate) fn bring_retries_forward(&mut self) {
         for send in self
             .jobs

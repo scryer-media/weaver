@@ -9,6 +9,8 @@ use crate::{
 use std::sync::Mutex;
 use tokio::sync::Notify;
 
+mod first_tunnels;
+
 impl Active<'_> {
     /// The private reference routers have SSU2 disabled and cannot run
     /// peer tests. Keep their seeded reachable identity on NTCP2 only.

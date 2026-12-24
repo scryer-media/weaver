@@ -60,6 +60,7 @@ pub fn socket_buffers(purpose: &Purpose) -> Option<TcpBuffers> {
         | Purpose::Share { .. }
         | Purpose::ShareHost
         | Purpose::Torrent
+        | Purpose::I2pRouterLink
         | Purpose::TorrentHttp
         | Purpose::TorrentWebSeed
         | Purpose::Probe

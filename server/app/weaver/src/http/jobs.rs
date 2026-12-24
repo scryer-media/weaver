@@ -19,7 +19,11 @@ use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::jobs::model::Protocol;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::torrents::file_paths::path_hash;
+use weaver_server_core::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use weaver_server_core::torrents::service::{ActionError, TorrentService};
 
 const INTERNAL_OUTPUT_MARKER_NAME: &str = ".weaver-job-dir";
 
@@ -269,28 +273,49 @@ pub(super) async fn upload_torrent_download_handler(
 pub(super) async fn job_output_file_download_get_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
+    Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Query(request): Query<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, request_auth, peer, headers, request).await
+    job_output_file_download(
+        job_id,
+        handle,
+        torrents,
+        request_auth,
+        peer,
+        headers,
+        request,
+    )
+    .await
 }
 
 pub(super) async fn job_output_file_download_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
+    Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(request): Form<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, request_auth, peer, headers, request).await
+    job_output_file_download(
+        job_id,
+        handle,
+        torrents,
+        request_auth,
+        peer,
+        headers,
+        request,
+    )
+    .await
 }
 
 async fn job_output_file_download(
     job_id: u64,
     handle: SchedulerHandle,
+    torrents: Option<TorrentService>,
     request_auth: super::RequestAuthContext,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -310,13 +335,26 @@ async fn job_output_file_download(
         return super::refusal_response(refused, &headers);
     }
 
-    let output_dir = match load_job_output_dir(&request_auth.db, &handle, job_id).await {
-        Ok(Some(path)) => path,
+    let requested = request.path.trim();
+    let output = match load_job_output(
+        &request_auth.db,
+        &handle,
+        torrents.as_ref(),
+        job_id,
+        requested,
+    )
+    .await
+    {
+        Ok(Some(output)) => output,
         Ok(None) => return super::coded_status_response(StatusCode::NOT_FOUND),
         Err(status) => return super::coded_status_response(status),
     };
 
-    let resolved_path = match resolve_output_file_path(&output_dir, &request.path).await {
+    let resolved = match &output {
+        JobOutput::Folder(dir) => resolve_output_file_path(dir, requested).await,
+        JobOutput::TorrentFile { root, name } => resolve_torrent_file_path(root, name).await,
+    };
+    let resolved_path = match resolved {
         Ok(path) => path,
         Err(status) => return super::coded_status_response(status),
     };
@@ -369,24 +407,99 @@ async fn load_job_nzb_download(
     }))
 }
 
-async fn load_job_output_dir(
+/// The torrents a download asks for a torrent's own files; none when the
+/// torrent service is not running.
+#[derive(Clone)]
+pub(super) struct JobTorrents(pub(super) Option<TorrentService>);
+
+// What a job's file is served from.
+enum JobOutput {
+    // An NZB job's output folder: any file in it.
+    Folder(PathBuf),
+    // One file of a torrent's, by its name under the folder its files are
+    // in, which may hold others' files too.
+    TorrentFile { root: PathBuf, name: String },
+}
+
+// Where the file `requested` of the job is: None when there is no such job,
+// and for a path that is no file of a torrent's.
+async fn load_job_output(
     db: &Database,
     handle: &SchedulerHandle,
+    torrents: Option<&TorrentService>,
     job_id: u64,
-) -> Result<Option<PathBuf>, StatusCode> {
-    if let Ok(info) = handle.get_job(JobId(job_id))
-        && let Some(output_dir) = info.output_dir
-    {
-        return Ok(Some(PathBuf::from(output_dir)));
+    requested: &str,
+) -> Result<Option<JobOutput>, StatusCode> {
+    if let Ok(info) = handle.get_job(JobId(job_id)) {
+        match info.protocol {
+            Protocol::Torrent => {
+                if requested.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                if let Some(torrents) = torrents {
+                    match torrents
+                        .listed_file(JobId(job_id), requested.to_owned())
+                        .await
+                    {
+                        Ok(found) => return Ok(found.map(torrent_file)),
+                        // Gone to history since the queue was read.
+                        Err(ActionError::NotFound(_)) => {}
+                        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+                    }
+                }
+            }
+            Protocol::Nzb => {
+                if let Some(output_dir) = info.output_dir {
+                    return Ok(Some(JobOutput::Folder(PathBuf::from(output_dir))));
+                }
+            }
+        }
     }
 
-    let db = db.clone();
-    let history = tokio::task::spawn_blocking(move || db.get_job_history(job_id))
+    let history = db.clone();
+    let entry = tokio::task::spawn_blocking(move || history.job_history_output(job_id))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    match entry.protocol {
+        Protocol::Torrent => {
+            if requested.is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let (db, requested) = (db.clone(), requested.to_owned());
+            let found = tokio::task::spawn_blocking(move || {
+                db.history_file_named(JobId(job_id), &requested)
+            })
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(found.map(torrent_file))
+        }
+        Protocol::Nzb => Ok(entry
+            .output_dir
+            .map(|dir| JobOutput::Folder(PathBuf::from(dir)))),
+    }
+}
 
-    Ok(history.and_then(|row| row.output_dir).map(PathBuf::from))
+fn torrent_file((root, name): (PathBuf, String)) -> JobOutput {
+    JobOutput::TorrentFile { root, name }
+}
+
+// The path of a torrent's file, held to its folder as any output file is. A
+// link at its name leads to another file, which is not the torrent's.
+async fn resolve_torrent_file_path(root: &FsPath, name: &str) -> Result<PathBuf, StatusCode> {
+    let path = resolve_output_file_path(root, name).await?;
+    let listed = tokio::fs::canonicalize(root)
+        .await
+        .map_err(io_status)?
+        .join(name);
+    if path_hash(&path) != path_hash(&listed) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(path)
 }
 
 async fn resolve_output_file_path(

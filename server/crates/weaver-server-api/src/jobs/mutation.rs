@@ -1228,6 +1228,7 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
             graphql_error("CONFLICT", format!("job {job_id} already exists"))
         }
         SchedulerError::Conflict(message) => graphql_error("CONFLICT", message),
+        SchedulerError::FilesUnsettled(why) => graphql_error("CONFLICT", why.to_string()),
         SchedulerError::SemanticSuperseded => graphql_error(
             "PARKED",
             "semantic candidate was superseded before materialization",
@@ -1407,8 +1408,8 @@ async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
         move || {
             let settings = db.post_processing_settings()?;
             Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
+                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings)
+                    .is_none()
                     && weaver_server_core::post_processing::listing::list_scripts(
                         &db.post_processing_script_directory()?,
                     )
@@ -2025,7 +2026,10 @@ fn goes_to_class(ctx: &Context<'_>, kind: &Kind) -> Result<bool> {
 pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> async_graphql::Error {
     let code = match refusal.reason {
         RefusalReason::Invalid => "INVALID_INPUT",
-        RefusalReason::Refused | RefusalReason::Removing | RefusalReason::NoIntake => "REFUSED",
+        RefusalReason::Refused
+        | RefusalReason::Removing
+        | RefusalReason::FilesLeaving
+        | RefusalReason::NoIntake => "REFUSED",
         RefusalReason::Duplicate(_) => "DUPLICATE",
         RefusalReason::NoNetwork => "NO_NETWORK",
         RefusalReason::State => "INTERNAL",

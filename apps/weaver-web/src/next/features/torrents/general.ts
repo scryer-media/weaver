@@ -9,6 +9,10 @@ import {
   type TorrentReason,
   type TorrentTrackerData,
 } from "../../../lib/torrents.ts";
+import {
+  crossSeedLinkKey,
+  crossSeedOriginKey,
+} from "../../../lib/cross-seeds.ts";
 import { normalizeGraphqlTimestamp } from "../../../lib/job-types.ts";
 import {
   EM_DASH,
@@ -220,6 +224,22 @@ function allInformationFields(
       key: "unpack",
       label: t("next.torrents.unpack"),
       value: t(torrent.unpack ? "next.common.on" : "next.common.off"),
+    },
+    {
+      key: "crossSeedOrigin",
+      label: t("next.crossSeed.origin"),
+      value:
+        torrent.crossSeedOrigin === null
+          ? EM_DASH
+          : t(crossSeedOriginKey(torrent.crossSeedOrigin)),
+    },
+    {
+      key: "crossSeedLink",
+      label: t("next.crossSeed.linkKind"),
+      value:
+        torrent.crossSeedLink === null
+          ? EM_DASH
+          : t(crossSeedLinkKey(torrent.crossSeedLink)),
     },
     {
       key: "infoHashV1",

@@ -182,7 +182,7 @@ pub(crate) fn parse_metadata(
     })
 }
 
-fn required_string<'a>(body: &'a Object, field: DiscoveryField) -> Result<&'a str, OidcError> {
+fn required_string(body: &Object, field: DiscoveryField) -> Result<&str, OidcError> {
     body.get(field.as_str())
         .and_then(serde_json::Value::as_str)
         .filter(|value| !value.is_empty())

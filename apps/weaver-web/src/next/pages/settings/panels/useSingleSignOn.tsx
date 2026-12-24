@@ -6,16 +6,18 @@ import { useMutation, useQuery } from "urql";
 import {
   DELETE_OIDC_PROVIDER_MUTATION,
   OIDC_SETTINGS_QUERY,
-  SAVE_OIDC_PROVIDER_MUTATION,
-  START_OIDC_SUBJECT_LINK_MUTATION,
-  TEST_OIDC_PROVIDER_MUTATION,
 } from "@/graphql/queries";
-import { copyText } from "@/lib/clipboard";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
-import { oidcAddresses, oidcReasonText, oidcRefusalText } from "@/lib/oidc";
+import {
+  oidcReasonText,
+  oidcRefusalText,
+  singleSignOnParts,
+  type SingleSignOnParts,
+} from "@/lib/oidc";
+import { oidcFormOf } from "@/lib/oidc-provider";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { RecordEditor } from "../../../components/RecordEditor";
-import { onTv } from "../../../components/tv";
 import { useOidcReason } from "../../../components/use-oidc-reason";
 import {
   DangerButton,
@@ -26,8 +28,13 @@ import {
   needsPasswordCheck,
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
+import {
+  useOidcAddressFields,
+  useOidcProviderEditor,
+  type OidcSettings,
+} from "../../../features/oidc-provider-editor";
 import { settingsIds, testIds } from "../../../testids";
-import type { FieldSpec, SettingsBlock } from "../framework";
+import type { SettingsBlock } from "../framework";
 
 /**
  * Single sign-on in the security settings: the one provider, the addresses to
@@ -35,94 +42,20 @@ import type { FieldSpec, SettingsBlock } from "../framework";
  * a dialog with its own Save, since the server checks it before keeping it.
  */
 
-interface Provider {
-  displayName: string;
-  issuer: string;
-  clientId: string;
-  hasClientSecret: boolean;
-  extraScopes: string[];
-  groupsClaim: string;
-  requiredGroup: string | null;
-  allowedSubject: string | null;
-  hasCaCertificate: boolean;
-  enabled: boolean;
-  passwordLoginDisabled: boolean;
-}
-
-interface Form {
-  displayName: string;
-  issuer: string;
-  clientId: string;
-  /** Empty keeps the saved one. */
-  clientSecret: string;
-  extraScopes: string;
-  groupsClaim: string;
-  requiredGroup: string;
-  allowedSubject: string;
-  /** Empty keeps the saved one, unless `caRemoved`. */
-  caCertificate: string;
-  caRemoved: boolean;
-  enabled: boolean;
-  passwordLoginDisabled: boolean;
-}
-
-function formOf(provider: Provider | null): Form {
-  return {
-    displayName: provider?.displayName ?? "",
-    issuer: provider?.issuer ?? "",
-    clientId: provider?.clientId ?? "",
-    clientSecret: "",
-    extraScopes: provider?.extraScopes.join(" ") ?? "",
-    groupsClaim: provider?.groupsClaim ?? "groups",
-    requiredGroup: provider?.requiredGroup ?? "",
-    allowedSubject: provider?.allowedSubject ?? "",
-    caCertificate: "",
-    caRemoved: false,
-    enabled: provider?.enabled ?? true,
-    passwordLoginDisabled: provider?.passwordLoginDisabled ?? false,
-  };
-}
-
-function inputOf(form: Form) {
-  return {
-    displayName: form.displayName,
-    issuer: form.issuer.trim(),
-    clientId: form.clientId.trim(),
-    ...(form.clientSecret ? { clientSecret: form.clientSecret } : {}),
-    extraScopes: form.extraScopes.split(/\s+/).filter(Boolean),
-    groupsClaim: form.groupsClaim,
-    requiredGroup: form.requiredGroup || null,
-    allowedSubject: form.allowedSubject.trim() || null,
-    ...(form.caCertificate.trim()
-      ? { caCertificate: form.caCertificate }
-      : form.caRemoved
-        ? { caCertificate: null }
-        : {}),
-    enabled: form.enabled,
-    passwordLoginDisabled: form.passwordLoginDisabled,
-  };
-}
-
-type Settings = { provider: Provider | null };
-
 export function useSingleSignOn(
   runChecked: (attempt: () => Promise<CheckedOutcome>) => Promise<void>,
-): { block: SettingsBlock; problem: string | null; dialogs: ReactNode } {
+): SingleSignOnParts<SettingsBlock, ReactNode> {
+  const app = androidApp();
   const t = useTranslate();
-  const [{ data }, refetch] = useQuery<{ oidcSettings: Settings }>({
+  const [{ data }, refetch] = useQuery<{ oidcSettings: OidcSettings }>({
     query: OIDC_SETTINGS_QUERY,
     requestPolicy: "network-only",
+    pause: app !== null,
   });
-  const [, saveProvider] = useMutation<{ saveOidcProvider: Settings }>(
-    SAVE_OIDC_PROVIDER_MUTATION,
-  );
-  const [, testProvider] = useMutation<{
-    testOidcProvider: { ok: boolean; code: string | null };
-  }>(TEST_OIDC_PROVIDER_MUTATION);
   const [, deleteProvider] = useMutation(DELETE_OIDC_PROVIDER_MUTATION);
-  const [, startLink] = useMutation<{ startOidcSubjectLink: string }>(
-    START_OIDC_SUBJECT_LINK_MUTATION,
-  );
+  const editor = useOidcProviderEditor();
+  const addresses = useOidcAddressFields();
+  const { form, edit, working, setWorking, text } = editor;
 
   const provider = data?.oidcSettings.provider ?? null;
   // Why linking an account came back without one.
@@ -130,58 +63,18 @@ export function useSingleSignOn(
   const [problem, setProblem] = useState(
     linkReason === null ? null : oidcReasonText(t, linkReason),
   );
-  const [form, setForm] = useState<Form | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [tested, setTested] = useState(false);
-  const [working, setWorking] = useState<"save" | "test" | "other" | null>(
-    null,
-  );
   const [removing, setRemoving] = useState(false);
-  const [copied, setCopied] = useState<"callback" | "logout" | null>(null);
 
-  const open = () => {
-    setForm(formOf(provider));
-    setError(null);
-    setTested(false);
-  };
-  const edit = (change: Partial<Form>) => {
-    setForm((current) => (current ? { ...current, ...change } : current));
-    setError(null);
-    setTested(false);
-  };
+  const open = () => editor.show(oidcFormOf(provider));
 
   const save = async (): Promise<CheckedOutcome> => {
     if (form === null) return "done";
-    setWorking("save");
-    setError(null);
-    setTested(false);
-    const result = await saveProvider({ input: inputOf(form) });
-    setWorking(null);
-    if (needsPasswordCheck(result.error)) return "password";
-    if (result.error) {
-      setError(oidcRefusalText(t, result.error));
-      return "done";
-    }
-    setForm(null);
+    const outcome = await editor.save(form);
+    if (outcome.kind === "password") return "password";
+    if (outcome.kind === "refused") return "done";
+    editor.show(null);
     refetch({ requestPolicy: "network-only" });
     return "done";
-  };
-
-  const test = async () => {
-    if (form === null) return;
-    setWorking("test");
-    setError(null);
-    setTested(false);
-    const result = await testProvider({ input: inputOf(form) });
-    setWorking(null);
-    const answer = result.data?.testOidcProvider;
-    if (result.error) {
-      setError(oidcRefusalText(t, result.error));
-    } else if (answer?.ok) {
-      setTested(true);
-    } else {
-      setError(oidcReasonText(t, answer?.code ?? ""));
-    }
   };
 
   const remove = async (): Promise<CheckedOutcome> => {
@@ -197,63 +90,11 @@ export function useSingleSignOn(
 
   const link = async (): Promise<CheckedOutcome> => {
     setProblem(null);
-    setWorking("other");
-    const result = await startLink({});
-    if (needsPasswordCheck(result.error)) {
-      setWorking(null);
-      return "password";
-    }
-    const path = result.data?.startOidcSubjectLink;
-    if (result.error || path === undefined) {
-      setWorking(null);
-      setProblem(
-        result.error
-          ? oidcRefusalText(t, result.error)
-          : t("next.oidc.reason.unknown"),
-      );
-      return "done";
-    }
-    // The path is under this Weaver's base address.
-    window.location.assign(new URL(path.replace(/^\/+/, ""), document.baseURI));
+    const outcome = await editor.link();
+    if (outcome.kind === "password") return "password";
+    if (outcome.kind === "refused") setProblem(outcome.text);
     return "done";
   };
-
-  const addresses = oidcAddresses(document.baseURI);
-  const address = (
-    which: "callback" | "logout",
-    label: string,
-    testId: string,
-  ): FieldSpec => ({
-    id: `oidc-${which}`,
-    label,
-    keywords: addresses[which],
-    control: {
-      kind: "custom",
-      summary: addresses[which],
-      control: (
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <span className="min-w-0 font-wv-mono text-[12px] break-all text-wv-fg select-text">
-            {addresses[which]}
-          </span>
-          {onTv() ? null : (
-            <SecondaryButton
-              icon={copied === which ? "copied" : "copy"}
-              testId={testId}
-              onClick={() => {
-                void copyText(addresses[which]).then((taken) =>
-                  setCopied(taken ? which : null),
-                );
-              }}
-            >
-              {copied === which
-                ? t("next.security.copied")
-                : t("next.oidc.copyAddress")}
-            </SecondaryButton>
-          )}
-        </div>
-      ),
-    },
-  });
 
   const block: SettingsBlock = {
     kind: "section",
@@ -329,34 +170,10 @@ export function useSingleSignOn(
               },
             },
           ]),
-      address(
-        "callback",
-        t("next.oidc.callbackAddress"),
-        settingsIds.oidcCopyCallback,
-      ),
-      address(
-        "logout",
-        t("next.oidc.logoutAddress"),
-        settingsIds.oidcCopyLogout,
-      ),
+      addresses.callback,
+      addresses.logout,
     ],
   };
-
-  const text = (
-    id: keyof Form & string,
-    label: string,
-    extra?: { type?: "password" | "url"; placeholder?: string; mono?: boolean },
-  ): FieldSpec => ({
-    id,
-    label,
-    control: {
-      kind: "text",
-      secret: true,
-      ...extra,
-      value: form === null ? "" : String(form[id]),
-      onChange: (next) => edit({ [id]: next }),
-    },
-  });
 
   const savedCa = Boolean(provider?.hasCaCertificate) && !form?.caRemoved;
 
@@ -367,14 +184,14 @@ export function useSingleSignOn(
         testId={testIds.dialog("oidc-provider")}
         title={provider?.displayName ?? t("next.oidc.setUp")}
         width={620}
-        error={error}
+        error={editor.error}
         busy={working !== null}
         onSave={() => void runChecked(save)}
-        onDismiss={() => setForm(null)}
+        onDismiss={() => editor.show(null)}
         extraActions={
           <SecondaryButton
             icon="test"
-            onClick={() => void test()}
+            onClick={() => void editor.test()}
             disabled={working !== null}
             testId={settingsIds.oidcTest}
           >
@@ -395,15 +212,7 @@ export function useSingleSignOn(
                   onChange: (enabled) => edit({ enabled }),
                 },
               },
-              text("displayName", t("next.oidc.displayName"), { mono: false }),
-              text("issuer", t("next.oidc.issuer"), { type: "url" }),
-              text("clientId", t("next.oidc.clientId")),
-              text("clientSecret", t("next.oidc.clientSecret"), {
-                type: "password",
-                placeholder: provider?.hasClientSecret
-                  ? t("next.oidc.saved")
-                  : undefined,
-              }),
+              ...editor.connectionFields(provider?.hasClientSecret === true),
               text("extraScopes", t("next.oidc.extraScopes")),
               {
                 id: "caCertificate",
@@ -462,7 +271,7 @@ export function useSingleSignOn(
           },
         ]}
       >
-        {tested ? (
+        {editor.tested ? (
           <div
             role="status"
             className="px-4 py-4 text-[12.5px] text-wv-fg sm:px-6"
@@ -486,5 +295,5 @@ export function useSingleSignOn(
     </>
   );
 
-  return { block, problem, dialogs };
+  return singleSignOnParts(app, { block, problem, dialogs });
 }

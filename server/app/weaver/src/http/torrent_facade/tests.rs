@@ -514,6 +514,7 @@ fn view(state: TorrentState) -> TorrentView {
         route_reason: None,
         paused_by: None,
         category: None,
+        cross_seed: None,
         scope: TorrentScope::Default,
         private: false,
         forced: false,
@@ -556,6 +557,7 @@ fn view(state: TorrentState) -> TorrentView {
         completed_at_ms: None,
         storage_dir: Some("/complete/tv/a".into()),
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),
@@ -2377,6 +2379,74 @@ async fn the_client_deletes_a_private_torrent_short_of_its_goal() {
     assert!(rig.torrents().await.is_empty());
 }
 
+// A deletion with files takes the torrent's own, and one without leaves
+// them. While two torrents list one file, as when a tool adds the second at
+// the first's save path, its rename is a conflict, and it goes with the
+// last of them deleted with files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_two_torrents_list_goes_with_the_last() {
+    let rig = rig().await;
+    let save = PathBuf::from(rig.config.read().await.complete_dir()).join("shows");
+    let file = save.join("one.mkv");
+    let fields = [
+        ("savepath", "shows"),
+        ("contentLayout", "NoSubfolder"),
+        ("skip_checking", "true"),
+        ("paused", "true"),
+    ];
+    // The hash of the one torrent not among `known`.
+    let hash_beside = async |known: &[&str]| {
+        let rows = rig.torrents().await;
+        let hashes = rows.iter().map(|row| row["hash"].as_str().unwrap());
+        let mut new = hashes.filter(|hash| !known.contains(hash));
+        new.next().unwrap().to_owned()
+    };
+    let delete = async |hash: &str, files: bool| {
+        let removed = rig
+            .post(
+                "/api/v2/torrents/delete",
+                &format!("hashes={hash}&deleteFiles={files}"),
+            )
+            .await;
+        assert_eq!(removed.status, StatusCode::OK);
+        let rows = rig.torrents().await;
+        assert!(rows.iter().all(|row| row["hash"] != hash));
+    };
+
+    // Alone: kept without files, taken with them.
+    for with_files in [false, true] {
+        rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+            .await;
+        let alone = hash_beside(&[]).await;
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(&file, vec![0; 3000]).unwrap();
+        delete(&alone, with_files).await;
+        assert_eq!(file.exists(), !with_files);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+        .await;
+    let first = hash_beside(&[]).await;
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(&file, vec![0; 3000]).unwrap();
+    rig.add_file(&metainfo("one.mkv", 3000, true), &fields)
+        .await;
+    let second = hash_beside(&[&first]).await;
+    let renamed = rig
+        .post(
+            "/api/v2/torrents/renameFile",
+            &format!("hash={first}&oldPath=one.mkv&newPath=two.mkv"),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::CONFLICT, "{}", renamed.body);
+    assert!(file.exists());
+    delete(&first, true).await;
+    assert!(file.exists());
+    delete(&second, true).await;
+    assert!(!file.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn categories_are_created_listed_and_assigned() {
     let rig = rig().await;
@@ -3110,6 +3180,65 @@ async fn a_control_key_moves_only_under_the_save_folders() {
     assert!(content().await.starts_with(&elsewhere));
 }
 
+// A location given to a torrent still downloading in its incomplete folder,
+// by `setLocation` or `setSavePath`, is the save path every read answers
+// with at once, and moves nothing. A refused one changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing() {
+    let rig = rig().await;
+    let service = rig.context.inner.torrents.clone().unwrap();
+    let mut settings = service.settings();
+    settings.torrent.incomplete_dir = Some(rig._dir.path().join("incomplete"));
+    service.set_settings(settings).await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let before = rig.torrents().await[0].clone();
+    let hash = before["hash"].as_str().unwrap().to_owned();
+    let content = Path::new(before["content_path"].as_str().unwrap());
+    assert!(content.starts_with(rig._dir.path().join("incomplete")));
+
+    for (path, form) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+        ),
+        ("/api/v2/torrents/setSavePath", format!("id={hash}&path=")),
+    ] {
+        let refused = rig.post(path, &format!("{form}elsewhere")).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
+    }
+    assert_eq!(rig.torrents().await[0]["save_path"], before["save_path"]);
+
+    for (path, form, name) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+            "first",
+        ),
+        (
+            "/api/v2/torrents/setSavePath",
+            format!("id={hash}&path="),
+            "second",
+        ),
+    ] {
+        let to = rig._dir.path().join(name);
+        let answered = rig
+            .post(
+                path,
+                &format!("{form}{}", url_encode(&to.to_string_lossy())),
+            )
+            .await;
+        assert_eq!(answered.status, StatusCode::OK, "{path}");
+        let shown = rig.torrents().await[0].clone();
+        assert_eq!(shown["save_path"].as_str(), to.to_str(), "{path}");
+        assert_eq!(shown["content_path"], before["content_path"], "{path}");
+        let properties = rig
+            .get(&format!("/api/v2/torrents/properties?hash={hash}"))
+            .await
+            .json();
+        assert_eq!(properties["save_path"], shown["save_path"], "{path}");
+    }
+}
+
 #[tokio::test]
 async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
     let rig = rig().await;
@@ -3238,15 +3367,19 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
         .await;
     assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
     let listed = rig.torrents().await;
-    let saved = |name: &str| {
+    let path = |name: &str, path: &str| {
         let torrent = listed
             .iter()
             .find(|torrent| torrent["name"] == name)
             .unwrap();
-        PathBuf::from(torrent["save_path"].as_str().unwrap())
+        PathBuf::from(torrent[path].as_str().unwrap())
     };
-    assert!(saved("kept.mkv").starts_with(&complete), "{listed:?}");
-    assert!(saved("fetched.mkv").starts_with(&incomplete), "{listed:?}");
+    // Its files are in the temp path; its save path is where they go.
+    for (name, folder) in [("kept.mkv", &complete), ("fetched.mkv", &incomplete)] {
+        let (saved, content) = (path(name, "save_path"), path(name, "content_path"));
+        assert!(saved.starts_with(&complete), "{listed:?}");
+        assert!(content.starts_with(folder), "{listed:?}");
+    }
 
     assert_eq!(
         rig.set_preferences(r#"{"temp_path_enabled":false,"temp_path":""}"#)
@@ -3430,6 +3563,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(before["max_connec"], 200);
     assert_eq!(before["max_uploads"], 8);
     assert_eq!(before["connection_speed"], 30);
+    assert_eq!(before["socket_send_buffer_size"], 0);
     assert_eq!(before["enable_multi_connections_from_same_ip"], false);
     assert_eq!(before["bittorrent_protocol"], 0);
     assert_eq!(
@@ -3462,7 +3596,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"socket_send_buffer_size":1048576,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3484,6 +3618,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         ]
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
+    assert_eq!(after["socket_send_buffer_size"], 1_048_576);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
     assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);
@@ -6784,6 +6919,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[44]["name"], "44.mkv");
 }
 mod creator;
+mod cross_seed_tools;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST
@@ -7456,3 +7592,4 @@ async fn a_magnet_past_the_text_bound_fails_its_add() {
     assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
     assert_eq!(rig.torrents().await.len(), 2);
 }
+mod cross_seeds;

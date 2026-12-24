@@ -91,6 +91,15 @@ fn login_body(username: &str, password: &str) -> Body {
 }
 
 fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
+    job_files_test_router(db, handle, None)
+}
+
+// `job_nzb_test_router` of a server that runs `torrents`.
+fn job_files_test_router(
+    db: Database,
+    handle: SchedulerHandle,
+    torrents: Option<weaver_server_core::torrents::service::TorrentService>,
+) -> Router {
     let auth_cache = LoginAuthCache::default();
     let api_key_cache = ApiKeyCache::default();
     api_key_cache.upsert(ApiKeyAuthRow {
@@ -118,6 +127,7 @@ fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
             post(jobs::job_output_file_download_handler),
         )
         .layer(super::compression_layer())
+        .layer(Extension(jobs::JobTorrents(torrents)))
         .layer(Extension(handle))
         .layer(Extension(db))
         .layer(Extension(auth_cache))
@@ -1773,8 +1783,9 @@ fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSna
 
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
     use weaver_server_core::torrents::metrics::{
-        FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
-        TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
+        FetchOutcome, PeerSendTotals, Published, SeedingGoal, SeedingSeries, SendTime,
+        SessionSeries, TorrentEvent, TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason,
+        UtpStatsSnapshot,
     };
     use weaver_server_core::torrents::metrics::{
         SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
@@ -1959,6 +1970,19 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             ("utp", "v6", [0, 0, 0, 0, 0, 0]),
         ],
         dht: Some((150, 20, 6)),
+        peer_sends: PeerSendTotals {
+            granted: 110,
+            capped: 111,
+            failed: 112,
+            asked: std::num::NonZeroU32::new(16_777_216),
+            smallest: Some(4_194_304),
+            largest: Some(16_777_216),
+            time: Some(SendTime {
+                busy: std::time::Duration::from_millis(2_500),
+                send_buffer: std::time::Duration::from_millis(1_500),
+                receive_window: std::time::Duration::from_millis(500),
+            }),
+        },
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
@@ -2246,6 +2270,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
     }
 }
 
+mod announce_tests;
 mod device_session;
 mod graphql_handler_tests;
 mod graphql_socket_tests;
@@ -2260,7 +2285,10 @@ mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
+mod sign_in_steps;
 mod torrent_graphql;
+mod torrent_import_tests;
+mod torrent_output_files;
 mod upload_nzb_tests;
 mod upload_torrent_tests;
 

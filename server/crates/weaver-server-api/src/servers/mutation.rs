@@ -35,7 +35,6 @@ impl ServersMutation {
     async fn add_server(&self, ctx: &Context<'_>, input: ServerInput) -> Result<Server> {
         let config = ctx.data::<SharedConfig>()?;
         let handle = ctx.data::<SchedulerHandle>()?;
-        let db = ctx.data::<Database>()?;
         let policy = ctx.data::<std::sync::Arc<
             weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
         >>()?;
@@ -61,57 +60,9 @@ impl ServersMutation {
 
         let probe = validate_server_before_save(&normalized, &route).await?;
 
-        let id = {
-            let db = db.clone();
-            spawn_blocking_db("servers.mutation.add_server.next_id", move || {
-                db.next_server_id()
-            })
-            .await?
-        };
-
-        let mut server = normalized.as_runtime_server_config(id);
-        server.supports_pipelining = probe
-            .as_ref()
-            .is_some_and(|result| result.supports_pipelining);
-        note_probe_first_byte_latency(handle, id, probe.as_ref());
-
-        let added = {
-            let persisted_server = server.clone();
-            let db = db.clone();
-            let persist = async move {
-                spawn_blocking_db("servers.mutation.add_server.persist", move || {
-                    db.insert_server_with_routing(&persisted_server, routing.as_ref(), &posting)
-                })
-                .await
-            };
-            persist_then_update_config(
-                config,
-                "servers.mutation.add_server.apply",
-                persist,
-                move |cfg| {
-                    if let Some(existing) = cfg
-                        .servers
-                        .iter_mut()
-                        .find(|candidate| candidate.id == server.id)
-                    {
-                        *existing = server.clone();
-                        existing.clone()
-                    } else {
-                        cfg.servers.push(server.clone());
-                        server.clone()
-                    }
-                },
-            )
-            .await?
-        };
-
-        let tls_diagnostics = persist_tls_diagnostics(db, id, probe.as_ref()).await?;
-        info!(id, "server added");
-        // A removed server may have had this id; the ledger counts it as this
-        // server from here on.
-        if let Some(recorder) = usage_recorder(ctx) {
-            recorder.reuse_server_id(id);
-        }
+        let (added, tls_diagnostics) =
+            store_new_server(ctx, &normalized, routing, posting, probe.as_ref()).await?;
+        let id = added.id;
 
         crate::proxies::refresh(ctx).await?;
         activate_nntp_runtime("add_server", id, config, handle).await?;
@@ -456,6 +407,173 @@ impl ServersMutation {
     }
 
     // ── Categories ────────────────────────────────────────────────────
+}
+
+// Saves a server under the next id and puts it in the settings. The caller
+// holds the server mutation lock and the proxy runtime's, and reloads the
+// routes and the NNTP runtime once everything it saves is saved.
+async fn store_new_server(
+    ctx: &Context<'_>,
+    normalized: &NormalizedServerInput,
+    routing: Option<weaver_server_core::proxies::RoutingPolicy>,
+    posting: weaver_server_core::servers::persistence::PostingRouteChange,
+    probe: Option<&ServerConnectivityResult>,
+) -> Result<(
+    weaver_server_core::servers::ServerConfig,
+    Option<ServerTlsDiagnostics>,
+)> {
+    let config = ctx.data::<SharedConfig>()?;
+    let handle = ctx.data::<SchedulerHandle>()?;
+    let db = ctx.data::<Database>()?;
+    let id = {
+        let db = db.clone();
+        spawn_blocking_db("servers.mutation.add_server.next_id", move || {
+            db.next_server_id()
+        })
+        .await?
+    };
+
+    let mut server = normalized.as_runtime_server_config(id);
+    server.supports_pipelining = probe
+        .as_ref()
+        .is_some_and(|result| result.supports_pipelining);
+    note_probe_first_byte_latency(handle, id, probe);
+
+    let added = {
+        let persisted_server = server.clone();
+        let db = db.clone();
+        let persist = async move {
+            spawn_blocking_db("servers.mutation.add_server.persist", move || {
+                db.insert_server_with_routing(&persisted_server, routing.as_ref(), &posting)
+            })
+            .await
+        };
+        persist_then_update_config(
+            config,
+            "servers.mutation.add_server.apply",
+            persist,
+            move |cfg| {
+                if let Some(existing) = cfg
+                    .servers
+                    .iter_mut()
+                    .find(|candidate| candidate.id == server.id)
+                {
+                    *existing = server.clone();
+                    existing.clone()
+                } else {
+                    cfg.servers.push(server.clone());
+                    server.clone()
+                }
+            },
+        )
+        .await?
+    };
+
+    let tls_diagnostics = persist_tls_diagnostics(db, id, probe).await?;
+    info!(id, "server added");
+    // A removed server may have had this id; the ledger counts it as this
+    // server from here on.
+    if let Some(recorder) = usage_recorder(ctx) {
+        recorder.reuse_server_id(id);
+    }
+    Ok((added, tls_diagnostics))
+}
+
+/// The server a login is for: its host whatever its case, its port and its
+/// user name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ServerIdentity {
+    host: String,
+    port: u16,
+    username: Option<String>,
+}
+
+impl ServerIdentity {
+    pub(crate) fn new(host: &str, port: u16, username: Option<&str>) -> Self {
+        Self {
+            host: normalize_server_host(host).to_lowercase(),
+            port,
+            username: normalize_optional_string(username.map(str::to_owned)),
+        }
+    }
+
+    pub(crate) fn of(server: &weaver_server_core::servers::ServerConfig) -> Self {
+        Self::new(&server.host, server.port, server.username.as_deref())
+    }
+}
+
+/// What adding one of several servers came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAddition {
+    Added,
+    AlreadySaved,
+    /// The input is not a server that can be saved.
+    Refused,
+}
+
+/// Adds servers without testing them, one outcome for each input in order. A
+/// server saved under the same identity is left as it is. The routes and the
+/// NNTP runtime are reloaded once, after the last.
+pub(crate) async fn add_untested_servers(
+    ctx: &Context<'_>,
+    inputs: Vec<ServerInput>,
+) -> Result<Vec<ServerAddition>> {
+    let config = ctx.data::<SharedConfig>()?;
+    let handle = ctx.data::<SchedulerHandle>()?;
+    let _mutation_guard = SERVER_MUTATION_GUARD.lock().await;
+    let proxy_runtime = handle.proxy_runtime();
+    let _proxy_guard = match &proxy_runtime {
+        Some(runtime) => Some(runtime.mutations.lock().await),
+        None => None,
+    };
+    let mut saved = with_timed_config_read(
+        config,
+        "servers.mutation.add_untested_servers.saved",
+        |cfg| {
+            cfg.servers
+                .iter()
+                .map(ServerIdentity::of)
+                .collect::<std::collections::HashSet<_>>()
+        },
+    )
+    .await;
+
+    let mut last_added = None;
+    let stored = async {
+        let mut outcomes = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let Ok(normalized) = NormalizedServerInput::from_input(input, None) else {
+                outcomes.push(ServerAddition::Refused);
+                continue;
+            };
+            if !saved.insert(ServerIdentity::new(
+                &normalized.host,
+                normalized.port,
+                normalized.username.as_deref(),
+            )) {
+                outcomes.push(ServerAddition::AlreadySaved);
+                continue;
+            }
+            let (added, _) = store_new_server(
+                ctx,
+                &normalized,
+                None,
+                weaver_server_core::servers::persistence::PostingRouteChange::Keep,
+                None,
+            )
+            .await?;
+            last_added = Some(added.id);
+            outcomes.push(ServerAddition::Added);
+        }
+        Ok(outcomes)
+    }
+    .await;
+    // The servers saved before a failure are put in force too.
+    if let Some(id) = last_added {
+        crate::proxies::refresh(ctx).await?;
+        activate_nntp_runtime("add_untested_servers", id, config, handle).await?;
+    }
+    stored
 }
 
 async fn activate_nntp_runtime(

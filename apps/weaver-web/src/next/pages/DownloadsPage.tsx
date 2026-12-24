@@ -88,6 +88,7 @@ import { Pagination } from "../components/Pagination";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
 import {
   sameElements,
@@ -466,6 +467,7 @@ export function DownloadsPage() {
   const statusLabel = useStatusLabel();
   const t = useTranslate();
   const torrentsOn = useTorrentsShown();
+  const scripts = useScriptsOffered();
   // The empty text and the drop hint ask for torrents only while torrents are on.
   const torrentAdds = useTorrentAddsOffered();
 
@@ -1151,7 +1153,7 @@ export function DownloadsPage() {
         torrent: job.protocol === "TORRENT",
         torrentsOn,
         // Only while scripts run: a job waiting for a script slot reports itself as queued.
-        postProcessing: job.status === "POST_PROCESSING",
+        postProcessing: scripts && job.status === "POST_PROCESSING",
         category: job.category ?? "",
       },
       { priorities: priorityOptions, categories: categoryOptions },

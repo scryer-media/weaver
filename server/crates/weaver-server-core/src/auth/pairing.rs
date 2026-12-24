@@ -17,7 +17,7 @@ use weaver_server_base::security::canonical_ip;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 
-use super::oidc_sign_in::{Clock, SystemClock, unix};
+use super::clock::{Clock, SystemClock, unix};
 use super::{
     DevicePlatform, OsRandom, PairedDeviceQueries, RandomSource, RandomUnavailable,
     SETUP_CODE_ALPHABET, hash_api_key, normalize_setup_code,

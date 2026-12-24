@@ -18,6 +18,9 @@ import {
   FireAndForgetTag,
   ScriptRunName,
   ScriptStatusMark,
+  UnconfinedTag,
+  isMarkedUnconfined,
+  type ScriptUnconfinedCause,
   TruncatedTag,
   scriptRunName,
 } from "../../../components/JobScriptResults";
@@ -120,6 +123,7 @@ interface ScriptRun {
   outputRetained: boolean;
   errorMessage: string | null;
   finishedAtEpochMs: number;
+  unconfinedCause: ScriptUnconfinedCause | null;
 }
 
 interface ScriptRunPage {
@@ -475,11 +479,14 @@ export function ScriptRunsPanel() {
                 ) : null}
                 <span>· {finished}</span>
               </span>,
-              ...(run.background || run.outputTruncated
+              ...(run.background ||
+              run.outputTruncated ||
+              isMarkedUnconfined(run)
                 ? [
                     <span key="tags" className="flex flex-wrap gap-2">
                       {run.background ? <FireAndForgetTag /> : null}
                       {run.outputTruncated ? <TruncatedTag /> : null}
+                      {isMarkedUnconfined(run) ? <UnconfinedTag /> : null}
                     </span>,
                   ]
                 : []),
@@ -515,6 +522,7 @@ export function ScriptRunsPanel() {
               <ScriptRunName run={run} />
               {run.background ? <FireAndForgetTag /> : null}
               {run.outputTruncated ? <TruncatedTag /> : null}
+              {isMarkedUnconfined(run) ? <UnconfinedTag /> : null}
             </div>,
             <Cell
               key="trigger"

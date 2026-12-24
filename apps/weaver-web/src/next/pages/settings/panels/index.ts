@@ -8,6 +8,7 @@ import {
   availablePanels,
   PANEL_ENTRIES,
   type PanelEntry,
+  type PanelsFor,
   type PanelSlug,
 } from "../panel-list";
 import { BackupPanel } from "./BackupPanel";
@@ -22,13 +23,17 @@ import {
 import { ProvidersPanel } from "./ProvidersPanel";
 import { NetworkingPanel } from "./NetworkingPanel";
 import { RssPanel } from "./RssPanel";
+import { RulesPanel } from "./RulesPanel";
 import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
 import { SecretsPanel } from "./SecretsPanel";
 import { SecurityPanel } from "./SecurityPanel";
+import { TorrentImportPanel } from "./TorrentImportPanel";
 import { SharesPanel } from "./SharesPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
+import { WebhookDeliveriesPanel } from "./WebhookDeliveriesPanel";
+import { WebhooksPanel } from "./WebhooksPanel";
 
 export {
   groupOf,
@@ -51,6 +56,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   categories: CategoriesPanel,
   "torrents/general": TorrentsPanel,
   "torrents/i2p": I2pPanel,
+  "torrents/import": TorrentImportPanel,
   "networking/overview": NetworkingPanel,
   "networking/egress": NetworkingPanel,
   "networking/proxies": NetworkingPanel,
@@ -58,10 +64,13 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "networking/dns": NetworkingPanel,
   "networking/speed": NetworkingPanel,
   schedules: SchedulesPanel,
+  rules: RulesPanel,
   "scripts/configuration": ScriptConfigurationPanel,
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
+  "webhooks/configuration": WebhooksPanel,
+  "webhooks/deliveries": WebhookDeliveriesPanel,
   "watch-folder": WatchFolderPanel,
   backup: BackupPanel,
 };
@@ -76,12 +85,8 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = PANEL_ENTRIES.map(
 );
 
 /** The panels there are, as `availablePanels` says. */
-export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
-  return availablePanels(
-    SETTINGS_PANELS,
-    torrentsAvailable,
-    onTv() && isDeviceSession(),
-  );
+export function settingsPanels(server: PanelsFor): PanelDefinition[] {
+  return availablePanels(SETTINGS_PANELS, server, onTv() && isDeviceSession());
 }
 
 export function findPanel(

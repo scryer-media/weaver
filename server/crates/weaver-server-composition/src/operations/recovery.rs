@@ -43,18 +43,27 @@ pub struct RecoveredServerState {
 }
 
 // The start-up housekeeping that nothing serving a request waits on: the
-// rows jobs left in the active tables after their own row went. It looks
-// only at jobs numbered below the first number this start hands out, so a
-// job created while it runs is never one it removes rows of.
+// rows jobs left in the active tables after their own row went, then the
+// paths and the file index of torrents stored before there were any. The
+// first looks only at jobs numbered below the first number this start hands
+// out, so a job created while it runs is never one it removes rows of.
 pub struct AfterBoot {
     db: Database,
     below: weaver_server_base::jobs::ids::JobId,
 }
 
 impl AfterBoot {
+    /// Ended once the files of every torrent stored before are indexed.
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
-        tokio::task::spawn_blocking(move || {
-            self.run();
+        tokio::spawn(async move {
+            let db = self.db.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
+                warn!(%error, "start-up housekeeping ended early");
+            }
+            // The paths first: until they are whole, a removal leaves every
+            // file.
+            index_torrent_paths(db.clone()).await;
+            index_torrent_files(db).await;
         })
     }
 
@@ -83,6 +92,118 @@ impl AfterBoot {
                 None
             }
         }
+    }
+}
+
+// Fills in the path rows of the torrents stored before them, as
+// `index_torrent_files` fills in the file index.
+pub async fn index_torrent_paths(db: Database) {
+    use crate::torrents::file_paths::{FilePathsBackfill, TorrentFilePathsQueries};
+    let started = std::time::Instant::now();
+    // Deletes of history that waited for this go on.
+    let waiting = db.history_delete_wake.clone();
+    let mut pass: Option<FilePathsBackfill> = None;
+    loop {
+        let db = db.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            let mut pass = match pass {
+                Some(pass) => pass,
+                None => match db.file_paths_backfill()? {
+                    Some(pass) => pass,
+                    None => return Ok(None),
+                },
+            };
+            let more = db.index_stored_paths(&mut pass)?;
+            Ok::<_, crate::StateError>(Some((pass, more)))
+        })
+        .await;
+        match batch {
+            Ok(Ok(Some((next, true)))) => pass = Some(next),
+            Ok(Ok(Some((ended, false)))) => {
+                if ended.indexed + ended.unreadable > 0 {
+                    info!(
+                        indexed = ended.indexed,
+                        unreadable = ended.unreadable,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "indexed the paths of torrents stored before"
+                    );
+                }
+                waiting.notify_one();
+                return;
+            }
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => {
+                warn!(%error, "could not index stored torrents' paths; the next start goes on with it");
+                return;
+            }
+            Err(error) => {
+                warn!(%error, "indexing stored torrents' paths ended early; the next start goes on with it");
+                return;
+            }
+        }
+    }
+}
+
+// How long the pass of the file index waits to go on after a batch failed, by
+// how often one did: the last of them each time after.
+const FILE_INDEX_WAITS_SECS: [u64; 4] = [15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
+
+// Fills in the file index of the torrents stored before it, and what their
+// names are compared by, one batch at a time on a blocking thread: a shutdown
+// waits for one batch at most, and the next start goes on from what the last
+// one committed. It ends once every
+// torrent whose metainfo opens and reads has its files in it: a batch that
+// fails is made again, for a cross-seed that finds nothing alike waits for
+// that. A start after the index is whole makes one read and ends.
+pub(crate) async fn index_torrent_files(db: Database) {
+    use crate::torrents::file_index::{FileIndexBackfill, TorrentFileIndexQueries};
+    let started = std::time::Instant::now();
+    let mut pass: Option<FileIndexBackfill> = None;
+    let mut waits = FILE_INDEX_WAITS_SECS.into_iter();
+    loop {
+        let db = db.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            let mut pass = match pass {
+                Some(pass) => pass,
+                None => match db.file_index_backfill()? {
+                    Some(pass) => pass,
+                    None => return Ok(None),
+                },
+            };
+            let more = db.index_stored_files(&mut pass)?;
+            Ok::<_, crate::StateError>(Some((pass, more)))
+        })
+        .await;
+        match batch {
+            Ok(Ok(Some((next, true)))) => {
+                pass = Some(next);
+                continue;
+            }
+            Ok(Ok(Some((ended, false)))) => {
+                if ended.indexed + ended.unreadable + ended.sealed > 0 {
+                    info!(
+                        indexed = ended.indexed,
+                        unreadable = ended.unreadable,
+                        sealed = ended.sealed,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "indexed the files of torrents stored before"
+                    );
+                }
+                return;
+            }
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => {
+                warn!(%error, "could not index stored torrents' files yet");
+            }
+            Err(error) => {
+                warn!(%error, "a batch of stored torrents' files was not indexed to its end");
+            }
+        }
+        // From where the last batch that was kept got to.
+        pass = None;
+        let [.., longest] = FILE_INDEX_WAITS_SECS;
+        let wait = waits.next().unwrap_or(longest);
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
 }
 
@@ -377,8 +498,16 @@ pub async fn recover_server_state_with(
     // the torrent service through the kept archives.
     let finishing = if torrents_available {
         let (db, work) = (db.clone(), intermediate_dir.to_path_buf());
-        tokio::task::spawn_blocking(move || crate::torrents::service::finish_retiring(&db, &work))
-            .await
+        // Where the complete folder is unless a setting names it.
+        let complete = data_dir.join("complete");
+        tokio::task::spawn_blocking(move || {
+            let roots = crate::torrents::protected::Roots {
+                complete: &complete,
+                work: &work,
+            };
+            crate::torrents::service::finish_retiring(&db, roots)
+        })
+        .await
     } else {
         // Torrents are unavailable: every stored torrent stays as it is.
         Ok(Ok(Vec::new()))

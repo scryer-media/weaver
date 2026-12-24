@@ -3,7 +3,9 @@
 
 use async_graphql::{Context, Error, Result, SimpleObject};
 use weaver_server_core::Database;
-use weaver_server_core::auth::oauth_server::{ClientRefusal, registered_client, uri_host};
+use weaver_server_core::auth::oauth_server::{
+    ClientRefusal, OauthServer, registered_client, uri_host,
+};
 use weaver_server_core::auth::{ConnectedApp, OauthQueries, OauthScope};
 
 use crate::auth::types::ApiKeyScope;
@@ -63,13 +65,15 @@ pub(crate) async fn connected_apps(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<Vec<OauthConnectedApp>> {
-    let db = ctx.data::<Database>()?.clone();
     let limit = limit
         .unwrap_or(CONNECTED_APPS_PAGE_DEFAULT)
         .clamp(1, CONNECTED_APPS_PAGE_MAX);
     let offset = offset.unwrap_or(0);
-    let apps =
-        spawn_blocking_with(move || db.oauth_connected_apps(limit, offset), state_error).await?;
+    let apps = ctx
+        .data::<OauthServer>()?
+        .connected_apps(ctx.data::<Database>()?, limit, offset)
+        .await
+        .map_err(|failure| internal_error(failure.to_string()))?;
     Ok(apps.into_iter().map(Into::into).collect())
 }
 

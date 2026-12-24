@@ -2,10 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! The order the peer list hands out connect candidates in (libtorrent
-//! `peer_list::compare_peer`, peer_list.cpp:110-142 in 2.0.15), and the
-//! two ranks it reads: where a peer came from (`source_rank`,
-//! request_blocks.cpp:49-57) and BEP 40's peer priority (`peer_priority`,
-//! torrent_peer.cpp:77-148).
+//! `peer_list::compare_peer`, peer_list.cpp:89-120 in 2.1), and the two
+//! ranks it reads: where a peer came from (`source_rank`,
+//! request_blocks.cpp:27-35) and BEP 40's peer priority (`peer_priority`,
+//! torrent_peer.cpp:55-127).
 
 use std::cmp::Reverse;
 use std::fmt;
@@ -17,16 +17,118 @@ use tokio::time::Instant;
 use super::holepunch::is_local;
 use crate::type_aliases::{PeerSourceFlag, PeerSources};
 
-/// Where a connect candidate stands; the lowest goes first. In turn: a
-/// holepunched peer; the fewest failures in a row; one on a local network;
-/// the lowest [`ConnectRanking::session_seconds`] of its last close, a peer
-/// never connected to at 0; while we are finished, one no PEX message
-/// flagged as a seed; the highest [`source_rank`]; the highest BEP 40
-/// [`peer_priority`] between our address and the peer's.
-pub(crate) type ConnectRank = (bool, u32, bool, u64, bool, Reverse<u8>, Reverse<u32>);
+/// Where a connect candidate stands; the lowest goes first. The keys count
+/// in the order they are declared. One that does not apply to a candidate
+/// neither prefers it nor holds it back: it stands with the candidates the
+/// key says nothing for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConnectRank {
+    pub(crate) introduction: Introduction,
+    /// The connections that failed in a row; the fewest first.
+    pub(crate) failures: u32,
+    pub(crate) locality: Locality,
+    /// [`ConnectRanking::session_seconds`] of its last close, 0 for a peer
+    /// never connected to; the lowest first.
+    pub(crate) last_close: u64,
+    pub(crate) seed: SeedFlag,
+    /// [`source_rank`]; the highest first.
+    pub(crate) source: u8,
+    pub(crate) transport: TransportRank,
+}
+
+/// Whether a holepunch introduced the candidate, which then goes first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Introduction {
+    Holepunch,
+    None,
+    /// Only a peer at an IP address is introduced by one.
+    DoesNotApply,
+}
+
+/// Whether the candidate is on a local network, which goes first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Locality {
+    Local,
+    Remote,
+    /// It is reached by no IP address.
+    DoesNotApply,
+}
+
+/// Whether a PEX message flagged the candidate as a seed, which goes last
+/// while we are finished.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SeedFlag {
+    Flagged,
+    Unflagged,
+    /// We are not finished, or no PEX message about it carries flags.
+    DoesNotApply,
+}
+
+/// What the candidate's own transport ranks it by.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TransportRank {
+    /// BEP 40's [`peer_priority`] between our address and the peer's; the
+    /// highest first.
+    Priority(u32),
+    /// It is reached by no IP address.
+    DoesNotApply,
+}
+
+impl ConnectRank {
+    // The keys as they compare, one that does not apply at the value that
+    // neither prefers nor holds back.
+    fn order(&self) -> impl Ord + use<> {
+        let introduced = match self.introduction {
+            Introduction::Holepunch => true,
+            Introduction::None | Introduction::DoesNotApply => false,
+        };
+        let local = match self.locality {
+            Locality::Local => true,
+            Locality::Remote | Locality::DoesNotApply => false,
+        };
+        let flagged = match self.seed {
+            SeedFlag::Flagged => true,
+            SeedFlag::Unflagged | SeedFlag::DoesNotApply => false,
+        };
+        let priority = match self.transport {
+            TransportRank::Priority(priority) => priority,
+            TransportRank::DoesNotApply => 0,
+        };
+        (
+            Reverse(introduced),
+            self.failures,
+            Reverse(local),
+            self.last_close,
+            flagged,
+            Reverse(self.source),
+            Reverse(priority),
+        )
+    }
+}
+
+impl Ord for ConnectRank {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+
+impl PartialOrd for ConnectRank {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+// Two ranks are one when neither goes before the other.
+impl PartialEq for ConnectRank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for ConnectRank {}
 
 /// The endpoints peers see us at, for BEP 40 (libtorrent `external_ip`,
-/// ip_voter.hpp:113-132, with `torrent_state::port`): one address for each
+/// ip_voter.hpp:90-109, with `torrent_state::port`): one address for each
 /// of a peer on a local network or not, IPv4 or IPv6, and our port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OurEndpoints {
@@ -49,7 +151,7 @@ impl Default for OurEndpoints {
 
 impl OurEndpoints {
     /// Where `peer` sees us (libtorrent `external_ip::external_address`,
-    /// ip_voter.cpp:188-193).
+    /// ip_voter.cpp:165-170).
     pub(crate) fn seen_by(&self, peer: IpAddr) -> SocketAddr {
         let peer = peer.to_canonical();
         let ip = self.addresses[usize::from(is_local(peer))][usize::from(peer.is_ipv6())];
@@ -111,12 +213,12 @@ impl ConnectOrder {
 }
 
 impl ConnectRanking {
-    /// libtorrent `session_impl::session_time` (session_impl.hpp:1143-1151):
+    /// libtorrent `session_impl::session_time` (session_impl.hpp:1155-1166):
     /// the whole seconds from the session's start to `at`, plus one, so a
     /// close in the first second is told from none. None, and a time
     /// before the start, are 0, the value of a peer never connected to and
     /// of a close `peer_connection::fast_reconnect` (peer_connection.cpp:
-    /// 967-981) dated back past the start.
+    /// 954-968) dated back past the start.
     pub(crate) fn session_seconds(&self, at: Option<Instant>) -> u64 {
         match at {
             Some(at) if at >= self.session_start => {
@@ -127,13 +229,13 @@ impl ConnectRanking {
     }
 
     /// BEP 40's priority between us, as `peer` sees us, and `peer`
-    /// (libtorrent `torrent_peer::rank`, torrent_peer.cpp:190-199).
+    /// (libtorrent `torrent_peer::rank`, torrent_peer.cpp:164-173).
     pub(crate) fn peer_rank(&self, peer: SocketAddr) -> u32 {
         peer_priority(self.ours.seen_by(peer.ip()), peer)
     }
 }
 
-/// libtorrent `source_rank` (request_blocks.cpp:49-57): a tracker counts
+/// libtorrent `source_rank` (request_blocks.cpp:27-35): a tracker counts
 /// most, then local discovery, the DHT, and PEX; resume data and an
 /// incoming connection count nothing.
 pub(crate) fn source_rank(sources: PeerSources) -> u8 {
@@ -149,7 +251,7 @@ pub(crate) fn source_rank(sources: PeerSources) -> u8 {
 }
 
 /// BEP 40's canonical peer priority of two endpoints of one address family
-/// (libtorrent `peer_priority`, torrent_peer.cpp:77-148): the CRC-32C of
+/// (libtorrent `peer_priority`, torrent_peer.cpp:55-127): the CRC-32C of
 /// their ports when the addresses are one, else of both addresses, lowest
 /// first, masked by how much of them they share.
 pub(crate) fn peer_priority(e1: SocketAddr, e2: SocketAddr) -> u32 {

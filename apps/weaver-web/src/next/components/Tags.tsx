@@ -14,7 +14,8 @@ import { jobIds } from "@/next/testids";
 import { SecondaryButton, TextField } from "./controls";
 import { Icon } from "./icons";
 
-const CHIP =
+/** The look of one short text in a list of them. */
+export const CHIP =
   "inline-flex h-[18px] max-w-[160px] flex-none items-center gap-1 border border-wv-control px-[6px] font-wv-mono text-[10.5px] leading-none text-wv-tertiary";
 
 /** A job's tags as chips; nothing when it has none. */

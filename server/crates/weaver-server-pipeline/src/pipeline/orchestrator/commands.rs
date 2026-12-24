@@ -340,7 +340,7 @@ impl Pipeline {
                 self.pending_graph_terminals.insert(
                     job_id,
                     super::super::health::PendingGraphTerminal::Cancelled {
-                        cleanup,
+                        cleanup: Box::new(cleanup),
                         keep_files,
                     },
                 );
@@ -540,9 +540,9 @@ impl Pipeline {
                 crate::post_processing::model::QueueEvent::NzbDeleted,
                 Some(
                     if origin == crate::jobs::handle::CancellationOrigin::UserDuplicate {
-                        "DUPE"
+                        crate::post_processing::facts::DeletionReason::Duplicate
                     } else {
-                        "MANUAL"
+                        crate::post_processing::facts::DeletionReason::Manual
                     },
                 ),
             );

@@ -482,18 +482,16 @@ async fn announces_through_the_route(names: impl FnOnce(&Destination) -> (String
         }
         tokio::task::yield_now().await;
     };
-    let rows = status
+    // An announce made before the session's destination is known fails
+    // unsent and is made again: the one waited for is the one answered.
+    status
         .subscribe()
-        .wait_for(|rows| rows.iter().any(|row| row.last.is_some()))
+        .wait_for(|rows| {
+            rows.iter()
+                .any(|row| row.last.as_ref().is_some_and(|last| last.result.is_ok()))
+        })
         .await
-        .unwrap()
-        .clone();
-    let answered = rows[0].last.clone().unwrap().result;
-    assert!(
-        answered.is_ok(),
-        "{:?}",
-        answered.err().map(|error| (error.kind, error.message))
-    );
+        .unwrap();
     assert_eq!(ip_attempts(&side.session), 0);
     assert_eq!(host_asked(std::slice::from_ref(&host)), 0);
     let asked = format!(" DESTINATION={asked}");

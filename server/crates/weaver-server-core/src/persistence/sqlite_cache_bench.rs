@@ -227,6 +227,7 @@ fn history_row(index: u64) -> JobHistoryRow {
         server_attribution: None,
         protocol: Default::default(),
         archived_at: None,
+        output_share: None,
     }
 }
 
@@ -236,7 +237,7 @@ fn event(job_id: u64, index: u64) -> JobEvent {
         timestamp: NOW - 1_000_000 + index as i64,
         kind: KINDS[(index % KINDS.len() as u64) as usize].to_string(),
         message: format!("job {job_id}: step {index} of the job finished for its member file"),
-        file_id: (index % 3 == 0).then(|| format!("{job_id}:{index}")),
+        file_id: index.is_multiple_of(3).then(|| format!("{job_id}:{index}")),
     }
 }
 

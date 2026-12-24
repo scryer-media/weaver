@@ -19,10 +19,10 @@ use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
-    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LAST_SEEN_INTERVAL_SECS,
-    LoginAuthCache, OidcProviderQueries, OidcSignInPage, PairedDevice, PairedDeviceQueries,
-    SignInMethod, derive_browser_csrf_token, generate_browser_session_secret, hash_api_key,
-    verify_password,
+    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, CodeCheck, LAST_SEEN_INTERVAL_SECS,
+    LoginAuthCache, OidcProviderQueries, OidcSignInPage, OneTimeCodeRefusal, OneTimeCodes,
+    PairedDevice, PairedDeviceQueries, Passkeys, SignInMethod, derive_browser_csrf_token,
+    generate_browser_session_secret, hash_api_key, verify_password,
 };
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
@@ -701,7 +701,12 @@ pub(super) async fn enforce_browser_csrf(
     if !request.method().is_safe()
         && !matches!(
             path,
-            "/api/login" | "/api/pair" | "/api/auth/setup" | "/auth/oidc/backchannel-logout"
+            "/api/login"
+                | "/api/pair"
+                | "/api/auth/setup"
+                | "/api/auth/passkey/start"
+                | "/api/auth/passkey/finish"
+                | "/auth/oidc/backchannel-logout"
         )
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
@@ -780,6 +785,9 @@ pub(super) struct LoginRequest {
     password: String,
     #[serde(default)]
     remember: bool,
+    // A one-time code or a recovery code.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 // A browser session to open, whichever way the person signed in.
@@ -825,7 +833,7 @@ pub(super) async fn open_browser_session(
     let stored = tokio::task::spawn_blocking(move || {
         db.create_browser_session(&session)?;
         match session.sign_in {
-            SignInMethod::Password => Ok(true),
+            SignInMethod::Password | SignInMethod::Passkey => Ok(true),
             // Read after the session is stored: removing the provider either
             // ends this session itself, or is seen here.
             SignInMethod::Oidc { .. } => {
@@ -858,6 +866,68 @@ pub(super) async fn open_browser_session(
     }
 }
 
+// What a browser that signed in gets, whichever way it did.
+pub(super) fn signed_in_answer(opened: OpenedSession, remembered: bool) -> Response {
+    let OpenedSession { cookie, csrf } = opened;
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
+    )
+        .into_response()
+}
+
+// Checks the code sent with a right password. `None` when it could not be
+// checked, which signs nobody in.
+async fn check_one_time_code(
+    db: &Database,
+    one_time_codes: OneTimeCodes,
+    code: Option<String>,
+) -> Option<CodeCheck> {
+    let db = db.clone();
+    let checked =
+        tokio::task::spawn_blocking(move || one_time_codes.check_sign_in(&db, code.as_deref()))
+            .await;
+    match checked {
+        Ok(Ok(check)) => Some(check),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "one-time code could not be checked");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "one-time code task failed");
+            None
+        }
+    }
+}
+
+// Whether a browser on the page that asks has a passkey to sign in with.
+async fn passkey_offered(
+    db: &Database,
+    passkeys: Option<Passkeys>,
+    security: &RuntimeSecurityConfig,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    let Some((passkeys, origin)) =
+        passkeys.zip(peer.and_then(|peer| super::oidc::asking_origin(security, peer, headers)))
+    else {
+        return false;
+    };
+    let db = db.clone();
+    match tokio::task::spawn_blocking(move || passkeys.offered(&db, &origin)).await {
+        Ok(Ok(offered)) => offered,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "passkeys could not be read");
+            false
+        }
+        Err(error) => {
+            tracing::error!(%error, "passkey task failed");
+            false
+        }
+    }
+}
+
 // What the sign-in page offers. Reads the saved provider off the runtime.
 async fn sign_in_page(db: &Database) -> Option<OidcSignInPage> {
     let db = db.clone();
@@ -882,6 +952,10 @@ enum LoginRefusal {
     NotEnabled,
     PasswordLoginDisabled,
     InvalidPassword,
+    // The password is right. This and the next say that one-time codes are on,
+    // so neither is ever given before that.
+    OneTimeCodeRequired,
+    OneTimeCodeInvalid,
 }
 
 impl LoginRefusal {
@@ -892,6 +966,8 @@ impl LoginRefusal {
             Self::NotEnabled => "LOGIN_NOT_ENABLED",
             Self::PasswordLoginDisabled => "PASSWORD_LOGIN_DISABLED",
             Self::InvalidPassword => "INVALID_PASSWORD",
+            Self::OneTimeCodeRequired => "ONE_TIME_CODE_REQUIRED",
+            Self::OneTimeCodeInvalid => OneTimeCodeRefusal::CodeInvalid.code(),
         }
     }
 
@@ -902,6 +978,8 @@ impl LoginRefusal {
             Self::NotEnabled => "login is not enabled",
             Self::PasswordLoginDisabled => "password sign-in is turned off",
             Self::InvalidPassword => "invalid credentials",
+            Self::OneTimeCodeRequired => "a one-time code is required",
+            Self::OneTimeCodeInvalid => OneTimeCodeRefusal::CodeInvalid.message(),
         }
     }
 
@@ -920,6 +998,8 @@ pub(super) async fn login_handler(
     Extension(db): Extension<Database>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(login_limiter): Extension<LoginRateLimiter>,
+    // Only a test sets its own, for the clock.
+    one_time_codes: Option<Extension<OneTimeCodes>>,
     Extension(security): Extension<RuntimeSecurityConfig>,
     Extension(base_url): Extension<super::assets::BaseUrl>,
     Json(body): Json<LoginRequest>,
@@ -988,11 +1068,30 @@ pub(super) async fn login_handler(
         return LoginRefusal::InvalidPassword.answer(StatusCode::UNAUTHORIZED);
     }
 
+    let one_time_codes = one_time_codes.map_or_default(|Extension(codes)| codes);
+    match check_one_time_code(&db, one_time_codes, body.code).await {
+        Some(CodeCheck::NotNeeded | CodeCheck::Accepted) => {}
+        // No attempt yet: it counts neither as a failure nor as a success.
+        Some(CodeCheck::Missing) => {
+            return LoginRefusal::OneTimeCodeRequired.answer(StatusCode::UNAUTHORIZED);
+        }
+        Some(CodeCheck::Refused) => {
+            login_limiter.record_failure(&body.username, &client_id);
+            return LoginRefusal::OneTimeCodeInvalid.answer(StatusCode::UNAUTHORIZED);
+        }
+        None => {
+            return super::status_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the one-time code could not be checked",
+            );
+        }
+    }
+
     login_limiter.record_success(&body.username, &client_id);
     if let Some((origin, secure)) = browser_binding {
         let remembered =
             body.remember && security.remembered_client_allowed(Some(peer_addr), &headers);
-        let Some(OpenedSession { cookie, csrf }) = open_browser_session(
+        let Some(opened) = open_browser_session(
             &db,
             &creds.jwt_secret,
             &base_url.0,
@@ -1011,12 +1110,7 @@ pub(super) async fn login_handler(
                 "could not create browser session",
             );
         };
-        return (
-            StatusCode::OK,
-            [(header::SET_COOKIE, cookie)],
-            Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
-        )
-            .into_response();
+        return signed_in_answer(opened, remembered);
     }
     let effective_auth = creds.clone();
 
@@ -2227,7 +2321,7 @@ mod tests {
                 Extension(ApiKeyCache::default()),
                 Extension(cache.clone()),
                 Extension(security.clone()),
-                (None, None),
+                (None, None, None),
                 Some(Extension(ConnectInfo(peer))),
                 headers.clone(),
             )
@@ -2688,15 +2782,20 @@ pub(super) fn legacy_setup_available(security: &RuntimeSecurityConfig) -> bool {
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
+// What the status answer reads when the instance has it: the setup
+// challenge, the saved appearance and the passkey service.
+type StatusExtras = (
+    Option<Extension<super::setup_code::SetupChallenge>>,
+    Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
+    Option<Extension<Passkeys>>,
+);
+
 pub(super) async fn auth_status_handler(
     Extension(db): Extension<Database>,
     Extension(api_key_cache): Extension<ApiKeyCache>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(security): Extension<RuntimeSecurityConfig>,
-    (challenge, appearance): (
-        Option<Extension<super::setup_code::SetupChallenge>>,
-        Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
-    ),
+    (challenge, appearance, passkeys): StatusExtras,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
@@ -2753,11 +2852,16 @@ pub(super) async fn auth_status_handler(
                     .is_some_and(weaver_server_core::security::ip_is_loopback)
         };
 
-    // The provider signs in only where there is a login to stand in for.
-    let sign_in = if security.authenticated_access_mode() && creds.is_some() {
-        sign_in_page(&db).await
+    // The provider and a passkey sign in only where there is a login to stand
+    // in for.
+    let (sign_in, passkey) = if security.authenticated_access_mode() && creds.is_some() {
+        let passkeys = passkeys.map(|Extension(passkeys)| passkeys);
+        tokio::join!(
+            sign_in_page(&db),
+            passkey_offered(&db, passkeys, &security, peer, &headers),
+        )
     } else {
-        None
+        (None, false)
     };
     let password_login = sign_in.as_ref().is_none_or(|page| page.password_login);
     let provider = sign_in.and_then(|page| page.provider);
@@ -2775,6 +2879,7 @@ pub(super) async fn auth_status_handler(
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
         "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),
         "passwordLogin": password_login,
+        "passkey": passkey,
     });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a
