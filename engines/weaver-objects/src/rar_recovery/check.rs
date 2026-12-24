@@ -51,7 +51,7 @@ const DATA: u16 = 0x8000;
 const END_CRC: u16 = 0x0002;
 
 // Reads a range of a volume's bytes onto the end of a buffer: its member
-// through the namespace, or the file a restore rebuilt it in.
+// through the namespace, or the region a restore set it aside in.
 pub(super) type Reader<'a> = dyn FnMut(ByteRange, &mut Vec<u8>) -> bool + 'a;
 
 // One data volume, read by range into one buffer the ruling lends, beside
