@@ -668,6 +668,7 @@ fn output_share(share: &ShareConfig, path: String) -> OutputShare {
     OutputShare {
         share_id: share.id,
         host: share.host.clone(),
+        port: Some(share.port),
         share: share.share.clone(),
         path,
     }

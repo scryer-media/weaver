@@ -94,6 +94,7 @@ pub async fn save_share(
         .insert_share(&ShareConfig {
             name: name.to_string(),
             host: "nas.example".to_string(),
+            port: 1445,
             share: "media".to_string(),
             username: "weaver".to_string(),
             ..ShareConfig::default()

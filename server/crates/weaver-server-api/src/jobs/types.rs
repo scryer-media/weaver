@@ -287,6 +287,9 @@ pub struct OutputShareGql {
     pub share: String,
     /// The job's folder on the share, "/"-separated.
     pub path: String,
+    /// The server's port. Null for a job that was sent before Weaver kept it.
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql {
@@ -296,6 +299,7 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
             host: output.host.clone(),
             share: output.share.clone(),
             path: output.path.clone(),
+            port: output.port,
         }
     }
 }

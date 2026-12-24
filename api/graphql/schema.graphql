@@ -5295,6 +5295,10 @@ type OutputShare {
 	The job's folder on the share, "/"-separated.
 	"""
 	path: String!
+	"""
+	The server's port. Null for a job that was sent before Weaver kept it.
+	"""
+	port: Int
 }
 
 type P2pRung {

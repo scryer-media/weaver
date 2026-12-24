@@ -260,7 +260,7 @@ mod tests {
                                  'archived_file_count', 'archived_file_bytes',
                                  'download_summary', 'files_swept_at', 'protocol',
                                  'incomplete_files_recorded', 'completed_files_root',
-                                 'output_share_id', 'output_share_host',
+                                 'output_share_id', 'output_share_host', 'output_share_port',
                                  'output_share_name', 'output_share_path',
                                  'failure_code', 'failure_file')
               ORDER BY cid",

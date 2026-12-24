@@ -1592,20 +1592,35 @@ fn a_send_is_kept_with_its_job_and_leaves_with_it() {
     db.save_share_send(JobId(1), &send).unwrap();
     assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send));
 
-    let output_share = Some(crate::jobs::share_send::OutputShare {
-        share_id: 4,
-        host: "nas.invalid".into(),
-        share: "media".into(),
-        path: "Media/Job".into(),
-    });
-    let mut history = finished(1);
-    history.output_share = output_share.clone();
-    db.archive_job(JobId(1), &history).unwrap();
+    use crate::history::cache::HistoryCacheQueries;
+    // A job sent before the port was kept has none.
+    for (id, port) in [(1, Some(1445)), (2, Some(u16::MAX)), (3, None)] {
+        let output_share = Some(crate::jobs::share_send::OutputShare {
+            share_id: 4,
+            host: "nas.invalid".into(),
+            port,
+            share: "media".into(),
+            path: "Media/Job".into(),
+        });
+        let mut history = finished(id);
+        history.output_share = output_share.clone();
+        if id != 1 {
+            db.create_active_job(&sample_job(id)).unwrap();
+        }
+        // A job's move to history, and a row written on its own.
+        db.archive_job(JobId(id), &history).unwrap();
+        history.job_id = 1_000 + id;
+        db.insert_job_history(&history).unwrap();
+        for id in [id, 1_000 + id] {
+            // What the database holds, not the row kept in memory.
+            db.invalidate_job_history_cache(id);
+            assert_eq!(
+                db.get_job_history(id).unwrap().unwrap().output_share,
+                output_share
+            );
+        }
+    }
     assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
-    assert_eq!(
-        db.get_job_history(1).unwrap().unwrap().output_share,
-        output_share
-    );
 }
 
 #[test]

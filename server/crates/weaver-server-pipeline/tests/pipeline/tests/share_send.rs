@@ -83,6 +83,7 @@ async fn a_finished_job_ends_on_its_share_and_leaves_no_local_copy() {
     let place = OutputShare {
         share_id: nas,
         host: "nas.example".to_string(),
+        port: Some(1445),
         share: "media".to_string(),
         path: "done/Slate Harbour".to_string(),
     };

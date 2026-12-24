@@ -369,17 +369,30 @@ async fn a_sent_job_says_where_on_its_share_it_is() {
         Some(OutputShare {
             share_id: 7,
             host: "nas.home".to_string(),
+            port: Some(1445),
             share: "media".to_string(),
             path: "library/tv/Sent.11".to_string(),
         }),
     ));
+    // Sent before the port was kept.
+    h.insert_history_row(&history_row(
+        13,
+        Some(OutputShare {
+            share_id: 7,
+            host: "nas.home".to_string(),
+            port: None,
+            share: "media".to_string(),
+            path: "Sent.13".to_string(),
+        }),
+    ));
     h.insert_history_row(&history_row(12, None));
     let sent = json!({
-        "shareId": 7, "host": "nas.home", "share": "media", "path": "library/tv/Sent.11"
+        "shareId": 7, "host": "nas.home", "port": 1445, "share": "media",
+        "path": "library/tv/Sent.11"
     });
 
     let listed = h
-        .execute("{ historyItems { id outputDir outputShare { shareId host share path } } }")
+        .execute("{ historyItems { id outputDir outputShare { shareId host port share path } } }")
         .await;
     assert_no_errors(&listed);
     let items = response_data(&listed)["historyItems"].clone();
@@ -395,9 +408,10 @@ async fn a_sent_job_says_where_on_its_share_it_is() {
     assert_eq!(of(11)["outputShare"], sent);
     assert_eq!(of(11)["outputDir"], "/nowhere/complete/Sent.11");
     assert_eq!(of(12)["outputShare"], json!(null));
+    assert_eq!(of(13)["outputShare"]["port"], json!(null));
 
     let one = h
-        .execute("{ historyItem(id: 11) { outputShare { shareId host share path } } }")
+        .execute("{ historyItem(id: 11) { outputShare { shareId host port share path } } }")
         .await;
     assert_no_errors(&one);
     assert_eq!(response_data(&one)["historyItem"]["outputShare"], sent);

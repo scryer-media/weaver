@@ -30,7 +30,8 @@ const JOB_HISTORY_SELECT: &str =
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
-        output_share_id, output_share_host, output_share_name, output_share_path,
+        output_share_id, output_share_host, output_share_port, output_share_name,
+        output_share_path,
         failure_code, failure_file
    FROM job_history";
 
@@ -40,7 +41,7 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
         h.archived_at, h.release_name, h.output_share_id, h.output_share_host,
-        h.output_share_name, h.output_share_path, h.failure_code, h.failure_file
+        h.output_share_port, h.output_share_name, h.output_share_path, h.failure_code, h.failure_file
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -955,7 +956,8 @@ fn failure_from_sql(
     }))
 }
 
-// A row's share location: all four columns, or none.
+// A row's share location: every column, or none. The port alone may be missing,
+// for a job sent before it was kept.
 fn output_share_from_sql(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
 ) -> Result<Option<OutputShare>, StateError> {
@@ -967,6 +969,13 @@ fn output_share_from_sql(
             StateError::Database("history share id is outside the supported range".into())
         })?,
         host: row.text("output_share_host")?,
+        port: row
+            .opt_i64("output_share_port")?
+            .map(u16::try_from)
+            .transpose()
+            .map_err(|_| {
+                StateError::Database("history share port is outside the supported range".into())
+            })?,
         share: row.text("output_share_name")?,
         path: row.text("output_share_path")?,
     }))

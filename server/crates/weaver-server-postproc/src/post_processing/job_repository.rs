@@ -195,7 +195,8 @@ pub async fn archive_job_sql(
                   created_at, completed_at, release_name, search_key,
                   post_processing_summary, script_results_json, server_attribution, support_facts,
                   protocol, archived_at, download_summary,
-                  output_share_id, output_share_host, output_share_name, output_share_path,
+                  output_share_id, output_share_host, output_share_port,
+                  output_share_name, output_share_path,
                   failure_code, failure_file)
                  VALUES ({}, COALESCE({}, (SELECT nzb_hash FROM active_jobs WHERE job_id = {})),
                          {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
@@ -208,7 +209,7 @@ pub async fn archive_job_sql(
                          {},
                          NULL,
                          (SELECT download_summary FROM active_jobs WHERE job_id = {}),
-                         {}, {}, {}, {}, {}, {})
+                         {}, {}, {}, {}, {}, {}, {})
                  ON CONFLICT(job_id) DO UPDATE SET
                     job_hash = excluded.job_hash,
                     name = excluded.name,
@@ -236,6 +237,7 @@ pub async fn archive_job_sql(
                     protocol = excluded.protocol,
                     output_share_id = excluded.output_share_id,
                     output_share_host = excluded.output_share_host,
+                    output_share_port = excluded.output_share_port,
                     output_share_name = excluded.output_share_name,
                     output_share_path = excluded.output_share_path,
                     failure_code = excluded.failure_code,
@@ -253,7 +255,8 @@ pub async fn archive_job_sql(
                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
                     failed_bytes, health, category, output_dir, nzb_path,
                     created_at, completed_at, server_attribution, protocol, archived_at,
-                    output_share_id, output_share_host, output_share_name, output_share_path,
+                    output_share_id, output_share_host, output_share_port,
+                    output_share_name, output_share_path,
                     failure_code, failure_file",
                 &args,
             )
