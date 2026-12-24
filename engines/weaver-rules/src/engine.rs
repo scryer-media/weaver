@@ -14,8 +14,9 @@ use crate::family::Family;
 use crate::input::Input;
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem};
+use crate::patterns;
 use crate::rule::{Reads, Revision, RuleId, RuleSource, SourceHash};
-use crate::validate::check_with;
+use crate::validate::{Accepted, check_with};
 
 /// The rules of one family, ready to judge. A clone shares them.
 pub struct Engine<F> {
@@ -25,7 +26,8 @@ pub struct Engine<F> {
 
 struct Shared {
     rules: Vec<Loaded>,
-    /// How to run each rule, in the order of `rules`.
+    /// How to run each rule, in the order of `rules`. None of these ever
+    /// runs, so a clone starts clean.
     programs: Vec<Program>,
     input_bytes: usize,
 }
@@ -59,7 +61,9 @@ pub struct Refused {
 /// Judges subjects, one at a time.
 pub struct Evaluator<F> {
     shared: Arc<Shared>,
-    /// In the order of the rules.
+    /// In the order of the rules. A rule that fails can leave what it put in
+    /// place of the input and of functions by `with`, so its program is
+    /// replaced by a clean one.
     programs: Vec<Program>,
     family: PhantomData<fn() -> F>,
 }
@@ -113,6 +117,7 @@ impl<F: Family> Engine<F> {
         let mut loaded = Vec::with_capacity(rules.len());
         let mut programs = Vec::with_capacity(rules.len());
         let mut refused = Vec::new();
+        let mut patterns = BTreeSet::new();
         let mut taken = BTreeSet::new();
         for rule in rules {
             let checked = if taken.contains(&rule.id) {
@@ -126,12 +131,17 @@ impl<F: Family> Engine<F> {
                 check_with::<F>(rule.id, rule.rego, &limits)
             };
             match checked {
-                Ok((checked, mut engine)) => {
+                Ok(Accepted {
+                    checked,
+                    mut engine,
+                    patterns: matched,
+                }) => {
                     engine.set_execution_timer_config(ExecutionTimerConfig {
                         limit: limits.eval_time,
                         check_interval: limits.timer_check_interval,
                     });
                     taken.insert(rule.id);
+                    patterns.extend(matched);
                     programs.push(Program {
                         engine,
                         decision: compile::decision_path::<F>(rule.id).into(),
@@ -150,6 +160,7 @@ impl<F: Family> Engine<F> {
                 }),
             }
         }
+        patterns::compile_all(&patterns);
         let engine = Self {
             shared: Arc::new(Shared {
                 rules: loaded,
@@ -168,7 +179,7 @@ impl<F: Family> Engine<F> {
 
     /// Something to judge with. It shares the analysed rules and copies less
     /// than 1 KiB for each. The state a rule runs in is copied when the rule is
-    /// first judged.
+    /// first judged, and again after it fails.
     pub fn evaluator(&self) -> Evaluator<F> {
         Evaluator {
             programs: self.shared.programs.clone(),
@@ -195,7 +206,8 @@ impl<F: Family> Evaluator<F> {
         let limit = shared.input_bytes;
         // Built once, when the first rule runs. Every rule shares it.
         let mut value = None;
-        for (rule, program) in shared.rules.iter().zip(programs) {
+        let clean = shared.rules.iter().zip(&shared.programs);
+        for ((rule, clean), program) in clean.zip(programs) {
             if !wanted(rule.id) {
                 continue;
             }
@@ -205,7 +217,7 @@ impl<F: Family> Evaluator<F> {
                 Outcome::Held(unknown)
             } else {
                 let value = value.get_or_insert_with(|| input.to_rego());
-                run(program, value.clone())
+                run(program, clean, value.clone())
             };
             out.push(Judged {
                 rule: rule.id,
@@ -229,14 +241,17 @@ fn unknown_facts<F: Family>(
     (!unknown.is_empty()).then_some(unknown)
 }
 
-fn run<F: Family>(program: &mut Program, input: Value) -> Outcome<F> {
+fn run<F: Family>(program: &mut Program, clean: &Program, input: Value) -> Outcome<F> {
     program.engine.set_input(input);
     let decision = program.engine.eval_rule(program.decision.to_string());
     // An idle rule keeps no subject alive.
     program.engine.set_input(Value::Undefined);
     let decision = match decision {
         Ok(decision) => decision,
-        Err(error) => return Outcome::Failed(failure(error.as_ref())),
+        Err(error) => {
+            *program = clean.clone();
+            return Outcome::Failed(failure(error.as_ref()));
+        }
     };
     let heads = Heads::new::<F>(&decision);
     for head in F::HEADS {

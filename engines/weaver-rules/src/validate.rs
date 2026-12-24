@@ -26,16 +26,23 @@ pub struct Checked {
 /// Checks a rule as [`crate::Engine::build`] does, and learns what it reads.
 /// The caller's thread needs [`crate::MIN_STACK_BYTES`] of stack.
 pub fn check<F: Family>(id: RuleId, rego: &str) -> Result<Checked, Vec<Diagnostic>> {
-    check_with::<F>(id, rego, &F::limits()).map(|(checked, _)| checked)
+    check_with::<F>(id, rego, &F::limits()).map(|accepted| accepted.checked)
 }
 
-/// [`check`] under other limits. Also returns the rule loaded and
-/// analysed, ready to run.
+/// A rule that passed the check, loaded and analysed, ready to run.
+pub(crate) struct Accepted {
+    pub(crate) checked: Checked,
+    pub(crate) engine: regorus::Engine,
+    /// The regular expressions it matches against.
+    pub(crate) patterns: BTreeSet<String>,
+}
+
+/// [`check`] under other limits.
 pub(crate) fn check_with<F: Family>(
     id: RuleId,
     rego: &str,
     limits: &Limits,
-) -> Result<(Checked, regorus::Engine), Vec<Diagnostic>> {
+) -> Result<Accepted, Vec<Diagnostic>> {
     measure(rego, limits).map_err(|over| vec![over])?;
     let loaded = LoadedSource::new::<F>(id, rego);
     let text = loaded.text();
@@ -71,9 +78,10 @@ pub(crate) fn check_with<F: Family>(
     let leaf = package_leaf(id);
     let package = [PACKAGE_ROOT, F::NAME, leaf.as_str()];
     let mut reads = Reads::default();
+    let mut patterns = BTreeSet::new();
     let mut refused = BTreeSet::new();
     for (offset, finding) in walk(&module, &package) {
-        if let Err((code, text)) = judge::<F>(finding, &package, &mut reads) {
+        if let Err((code, text)) = judge::<F>(finding, &package, &mut reads, &mut patterns) {
             refused.insert((offset, code, text));
         }
     }
@@ -96,7 +104,11 @@ pub(crate) fn check_with<F: Family>(
         vec![at(DiagnosticCode::Syntax, None, message)]
     })?;
     let hash = SourceHash::of(rego);
-    Ok((Checked { reads, hash }, engine))
+    Ok(Accepted {
+        checked: Checked { reads, hash },
+        engine,
+        patterns,
+    })
 }
 
 /// Where and why the parser stopped.
@@ -140,8 +152,13 @@ fn parse(text: &str) -> Result<Module, Stop> {
 
 type Refusal = (DiagnosticCode, String);
 
-/// Notes what a finding reads, or says why it is refused.
-fn judge<F: Family>(finding: Finding, package: &[&str], reads: &mut Reads) -> Result<(), Refusal> {
+/// Notes what a finding reads or matches against, or says why it is refused.
+fn judge<F: Family>(
+    finding: Finding,
+    package: &[&str],
+    reads: &mut Reads,
+    patterns: &mut BTreeSet<String>,
+) -> Result<(), Refusal> {
     match finding {
         Finding::Import(path) => match path.root {
             Root::Input => Err((
@@ -169,6 +186,10 @@ fn judge<F: Family>(finding: Finding, package: &[&str], reads: &mut Reads) -> Re
             DiagnosticCode::DynamicPattern,
             "A regular expression must be written out as a text.".to_owned(),
         )),
+        Finding::Pattern(pattern) => {
+            patterns.insert(pattern);
+            Ok(())
+        }
         Finding::TooDeep(reason) => Err(describe_depth(reason)),
     }
 }

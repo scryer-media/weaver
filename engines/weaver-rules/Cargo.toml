@@ -11,3 +11,7 @@ repository.workspace = true
 regorus = { version = "=0.14.1", default-features = false, features = ["arc", "std", "regex", "cache"] }
 thiserror = { workspace = true }
 blake3 = { workspace = true }
+
+[dev-dependencies]
+# The measurements empty the cache of compiled patterns.
+regorus = { version = "=0.14.1", default-features = false, features = ["cache"] }

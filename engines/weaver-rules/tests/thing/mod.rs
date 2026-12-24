@@ -7,9 +7,9 @@
 use std::time::Duration;
 
 use weaver_rules::{
-    Diagnostic, DiagnosticCode, Engine, Family, Field, Head, HeadKind, Heads, Input, Judged,
-    Limits, Observation, Outcome, OutputProblem, OutputProblemKind, Revision, RuleId, RuleSource,
-    Scalar, ScalarKind, check,
+    Diagnostic, DiagnosticCode, Engine, Failure, Family, Field, Head, HeadKind, Heads, Input,
+    Judged, Limits, Observation, Outcome, OutputProblem, OutputProblemKind, Revision, RuleId,
+    RuleSource, Scalar, ScalarKind, check,
 };
 
 #[derive(Debug)]
@@ -224,4 +224,94 @@ pub fn places(rego: &str) -> Vec<(DiagnosticCode, Option<u32>, Option<u32>)> {
 #[track_caller]
 pub fn assert_refused(rego: &str, code: DiagnosticCode, line: u32, column: u32) {
     assert_eq!(places(rego), [(code, Some(line), Some(column))], "{rego}");
+}
+
+pub const SHAPE: &str = r#"package weaver.job.rule_7
+import rego.v1
+
+keep if {
+    input.facts.done
+    input.facts.free > 0
+    input.thing.name == "lamp"
+}
+
+labels := ["kept"] if keep
+"#;
+
+/// Each fails on a thing of size 0, in a loop under `with`.
+pub const FAILS_UNDER_WITH: [&str; 2] = [
+    "xs(n) := [80 / n]\n\
+     keep if xs(input.thing.size)[_] > 0 with count as 5 with input.thing.name as \"other\"\n\
+     limit := count(input.thing.labels)\n\
+     note := input.thing.name",
+    "xs(n) := [80 / n]\n\
+     keep if xs(input.thing.size)[_] > 0 with object.get as 5",
+];
+
+/// An outcome, to compare.
+#[derive(Debug, PartialEq)]
+pub enum Seen {
+    NoMatch,
+    Decided(Decision),
+    Held(Vec<(&'static str, Reason)>),
+    Failed(Failure),
+}
+
+pub fn seen(judged: Vec<Judged<Thing>>) -> Vec<(RuleId, Seen)> {
+    judged
+        .into_iter()
+        .map(|judged| {
+            let outcome = match judged.outcome {
+                Outcome::NoMatch => Seen::NoMatch,
+                Outcome::Decided(decision) => Seen::Decided(decision),
+                Outcome::Held(facts) => Seen::Held(facts),
+                Outcome::Failed(failure) => Seen::Failed(failure),
+            };
+            (judged.rule, outcome)
+        })
+        .collect()
+}
+
+pub fn sized(size: u64) -> Input<Thing> {
+    let mut input = thing();
+    input.field("size", Scalar::Uint(size));
+    input
+}
+
+/// Rules of every kind of outcome, among them some that would get in each
+/// other's way if they shared anything.
+pub fn mixed_rules() -> Vec<String> {
+    let mut rules: Vec<String> = [
+        SHAPE,
+        "keep if input.thing.name == \"nothing\"",
+        "keep if input.facts.free > 3",
+        "limit := 80 / input.thing.size",
+        "keep if regex.match(`^l.*p$`, input.thing.name)",
+        "keep if regex.match(`^c.*r$`, input.thing.name)",
+        "helper(x) := x + 1\nlimit := helper(input.thing.size)",
+        "helper(x) := x + 2\nlimit := helper(input.thing.size)",
+        "helper := 3\nlimit := helper",
+        "labels contains upper(l) if some l in input.thing.labels",
+        "limit := n if { n := count(input.thing.labels) with input.thing.labels as [1, 2, 3] }",
+        "own := 1\nlimit := 7 if data.weaver.thing.rule_12.own == 1",
+        "default keep := false\nkeep if input.thing.size > 50",
+        "limit := -1",
+        "note := \"refused\"",
+        "keep := true",
+    ]
+    .map(str::to_owned)
+    .into();
+    rules.extend(FAILS_UNDER_WITH.map(str::to_owned));
+    rules.extend((0..12).map(|n| format!("limit := {n} if input.thing.size % 4 == {}", n % 4)));
+    rules
+}
+
+/// Things that bring the mixed rules to every kind of outcome.
+pub fn mixed_subjects() -> Vec<Input<Thing>> {
+    let mut chair = sized(3);
+    chair.field("name", Scalar::Text("chair".into()));
+    chair.fact("free", Observation::Unknown(Reason::NotYet));
+    let mut bare = Input::new();
+    bare.field("size", Scalar::Uint(2));
+    vec![thing(), sized(0), chair, sized(81), bare, thing()]
 }
