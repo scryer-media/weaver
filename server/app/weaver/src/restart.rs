@@ -45,7 +45,7 @@ pub(crate) fn restart_now(drain_logs: impl FnOnce()) -> Result<(), String> {
 // sees no exit and cannot race a second copy into existence — which is why
 // this is the right primitive for every native Unix install, service-managed
 // or not. Returns only on failure.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ios")))]
 fn restart_process(executable: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
 
@@ -69,6 +69,13 @@ fn restart_process(executable: &Path) -> Result<(), String> {
         "failed to re-execute {}: {error}",
         executable.display()
     ))
+}
+
+// On iOS the server runs inside the app, which the system alone starts. The
+// capability above already refuses there; this keeps an exec out of the build.
+#[cfg(target_os = "ios")]
+fn restart_process(_executable: &Path) -> Result<(), String> {
+    Err("Weaver cannot restart itself inside an iOS app".to_string())
 }
 
 // Windows has no exec. Either the tray supervises this process and owns the

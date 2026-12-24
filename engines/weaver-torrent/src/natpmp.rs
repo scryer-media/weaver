@@ -969,7 +969,7 @@ fn routes_v6() -> io::Result<Vec<Route6>> {
 
 /// Each route message of a `NET_RT_DUMP` sysctl buffer, with its addresses
 /// by `RTAX_` index (libtorrent `enum_routes` / `parse_route`).
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn route_messages<'a>(
     buf: &'a [u8],
     mut each: impl FnMut(&nix::libc::rt_msghdr, &[Option<&'a [u8]>]),
@@ -1013,7 +1013,7 @@ fn route_messages<'a>(
 
 /// The IPv4 routes of a `NET_RT_DUMP` sysctl buffer. `interface_name`
 /// names an interface index.
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn parse_route_dump(buf: &[u8], interface_name: impl Fn(u16) -> String) -> Vec<Route> {
     use nix::libc;
     // A `sockaddr_in`; a zero-length address is all zeroes.
@@ -1062,7 +1062,7 @@ fn parse_route_dump(buf: &[u8], interface_name: impl Fn(u16) -> String) -> Vec<R
 
 /// The IPv6 routes of a `NET_RT_DUMP` sysctl buffer. `interface_name`
 /// names an interface index.
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn parse_route_dump_v6(buf: &[u8], interface_name: impl Fn(u16) -> String) -> Vec<Route6> {
     use nix::libc;
     // A `sockaddr_in6`, its address at bytes 8 to 24; a zero-length address
@@ -1117,7 +1117,7 @@ fn parse_route_dump_v6(buf: &[u8], interface_name: impl Fn(u16) -> String) -> Ve
     routes
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn routes() -> io::Result<Vec<Route>> {
     Ok(parse_route_dump(
         &route_dump(nix::libc::AF_INET)?,
@@ -1125,7 +1125,7 @@ fn routes() -> io::Result<Vec<Route>> {
     ))
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn routes_v6() -> io::Result<Vec<Route6>> {
     Ok(parse_route_dump_v6(
         &route_dump(nix::libc::AF_INET6)?,
@@ -1135,7 +1135,7 @@ fn routes_v6() -> io::Result<Vec<Route6>> {
 
 /// The routing table's routes of `family`, as the `NET_RT_DUMP` sysctl
 /// gives them.
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn route_dump(family: i32) -> io::Result<Vec<u8>> {
     use nix::libc;
     let mut mib = [
@@ -1183,7 +1183,7 @@ fn route_dump(family: i32) -> io::Result<Vec<u8>> {
 }
 
 /// The name of the interface of `index`; empty for none.
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 fn interface_name(index: u16) -> String {
     use nix::libc;
     let mut name = [0 as libc::c_char; libc::IF_NAMESIZE];
@@ -1249,7 +1249,7 @@ fn routes() -> io::Result<Vec<Route>> {
 #[cfg(not(any(
     target_os = "linux",
     target_os = "android",
-    target_vendor = "apple",
+    target_os = "macos",
     windows
 )))]
 fn routes() -> io::Result<Vec<Route>> {
@@ -1259,7 +1259,7 @@ fn routes() -> io::Result<Vec<Route>> {
     ))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn routes_v6() -> io::Result<Vec<Route6>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -2176,7 +2176,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_route_dump_yields_its_ipv4_routes() {
         use nix::libc;
@@ -2275,7 +2275,7 @@ mod tests {
         assert_eq!(default_gateway_of(&routes, "if9"), None);
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_route_dump_yields_its_ipv6_routes() {
         use nix::libc;

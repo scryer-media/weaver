@@ -33,7 +33,7 @@ pub(crate) async fn run(
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::android_host::start();
     // Listed before any script starts, and removed once the port is ours.
     let left_over_script_dirs = {
@@ -101,7 +101,7 @@ pub(crate) async fn run(
         db.get_setting(weaver_server_core::security::SETTING_MCP_ENABLED)?
             .as_deref(),
     );
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::android_host::open_device_session(&mut security);
     security.apply_stored_other_devices(
         db.get_setting(weaver_server_core::security::SETTING_OTHER_DEVICES)?
@@ -515,7 +515,7 @@ pub(crate) async fn run(
         env.activity = posting.activity();
         TorrentCreateService::start(db.clone(), env, torrents.clone()).await
     };
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::android_host::follow(
         handle.state().clone(),
         handle.subscribe_events(),
@@ -652,9 +652,9 @@ pub(crate) async fn run(
     // network, and an upgrade must stay installable when that fails. With
     // release checks turned off no upgrade can ever start, so the refresh is
     // not started either: the opt-out means no upgrade traffic at all. On
-    // Android Weaver never upgrades itself, so it is not started there.
+    // Android and iOS Weaver never upgrades itself, so it is not started there.
     weaver_server_core::application_upgrade::install_default_rustls_provider();
-    if update_check.enabled() && !cfg!(target_os = "android") {
+    if update_check.enabled() && !cfg!(any(target_os = "android", target_os = "ios")) {
         weaver_server_core::application_upgrade::spawn_sigstore_trust_root_priming(proxies.clone());
     }
 

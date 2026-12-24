@@ -8,8 +8,12 @@
 // ignored, and stdin's end means the app is gone, which stops the server as
 // SIGTERM does.
 //
+// The iOS app runs the server inside itself, as iOS starts no child process.
+// The messages are the same both ways; the JSON objects pass through calls
+// (see `ios_host`) in place of the pipes.
+//
 // The protocol, the bounded line reader and the activity gate are plain
-// code built and tested everywhere; only the wiring runs on Android.
+// code built and tested everywhere; only the wiring runs on Android and iOS.
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
@@ -205,12 +209,16 @@ impl Outbox {
     }
 
     // Writes what waits to `out`, a whole line per write, until a write
-    // fails: the app has closed its end, and what follows is dropped.
+    // fails: the app has closed its end, and what follows is dropped. Ends too
+    // once the outbox is closed.
     fn drain_into(&self, mut out: impl FnMut(&[u8]) -> io::Result<()>) {
         loop {
             let lines = {
                 let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
                 while waiting.is_empty() {
+                    if waiting.closed {
+                        return;
+                    }
                     waiting = self
                         .wake
                         .wait(waiting)
@@ -220,14 +228,21 @@ impl Outbox {
             };
             for line in lines {
                 if out(line.as_bytes()).is_err() {
-                    let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-                    waiting.closed = true;
-                    waiting.lines.clear();
-                    waiting.activity = None;
+                    self.close();
                     return;
                 }
             }
         }
+    }
+
+    // Drops what waits and everything sent after it, and ends the writer.
+    fn close(&self) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.closed = true;
+        waiting.lines.clear();
+        waiting.activity = None;
+        drop(waiting);
+        self.wake.notify_all();
     }
 }
 
@@ -313,6 +328,13 @@ impl Announced {
         self.ids.push_back(id);
         true
     }
+}
+
+// A line of the server's as its JSON object alone, for an app that is handed
+// messages and reads no stream.
+fn json_of(line: &[u8]) -> &[u8] {
+    let line = line.strip_prefix(PREFIX.as_bytes()).unwrap_or(line);
+    line.strip_suffix(b"\n").unwrap_or(line)
 }
 
 // ---- App to server ----
@@ -658,27 +680,36 @@ fn read_app_lines(mut input: impl BufRead, mut report: impl FnMut(AppLine)) {
     }
 }
 
+// One line the app hands over whole, held to the bound the reader above holds
+// a stream's lines to.
+fn parse_app_line(line: &[u8]) -> Option<AppLine> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    if line.len() > MAX_LINE_BYTES {
+        return None;
+    }
+    AppLine::parse(line)
+}
+
 // ---- Wiring ----
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) use wiring::*;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn host_closed() {
     std::future::pending::<()>().await;
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) const fn off_wifi() -> bool {
     false
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod wiring {
-    use std::io::Write;
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+    use std::sync::{Arc, LazyLock, OnceLock};
 
     use tokio::sync::{Notify, broadcast, watch};
     use tracing::{debug, info, warn};
@@ -691,61 +722,14 @@ mod wiring {
     use super::*;
 
     static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
-    static NETWORK: Mutex<Option<NetworkReport>> = Mutex::new(None);
-    static STORAGE: Mutex<Option<StorageReport>> = Mutex::new(None);
     static OFF_WIFI: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
     static CLOSED: AtomicBool = AtomicBool::new(false);
     static CLOSED_NOTIFY: Notify = Notify::const_new();
 
-    // Opens the channel: the stdout writer, the stdin reader, and the
-    // network report a process this one replaced carried over. Once.
-    pub(crate) fn start() {
-        if OUTBOX.get().is_some() {
-            return;
-        }
-        let outbox = Arc::new(Outbox::default());
-        if OUTBOX.set(Arc::clone(&outbox)).is_err() {
-            return;
-        }
-        if let Some(carried) = std::env::var_os(NETWORK_ENV)
-            && let Some(network) = NetworkReport::parse(carried.as_encoded_bytes())
-        {
-            apply_network(network);
-        }
-        if let Some(carried) = std::env::var_os(STORAGE_ENV)
-            && let Some(storage) = StorageReport::parse(carried.as_encoded_bytes())
-        {
-            apply_storage(storage);
-        }
-        apply_off_wifi(std::env::var_os(OFF_WIFI_ENV).is_some_and(|value| value == "1"));
-        let spawned = std::thread::Builder::new()
-            .name("android-host-out".into())
-            .spawn(move || {
-                outbox.drain_into(|line| {
-                    let mut stdout = io::stdout().lock();
-                    stdout.write_all(line)?;
-                    stdout.flush()
-                });
-            });
-        if let Err(error) = spawned {
-            warn!(%error, "could not start the Android host writer");
-        }
-        let spawned = std::thread::Builder::new()
-            .name("android-host-in".into())
-            .spawn(|| {
-                read_app_lines(io::stdin().lock(), |line| match line {
-                    AppLine::Network(network) => apply_network(network),
-                    AppLine::Storage(storage) => apply_storage(storage),
-                    AppLine::OffWifi(off) => apply_off_wifi(off),
-                });
-                info!("the Android app closed the server's stdin; stopping");
-                CLOSED.store(true, Ordering::SeqCst);
-                CLOSED_NOTIFY.notify_waiters();
-            });
-        if let Err(error) = spawned {
-            warn!(%error, "could not start the Android host reader");
-        }
-    }
+    #[cfg(target_os = "android")]
+    pub(crate) use child_process::*;
+    #[cfg(target_os = "ios")]
+    pub(crate) use in_process::*;
 
     fn send(message: &Message<'_>) {
         if let Some(outbox) = OUTBOX.get() {
@@ -774,7 +758,13 @@ mod wiring {
         send(&Message::SetupComplete);
     }
 
-    // Resolves once the app's end of stdin is gone.
+    // Marks the app gone, which stops the server.
+    fn close() {
+        CLOSED.store(true, Ordering::SeqCst);
+        CLOSED_NOTIFY.notify_waiters();
+    }
+
+    // Resolves once the app is gone.
     pub(crate) async fn host_closed() {
         loop {
             let notified = CLOSED_NOTIFY.notified();
@@ -787,71 +777,34 @@ mod wiring {
         }
     }
 
+    // Acts on one line of the app's.
+    fn apply(line: AppLine) {
+        match line {
+            AppLine::Network(network) => apply_network(network),
+            AppLine::Storage(storage) => apply_storage(storage),
+            AppLine::OffWifi(off) => apply_off_wifi(off),
+        }
+    }
+
     fn apply_network(network: NetworkReport) {
         debug!(
             interfaces = network.interfaces.len(),
-            "the Android app reported the network"
+            "the app reported the network"
         );
         weaver_server_core::host_network::set_host_gateways(network.gateways());
         weaver_server_core::host_network::set_host_address_flags(&network.address_flags());
-        *NETWORK.lock().unwrap_or_else(PoisonError::into_inner) = Some(network);
+        #[cfg(target_os = "android")]
+        child_process::keep_network(network);
     }
-
-    static INSTANCE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
-
-    // Takes the data directory's instance lock before the database opens,
-    // waiting while a server Android is still stopping holds it, and holds
-    // it for the life of the process.
-    pub(crate) async fn hold_instance_lock(dir: std::path::PathBuf) -> io::Result<()> {
-        let inherited = std::env::var(instance_lock::LOCK_FD_ENV)
-            .ok()
-            .and_then(|fd| fd.parse().ok());
-        let file = tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&dir)?;
-            instance_lock::acquire(&dir, inherited, || {
-                info!("waiting for the previous Weaver server to finish shutting down");
-            })
-        })
-        .await
-        .map_err(io::Error::other)??;
-        let _ = INSTANCE_LOCK.set(file);
-        Ok(())
-    }
-
-    mod instance_lock_exec {
-        use super::*;
-
-        // The lock descriptor stays open across the exec, and its number
-        // goes in the environment for the new image to adopt.
-        pub(super) fn carry_across_exec(command: &mut std::process::Command) {
-            use std::os::fd::AsRawFd;
-            let Some(file) = INSTANCE_LOCK.get() else {
-                return;
-            };
-            match instance_lock::set_close_on_exec(file, false) {
-                Ok(()) => {
-                    command.env(instance_lock::LOCK_FD_ENV, file.as_raw_fd().to_string());
-                }
-                Err(error) => warn!(%error, "could not hand the instance lock across the restart"),
-            }
-        }
-
-        // The exec failed: no child process may hold the lock.
-        pub(crate) fn exec_failed() {
-            if let Some(file) = INSTANCE_LOCK.get() {
-                let _ = instance_lock::set_close_on_exec(file, true);
-            }
-        }
-    }
-    pub(crate) use instance_lock_exec::exec_failed;
 
     fn apply_storage(storage: StorageReport) {
         debug!(
             volumes = storage.volumes.len(),
-            "the Android app reported its storage volumes"
+            "the app reported its storage volumes"
         );
         weaver_server_core::operations::set_host_volumes(storage.host_volumes());
-        *STORAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(storage);
+        #[cfg(target_os = "android")]
+        child_process::keep_storage(storage);
     }
 
     fn apply_off_wifi(off: bool) {
@@ -882,27 +835,6 @@ mod wiring {
                 return;
             }
         }
-    }
-
-    // Hands the last network and storage reports, and the instance lock, to
-    // the process that starts in this one's place.
-    pub(crate) fn carry_across_exec(command: &mut std::process::Command) {
-        if let Some(network) = NETWORK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            command.env(NETWORK_ENV, network.to_line());
-        }
-        if let Some(storage) = STORAGE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
-            command.env(STORAGE_ENV, storage.to_line());
-        }
-        command.env(OFF_WIFI_ENV, if off_wifi() { "1" } else { "0" });
-        instance_lock_exec::carry_across_exec(command);
     }
 
     // Follows the downloads for the app: activity as it changes, and each
@@ -1059,6 +991,211 @@ mod wiring {
             });
         }
     }
+
+    // On Android the server is the app's child process: the app is at the
+    // other end of stdin and stdout, and the server restarts itself in place.
+    #[cfg(target_os = "android")]
+    mod child_process {
+        use std::io::Write;
+        use std::sync::Mutex;
+
+        use super::*;
+
+        // What the app last reported, for a process that starts in this
+        // one's place.
+        static NETWORK: Mutex<Option<NetworkReport>> = Mutex::new(None);
+        static STORAGE: Mutex<Option<StorageReport>> = Mutex::new(None);
+
+        pub(super) fn keep_network(network: NetworkReport) {
+            *NETWORK.lock().unwrap_or_else(PoisonError::into_inner) = Some(network);
+        }
+
+        pub(super) fn keep_storage(storage: StorageReport) {
+            *STORAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(storage);
+        }
+
+        // Opens the channel: the stdout writer, the stdin reader, and the
+        // network report a process this one replaced carried over. Once.
+        pub(crate) fn start() {
+            if OUTBOX.get().is_some() {
+                return;
+            }
+            let outbox = Arc::new(Outbox::default());
+            if OUTBOX.set(Arc::clone(&outbox)).is_err() {
+                return;
+            }
+            if let Some(carried) = std::env::var_os(NETWORK_ENV)
+                && let Some(network) = NetworkReport::parse(carried.as_encoded_bytes())
+            {
+                apply_network(network);
+            }
+            if let Some(carried) = std::env::var_os(STORAGE_ENV)
+                && let Some(storage) = StorageReport::parse(carried.as_encoded_bytes())
+            {
+                apply_storage(storage);
+            }
+            apply_off_wifi(std::env::var_os(OFF_WIFI_ENV).is_some_and(|value| value == "1"));
+            let spawned = std::thread::Builder::new()
+                .name("android-host-out".into())
+                .spawn(move || {
+                    outbox.drain_into(|line| {
+                        let mut stdout = io::stdout().lock();
+                        stdout.write_all(line)?;
+                        stdout.flush()
+                    });
+                });
+            if let Err(error) = spawned {
+                warn!(%error, "could not start the Android host writer");
+            }
+            let spawned = std::thread::Builder::new()
+                .name("android-host-in".into())
+                .spawn(|| {
+                    read_app_lines(io::stdin().lock(), apply);
+                    info!("the Android app closed the server's stdin; stopping");
+                    close();
+                });
+            if let Err(error) = spawned {
+                warn!(%error, "could not start the Android host reader");
+            }
+        }
+
+        static INSTANCE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
+
+        // Takes the data directory's instance lock before the database opens,
+        // waiting while a server Android is still stopping holds it, and holds
+        // it for the life of the process.
+        pub(crate) async fn hold_instance_lock(dir: std::path::PathBuf) -> io::Result<()> {
+            let inherited = std::env::var(instance_lock::LOCK_FD_ENV)
+                .ok()
+                .and_then(|fd| fd.parse().ok());
+            let file = tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&dir)?;
+                instance_lock::acquire(&dir, inherited, || {
+                    info!("waiting for the previous Weaver server to finish shutting down");
+                })
+            })
+            .await
+            .map_err(io::Error::other)??;
+            let _ = INSTANCE_LOCK.set(file);
+            Ok(())
+        }
+
+        mod instance_lock_exec {
+            use super::*;
+
+            // The lock descriptor stays open across the exec, and its number
+            // goes in the environment for the new image to adopt.
+            pub(super) fn carry_across_exec(command: &mut std::process::Command) {
+                use std::os::fd::AsRawFd;
+                let Some(file) = INSTANCE_LOCK.get() else {
+                    return;
+                };
+                match instance_lock::set_close_on_exec(file, false) {
+                    Ok(()) => {
+                        command.env(instance_lock::LOCK_FD_ENV, file.as_raw_fd().to_string());
+                    }
+                    Err(error) => {
+                        warn!(%error, "could not hand the instance lock across the restart")
+                    }
+                }
+            }
+
+            // The exec failed: no child process may hold the lock.
+            pub(crate) fn exec_failed() {
+                if let Some(file) = INSTANCE_LOCK.get() {
+                    let _ = instance_lock::set_close_on_exec(file, true);
+                }
+            }
+        }
+        pub(crate) use instance_lock_exec::exec_failed;
+
+        // Hands the last network and storage reports, and the instance lock, to
+        // the process that starts in this one's place.
+        pub(crate) fn carry_across_exec(command: &mut std::process::Command) {
+            if let Some(network) = NETWORK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            {
+                command.env(NETWORK_ENV, network.to_line());
+            }
+            if let Some(storage) = STORAGE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            {
+                command.env(STORAGE_ENV, storage.to_line());
+            }
+            command.env(OFF_WIFI_ENV, if off_wifi() { "1" } else { "0" });
+            instance_lock_exec::carry_across_exec(command);
+        }
+    }
+
+    // On iOS the server runs inside the app: each message goes to a callback,
+    // and the app's lines come in by a call. Nothing restarts in place, and
+    // the system runs the app once, so no lock is held.
+    #[cfg(target_os = "ios")]
+    mod in_process {
+        use std::sync::Mutex;
+
+        use super::*;
+
+        pub(crate) type AppCallback = Box<dyn FnMut(&[u8]) + Send>;
+
+        // Held for the length of each call, so once `release_app` returns no
+        // call is running and none follows.
+        static APP: Mutex<Option<AppCallback>> = Mutex::new(None);
+
+        // Names who the server's messages go to. Before the server starts.
+        pub(crate) fn register_app(callback: AppCallback) {
+            *APP.lock().unwrap_or_else(PoisonError::into_inner) = Some(callback);
+        }
+
+        // Ends the messages to the app.
+        pub(crate) fn release_app() {
+            *APP.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            if let Some(outbox) = OUTBOX.get() {
+                outbox.close();
+            }
+        }
+
+        // Opens the channel: the thread that hands the app its messages. Once.
+        pub(crate) fn start() {
+            let outbox = Arc::new(Outbox::default());
+            if OUTBOX.set(Arc::clone(&outbox)).is_err() {
+                return;
+            }
+            let spawned = std::thread::Builder::new()
+                .name("ios-host-out".into())
+                .spawn(move || {
+                    outbox.drain_into(|line| {
+                        match APP.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+                            Some(app) => {
+                                app(json_of(line));
+                                Ok(())
+                            }
+                            None => Err(io::ErrorKind::BrokenPipe.into()),
+                        }
+                    });
+                });
+            if let Err(error) = spawned {
+                warn!(%error, "could not start the iOS host writer");
+            }
+        }
+
+        // One JSON line from the app.
+        pub(crate) fn deliver_app_line(line: &[u8]) {
+            if let Some(line) = parse_app_line(line) {
+                apply(line);
+            }
+        }
+
+        // Stops the server, as the end of stdin does on Android.
+        pub(crate) fn close_host() {
+            info!("the iOS app asked the server to stop");
+            close();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1108,6 +1245,41 @@ mod tests {
             }),
             "WEAVER_ANDROID {\"type\":\"finished\",\"id\":7,\"name\":\"a.mkv\",\"status\":\"partial\"}\n"
         );
+    }
+
+    #[test]
+    fn a_message_handed_over_is_the_json_object_alone() {
+        assert_eq!(
+            json_of(line(&Message::SetupComplete).as_bytes()),
+            b"{\"type\":\"setup_complete\"}"
+        );
+        // Only the ends go: a name that reads like a line keeps its text.
+        let text = line(&Message::Finished {
+            id: 1,
+            name: "WEAVER_ANDROID x\n",
+            status: FinishedStatus::Complete,
+        });
+        assert_eq!(
+            json_of(text.as_bytes()),
+            b"{\"type\":\"finished\",\"id\":1,\"name\":\"WEAVER_ANDROID x\\n\",\"status\":\"complete\"}"
+        );
+    }
+
+    #[test]
+    fn a_line_handed_over_is_held_to_the_readers_bound() {
+        let off = b"{\"type\":\"wifi\",\"off\":true}";
+        assert_eq!(parse_app_line(off), Some(AppLine::OffWifi(true)));
+        // The newline a stream's line ends with is not counted.
+        let mut longest = off.to_vec();
+        longest.resize(MAX_LINE_BYTES, b' ');
+        longest.push(b'\n');
+        assert_eq!(parse_app_line(&longest), Some(AppLine::OffWifi(true)));
+        let mut too_long = off.to_vec();
+        too_long.resize(MAX_LINE_BYTES + 1, b' ');
+        assert_eq!(parse_app_line(&too_long), None);
+        assert_eq!(parse_app_line(b""), None);
+        assert_eq!(parse_app_line(b"not json"), None);
+        assert_eq!(parse_app_line(b"{\"type\":\"later\"}"), None);
     }
 
     // A name with a newline in it cannot write a line of its own.
@@ -1170,6 +1342,20 @@ mod tests {
         assert_eq!(writes, 1);
         outbox.send(&Message::SetupComplete);
         assert!(outbox.waiting.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_closed_outbox_ends_the_writer_and_drops_what_waits() {
+        let outbox = Outbox::default();
+        outbox.send(&Message::SetupComplete);
+        outbox.close();
+        outbox.send(&Message::SetupComplete);
+        let mut writes = 0;
+        outbox.drain_into(|_| {
+            writes += 1;
+            Ok(())
+        });
+        assert_eq!(writes, 0);
     }
 
     #[test]

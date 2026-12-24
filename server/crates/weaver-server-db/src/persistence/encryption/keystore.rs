@@ -175,7 +175,7 @@ pub fn platform_keystores(_data_dir: Option<PathBuf>) -> Vec<Box<dyn KeyStore>> 
 
     #[cfg(target_os = "linux")]
     stores.push(Box::new(super::linux::DockerSecret));
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
     if let Some(dir) = _data_dir {
         stores.push(Box::new(super::key_file::KeyFile::new(dir)));
     }

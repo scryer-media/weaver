@@ -57,13 +57,13 @@ pub fn operating_system_boot_time() -> Option<std::time::SystemTime> {
 // The observation and the judgement both live in the shared crate; this binds
 // them to Weaver's environment markers, registry key and write-probe prefix.
 pub fn collect_installation_assessment() -> InstallationAssessment {
-    // On Android the app package owns the binary and replaces it: Weaver
+    // On Android and iOS the app package owns the binary and replaces it: Weaver
     // never upgrades itself there, and probes nothing to decide so.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         InstallationAssessment::default()
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         application_updater::evidence::collect_installation_assessment(&WEAVER_PRODUCT)
     }

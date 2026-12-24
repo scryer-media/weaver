@@ -754,7 +754,7 @@ fn checks_run_unless_the_environment_or_the_platform_turns_them_off() {
         assert_eq!(
             release_checks_off(true, value),
             Some(ChecksOffReason::NotOfferedOnPlatform),
-            "Android never checks, whatever the environment says"
+            "a phone app never checks, whatever the environment says"
         );
     }
 }

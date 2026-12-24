@@ -6,6 +6,13 @@ edition.workspace = true
 license-file.workspace = true
 repository.workspace = true
 
+# The server itself. The `weaver` program calls into it, and the iOS app links
+# it: a build for iOS asks for a static library with `cargo rustc --lib
+# --crate-type staticlib`.
+[lib]
+name = "weaver_app"
+path = "src/lib.rs"
+
 [[bin]]
 name = "weaver"
 path = "src/main.rs"
@@ -102,11 +109,11 @@ tokio = { workspace = true, features = ["test-util"] }
 # connection, never through a one-shot router call.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
 
-# Every target but Windows allocates through jemalloc; see
+# Every target but Windows and iOS allocates through jemalloc; see
 # `allocator_jemalloc`. jemalloc fixes its page size at compile time, so the
 # release build sets `JEMALLOC_SYS_WITH_LG_PAGE` for each target it
 # cross-compiles.
-[target.'cfg(not(target_os = "windows"))'.dependencies]
+[target.'cfg(not(any(target_os = "windows", target_os = "ios")))'.dependencies]
 tikv-jemallocator = { version = "0.8", default-features = false }
 tikv-jemalloc-sys = { version = "0.8", default-features = false }
 

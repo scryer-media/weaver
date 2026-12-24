@@ -1415,7 +1415,7 @@ pub(super) async fn setup_handler(
             }
         }
         challenge.consume();
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         crate::android_host::setup_complete();
         auth_cache.replace(Some(login));
         if !security.trust_env_pinned {

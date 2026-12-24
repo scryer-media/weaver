@@ -55,8 +55,9 @@ const ENV_UPDATE_CHECK: &str = "WEAVER_UPDATE_CHECK";
 pub(crate) enum ChecksOffReason {
     // The operator set `WEAVER_UPDATE_CHECK=0`.
     TurnedOffByEnvironment,
-    // The platform updates Weaver another way. On Android the app package is
-    // updated by the store or by hand, never prompted from inside Weaver.
+    // The platform updates Weaver another way. On Android and iOS the app
+    // package is updated by the store or by hand, never prompted from inside
+    // Weaver.
     NotOfferedOnPlatform,
 }
 
@@ -73,10 +74,10 @@ impl ChecksOffReason {
     }
 }
 
-// Whether a process may poll for releases, from whether it runs on Android
-// and the value of `WEAVER_UPDATE_CHECK`. `None` means checks run.
-fn release_checks_off(is_android: bool, env_value: Option<&str>) -> Option<ChecksOffReason> {
-    if is_android {
+// Whether a process may poll for releases, from whether it runs inside a
+// phone app and the value of `WEAVER_UPDATE_CHECK`. `None` means checks run.
+fn release_checks_off(in_phone_app: bool, env_value: Option<&str>) -> Option<ChecksOffReason> {
+    if in_phone_app {
         return Some(ChecksOffReason::NotOfferedOnPlatform);
     }
     env_value
@@ -88,7 +89,7 @@ fn release_checks_off(is_android: bool, env_value: Option<&str>) -> Option<Check
 // an operator who turns the check off expects it to stay off for the run.
 fn release_checks_off_here() -> Option<ChecksOffReason> {
     release_checks_off(
-        cfg!(target_os = "android"),
+        cfg!(any(target_os = "android", target_os = "ios")),
         std::env::var(ENV_UPDATE_CHECK).ok().as_deref(),
     )
 }
