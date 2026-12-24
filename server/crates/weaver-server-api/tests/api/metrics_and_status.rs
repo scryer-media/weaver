@@ -119,6 +119,7 @@ fn history_job(job_id: u64, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,

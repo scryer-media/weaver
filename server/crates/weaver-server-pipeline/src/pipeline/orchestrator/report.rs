@@ -313,6 +313,7 @@ impl Pipeline {
         Some(JobInfo {
             send_wait: self.share_sends.wait_of(job_id),
             output_share: self.share_sends.output_of(job_id),
+            failure: self.share_sends.failure_of(job_id),
             job_id: state.job_id,
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),

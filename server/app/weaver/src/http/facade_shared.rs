@@ -183,17 +183,21 @@ pub(super) fn failure_kind_for(
     error: Option<&str>,
     health: u32,
 ) -> Option<HistoryFailureKind> {
-    failed.then(|| kept.unwrap_or_else(|| HistoryFailureKind::derive(None, None, error, health, 0)))
+    failed.then(|| {
+        kept.unwrap_or_else(|| HistoryFailureKind::derive(None, None, None, error, health, 0))
+    })
 }
 
-// The kind a terminal job's own status names before its history row holds
-// one: a partial delivery's is the unpack it fell short in.
+// The kind a terminal job's own report names before its history row holds
+// one: a failed send's is the move, and a partial delivery's the unpack it
+// fell short in.
 pub(super) fn implied_failure_kind(
     job: &weaver_server_core::JobInfo,
 ) -> Option<HistoryFailureKind> {
-    job.status.shortfall_stage().map(|stage| {
-        HistoryFailureKind::derive(Some(stage), None, job.error.as_deref(), job.health, 0)
-    })
+    let send = job.failure.as_ref().map(|failure| failure.code);
+    let stage = job.status.shortfall_stage();
+    (send.is_some() || stage.is_some())
+        .then(|| HistoryFailureKind::derive(send, stage, None, job.error.as_deref(), job.health, 0))
 }
 
 // The release name a job shows: its original title, else its own name.

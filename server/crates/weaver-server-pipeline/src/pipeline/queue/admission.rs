@@ -274,6 +274,7 @@ pub fn initial_info(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: id,
         protocol: crate::jobs::Protocol::Nzb,
         job_hash: Some(hash),

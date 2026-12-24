@@ -1479,6 +1479,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
@@ -1503,6 +1504,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     .unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 101,
         job_hash: None,
@@ -1594,6 +1596,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
@@ -1684,6 +1687,7 @@ async fn nzbget_history_reports_the_folder_named_after_the_original_title() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 110,
         job_hash: None,
@@ -4776,6 +4780,7 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
         JobId(10_000),
         &weaver_server_core::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: 10_000,
             job_hash: None,
@@ -4857,6 +4862,7 @@ async fn job_output_file_download_handler_streams_history_file() {
     std::fs::write(&file_path, b"video-bytes").unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 10_001,
         job_hash: None,
@@ -6781,6 +6787,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 44,
         job_hash: None,
         name: "Locked.Release".into(),

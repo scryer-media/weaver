@@ -415,6 +415,7 @@ fn job(id: u64, status: JobStatus) -> JobInfo {
         metadata: Vec::new().into(),
         output_dir: None,
         output_share: None,
+        failure: None,
         send_wait: None,
         error,
         download_wait_reason: None,
@@ -452,6 +453,7 @@ fn finished(id: u64, status: HistoryStatus) -> JobHistoryRow {
         server_attribution: None,
         archived_at: None,
         output_share: None,
+        failure: None,
     }
 }
 

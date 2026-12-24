@@ -67,6 +67,11 @@ pub struct HistoryItem {
     /// on this machine.
     #[serde(default)]
     pub output_share: Option<crate::jobs::types::OutputShareGql>,
+    /// Why the job's files could not be sent to its SMB share. Null for a job
+    /// that failed for anything else, and for one that failed before this was
+    /// kept.
+    #[serde(default)]
+    pub failure: Option<crate::jobs::types::ShareSendFailureGql>,
     pub created_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
@@ -831,6 +836,7 @@ fn history_item_from_display(
         client_request_id,
         output_dir: row.output_dir.clone(),
         output_share: row.output_share.as_ref().map(Into::into),
+        failure: row.failure.as_ref().map(Into::into),
         created_at: secs_to_datetime(row.created_at),
         completed_at: secs_to_datetime(row.completed_at),
         attention: attention_for_history_row(row, state),

@@ -221,6 +221,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: job_id.0,
             job_hash: None,
             name: "ember".to_owned(),
@@ -441,6 +442,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
     let job_id = JobId(7);
     let row = crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: job_id.0,
         job_hash: None,
         name: "many".to_owned(),
@@ -698,6 +700,7 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: job_id.0,
             job_hash: None,
             name: "set".to_owned(),
@@ -1195,6 +1198,7 @@ pub(super) fn history_row(
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: job_id.0,
         job_hash: None,
         name: "set".to_owned(),

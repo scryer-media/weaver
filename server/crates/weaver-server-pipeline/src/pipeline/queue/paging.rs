@@ -120,6 +120,7 @@ pub fn state_only(job: &JobInfo) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: job.job_id,
         protocol: job.protocol,
         job_hash: None,
@@ -210,6 +211,7 @@ impl JobView<'_> {
         JobInfo {
             send_wait: job.send_wait,
             output_share: job.output_share.clone(),
+            failure: job.failure.clone(),
             job_id: job.job_id,
             protocol: job.protocol,
             job_hash: job.job_hash,

@@ -24,6 +24,8 @@ pub struct MemoryShares {
     gates: Mutex<BTreeMap<u32, Arc<Semaphore>>>,
     connects: Mutex<Vec<u32>>,
     refused: AtomicUsize,
+    // What the next connection is answered with, instead of a share.
+    answer: Mutex<Option<ShareError>>,
 }
 
 impl MemoryShares {
@@ -46,6 +48,10 @@ impl MemoryShares {
     pub fn refuse_next(&self) {
         self.refused.fetch_add(1, Ordering::SeqCst);
     }
+
+    pub fn answer_next(&self, error: ShareError) {
+        *self.answer.lock().unwrap() = Some(error);
+    }
 }
 
 #[async_trait::async_trait]
@@ -63,6 +69,9 @@ impl ShareConnector for MemoryShares {
             .is_ok()
         {
             return Err(ShareError::ConnectionLost);
+        }
+        if let Some(error) = self.answer.lock().unwrap().take() {
+            return Err(error);
         }
         Ok(self.get(share.id).share())
     }

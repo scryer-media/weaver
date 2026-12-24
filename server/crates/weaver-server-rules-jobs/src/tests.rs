@@ -279,6 +279,7 @@ fn info(id: u64) -> JobInfo {
         metadata: Default::default(),
         output_dir: Some("/data/job".to_owned()),
         output_share: None,
+        failure: None,
         send_wait: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -315,6 +316,7 @@ fn known_to_tags(db: &Database, id: u64) {
         server_attribution: None,
         archived_at: None,
         output_share: None,
+        failure: None,
     })
     .unwrap();
 }

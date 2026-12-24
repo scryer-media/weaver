@@ -11,7 +11,7 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
 
 pub use super::queries::HistoryFileState;
 use super::queries::{
@@ -30,7 +30,8 @@ const JOB_HISTORY_SELECT: &str =
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
-        output_share_id, output_share_host, output_share_name, output_share_path
+        output_share_id, output_share_host, output_share_name, output_share_path,
+        failure_code, failure_file
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
@@ -39,7 +40,7 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
         h.archived_at, h.release_name, h.output_share_id, h.output_share_host,
-        h.output_share_name, h.output_share_path
+        h.output_share_name, h.output_share_path, h.failure_code, h.failure_file
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -933,7 +934,25 @@ pub fn job_history_row_from_sql(
         protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
         output_share: output_share_from_sql(&row)?,
+        failure: failure_from_sql(&row)?,
     })
+}
+
+// Why a row's send to its share failed. A code this build does not know reads
+// as none, and the row then has its text alone.
+fn failure_from_sql(
+    row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+) -> Result<Option<ShareSendFailure>, StateError> {
+    let Some(code) = row
+        .opt_text("failure_code")?
+        .and_then(|code| ShareSendFailureCode::from_persisted(&code))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ShareSendFailure {
+        code,
+        file: row.opt_text("failure_file")?,
+    }))
 }
 
 // A row's share location: all four columns, or none.

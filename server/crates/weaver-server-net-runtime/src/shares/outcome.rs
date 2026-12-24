@@ -5,7 +5,7 @@
 // goes through later with nothing changed, or it has failed.
 
 use smb_share::{Command, DialRefused, NameRefused, ShareError};
-use weaver_server_jobs::jobs::share_send::SendWait;
+use weaver_server_jobs::jobs::share_send::{SendWait, ShareSendFailure, ShareSendFailureCode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcome {
@@ -125,6 +125,59 @@ impl From<SendFailure> for SendOutcome {
 impl From<SendWait> for SendOutcome {
     fn from(wait: SendWait) -> Self {
         Self::Wait(wait)
+    }
+}
+
+// What is stored and shown of a failure. A status, a size and a count of bytes
+// are left to the message.
+impl From<&SendFailure> for ShareSendFailure {
+    fn from(failure: &SendFailure) -> Self {
+        let of = |code| Self { code, file: None };
+        let about = |code, file: &String| Self {
+            code,
+            file: Some(file.clone()),
+        };
+        match failure {
+            SendFailure::SignInRefused => of(ShareSendFailureCode::SignInRefused),
+            SendFailure::SessionRefused => of(ShareSendFailureCode::SessionRefused),
+            SendFailure::AccessDenied => of(ShareSendFailureCode::AccessDenied),
+            SendFailure::EncryptionUnavailable => of(ShareSendFailureCode::EncryptionUnavailable),
+            SendFailure::EncryptionRequired => of(ShareSendFailureCode::EncryptionRequired),
+            SendFailure::ShareNotFound => of(ShareSendFailureCode::ShareNotFound),
+            SendFailure::NameInvalid { file, why: _ } => {
+                about(ShareSendFailureCode::NameInvalid, file)
+            }
+            SendFailure::Tampered => of(ShareSendFailureCode::Tampered),
+            SendFailure::VerifyFailed { file } => about(ShareSendFailureCode::VerifyFailed, file),
+            SendFailure::ShareGone => of(ShareSendFailureCode::ShareGone),
+            SendFailure::Protocol(fault) => of((*fault).into()),
+            SendFailure::LocalRead { file } => about(ShareSendFailureCode::LocalRead, file),
+        }
+    }
+}
+
+impl From<ProtocolFault> for ShareSendFailureCode {
+    fn from(fault: ProtocolFault) -> Self {
+        match fault {
+            ProtocolFault::Status { .. } => Self::UnexpectedStatus,
+            ProtocolFault::Malformed => Self::MalformedReply,
+            ProtocolFault::NotFound => Self::MissingOnShare,
+            ProtocolFault::AlreadyExists => Self::AlreadyExists,
+            ProtocolFault::NotADirectory => Self::NotADirectory,
+            ProtocolFault::IsADirectory => Self::IsADirectory,
+            ProtocolFault::DirectoryNotEmpty => Self::DirectoryNotEmpty,
+            ProtocolFault::LinksUnsupported => Self::LinksUnsupported,
+            ProtocolFault::CopyUnsupported => Self::CopyUnsupported,
+            ProtocolFault::DifferentShare => Self::DifferentShare,
+            ProtocolFault::TooLarge { .. } => Self::TooLarge,
+            ProtocolFault::ResumeRefused => Self::ResumeRefused,
+            ProtocolFault::CheckpointUnreadable => Self::CheckpointUnreadable,
+            ProtocolFault::IsALink => Self::IsALink,
+            ProtocolFault::ShortWrite { .. } => Self::ShortWrite,
+            ProtocolFault::FlushUnsupported => Self::FlushUnsupported,
+            ProtocolFault::SparseUnsupported => Self::SparseUnsupported,
+            ProtocolFault::ReserveUnsupported => Self::ReserveUnsupported,
+        }
     }
 }
 
@@ -331,11 +384,63 @@ mod tests {
                 protocol(ProtocolFault::ReserveUnsupported),
             ),
         ];
+        let mut codes = std::collections::HashSet::new();
         for (error, outcome) in table {
+            if let SendOutcome::Fail(failure) = &outcome {
+                codes.insert(ShareSendFailure::from(failure).code);
+            }
             assert_eq!(
                 SendOutcome::of(error.clone(), "a/b.mkv"),
                 outcome,
                 "{error:?}"
+            );
+        }
+        // Two causes are Weaver's own and come of no share error.
+        for own in [
+            SendFailure::ShareGone,
+            SendFailure::LocalRead { file: file() },
+        ] {
+            codes.insert(ShareSendFailure::from(&own).code);
+        }
+        assert_eq!(codes.len(), ShareSendFailureCode::ALL.len());
+    }
+
+    #[test]
+    fn a_failure_about_a_file_names_it() {
+        let file = || "a/b.mkv".to_string();
+        for (failure, code, about) in [
+            (
+                SendFailure::VerifyFailed { file: file() },
+                ShareSendFailureCode::VerifyFailed,
+                Some(file()),
+            ),
+            (
+                SendFailure::NameInvalid {
+                    file: file(),
+                    why: NameRefused::TooLong,
+                },
+                ShareSendFailureCode::NameInvalid,
+                Some(file()),
+            ),
+            (
+                SendFailure::LocalRead { file: file() },
+                ShareSendFailureCode::LocalRead,
+                Some(file()),
+            ),
+            (
+                SendFailure::SignInRefused,
+                ShareSendFailureCode::SignInRefused,
+                None,
+            ),
+            (
+                SendFailure::Protocol(ProtocolFault::AlreadyExists),
+                ShareSendFailureCode::AlreadyExists,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                ShareSendFailure::from(&failure),
+                ShareSendFailure { code, file: about }
             );
         }
     }
