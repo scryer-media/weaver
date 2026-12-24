@@ -280,6 +280,26 @@ test("a share picked after a sign-in is saved at once and has focus in the list"
   await context.close();
 });
 
+test("text sent to a field the arrows came to goes in whole, and OK is not needed first", async () => {
+  const { page, context, errors } = await openShares();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-shareUsername");
+  const field = page.getByTestId("field-shareUsername");
+  assert.equal(await field.evaluate((field) => field.readOnly), true);
+  await page.keyboard.type("media user");
+  assert.equal(await field.inputValue(), "media user");
+  // The arrows leave it as before, and the next field waits as this one did.
+  await walk(page, [["ArrowDown", "field-sharePassword"]]);
+  assert.equal(
+    await page
+      .getByTestId("field-sharePassword")
+      .evaluate((field) => field.readOnly),
+    true,
+  );
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
 test("a refused sign-in says so, returns to the password, and can be tried again", async () => {
   const { page, context, errors } = await openShares();
   await answer(page, "SmbHostShares", {

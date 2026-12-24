@@ -742,6 +742,13 @@ function release(field: Field) {
   field.readOnly = false;
 }
 
+/** Whether a key puts a character in a field. */
+const writes = (event: KeyboardEvent) =>
+  [...event.key].length === 1 &&
+  !event.ctrlKey &&
+  !event.altKey &&
+  !event.metaKey;
+
 /**
  * Started once inside the TV app: a field reached with the arrows does not
  * call up the on-screen keyboard, which would take the arrows from the page
@@ -774,8 +781,14 @@ export function holdKeyboardUntilEnter(target: Document = document) {
     "keydown",
     (event) => {
       const field = typedField(event.target);
-      if (event.key !== "Enter" || field === null || !field.hasAttribute(HELD))
+      if (field === null || !field.hasAttribute(HELD)) return;
+      // Text sent without a keyboard on the screen goes in, its first letter too.
+      if (writes(event)) {
+        release(field);
+        opened = field;
         return;
+      }
+      if (event.key !== "Enter") return;
       // OK calls up the keyboard; it does not also submit the field's form.
       event.preventDefault();
       event.stopPropagation();
