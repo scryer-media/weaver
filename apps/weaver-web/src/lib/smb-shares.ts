@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { Translate } from "@/lib/context/translate-context";
+
 export const DEFAULT_SMB_PORT = 445;
 
 /** A saved SMB share. Its password is never read back, only whether it has one. */
@@ -85,9 +87,119 @@ export type SmbShareOutcome =
 export type SmbSearchOutcome =
   "OK" | "ROUTE_DOWN" | "ROUTE_CANNOT_DISCOVER" | "SOCKET_REFUSED";
 
+const OUTCOME_KEYS: Record<SmbShareOutcome | SmbSearchOutcome, string> = {
+  OK: "next.shares.outcome.OK",
+  ROUTE_DOWN: "next.shares.outcome.ROUTE_DOWN",
+  ROUTE_CANNOT_DISCOVER: "next.shares.outcome.ROUTE_CANNOT_DISCOVER",
+  SOCKET_REFUSED: "next.shares.outcome.SOCKET_REFUSED",
+  SHARE_UNREACHABLE: "next.shares.outcome.SHARE_UNREACHABLE",
+  SHARE_FULL: "next.shares.outcome.SHARE_FULL",
+  QUOTA_FULL: "next.shares.outcome.QUOTA_FULL",
+  SHARE_BUSY: "next.shares.outcome.SHARE_BUSY",
+  SIGN_IN_REFUSED: "next.shares.outcome.SIGN_IN_REFUSED",
+  SESSION_REFUSED: "next.shares.outcome.SESSION_REFUSED",
+  ACCESS_DENIED: "next.shares.outcome.ACCESS_DENIED",
+  ENCRYPTION_UNAVAILABLE: "next.shares.outcome.ENCRYPTION_UNAVAILABLE",
+  ENCRYPTION_REQUIRED: "next.shares.outcome.ENCRYPTION_REQUIRED",
+  SHARE_NOT_FOUND: "next.shares.outcome.SHARE_NOT_FOUND",
+  TAMPERED: "next.shares.outcome.TAMPERED",
+  PROTOCOL_ERROR: "next.shares.outcome.PROTOCOL_ERROR",
+};
+
 /** Where the sentence for an outcome lives in the dictionary. */
 export const outcomeKey = (outcome: SmbShareOutcome | SmbSearchOutcome) =>
-  `next.shares.outcome.${outcome}`;
+  OUTCOME_KEYS[outcome];
+
+/** Why a job's files could not be sent to its share. */
+export type ShareSendFailureCode =
+  | "SIGN_IN_REFUSED"
+  | "SESSION_REFUSED"
+  | "ACCESS_DENIED"
+  | "ENCRYPTION_UNAVAILABLE"
+  | "ENCRYPTION_REQUIRED"
+  | "SHARE_NOT_FOUND"
+  | "SHARE_GONE"
+  | "NAME_INVALID"
+  | "TAMPERED"
+  | "VERIFY_FAILED"
+  | "LOCAL_READ"
+  | "UNEXPECTED_STATUS"
+  | "MALFORMED_REPLY"
+  | "MISSING_ON_SHARE"
+  | "ALREADY_EXISTS"
+  | "NOT_A_DIRECTORY"
+  | "IS_A_DIRECTORY"
+  | "DIRECTORY_NOT_EMPTY"
+  | "LINKS_UNSUPPORTED"
+  | "COPY_UNSUPPORTED"
+  | "DIFFERENT_SHARE"
+  | "TOO_LARGE"
+  | "RESUME_REFUSED"
+  | "CHECKPOINT_UNREADABLE"
+  | "IS_A_LINK"
+  | "SHORT_WRITE"
+  | "FLUSH_UNSUPPORTED"
+  | "SPARSE_UNSUPPORTED"
+  | "RESERVE_UNSUPPORTED";
+
+export interface ShareSendFailure {
+  code: ShareSendFailureCode;
+  /** The file or folder it was about, or null for a cause about none. */
+  file: string | null;
+}
+
+const FAILURE_KEYS: Record<ShareSendFailureCode, string> = {
+  SIGN_IN_REFUSED: "next.shares.outcome.SIGN_IN_REFUSED",
+  SESSION_REFUSED: "next.shares.outcome.SESSION_REFUSED",
+  ACCESS_DENIED: "next.shares.outcome.ACCESS_DENIED",
+  ENCRYPTION_UNAVAILABLE: "next.shares.outcome.ENCRYPTION_UNAVAILABLE",
+  ENCRYPTION_REQUIRED: "next.shares.outcome.ENCRYPTION_REQUIRED",
+  SHARE_NOT_FOUND: "next.shares.outcome.SHARE_NOT_FOUND",
+  SHARE_GONE: "next.shares.failure.SHARE_GONE",
+  NAME_INVALID: "next.shares.failure.NAME_INVALID",
+  TAMPERED: "next.shares.outcome.TAMPERED",
+  VERIFY_FAILED: "next.shares.failure.VERIFY_FAILED",
+  LOCAL_READ: "next.shares.failure.LOCAL_READ",
+  UNEXPECTED_STATUS: "next.shares.failure.UNEXPECTED_STATUS",
+  MALFORMED_REPLY: "next.shares.outcome.PROTOCOL_ERROR",
+  MISSING_ON_SHARE: "next.shares.failure.MISSING_ON_SHARE",
+  ALREADY_EXISTS: "next.shares.failure.ALREADY_EXISTS",
+  NOT_A_DIRECTORY: "next.shares.failure.NOT_A_DIRECTORY",
+  IS_A_DIRECTORY: "next.shares.failure.IS_A_DIRECTORY",
+  DIRECTORY_NOT_EMPTY: "next.shares.failure.DIRECTORY_NOT_EMPTY",
+  LINKS_UNSUPPORTED: "next.shares.failure.LINKS_UNSUPPORTED",
+  COPY_UNSUPPORTED: "next.shares.failure.COPY_UNSUPPORTED",
+  DIFFERENT_SHARE: "next.shares.failure.DIFFERENT_SHARE",
+  TOO_LARGE: "next.shares.failure.TOO_LARGE",
+  RESUME_REFUSED: "next.shares.failure.RESUME_REFUSED",
+  CHECKPOINT_UNREADABLE: "next.shares.failure.CHECKPOINT_UNREADABLE",
+  IS_A_LINK: "next.shares.failure.IS_A_LINK",
+  SHORT_WRITE: "next.shares.failure.SHORT_WRITE",
+  FLUSH_UNSUPPORTED: "next.shares.failure.FLUSH_UNSUPPORTED",
+  SPARSE_UNSUPPORTED: "next.shares.failure.SPARSE_UNSUPPORTED",
+  RESERVE_UNSUPPORTED: "next.shares.failure.RESERVE_UNSUPPORTED",
+};
+
+/** Where the sentence for a failed send lives in the dictionary. */
+export const sendFailureKey = (code: ShareSendFailureCode) =>
+  FAILURE_KEYS[code];
+
+/**
+ * Why a job failed: the sentence for its code with the file it names, and the
+ * server's own text for a job with no code, or with one this build has no
+ * sentence for.
+ */
+export function jobFailureText(
+  t: Translate,
+  job: { error?: string | null; failure?: ShareSendFailure | null },
+): string | null {
+  const { failure } = job;
+  if (failure && failure.code in FAILURE_KEYS) {
+    const sentence = t(sendFailureKey(failure.code));
+    return failure.file ? `${sentence}: ${failure.file}` : sentence;
+  }
+  return job.error || null;
+}
 
 export interface SmbShareTestResult {
   outcome: SmbShareOutcome;

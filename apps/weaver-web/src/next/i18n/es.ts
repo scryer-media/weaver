@@ -5017,4 +5017,67 @@ export const nextEs: LocaleDictionary = {
     "Las respuestas del servidor no superan la comprobación de firma",
   "next.shares.outcome.PROTOCOL_ERROR":
     "El servidor incumplió el protocolo SMB",
+  "next.shares.failure.SHARE_GONE":
+    "La categoría ya no envía a este recurso compartido",
+  "next.shares.failure.NAME_INVALID":
+    "El recurso compartido no admite el nombre",
+  "next.shares.failure.VERIFY_FAILED":
+    "El archivo del recurso compartido difiere del del trabajo",
+  "next.shares.failure.LOCAL_READ":
+    "No se pudo leer un archivo en el equipo de Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "El servidor dio una respuesta inesperada",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Falta un archivo o una carpeta en el recurso compartido",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Otro archivo del recurso compartido tiene ese nombre",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "En el recurso compartido hay un archivo donde va una carpeta",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "En el recurso compartido hay una carpeta donde va un archivo",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Una carpeta del recurso compartido no está vacía",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "El servidor no admite enlaces duros",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "El servidor no admite la copia de archivos",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Las rutas están en volúmenes distintos",
+  "next.shares.failure.TOO_LARGE":
+    "El archivo es demasiado grande para el servidor",
+  "next.shares.failure.RESUME_REFUSED": "La subida no se puede reanudar",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "No se puede leer la posición guardada de la subida",
+  "next.shares.failure.IS_A_LINK":
+    "En el recurso compartido hay un enlace donde va un archivo",
+  "next.shares.failure.SHORT_WRITE":
+    "El servidor escribió menos de lo que recibió",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "El servidor no admite forzar la escritura de archivos en el disco",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "El recurso compartido no admite archivos dispersos",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "El servidor no admite reservar espacio",
+  "next.refusal.NAME_TAKEN": "El nombre ya está en uso.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Introduce un nombre.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Introduce un servidor.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Introduce solo el nombre o la dirección del servidor.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "El puerto debe estar entre 1 y 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Introduce un recurso compartido.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "El nombre del recurso compartido no puede tener una barra.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Introduce un nombre de usuario.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "El recurso compartido ya no existe.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "La categoría {{category}} envía sus trabajos a este recurso compartido.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "No se pudo guardar la contraseña.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "No se pudo leer la contraseña guardada.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "La carpeta del recurso compartido no es válida.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Elige un recurso compartido guardado o un servidor, no ambos.",
 };

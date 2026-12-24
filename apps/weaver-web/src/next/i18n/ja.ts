@@ -4956,4 +4956,61 @@ export const nextJa: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "サーバーにその共有はありません",
   "next.shares.outcome.TAMPERED": "サーバーの応答が署名の検証に失敗しました",
   "next.shares.outcome.PROTOCOL_ERROR": "サーバーがSMBプロトコルに違反しました",
+  "next.shares.failure.SHARE_GONE":
+    "カテゴリの送信先がこの共有ではなくなりました",
+  "next.shares.failure.NAME_INVALID": "共有ではこの名前を使用できません",
+  "next.shares.failure.VERIFY_FAILED":
+    "共有上のファイルがジョブのファイルと異なります",
+  "next.shares.failure.LOCAL_READ":
+    "Weaverのマシンでファイルを読み取れませんでした",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "サーバーが予期しない応答を返しました",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "共有にファイルまたはフォルダーがありません",
+  "next.shares.failure.ALREADY_EXISTS":
+    "共有に同じ名前の別のファイルがあります",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "共有でフォルダーを置く場所にファイルがあります",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "共有でファイルを置く場所にフォルダーがあります",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "共有のフォルダーが空ではありません",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "サーバーがハードリンクに対応していません",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "サーバーがファイルのコピーに対応していません",
+  "next.shares.failure.DIFFERENT_SHARE": "パスが別々のボリュームにあります",
+  "next.shares.failure.TOO_LARGE": "ファイルがサーバーの上限を超えています",
+  "next.shares.failure.RESUME_REFUSED": "アップロードを再開できません",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "保存されたアップロード位置を読み取れません",
+  "next.shares.failure.IS_A_LINK": "共有でファイルを置く場所にリンクがあります",
+  "next.shares.failure.SHORT_WRITE":
+    "サーバーが書き込んだ量が送信量より少なくなっています",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "サーバーがファイルのフラッシュに対応していません",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "共有がスパースファイルに対応していません",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "サーバーが領域の予約に対応していません",
+  "next.refusal.NAME_TAKEN": "この名前はすでに使われています。",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "名前を入力してください。",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "サーバーを入力してください。",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "サーバーは名前またはアドレスだけを入力してください。",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "ポートは1～65535で指定してください。",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "共有を入力してください。",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "共有の名前にスラッシュは使えません。",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "ユーザー名を入力してください。",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "この共有はもう存在しません。",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "カテゴリ「{{category}}」がこの共有にジョブを送信しています。",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "パスワードを保存できませんでした。",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "保存されたパスワードを読み取れませんでした。",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "共有上のフォルダーが無効です。",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "保存済みの共有とサーバーのどちらか一方を選んでください。",
 };

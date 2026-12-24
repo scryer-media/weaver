@@ -7,10 +7,12 @@ import test from "node:test";
 import {
   foundHost,
   hostSharesInput,
+  jobFailureText,
   NEW_SMB_SHARE,
   outcomeKey,
   pickedShare,
   serverName,
+  sendFailureKey,
   shareDestInput,
   shareDestText,
   shareLocation,
@@ -18,11 +20,14 @@ import {
   signInNeeds,
   smbShareForm,
   smbShareInput,
+  type ShareSendFailureCode,
   type SmbSearchOutcome,
   type SmbShare,
   type SmbShareOutcome,
 } from "../src/lib/smb-shares.ts";
+import { refusalMessage } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { englishTranslate } from "./english-translate.ts";
 
 const SAVED: SmbShare = {
   id: 4,
@@ -128,16 +133,18 @@ test("a category's destination is cleared by choosing no share", () => {
   assert.equal(shareDestText({ shareId: 9, folder: "tv" }, [SAVED]), "#9/tv");
 });
 
+const schema = readFileSync(
+  new URL("../../../api/graphql/schema.graphql", import.meta.url),
+  "utf8",
+);
+
+const values = (name: string) => {
+  const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
+  assert.ok(body, `${name} is in the schema`);
+  return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
+};
+
 test("every outcome the API answers has a sentence", () => {
-  const schema = readFileSync(
-    new URL("../../../api/graphql/schema.graphql", import.meta.url),
-    "utf8",
-  );
-  const values = (name: string) => {
-    const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
-    assert.ok(body, `${name} is in the schema`);
-    return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
-  };
   for (const outcome of [
     ...values("SmbShareTestOutcome"),
     ...values("SmbServerSearchOutcome"),
@@ -153,6 +160,65 @@ test("a refused session and required encryption are told apart from the rest", (
   assert.equal(
     told("ENCRYPTION_REQUIRED"),
     "The server requires encryption, which needs an account",
+  );
+});
+
+test("every cause of a failed send has a sentence", () => {
+  const codes = values("ShareSendFailureCode") as ShareSendFailureCode[];
+  assert.ok(codes.length > 0);
+  for (const code of codes) {
+    const key = sendFailureKey(code);
+    assert.ok(nextEn[key], `${code}: ${key}`);
+  }
+});
+
+test("a failed job says its cause, and the server's text when it has none", () => {
+  const error = "could not send the files to the share: the server said so";
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "ACCESS_DENIED", file: null },
+    }),
+    "The account may not use the share",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "VERIFY_FAILED", file: "season/one.mkv" },
+    }),
+    "The file on the share differs from the job's: season/one.mkv",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, { error, failure: null }),
+    error,
+  );
+  assert.equal(jobFailureText(englishTranslate, { error }), error);
+  assert.equal(jobFailureText(englishTranslate, { error: null }), null);
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "LATER" as ShareSendFailureCode, file: null },
+    }),
+    error,
+  );
+});
+
+test("a share in use says which category sends to it", () => {
+  const message = "the server's own words";
+  assert.equal(
+    refusalMessage(englishTranslate, {
+      message,
+      graphQLErrors: [
+        {
+          message,
+          extensions: {
+            code: "SMB_SHARE_IN_USE",
+            params: { category: "tv" },
+          },
+        },
+      ],
+    }),
+    "The category tv sends its jobs to this share.",
   );
 });
 

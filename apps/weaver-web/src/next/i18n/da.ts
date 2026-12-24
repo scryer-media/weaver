@@ -4886,4 +4886,58 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Serveren brød SMB-protokollen",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorien sender ikke længere til denne deling",
+  "next.shares.failure.NAME_INVALID": "Delingen kan ikke rumme navnet",
+  "next.shares.failure.VERIFY_FAILED":
+    "Filen på delingen er forskellig fra jobbets",
+  "next.shares.failure.LOCAL_READ":
+    "En fil kunne ikke læses på Weavers maskine",
+  "next.shares.failure.UNEXPECTED_STATUS": "Serveren gav et uventet svar",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "En fil eller mappe mangler på delingen",
+  "next.shares.failure.ALREADY_EXISTS": "En anden fil på delingen har navnet",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Der er en fil på delingen, hvor en mappe skal være",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Der er en mappe på delingen, hvor en fil skal være",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "En mappe på delingen er ikke tom",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Serveren understøtter ikke hårde links",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Serveren understøtter ikke kopiering af filer",
+  "next.shares.failure.DIFFERENT_SHARE": "Stierne er på forskellige drev",
+  "next.shares.failure.TOO_LARGE": "Filen er for stor til serveren",
+  "next.shares.failure.RESUME_REFUSED": "Uploaden kan ikke genoptages",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Uploadens gemte position kan ikke læses",
+  "next.shares.failure.IS_A_LINK":
+    "Der er et link på delingen, hvor en fil skal være",
+  "next.shares.failure.SHORT_WRITE": "Serveren skrev mindre, end den fik sendt",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Serveren understøtter ikke tømning af filer til disken",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Delingen understøtter ikke sparse-filer",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Serveren understøtter ikke reservation af plads",
+  "next.refusal.NAME_TAKEN": "Navnet er allerede taget.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Angiv et navn.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Angiv en server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Angiv kun serverens navn eller adresse.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Porten skal være mellem 1 og 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Angiv en deling.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Delingens navn må ikke indeholde en skråstreg.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Angiv et brugernavn.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Delingen findes ikke længere.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorien {{category}} sender sine job til denne deling.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Adgangskoden kunne ikke gemmes.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Den gemte adgangskode kunne ikke læses.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Mappen på delingen er ikke gyldig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Vælg en gemt deling eller en server, ikke begge.",
 };

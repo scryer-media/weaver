@@ -51,6 +51,11 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    error
+    failure {
+      code
+      file
+    }
     waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
@@ -138,6 +143,11 @@ export const HISTORY_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    error
+    failure {
+      code
+      file
+    }
     totalBytes
     health
     category: storedCategory
@@ -883,6 +893,10 @@ export const JOB_QUERY = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
@@ -895,6 +909,10 @@ export const JOB_QUERY = gql`
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -988,6 +1006,10 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
@@ -1000,6 +1022,10 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -1042,6 +1068,10 @@ const TV_JOB_FIELDS = `
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
         outputShare {
           host
@@ -1054,6 +1084,10 @@ const TV_JOB_FIELDS = `
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {

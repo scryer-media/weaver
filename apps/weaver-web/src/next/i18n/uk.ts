@@ -5060,4 +5060,54 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Відповіді сервера не проходять перевірку підпису",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер порушив протокол SMB",
+  "next.shares.failure.SHARE_GONE":
+    "Категорія більше не надсилає на цей ресурс",
+  "next.shares.failure.NAME_INVALID": "Ресурс не підтримує цю назву",
+  "next.shares.failure.VERIFY_FAILED":
+    "Файл на ресурсі відрізняється від файлу завдання",
+  "next.shares.failure.LOCAL_READ":
+    "Не вдалося прочитати файл на комп'ютері Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS": "Сервер дав неочікувану відповідь",
+  "next.shares.failure.MISSING_ON_SHARE": "На ресурсі бракує файлу або теки",
+  "next.shares.failure.ALREADY_EXISTS": "Цю назву на ресурсі має інший файл",
+  "next.shares.failure.NOT_A_DIRECTORY": "На ресурсі на місці теки є файл",
+  "next.shares.failure.IS_A_DIRECTORY": "На ресурсі на місці файлу є тека",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Тека на ресурсі не порожня",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Сервер не підтримує жорсткі посилання",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Сервер не підтримує копіювання файлів",
+  "next.shares.failure.DIFFERENT_SHARE": "Шляхи розташовані на різних томах",
+  "next.shares.failure.TOO_LARGE": "Файл завеликий для сервера",
+  "next.shares.failure.RESUME_REFUSED": "Надсилання не можна відновити",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Не вдається прочитати збережену позицію надсилання",
+  "next.shares.failure.IS_A_LINK": "На ресурсі на місці файлу є посилання",
+  "next.shares.failure.SHORT_WRITE": "Сервер записав менше, ніж отримав",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Сервер не підтримує примусовий запис файлів на диск",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Ресурс не підтримує розріджені файли",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Сервер не підтримує резервування місця",
+  "next.refusal.NAME_TAKEN": "Ця назва вже зайнята.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Введіть назву.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Введіть сервер.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Введіть лише назву або адресу сервера.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Порт має бути від 1 до 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Введіть спільний ресурс.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Назва ресурсу не може містити скісної риски.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Введіть ім'я користувача.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Цього ресурсу більше немає.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Категорія {{category}} надсилає свої завдання на цей ресурс.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Не вдалося зберегти пароль.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Не вдалося прочитати збережений пароль.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Теку на ресурсі вказано неправильно.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Виберіть збережений ресурс або сервер, але не обидва.",
 };

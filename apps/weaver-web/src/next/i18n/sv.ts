@@ -4900,4 +4900,57 @@ export const nextSv: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverns svar klarar inte signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Servern bröt mot SMB-protokollet",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorin skickar inte längre till den här resursen",
+  "next.shares.failure.NAME_INVALID": "Resursen kan inte använda namnet",
+  "next.shares.failure.VERIFY_FAILED":
+    "Filen på resursen skiljer sig från jobbets",
+  "next.shares.failure.LOCAL_READ": "En fil kunde inte läsas på Weavers dator",
+  "next.shares.failure.UNEXPECTED_STATUS": "Servern gav ett oväntat svar",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "En fil eller mapp saknas på resursen",
+  "next.shares.failure.ALREADY_EXISTS": "En annan fil på resursen har namnet",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Det finns en fil på resursen där en mapp ska vara",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Det finns en mapp på resursen där en fil ska vara",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "En mapp på resursen är inte tom",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Servern har inte stöd för hårda länkar",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Servern har inte stöd för att kopiera filer",
+  "next.shares.failure.DIFFERENT_SHARE": "Sökvägarna ligger på olika volymer",
+  "next.shares.failure.TOO_LARGE": "Filen är för stor för servern",
+  "next.shares.failure.RESUME_REFUSED": "Uppladdningen kan inte återupptas",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Uppladdningens sparade position kan inte läsas",
+  "next.shares.failure.IS_A_LINK":
+    "Det finns en länk på resursen där en fil ska vara",
+  "next.shares.failure.SHORT_WRITE": "Servern skrev mindre än den fick",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Servern har inte stöd för att tvinga filer till disk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Resursen har inte stöd för glesa filer",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Servern har inte stöd för att reservera utrymme",
+  "next.refusal.NAME_TAKEN": "Namnet är redan upptaget.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Ange ett namn.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Ange en server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Ange bara serverns namn eller adress.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Porten måste vara mellan 1 och 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Ange en resurs.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Resursens namn får inte innehålla ett snedstreck.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Ange ett användarnamn.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Resursen finns inte längre.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorin {{category}} skickar sina jobb till den här resursen.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Lösenordet kunde inte sparas.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Det sparade lösenordet kunde inte läsas.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Mappen på resursen är inte giltig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Välj en sparad resurs eller en server, inte båda.",
 };
