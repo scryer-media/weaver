@@ -12,6 +12,7 @@ mod jobs;
 mod mcp;
 mod metrics;
 mod nzbget;
+mod oauth;
 mod oidc;
 mod request_metrics;
 mod routes;
@@ -56,6 +57,7 @@ struct RequestAuthContext {
     api_key_cache: ApiKeyCache,
     session_token: SessionToken,
     security: Arc<RuntimeSecurityConfig>,
+    oauth: weaver_server_core::auth::oauth_server::OauthServer,
 }
 
 pub struct ServerRuntime {

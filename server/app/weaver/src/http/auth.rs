@@ -523,6 +523,31 @@ pub(super) async fn resolve_script_run(
     })
 }
 
+// The linked app an access token speaks for. Only the GraphQL endpoint and its
+// socket ask; every other surface refuses the token as an unknown API key. It
+// takes one read and writes nothing.
+pub(super) async fn resolve_access_token(
+    request_auth: &super::RequestAuthContext,
+    headers: &HeaderMap,
+) -> Option<ResolvedCaller> {
+    let token = explicit_api_key(headers).ok()??;
+    let grant = request_auth
+        .oauth
+        .access_grant(&request_auth.db, &token)
+        .await
+        .ok()??;
+    Some(ResolvedCaller {
+        scope: grant.scope.caller_scope(),
+        identity: CallerIdentity::OauthGrant(grant.grant_id),
+    })
+}
+
+// Whether a request brings a credential of its own, well-formed or not,
+// rather than a browser session.
+pub(super) fn carries_machine_credential(headers: &HeaderMap) -> bool {
+    !matches!(explicit_api_key(headers), Ok(None))
+}
+
 // Resolve the caller scope with an explicit browser-session policy.
 pub(super) async fn resolve_scope(
     db: &Database,
@@ -1908,6 +1933,7 @@ mod tests {
             api_key_cache: ApiKeyCache::default(),
             session_token: super::super::SessionToken(Arc::new("legacy-session".to_string())),
             security,
+            oauth: Default::default(),
         }
     }
 

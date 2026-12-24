@@ -171,7 +171,15 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::clone(&request_security),
+        oauth: Default::default(),
     };
+    let metrics_of_metadata = http_metrics.clone();
+    let oauth_metadata = super::oauth::metadata_routes(&base_url_ext, request_auth.clone()).layer(
+        middleware::from_fn(move |req, next| {
+            let http_metrics = metrics_of_metadata.clone();
+            async move { super::request_metrics::track_requests(http_metrics, req, next).await }
+        }),
+    );
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -281,6 +289,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
         .merge(super::oidc::routes())
+        .merge(super::oauth::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
         .layer(middleware::from_fn(super::auth::enforce_browser_csrf))
@@ -333,7 +342,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         inner
     };
     if base_url.is_empty() {
-        inner
+        inner.merge(oauth_metadata)
     } else {
         // The inner router's `.route("/", ...)` is hoisted as an exact match for
         // `{base_url}` by axum's nest, but `{base_url}/` (trailing slash) falls
@@ -345,6 +354,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 get(move || async move { axum::response::Redirect::permanent(&bare) }),
             )
             .nest(&base_url, inner)
+            .merge(oauth_metadata)
             .merge(script_callbacks.expect("nonempty base URL has script callback routes"))
     }
 }

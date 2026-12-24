@@ -41,12 +41,17 @@ pub(crate) enum RouteLabel {
     OidcStart,
     OidcCallback,
     OidcBackChannelLogout,
+    OauthMetadata,
+    OauthRegister,
+    OauthDecision,
+    OauthToken,
+    OauthRevoke,
     Static,
     Other,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -62,6 +67,11 @@ impl RouteLabel {
         Self::OidcStart,
         Self::OidcCallback,
         Self::OidcBackChannelLogout,
+        Self::OauthMetadata,
+        Self::OauthRegister,
+        Self::OauthDecision,
+        Self::OauthToken,
+        Self::OauthRevoke,
         Self::Static,
         Self::Other,
     ];
@@ -83,6 +93,11 @@ impl RouteLabel {
             Self::OidcStart => "/auth/oidc/start",
             Self::OidcCallback => "/auth/oidc/callback",
             Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
+            Self::OauthMetadata => super::oauth::METADATA_PATH,
+            Self::OauthRegister => "/oauth/register",
+            Self::OauthDecision => "/oauth/authorize/decision",
+            Self::OauthToken => "/oauth/token",
+            Self::OauthRevoke => "/oauth/revoke",
             Self::Static => "static",
             Self::Other => "other",
         }
@@ -105,8 +120,13 @@ impl RouteLabel {
             Self::OidcStart => 12,
             Self::OidcCallback => 13,
             Self::OidcBackChannelLogout => 14,
-            Self::Static => 15,
-            Self::Other => 16,
+            Self::OauthMetadata => 15,
+            Self::OauthRegister => 16,
+            Self::OauthDecision => 17,
+            Self::OauthToken => 18,
+            Self::OauthRevoke => 19,
+            Self::Static => 20,
+            Self::Other => 21,
         }
     }
 
@@ -116,6 +136,10 @@ impl RouteLabel {
     // produces the same labels as one served at the root. Job-scoped paths are
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
+        // The one path that names the base URL last.
+        if path.strip_prefix(super::oauth::METADATA_PATH) == Some(base_url) {
+            return Self::OauthMetadata;
+        }
         let path = if !base_url.is_empty() {
             path.trim_prefix(base_url)
         } else {
@@ -136,6 +160,10 @@ impl RouteLabel {
             "/auth/oidc/start" => return Self::OidcStart,
             "/auth/oidc/callback" => return Self::OidcCallback,
             "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
+            "/oauth/register" => return Self::OauthRegister,
+            "/oauth/authorize/decision" => return Self::OauthDecision,
+            "/oauth/token" => return Self::OauthToken,
+            "/oauth/revoke" => return Self::OauthRevoke,
             "/healthz" | "/readyz" => return Self::Other,
             _ => {}
         }
@@ -466,6 +494,15 @@ mod tests {
             RouteLabel::classify("/weaver", "/weaver"),
             RouteLabel::Static
         );
+        for base_url in ["", "/weaver"] {
+            assert_eq!(
+                RouteLabel::classify(
+                    &format!("/.well-known/oauth-authorization-server{base_url}"),
+                    base_url
+                ),
+                RouteLabel::OauthMetadata
+            );
+        }
     }
 
     #[test]

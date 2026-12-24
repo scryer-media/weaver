@@ -584,6 +584,13 @@ impl AuthMutation {
         oidc::test(ctx, input).await
     }
 
+    /// Remove a linked app's access. Its tokens stop working at once. False
+    /// when there was no such link.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn revoke_oauth_app(&self, ctx: &Context<'_>, grant_id: i64) -> Result<bool> {
+        crate::auth::oauth::revoke(ctx, grant_id).await
+    }
+
     /// Remove the sign-in provider and end every session it signed in. False
     /// when there was none.
     #[graphql(guard = "FreshAdminGuard")]

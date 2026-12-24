@@ -230,6 +230,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             api_key_cache,
             session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
             security: Arc::new(RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }))
 }
 

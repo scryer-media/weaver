@@ -4174,6 +4174,21 @@ export const nextEl: LocaleDictionary = {
   "next.menu.copyFailed": "Δεν ήταν δυνατή η αντιγραφή",
   "next.menu.actionsFor": "Ενέργειες για: {{name}}",
   "next.oidc.reason.unknown": "Η σύνδεση απέτυχε.",
+  "next.oauth.apps": "Συνδεδεμένες εφαρμογές",
+  "next.oauth.empty": "Δεν υπάρχουν συνδεδεμένες εφαρμογές.",
+  "next.oauth.host": "Κεντρικός υπολογιστής",
+  "next.oauth.linked": "Συνδέθηκε",
+  "next.oauth.access": "Επίπεδο πρόσβασης",
+  "next.oauth.revokeTitle": "Ανάκληση εφαρμογής",
+  "next.oauth.revokeBody":
+    "Η εφαρμογή {{name}} θα χάσει την πρόσβαση στο Weaver.",
+  "next.oauth.allow": "Να επιτραπεί",
+  "next.oauth.deny": "Απόρριψη",
+  "next.oauth.unknownApp":
+    "Αυτή η εφαρμογή δεν είναι καταχωρισμένη στο Weaver.",
+  "next.oauth.addressMismatch":
+    "Η διεύθυνση επιστροφής της εφαρμογής δεν είναι καταχωρισμένη.",
+  "next.oauth.failed": "Το Weaver δεν μπόρεσε να απαντήσει στην εφαρμογή.",
   "next.oidc.title": "Ενιαία σύνδεση",
   "next.oidc.on": "Ενεργό",
   "next.oidc.off": "Ανενεργό",
