@@ -1036,6 +1036,8 @@ impl std::fmt::Display for MoveToCompleteFailure {
 pub struct FailedJobReleased {
     pub(super) job_id: JobId,
     pub(super) error: String,
+    // Why part of its delivery is still staged, when it is.
+    pub(super) left: Option<weaver_server_base::events::model::StagedLeft>,
 }
 
 pub struct MoveToCompleteDone {

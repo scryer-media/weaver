@@ -884,15 +884,32 @@ where
     }
 }
 
-// Moves one entry of the delivered set into the destination. On a resumed
-// move the working directory is authoritative: an entry still present there
-// had not finished moving, so whatever already stands at its destination is
-// an interrupted copy and gives way to it. A destination entry whose source
-// is gone moved whole before the restart, and nothing here reaches it.
+// Whether a failed job's staged delivery went back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedReturn {
+    // Everything is in the working directory, and the staging directory is
+    // gone.
+    Whole,
+    // This many entries stay staged: other files hold their names.
+    Left { entries: u32 },
+}
+
+// The release of a failed job's working directory. Each step runs whatever
+// came of the other.
+#[derive(Debug)]
+pub struct FailedRelease {
+    // The staged delivery's way back. On an error the staging directory
+    // keeps what had not moved.
+    pub returned: std::io::Result<StagedReturn>,
+    // The working directory giving up what is not delivered.
+    pub freed: std::io::Result<()>,
+}
+
 // A failed job keeps what it delivered in its working directory, as it
 // does on one device: what its staging directory holds goes back there,
-// joining the directories both hold, and the staging directory goes. The
-// marker and the chunk directory are the staging directory's own.
+// joining the directories both hold, and the staging directory goes once it
+// is empty. The marker and the chunk directory are the staging directory's
+// own.
 // The working directory is released whether or not the delivery made it
 // back whole: what stays in the staging directory is still the job's, and
 // stays there while the job has a record.
@@ -901,7 +918,7 @@ pub(crate) fn release_failed_delivery(
     working_dir: &Path,
     staging: Option<&Path>,
     job_id: JobId,
-) -> std::io::Result<()> {
+) -> FailedRelease {
     release_failed_delivery_using(
         root,
         working_dir,
@@ -917,7 +934,7 @@ pub fn release_failed_delivery_using<M>(
     staging: Option<&Path>,
     job_id: JobId,
     move_entry: M,
-) -> std::io::Result<()>
+) -> FailedRelease
 where
     M: Fn(
         &Path,
@@ -926,18 +943,18 @@ where
         Arc<PhaseCounters>,
     ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
 {
-    let returned = staging.map_or(Ok(()), |staging| {
+    let returned = staging.map_or(Ok(StagedReturn::Whole), |staging| {
         return_staged_delivery_using(staging, working_dir, move_entry)
     });
-    let released = crate::jobs::working_dir::release_failed_working_dir(root, working_dir, job_id);
-    returned.and(released)
+    let freed = crate::jobs::working_dir::release_failed_working_dir(root, working_dir, job_id);
+    FailedRelease { returned, freed }
 }
 
 pub fn return_staged_delivery_using<M>(
     staging: &Path,
     working_dir: &Path,
     move_entry: M,
-) -> std::io::Result<()>
+) -> std::io::Result<StagedReturn>
 where
     M: Fn(
         &Path,
@@ -947,42 +964,173 @@ where
     ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
 {
     let entries = match std::fs::read_dir(staging) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(StagedReturn::Whole);
+        }
         result => result?,
     };
     let counters = Arc::new(PhaseCounters::default());
+    let mut left = 0u32;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        if name == WORKING_DIR_MARKER || name == ".weaver-chunks" {
+        if is_staging_own(&name) {
             continue;
         }
         let (from, to) = (entry.path(), working_dir.join(&name));
-        let moved = if std::fs::symlink_metadata(&to).is_ok() {
-            merge_delivered_dir(
+        if std::fs::symlink_metadata(&to).is_ok() {
+            let joined = merge_delivered_dir(
                 None,
                 &from,
                 &to,
                 Arc::clone(&counters),
                 &HashSet::new(),
                 &mut Vec::new(),
+                NameTaken::SettleCopy,
             )
-            .map(Option::unwrap_or_default)
-        } else {
-            let bytes = entry.metadata().map_or(0, |metadata| metadata.len());
-            move_entry(&from, &to, bytes, Arc::clone(&counters))
-        };
-        moved.map_err(|(_, fallback)| fallback)?;
+            .map_err(|(_, fallback)| fallback)?;
+            if let Some(joined) = joined {
+                left = left.saturating_add(joined.left);
+                continue;
+            }
+            match settle_copy(&from, &to)? {
+                CopySettled::NameFree => {}
+                CopySettled::Finished => continue,
+                CopySettled::NotACopy => {
+                    left = left.saturating_add(1);
+                    continue;
+                }
+            }
+        }
+        let bytes = entry.metadata().map_or(0, |metadata| metadata.len());
+        move_entry(&from, &to, bytes, Arc::clone(&counters)).map_err(|(_, fallback)| fallback)?;
     }
-    std::fs::remove_dir_all(staging)
+    if left == 0 {
+        left = remove_emptied_staging(staging)?;
+    }
+    Ok(match left {
+        0 => StagedReturn::Whole,
+        entries => StagedReturn::Left { entries },
+    })
+}
+
+// What a staging directory holds that is its own, not the job's delivery.
+fn is_staging_own(name: &std::ffi::OsStr) -> bool {
+    name == WORKING_DIR_MARKER || name == ".weaver-chunks"
+}
+
+// Removes a staging directory whose delivery has left it. One that still
+// holds any of it stays whole; how many such entries there are is the
+// answer.
+pub fn remove_emptied_staging(staging: &Path) -> std::io::Result<u32> {
+    let gone = |result: std::io::Result<()>| match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    let entries = match std::fs::read_dir(staging) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        result => result?,
+    };
+    let mut left = 0u32;
+    for entry in entries {
+        if !is_staging_own(&entry?.file_name()) {
+            left = left.saturating_add(1);
+        }
+    }
+    if left > 0 {
+        return Ok(left);
+    }
+    gone(std::fs::remove_dir_all(staging.join(".weaver-chunks")))?;
+    gone(std::fs::remove_file(staging.join(WORKING_DIR_MARKER)))?;
+    // Never with what it holds: an entry that came since stops it.
+    gone(std::fs::remove_dir(staging))?;
+    Ok(0)
+}
+
+// What stood under a name that a file was to take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopySettled {
+    // A copy of the file cut short, now removed: the name is free.
+    NameFree,
+    // A copy of the whole file: the file it was copied from is removed.
+    Finished,
+    // Anything else, which stays, as the file does.
+    NotACopy,
+}
+
+// Settles a copy of `whole` that was stopped at `copy`, before its end or
+// before its source was removed. Only the bytes say it is one: `copy` holds
+// nothing but the start of `whole`, or all of it, so removing the shorter
+// loses nothing.
+fn settle_copy(whole: &Path, copy: &Path) -> std::io::Result<CopySettled> {
+    let (whole_metadata, copy_metadata) = (
+        std::fs::symlink_metadata(whole)?,
+        std::fs::symlink_metadata(copy)?,
+    );
+    let file =
+        |metadata: &std::fs::Metadata| metadata.is_file() && !metadata_is_link_or_reparse(metadata);
+    if !file(&whole_metadata)
+        || !file(&copy_metadata)
+        || copy_metadata.len() > whole_metadata.len()
+        || !starts_with_file(whole, copy)?
+    {
+        return Ok(CopySettled::NotACopy);
+    }
+    if copy_metadata.len() == whole_metadata.len() {
+        std::fs::remove_file(whole)?;
+        return Ok(CopySettled::Finished);
+    }
+    std::fs::remove_file(copy)?;
+    Ok(CopySettled::NameFree)
+}
+
+// Whether the file at `whole` starts with every byte of the one at `start`.
+fn starts_with_file(whole: &Path, start: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    const READ_BYTES: usize = 256 * 1024;
+    let (mut whole, mut start) = (std::fs::File::open(whole)?, std::fs::File::open(start)?);
+    let (mut expected, mut found) = (vec![0u8; READ_BYTES], vec![0u8; READ_BYTES]);
+    loop {
+        let read = match start.read(&mut found) {
+            Ok(0) => return Ok(true),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        match whole.read_exact(&mut expected[..read]) {
+            Ok(()) if expected[..read] == found[..read] => {}
+            Ok(()) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+// What becomes of an entry whose name another entry holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameTaken {
+    // It stays where it is.
+    Stays,
+    // A copy of it that was cut short gives way to it; under anything else
+    // it stays.
+    SettleCopy,
+}
+
+// Two directories joined.
+#[derive(Debug, Default)]
+struct Joined {
+    tally: MoveTally,
+    // How many entries stay in the source: other entries hold their names.
+    left: u32,
 }
 
 // Move what `src` holds into `dst` when both are real directories, entry by
 // entry, a directory both hold joined the same way. An entry whose name is
-// already taken in `dst` stays where it is, but one of `again`, a name whose
-// copy found no room before: what stands under it is that copy cut short,
-// and gives way. A name whose copy finds no room now is added to
-// `cut_short`. What moved, or None when they were no directories to join.
+// already taken in `dst` goes as `taken` says, but one of `again`, a name
+// whose copy found no room before: what stands under it is that copy cut
+// short, and gives way. A name whose copy finds no room now is added to
+// `cut_short`. What moved and what stays, or None when they were no
+// directories to join.
 fn merge_delivered_dir(
     renames: Option<&Renames>,
     src: &std::path::Path,
@@ -990,7 +1138,8 @@ fn merge_delivered_dir(
     phase_counters: Arc<PhaseCounters>,
     again: &HashSet<PathBuf>,
     cut_short: &mut Vec<PathBuf>,
-) -> Result<Option<MoveTally>, (std::io::Error, std::io::Error)> {
+    taken: NameTaken,
+) -> Result<Option<Joined>, (std::io::Error, std::io::Error)> {
     let real_dir = |path: &std::path::Path| {
         std::fs::symlink_metadata(path)
             .is_ok_and(|metadata| metadata.is_dir() && !metadata_is_link_or_reparse(&metadata))
@@ -998,7 +1147,7 @@ fn merge_delivered_dir(
     if !real_dir(src) || !real_dir(dst) {
         return Ok(None);
     }
-    let mut tally = MoveTally::default();
+    let mut joined = Joined::default();
     let unread = |error: std::io::Error| {
         (
             error,
@@ -1010,17 +1159,32 @@ fn merge_delivered_dir(
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
         let retried = again.contains(&to);
         if !retried && std::fs::symlink_metadata(&to).is_ok() {
-            if let Some(joined) = merge_delivered_dir(
+            if let Some(inner) = merge_delivered_dir(
                 renames,
                 &from,
                 &to,
                 Arc::clone(&phase_counters),
                 again,
                 cut_short,
+                taken,
             )? {
-                tally.add(joined);
+                joined.tally.add(inner.tally);
+                joined.left = joined.left.saturating_add(inner.left);
+                continue;
             }
-            continue;
+            let settled = match taken {
+                NameTaken::Stays => CopySettled::NotACopy,
+                NameTaken::SettleCopy => settle_copy(&from, &to)
+                    .map_err(|error| (std::io::Error::from(error.kind()), error))?,
+            };
+            match settled {
+                CopySettled::NameFree => {}
+                CopySettled::Finished => continue,
+                CopySettled::NotACopy => {
+                    joined.left = joined.left.saturating_add(1);
+                    continue;
+                }
+            }
         }
         let bytes = std::fs::symlink_metadata(&from)
             .ok()
@@ -1032,14 +1196,14 @@ fn merge_delivered_dir(
         } else {
             move_path_through(renames, &from, &to, bytes, counters)
         };
-        tally.add(moved.inspect_err(|(_, copy_err)| {
+        joined.tally.add(moved.inspect_err(|(_, copy_err)| {
             if crate::operations::is_out_of_space(copy_err) {
                 cut_short.push(to.clone());
             }
         })?);
     }
     let _ = std::fs::remove_dir(src);
-    Ok(Some(tally))
+    Ok(Some(joined))
 }
 
 // Whether an entry's move failed because its destination had no room, in
@@ -1084,6 +1248,11 @@ pub async fn left_to_copy(src: &std::path::Path, copy_err: &std::io::Error) -> u
         .unwrap_or(0)
 }
 
+// Moves one entry of the delivered set into the destination. On a resumed
+// move the working directory is authoritative: an entry still present there
+// had not finished moving, so whatever already stands at its destination is
+// an interrupted copy and gives way to it. A destination entry whose source
+// is gone moved whole before the restart, and nothing here reaches it.
 fn move_delivered_entry(
     renames: Option<&Renames>,
     src: &std::path::Path,
@@ -1615,6 +1784,7 @@ async fn run_move_to_claimed_destination(
                         counters,
                         &again,
                         &mut cut_short,
+                        NameTaken::Stays,
                     );
                     (joined, cut_short)
                 })
@@ -1626,7 +1796,7 @@ async fn run_move_to_claimed_destination(
                 match joined {
                     Ok(Ok(Some(joined))) => {
                         moved += 1;
-                        tally.add(joined);
+                        tally.add(joined.tally);
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err((rename_err, copy_err))) => {
@@ -1788,16 +1958,28 @@ async fn run_move_to_claimed_destination(
         ),
     }
 
-    if let Some(ref staging) = staging_dir
-        && let Err(error) = tokio::fs::remove_dir_all(staging).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        warn!(
-            job_id = job_id.0,
-            dir = %staging.display(),
-            error = %error,
-            "failed to remove staging directory after move"
-        );
+    if let Some(staging) = staging_dir {
+        let emptied = staging.clone();
+        match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+            remove_emptied_staging(&emptied)
+        })
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+        {
+            Ok(0) => {}
+            Ok(left) => warn!(
+                job_id = job_id.0,
+                dir = %staging.display(),
+                left,
+                "the staging directory keeps what the move did not take; it stays the job's until it can go"
+            ),
+            Err(error) => warn!(
+                job_id = job_id.0,
+                dir = %staging.display(),
+                error = %error,
+                "failed to remove staging directory after move"
+            ),
+        }
     }
 
     // The chunk workspace is the job's scratch, and the cache beside it the

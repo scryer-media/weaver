@@ -160,6 +160,7 @@ The ones that explain a failure:
 | `ARCHIVE_DEMOTED` | An archive was set aside |
 | `RECOVERY_SET_UNUSED` | A recovery set was not used |
 | `SFV_MISMATCH` | A delivered file does not match its CRC32 in an SFV. A note only: it changes no status and fails no job |
+| `STAGED_DELIVERY_LEFT` | A failed job's delivered files stay in its staging folder: their names are taken in the working folder, or they could not be moved. Deleting the history entry removes them, kept files or not |
 | `SCRIPT_ERROR`, `SCRIPT_WARNING` | A post-processing script complained |
 | `JOB_FAILED` | The final failure |
 

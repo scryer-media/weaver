@@ -836,6 +836,177 @@ fn a_failed_job_s_staged_delivery_returns_to_its_working_directory() {
     assert!(!staging.exists());
 }
 
+// Every file under `dir` with what it holds.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            found.push((path, bytes));
+        }
+    }
+    found
+}
+
+fn held_somewhere(root: &Path, bytes: &[u8]) -> bool {
+    files_under(root).iter().any(|(_, held)| held == bytes)
+}
+
+// A working directory and a staging directory, each with its marker.
+fn failed_delivery(root: &Path) -> (PathBuf, PathBuf) {
+    let working = root.join("working");
+    let staging = root.join("staging");
+    std::fs::create_dir_all(&working).unwrap();
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(working.join(WORKING_DIR_MARKER), b"working marker").unwrap();
+    std::fs::write(staging.join(WORKING_DIR_MARKER), b"staging marker").unwrap();
+    (working, staging)
+}
+
+// The way back was cut short part way through a copy: the whole file is the
+// staged one, and it takes its name back from the copy.
+#[test]
+fn a_whole_staged_file_replaces_its_copy_cut_short_in_the_working_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"the whole movie").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"the whole").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert!(
+        held_somewhere(temp.path(), b"the whole movie"),
+        "{returned:?}"
+    );
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(
+        std::fs::read(working.join("movie.mkv")).unwrap(),
+        b"the whole movie"
+    );
+    assert!(!staging.exists());
+}
+
+#[test]
+fn a_folder_both_hold_loses_no_staged_file_whose_name_is_taken() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::create_dir_all(working.join("Sample")).unwrap();
+    std::fs::create_dir_all(staging.join("Sample")).unwrap();
+    std::fs::write(staging.join("Sample/cut.mkv"), b"the whole sample").unwrap();
+    std::fs::write(working.join("Sample/cut.mkv"), b"the").unwrap();
+    std::fs::write(staging.join("Sample/other.mkv"), b"staged").unwrap();
+    std::fs::write(working.join("Sample/other.mkv"), b"worked").unwrap();
+    std::fs::write(staging.join("Sample/free.srt"), b"subs").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    for bytes in [&b"the whole sample"[..], b"staged", b"worked", b"subs"] {
+        assert!(held_somewhere(temp.path(), bytes), "{returned:?}");
+    }
+    assert_eq!(returned.unwrap(), StagedReturn::Left { entries: 1 });
+    assert_eq!(
+        std::fs::read(working.join("Sample/cut.mkv")).unwrap(),
+        b"the whole sample"
+    );
+    assert_eq!(
+        std::fs::read(working.join("Sample/free.srt")).unwrap(),
+        b"subs"
+    );
+    // Only the file whose name is taken is left, beside the marker.
+    let left = files_under(&staging);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(
+        std::fs::read(staging.join("Sample/other.mkv")).unwrap(),
+        b"staged"
+    );
+}
+
+#[test]
+fn a_staged_file_whose_name_another_file_took_stays_staged() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"staged").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"worked").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert!(held_somewhere(temp.path(), b"worked"), "{returned:?}");
+    assert!(held_somewhere(temp.path(), b"staged"), "{returned:?}");
+    assert_eq!(returned.unwrap(), StagedReturn::Left { entries: 1 });
+    assert_eq!(
+        std::fs::read(staging.join(WORKING_DIR_MARKER)).unwrap(),
+        b"staging marker"
+    );
+
+    // Tried again once the name is free, it goes back.
+    std::fs::rename(working.join("movie.mkv"), working.join("other.mkv")).unwrap();
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(std::fs::read(working.join("movie.mkv")).unwrap(), b"staged");
+    assert_eq!(std::fs::read(working.join("other.mkv")).unwrap(), b"worked");
+    assert!(!staging.exists());
+}
+
+// A copy stopped after its last byte and before its source was removed.
+#[test]
+fn a_staged_file_already_copied_whole_goes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = failed_delivery(temp.path());
+    std::fs::write(staging.join("movie.mkv"), b"movie").unwrap();
+    std::fs::write(working.join("movie.mkv"), b"movie").unwrap();
+
+    let returned = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    );
+
+    assert_eq!(returned.unwrap(), StagedReturn::Whole);
+    assert_eq!(std::fs::read(working.join("movie.mkv")).unwrap(), b"movie");
+    assert!(!staging.exists());
+}
+
+// The staging directory goes with its marker and its chunk directory, and
+// never with anything else.
+#[test]
+fn a_staging_directory_goes_only_with_what_is_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_, staging) = failed_delivery(temp.path());
+    std::fs::create_dir_all(staging.join(".weaver-chunks/movie")).unwrap();
+    std::fs::write(staging.join("movie.mkv"), b"movie").unwrap();
+
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 1);
+    assert_eq!(std::fs::read(staging.join("movie.mkv")).unwrap(), b"movie");
+    assert!(staging.join(WORKING_DIR_MARKER).is_file());
+
+    std::fs::remove_file(staging.join("movie.mkv")).unwrap();
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+    assert!(!staging.exists());
+    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+}
+
 // A staged delivery that cannot all go back still releases the working
 // directory: the graph's internals go, what came back stays, and what could
 // not move stays in the staging directory, the job's for as long as its
@@ -861,7 +1032,7 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
 
     // The first entry moves; the second finds the disk full.
     let moved = std::cell::RefCell::new(Vec::new());
-    let error = release_failed_delivery_using(
+    let released = release_failed_delivery_using(
         &root,
         &working,
         Some(&staging),
@@ -876,10 +1047,13 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
             moved.borrow_mut().push(src.file_name().unwrap().to_owned());
             move_path_with_safe_rename_or_copy_fallback(src, dst, bytes, counters)
         },
-    )
-    .unwrap_err();
+    );
 
-    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+    assert_eq!(
+        released.returned.unwrap_err().kind(),
+        std::io::ErrorKind::StorageFull
+    );
+    released.freed.unwrap();
     let returned = moved.into_inner().pop().unwrap();
     let kept = if returned == "a.mkv" {
         "b.mkv"
