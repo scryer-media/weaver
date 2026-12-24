@@ -116,6 +116,7 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     outputDir
     outputShare {
       host
+      port
       share
       path
     }
@@ -511,6 +512,7 @@ export const JOB_OUTPUT_FILES_QUERY = gql`
       totalBytes
       totalCount
       archived
+      onShare
       nextCursor
     }
   }
@@ -900,6 +902,7 @@ export const JOB_QUERY = gql`
         outputDir
         outputShare {
           host
+          port
           share
           path
         }
@@ -1013,6 +1016,7 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         outputDir
         outputShare {
           host
+          port
           share
           path
         }
@@ -1075,6 +1079,7 @@ const TV_JOB_FIELDS = `
         outputDir
         outputShare {
           host
+          port
           share
           path
         }

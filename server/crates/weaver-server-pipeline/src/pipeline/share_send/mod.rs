@@ -23,7 +23,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 use weaver_server_composition::jobs::JobsShareSendPersistenceQueries as _;
 use weaver_server_composition::jobs::share_send::{
-    OutputShare, SendWait, ShareSendFailure, ShareSendRow,
+    OutputShare, SendWait, SentFile, ShareSendFailure, ShareSendRow,
 };
 
 use super::*;
@@ -177,17 +177,18 @@ impl SendLedger {
         }
     }
 
-    // As `save`, answering once the row is on disk. `None` when the write
-    // could not be queued.
-    fn save_committed(
+    // Marks the job sent and lists its files, answering once both are on disk.
+    // `None` when the write could not be queued.
+    fn save_sent(
         &self,
         db: &crate::Database,
         job_id: JobId,
         row: ShareSendRow,
+        files: Arc<[SentFile]>,
     ) -> Option<oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>> {
         self.notes().row = Some(row.clone());
-        db.try_queue_job_write_committed(job_id, "save_share_send", move |db| {
-            db.save_share_send(job_id, &row)
+        db.try_queue_job_write_committed(job_id, "save_share_sent", move |db| {
+            db.save_share_sent(job_id, &row, files)
         })
         .inspect_err(|error| {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");

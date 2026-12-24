@@ -14,7 +14,7 @@ use tracing::warn;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::spawn_blocking;
 use weaver_server_composition::jobs::share_send::{
-    OutputShare, SendCheckpoint, SendWait, SendingFile, ShareSendRow,
+    OutputShare, SendCheckpoint, SendWait, SendingFile, SentFile, ShareSendRow,
 };
 use weaver_server_jobs::jobs::phase_progress::PhaseCounters;
 
@@ -321,7 +321,7 @@ impl SendRun {
         }
         self.sweep_leftovers(&share, &dest, &files).await?;
         share.close().await;
-        Ok(SendEnd::Sent(self.keep_only_the_share().await))
+        Ok(SendEnd::Sent(self.keep_only_the_share(&files).await))
     }
 
     // Where in the share the category sends its jobs, as the settings stand.
@@ -657,16 +657,23 @@ impl SendRun {
 
     // Every file is on the share. The local copy goes only once the row says
     // so, so a restart never looks for files that were removed.
-    async fn keep_only_the_share(&self) -> DeliveredCopy {
+    async fn keep_only_the_share(&self, files: &[SourceFile]) -> DeliveredCopy {
         let Some(row) = self.ledger.row() else {
             return DeliveredCopy::Kept(CopyKept::Failed);
         };
+        let sent = files
+            .iter()
+            .map(|file| SentFile {
+                rel_path: file.rel.clone(),
+                size_bytes: file.size,
+            })
+            .collect();
         let row = ShareSendRow {
             file: None,
             sent: true,
             ..row
         };
-        let Some(written) = self.ledger.save_committed(&self.db, self.job_id, row) else {
+        let Some(written) = self.ledger.save_sent(&self.db, self.job_id, row, sent) else {
             return DeliveredCopy::Kept(CopyKept::Failed);
         };
         match written.await {

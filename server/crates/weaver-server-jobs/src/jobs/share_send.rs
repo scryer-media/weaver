@@ -172,6 +172,14 @@ pub struct SendingFile {
     pub checkpoint: Option<SendCheckpoint>,
 }
 
+// A file a job put on its share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentFile {
+    // Relative to the job's folder there and "/"-separated.
+    pub rel_path: String,
+    pub size_bytes: u64,
+}
+
 // A job's row while it is being sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSendRow {

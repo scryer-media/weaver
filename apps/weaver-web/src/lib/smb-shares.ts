@@ -269,16 +269,10 @@ export interface SmbShareTestResult {
   outcome: SmbShareOutcome;
   freeBytes: number | null;
   totalBytes: number | null;
-}
-
-export interface SmbHostShares {
-  outcome: SmbShareOutcome;
-  shares: string[];
-}
   /** The folder that may not be written in, relative to the share and empty for its root; null for every other outcome. */
   folder: string | null;
+}
 
-export interface SmbServerFound {
 /** What a test of a share came to: the sentence for it, and the folder it names. */
 export const testResultText = (
   t: Translate,
@@ -288,6 +282,12 @@ export const testResultText = (
   return folder ? `${sentence}: ${folder}` : sentence;
 };
 
+export interface SmbHostShares {
+  outcome: SmbShareOutcome;
+  shares: string[];
+}
+
+export interface SmbServerFound {
   id: number;
   addresses: string[];
   port: number;
@@ -403,15 +403,41 @@ export function hostSharesInput(
 /** Where on a share a job's files were sent. */
 export interface OutputShare {
   host: string;
+  /** Null for a job sent before it was kept. */
+  port: number | null;
   share: string;
   path: string;
 }
 
-/** The place as a file manager takes it: `\\host\share\path`. */
-export const shareLocation = ({ host, share, path }: OutputShare): string =>
-  `\\\\${[host, share, ...path.split("/")]
+/** The place as a file manager takes it, `\\host\share\path`, with the port where that is not the usual one. */
+export const shareLocation = ({
+  host,
+  port,
+  share,
+  path,
+}: OutputShare): string =>
+  `\\\\${[
+    smbAddress({ host, port: port ?? DEFAULT_SMB_PORT }),
+    share,
+    ...path.split("/"),
+  ]
     .filter((part) => part !== "")
     .join("\\")}`;
+
+/** A file a job sent to a share, listed under `folder` there: named by its path in the job's folder, and at its place on the share. */
+export function sentFile<File extends { name: string; path: string }>(
+  share: OutputShare,
+  folder: string,
+  file: File,
+): File {
+  if (!file.path.startsWith(`${folder}/`)) return file;
+  const name = file.path.slice(folder.length + 1);
+  return {
+    ...file,
+    name,
+    path: `${shareLocation(share)}\\${name.replaceAll("/", "\\")}`,
+  };
+}
 
 /** Where on a share a category's jobs are sent. */
 export interface ShareDestination {

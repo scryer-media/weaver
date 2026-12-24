@@ -59,7 +59,7 @@ import {
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
-import { jobFailureText, shareLocation } from "@/lib/smb-shares";
+import { jobFailureText, sentFile, shareLocation } from "@/lib/smb-shares";
 import { statusToken } from "@/lib/status-tokens";
 import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
@@ -239,6 +239,8 @@ interface OutputFilesPage {
   totalCount: number;
   /** The entry was archived; the list is the record kept of its files. */
   archived: boolean;
+  /** The files are the ones the job sent to an SMB share, listed under `outputDir` there. */
+  onShare: boolean;
   nextCursor: string | null;
 }
 
@@ -769,15 +771,21 @@ export function JobDetail({
   // totals. Pages read past the first belong to the first they continue.
   const firstFiles = filesData?.jobOutputFiles ?? null;
   const more = moreFiles && moreFiles.first === firstFiles ? moreFiles : null;
-  const files = useMemo(
-    () => [...(firstFiles?.files ?? []), ...(more?.files ?? [])],
-    [firstFiles, more],
-  );
+  const filesShare = firstFiles?.onShare ? (job?.outputShare ?? null) : null;
+  const files = useMemo(() => {
+    const listed = [...(firstFiles?.files ?? []), ...(more?.files ?? [])];
+    const folder = firstFiles?.outputDir;
+    return filesShare && folder
+      ? listed.map((file) => sentFile(filesShare, folder, file))
+      : listed;
+  }, [firstFiles, more, filesShare]);
   const nextFilesCursor = more
     ? more.nextCursor
     : (firstFiles?.nextCursor ?? null);
   const fileTotal = Math.max(firstFiles?.totalCount ?? 0, files.length);
   const entryArchived = firstFiles?.archived ?? false;
+  // An archive removes nothing from a share.
+  const filesRemoved = entryArchived && !firstFiles?.onShare;
   const outputDir = job?.outputShare
     ? shareLocation(job.outputShare)
     : firstFiles?.outputDir || job?.outputDir || null;
@@ -1735,7 +1743,8 @@ export function JobDetail({
       fileTotal={fileTotal}
       totalBytes={firstFiles?.totalBytes ?? 0}
       outputDir={outputDir}
-      archived={entryArchived}
+      archived={filesRemoved}
+      onShare={firstFiles?.onShare ?? false}
       touch={touch}
       more={
         showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
@@ -2246,7 +2255,7 @@ export function JobDetail({
           !job.outputShare &&
           (!running || (torrent !== null && torrent.progress >= 1))
         }
-        archived={entryArchived}
+        archived={filesRemoved}
         onMoreFiles={
           showsMore(fileTotal, files.length, nextFilesCursor !== null) &&
           loadingMore === null

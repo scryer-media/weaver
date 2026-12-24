@@ -63,6 +63,9 @@ decide on `outcome`.
 - A finished Usenet job gets its own folder there. Its state is `SENDING`
   meanwhile, and the local copy goes once every file is on the share. A
   torrent is not sent.
+- `jobOutputFiles` and `completedFiles` list what a sent job put there, with
+  paths under `//host/share/`, from Weaver's own record: the share is not
+  asked. Archiving the entry leaves the files on the share.
 - A share takes one job at a time. A full, busy or unreachable share makes
   the job wait and try again.
 - Any other answer fails the job and keeps its local copy. Its `failure`

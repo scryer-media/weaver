@@ -1575,6 +1575,7 @@ pub struct JobOutputFile {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct JobOutputResult {
+    /// The job's folder; for a job sent to an SMB share, its folder there.
     pub output_dir: String,
     /// The bytes of every file, not only of this page.
     pub total_bytes: u64,
@@ -1583,6 +1584,9 @@ pub struct JobOutputResult {
     /// True when the entry was archived and this is the record kept of its
     /// files.
     pub archived: bool,
+    /// True when the files are the ones the job sent to an SMB share; an
+    /// archive leaves them there.
+    pub on_share: bool,
     /// The `after` that asks for the next page; null on the last page.
     pub next_cursor: Option<String>,
     #[graphql(skip)]
@@ -1604,7 +1608,8 @@ pub struct CompletedFile {
 /// One page of the files a finished job delivered whole.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct CompletedFilesPage {
-    /// The job's output folder.
+    /// The job's output folder; for a job sent to an SMB share, its folder
+    /// there.
     pub output_dir: String,
     /// How the job ended.
     pub outcome: JobOutcome,
@@ -1620,6 +1625,12 @@ pub struct CompletedFilesPage {
 pub(crate) enum JobOutputSource {
     /// Read from disk with the totals; this page is already in hand.
     Disk(Vec<JobOutputFile>),
+    /// What the job put on its share, read from `offset` on.
+    Sent {
+        job_id: u64,
+        offset: u64,
+        limit: usize,
+    },
     /// The record an archive kept, read from `offset` on.
     Archived {
         job_id: u64,

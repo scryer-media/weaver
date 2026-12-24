@@ -15,7 +15,9 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, Stor
 use weaver_server_history::history;
 use weaver_server_history::history::cache::HistoryCacheQueries;
 use weaver_server_history::history::persistence::replace_job_history_attributes_tx;
-use weaver_server_jobs::jobs::child_rows::{ACTIVE_JOB_CHILD_TABLES, delete_job_rows};
+use weaver_server_jobs::jobs::child_rows::{
+    ACTIVE_JOB_CHILD_TABLES, SENT_FILES_TABLE, delete_job_rows, delete_unowned_sent_files_tx,
+};
 use weaver_server_jobs::jobs::persistence::lock_active_job_for_delete_tx;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -87,13 +89,14 @@ async fn delete_orphan_rows(
     Ok(deleted as usize)
 }
 
-// Deletes a job's active rows, and its stored NZB unless its history row
-// keeps it.
+// Deletes a job's active rows, and its stored NZB and list of files on a share
+// unless its history row keeps them.
 async fn delete_active_job_rows(tx: &mut SqlTx<'_>, id: i64) -> Result<(), StateError> {
     let mut tables = ACTIVE_JOB_CHILD_TABLES.to_vec();
     tables.push("active_jobs");
     delete_job_rows(tx, &tables, id).await?;
     weaver_server_jobs::jobs::nzb_persistence::delete_unowned_job_nzbs_tx(tx, &[id]).await?;
+    delete_unowned_sent_files_tx(tx, &[id]).await?;
     Ok(())
 }
 
@@ -299,6 +302,10 @@ pub async fn archive_job_sql(
                     row.completed_at,
                 )
                 .await?;
+            }
+            // An entry that is on no share lists nothing there.
+            if history.output_share.is_none() {
+                delete_job_rows(tx, &[SENT_FILES_TABLE], job_id.0 as i64).await?;
             }
             // The job's stored NZB stays with its history row.
             delete_active_job_rows(tx, job_id.0 as i64).await?;

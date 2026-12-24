@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_graphql::{Request, Response, Value};
 use serde_json::json;
 use weaver_server_api::auth::CallerScope;
-use weaver_server_core::JobHistoryRow;
 use weaver_server_core::categories::ShareDestination;
 use weaver_server_core::categories::queries::CategoriesQueries;
-use weaver_server_core::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
+use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+use weaver_server_core::history::queries::HistoryQueries;
+use weaver_server_core::jobs::JobsShareSendPersistenceQueries;
+use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
+use weaver_server_core::jobs::repository::JobsRepositoryQueries;
+use weaver_server_core::jobs::share_send::{
+    OutputShare, SentFile, ShareSendFailure, ShareSendFailureCode, ShareSendRow,
+};
 use weaver_server_core::shares::{
     MemoryShare, Share, ShareConfig, ShareConnector, ShareError, SharesPersistenceQueries,
 };
+use weaver_server_core::{ActiveJob, JobHistoryRow, JobId};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -488,4 +496,154 @@ async fn a_sent_job_says_where_on_its_share_it_is() {
         files.is_null() || files["totalCount"] == 0,
         "no file is listed: {files}"
     );
+}
+
+// Puts a job that sent `files` in the history.
+fn insert_sent(h: &TestHarness, id: u64, share: OutputShare, files: &[(&str, u64)]) {
+    h.db.create_active_job(&ActiveJob {
+        job_id: JobId(id),
+        nzb_hash: [0x22; 32],
+        nzb_path: PathBuf::from(format!("/data/{id}.nzb")),
+        nzb_zstd: weaver_server_core::ingest::compress_nzb_bytes(b"<nzb/>").unwrap(),
+        output_dir: PathBuf::from(format!("/data/{id}")),
+        created_at: 1_767_000_000,
+        category: None,
+        metadata: vec![],
+        status: "downloading",
+        download_state: "downloading",
+        post_state: "idle",
+        run_state: "active",
+        paused_resume_status: None,
+        paused_resume_download_state: None,
+        paused_resume_post_state: None,
+        password_override: None,
+        supplied_password_candidates: Vec::new(),
+    })
+    .unwrap();
+    let send = ShareSendRow {
+        share_id: share.share_id,
+        dest_dir: share.path.clone(),
+        file: None,
+        sent: true,
+    };
+    let files = files
+        .iter()
+        .map(|(path, size_bytes)| SentFile {
+            rel_path: path.to_string(),
+            size_bytes: *size_bytes,
+        })
+        .collect();
+    h.db.save_share_sent(JobId(id), &send, files).unwrap();
+    h.db.archive_job(JobId(id), &history_row(id, Some(share)))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_sent_job_lists_its_files_a_page_at_a_time() {
+    let h = TestHarness::new().await;
+    let at = |host: &str, port, path: &str| OutputShare {
+        share_id: 7,
+        host: host.to_string(),
+        port,
+        share: "media".to_string(),
+        path: path.to_string(),
+    };
+    insert_sent(
+        &h,
+        11,
+        at("nas.home", Some(1445), "tv/Sent.11"),
+        &[("extras/notes.txt", 5), ("film.mkv", 200), ("film.nfo", 7)],
+    );
+
+    let mut after = "null".to_string();
+    let mut listed = Vec::new();
+    for (first, more) in [(2, true), (2, false)] {
+        let response = h
+            .execute(&format!(
+                "{{ jobOutputFiles(jobId: 11, first: {first}, after: {after}) {{
+                    outputDir totalCount totalBytes archived onShare nextCursor
+                    files {{ name path sizeBytes }}
+                }} }}"
+            ))
+            .await;
+        assert_no_errors(&response);
+        let page = response_data(&response)["jobOutputFiles"].clone();
+        assert_eq!(page["outputDir"], "//nas.home:1445/media/tv/Sent.11");
+        assert_eq!(page["totalCount"], 3);
+        assert_eq!(page["totalBytes"], 212);
+        assert_eq!(page["archived"], false);
+        assert_eq!(page["onShare"], true);
+        assert_eq!(!page["nextCursor"].is_null(), more);
+        after = page["nextCursor"].to_string();
+        listed.extend(page["files"].as_array().unwrap().clone());
+    }
+    let dir = "//nas.home:1445/media/tv/Sent.11";
+    assert_eq!(
+        json!(listed),
+        json!([
+            { "name": "notes.txt", "path": format!("{dir}/extras/notes.txt"), "sizeBytes": 5 },
+            { "name": "film.mkv", "path": format!("{dir}/film.mkv"), "sizeBytes": 200 },
+            { "name": "film.nfo", "path": format!("{dir}/film.nfo"), "sizeBytes": 7 },
+        ])
+    );
+
+    let mut after = "null".to_string();
+    let mut listed = Vec::new();
+    for more in [true, false] {
+        let response = h
+            .execute(&format!(
+                "{{ completedFiles(jobId: 11, first: 2, after: {after}) {{
+                    outputDir nextCursor files {{ name path relativePath sizeBytes }}
+                }} }}"
+            ))
+            .await;
+        assert_no_errors(&response);
+        let page = response_data(&response)["completedFiles"].clone();
+        assert_eq!(page["outputDir"], dir);
+        assert_eq!(!page["nextCursor"].is_null(), more);
+        after = page["nextCursor"].to_string();
+        listed.extend(page["files"].as_array().unwrap().clone());
+    }
+    assert_eq!(listed.len(), 3);
+    assert_eq!(
+        listed[0],
+        json!({
+            "name": "notes.txt", "path": format!("{dir}/extras/notes.txt"),
+            "relativePath": "extras/notes.txt", "sizeBytes": 5
+        })
+    );
+
+    // The port shows only where it is not the usual one.
+    for (id, share, location) in [
+        (
+            12,
+            at("nas.home", Some(445), "Sent"),
+            "//nas.home/media/Sent",
+        ),
+        (13, at("nas.home", None, ""), "//nas.home/media"),
+        (
+            14,
+            at("fd00::7", Some(1445), "Sent"),
+            "//[fd00::7]:1445/media/Sent",
+        ),
+        (15, at("fd00::7", None, "Sent"), "//fd00::7/media/Sent"),
+    ] {
+        insert_sent(&h, id, share, &[("film.mkv", 200)]);
+        let response = h
+            .execute(&format!(
+                "{{ jobOutputFiles(jobId: {id}) {{ outputDir files {{ path }} }} }}"
+            ))
+            .await;
+        assert_no_errors(&response);
+        assert_eq!(
+            response_data(&response)["jobOutputFiles"],
+            json!({
+                "outputDir": location, "files": [{ "path": format!("{location}/film.mkv") }]
+            })
+        );
+    }
+
+    // They leave with the entry.
+    assert!(h.db.delete_job_history(11).unwrap());
+    assert_eq!(h.db.sent_file_totals(11).unwrap(), None);
 }
