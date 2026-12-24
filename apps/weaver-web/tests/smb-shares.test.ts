@@ -147,6 +147,15 @@ test("every outcome the API answers has a sentence", () => {
   }
 });
 
+test("a refused session and required encryption are told apart from the rest", () => {
+  const told = (outcome: SmbShareOutcome) => nextEn[outcomeKey(outcome)];
+  assert.equal(told("SESSION_REFUSED"), "The server refused the session");
+  assert.equal(
+    told("ENCRYPTION_REQUIRED"),
+    "The server requires encryption, which needs an account",
+  );
+});
+
 test("a server keeps the name it was found under until another host is typed", () => {
   const found = {
     id: 1,

@@ -4757,8 +4757,11 @@ export const nextKo: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "계정 할당량이 가득 참",
   "next.shares.outcome.SHARE_BUSY": "공유가 사용 중임",
   "next.shares.outcome.SIGN_IN_REFUSED": "서버가 로그인을 거부함",
+  "next.shares.outcome.SESSION_REFUSED": "서버가 세션을 거부함",
   "next.shares.outcome.ACCESS_DENIED": "계정이 공유를 사용할 수 없음",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "서버가 암호화를 제공하지 않음",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "서버가 암호화를 요구하며, 암호화에는 계정이 필요함",
   "next.shares.outcome.SHARE_NOT_FOUND": "서버에 해당 공유가 없음",
   "next.shares.outcome.TAMPERED": "서버 응답이 서명 검사에 실패함",
   "next.shares.outcome.PROTOCOL_ERROR": "서버가 SMB 프로토콜을 위반함",

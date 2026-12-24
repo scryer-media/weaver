@@ -4825,8 +4825,11 @@ export const nextTr: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Hesabın kotası dolu",
   "next.shares.outcome.SHARE_BUSY": "Paylaşım meşgul",
   "next.shares.outcome.SIGN_IN_REFUSED": "Sunucu oturum açmayı reddetti",
+  "next.shares.outcome.SESSION_REFUSED": "Sunucu oturumu reddetti",
   "next.shares.outcome.ACCESS_DENIED": "Hesap paylaşımı kullanamaz",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Sunucu şifreleme sunmuyor",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Sunucu şifreleme istiyor, bunun için de bir hesap gerekiyor",
   "next.shares.outcome.SHARE_NOT_FOUND": "Sunucuda böyle bir paylaşım yok",
   "next.shares.outcome.TAMPERED":
     "Sunucunun yanıtları imza denetiminden geçmiyor",

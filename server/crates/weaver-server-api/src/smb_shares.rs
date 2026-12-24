@@ -222,9 +222,14 @@ pub enum SmbShareTestOutcome {
     ShareBusy,
     /// The user name or password was refused, or none is saved.
     SignInRefused,
+    /// The server refused the session: it accepted the account, or does not say.
+    SessionRefused,
     AccessDenied,
     /// Encryption is required and the server does not offer it.
     EncryptionUnavailable,
+    /// The server requires encryption, which a session without an account cannot
+    /// have.
+    EncryptionRequired,
     /// The server has no share of that name.
     ShareNotFound,
     /// A reply failed its integrity check.
@@ -242,8 +247,10 @@ impl From<SendOutcome> for SmbShareTestOutcome {
             SendOutcome::Wait(SendWait::QuotaFull) => Self::QuotaFull,
             SendOutcome::Wait(SendWait::ShareBusy) => Self::ShareBusy,
             SendOutcome::Fail(SendFailure::SignInRefused) => Self::SignInRefused,
+            SendOutcome::Fail(SendFailure::SessionRefused) => Self::SessionRefused,
             SendOutcome::Fail(SendFailure::AccessDenied) => Self::AccessDenied,
             SendOutcome::Fail(SendFailure::EncryptionUnavailable) => Self::EncryptionUnavailable,
+            SendOutcome::Fail(SendFailure::EncryptionRequired) => Self::EncryptionRequired,
             SendOutcome::Fail(SendFailure::ShareNotFound | SendFailure::ShareGone) => {
                 Self::ShareNotFound
             }

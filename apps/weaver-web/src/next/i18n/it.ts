@@ -4930,10 +4930,13 @@ export const nextIt: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "La quota dell'account è esaurita",
   "next.shares.outcome.SHARE_BUSY": "La condivisione è occupata",
   "next.shares.outcome.SIGN_IN_REFUSED": "Il server ha rifiutato l'accesso",
+  "next.shares.outcome.SESSION_REFUSED": "Il server ha rifiutato la sessione",
   "next.shares.outcome.ACCESS_DENIED":
     "L'account non può usare la condivisione",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Il server non offre crittografia",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Il server richiede la crittografia, per cui serve un account",
   "next.shares.outcome.SHARE_NOT_FOUND": "Il server non ha questa condivisione",
   "next.shares.outcome.TAMPERED":
     "Le risposte del server non superano il controllo della firma",

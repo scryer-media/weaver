@@ -4992,9 +4992,12 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Квоту облікового запису вичерпано",
   "next.shares.outcome.SHARE_BUSY": "Ресурс зайнятий",
   "next.shares.outcome.SIGN_IN_REFUSED": "Сервер відхилив вхід",
+  "next.shares.outcome.SESSION_REFUSED": "Сервер відхилив сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Обліковому запису не можна використовувати цей ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не пропонує шифрування",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Сервер вимагає шифрування, а для нього потрібен обліковий запис",
   "next.shares.outcome.SHARE_NOT_FOUND": "На сервері немає такого ресурсу",
   "next.shares.outcome.TAMPERED":
     "Відповіді сервера не проходять перевірку підпису",

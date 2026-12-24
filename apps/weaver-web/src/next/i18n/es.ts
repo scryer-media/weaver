@@ -4933,9 +4933,12 @@ export const nextEs: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY": "El recurso compartido está ocupado",
   "next.shares.outcome.SIGN_IN_REFUSED":
     "El servidor rechazó el inicio de sesión",
+  "next.shares.outcome.SESSION_REFUSED": "El servidor rechazó la sesión",
   "next.shares.outcome.ACCESS_DENIED":
     "La cuenta no puede usar el recurso compartido",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "El servidor no ofrece cifrado",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "El servidor exige cifrado, y para eso hace falta una cuenta",
   "next.shares.outcome.SHARE_NOT_FOUND":
     "El servidor no tiene ese recurso compartido",
   "next.shares.outcome.TAMPERED":

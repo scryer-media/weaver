@@ -4901,9 +4901,13 @@ export const nextHu: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY": "A megosztás foglalt",
   "next.shares.outcome.SIGN_IN_REFUSED":
     "A szerver elutasította a bejelentkezést",
+  "next.shares.outcome.SESSION_REFUSED":
+    "A szerver elutasította a munkamenetet",
   "next.shares.outcome.ACCESS_DENIED": "A fiók nem használhatja a megosztást",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "A szerver nem kínál titkosítást",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "A szerver titkosítást követel meg, amelyhez fiók szükséges",
   "next.shares.outcome.SHARE_NOT_FOUND": "A szerveren nincs ilyen megosztás",
   "next.shares.outcome.TAMPERED":
     "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
