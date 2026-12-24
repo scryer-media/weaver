@@ -5051,6 +5051,8 @@ export const nextDe: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Der Server hat die Sitzung abgelehnt",
   "next.shares.outcome.ACCESS_DENIED":
     "Das Konto darf die Freigabe nicht nutzen",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Das Konto darf nicht in die Freigabe schreiben",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Der Server bietet keine Verschlüsselung an",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -5060,6 +5062,8 @@ export const nextDe: LocaleDictionary = {
     "Die Antworten des Servers bestehen die Signaturprüfung nicht",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Der Server hat das SMB-Protokoll verletzt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Der Server hat den Zugriff auf {{path}} verweigert",
   "next.shares.failure.SHARE_GONE":
     "Die Kategorie sendet nicht mehr an diese Freigabe",
   "next.shares.failure.NAME_INVALID":

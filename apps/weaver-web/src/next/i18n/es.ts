@@ -5008,6 +5008,8 @@ export const nextEs: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "El servidor rechazó la sesión",
   "next.shares.outcome.ACCESS_DENIED":
     "La cuenta no puede usar el recurso compartido",
+  "next.shares.outcome.WRITE_REFUSED":
+    "La cuenta no puede escribir en el recurso compartido",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "El servidor no ofrece cifrado",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "El servidor exige cifrado, y para eso hace falta una cuenta",
@@ -5017,6 +5019,8 @@ export const nextEs: LocaleDictionary = {
     "Las respuestas del servidor no superan la comprobación de firma",
   "next.shares.outcome.PROTOCOL_ERROR":
     "El servidor incumplió el protocolo SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "El servidor denegó el acceso a {{path}}",
   "next.shares.failure.SHARE_GONE":
     "La categoría ya no envía a este recurso compartido",
   "next.shares.failure.NAME_INVALID":

@@ -15,7 +15,7 @@ use weaver_server_base::runtime::panic_trap::spawn_blocking;
 use super::source::{SourceFile, walk};
 use super::task::{folders_of, is_upload_leftover, list_all, saved_share};
 use super::{SendLedger, SendStop, ShareConnector};
-use crate::shares::{EntryKind, NamePolicy, SendOutcome, Share, ShareError, SharePath};
+use crate::shares::{About, EntryKind, NamePolicy, SendOutcome, Share, ShareError, SharePath};
 
 pub(crate) struct SendUndo {
     pub(super) job_id: JobId,
@@ -92,11 +92,13 @@ impl SendRemains {
 
     async fn take_back(&self) -> Result<(), SendOutcome> {
         let saved = saved_share(&self.db, self.share_id).await?;
-        let about = |error| SendOutcome::of(error, &self.dest_dir);
+        let whole = |error| SendOutcome::of(error, About::Whole(&self.dest_dir));
         let dest = SharePath::parse(&self.dest_dir, NamePolicy::Refuse)
-            .map_err(|why| about(ShareError::NameInvalid(why)))?;
-        let share = self.connector.connect(&saved).await.map_err(about)?;
-        self.clear(&share, &dest).await.map_err(about)?;
+            .map_err(|why| whole(ShareError::NameInvalid(why)))?;
+        let share = self.connector.connect(&saved).await.map_err(whole)?;
+        self.clear(&share, &dest)
+            .await
+            .map_err(|error| SendOutcome::of(error, About::Folder(&dest)))?;
         share.close().await;
         Ok(())
     }

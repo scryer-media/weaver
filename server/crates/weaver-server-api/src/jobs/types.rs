@@ -309,6 +309,9 @@ pub struct OutputShareGql {
     pub share: String,
     /// The job's folder on the share, "/"-separated.
     pub path: String,
+    /// The server's port. Null for a job that was sent before Weaver kept it.
+    #[serde(default)]
+    pub port: Option<u16>,
 }
 
 impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql {
@@ -318,6 +321,7 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
             host: output.host.clone(),
             share: output.share.clone(),
             path: output.path.clone(),
+            port: output.port,
         }
     }
 }
@@ -455,6 +459,8 @@ impl From<weaver_server_core::jobs::share_send::ShareSendFailureCode> for ShareS
 pub struct ShareSendFailureGql {
     pub code: ShareSendFailureCodeGql,
     /// The file or folder it was about; null for a cause that is about none.
+    /// Relative to the share for an answer of the server's, and to the job's
+    /// folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
     pub file: Option<String>,
 }
 
@@ -1634,6 +1640,7 @@ pub struct JobOutputFile {
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct JobOutputResult {
+    /// The job's folder; for a job sent to an SMB share, its folder there.
     pub output_dir: String,
     /// The bytes of every file, not only of this page.
     pub total_bytes: u64,
@@ -1642,6 +1649,9 @@ pub struct JobOutputResult {
     /// True when the entry was archived and this is the record kept of its
     /// files.
     pub archived: bool,
+    /// True when the files are the ones the job sent to an SMB share; an
+    /// archive leaves them there.
+    pub on_share: bool,
     /// The `after` that asks for the next page; null on the last page.
     pub next_cursor: Option<String>,
     #[graphql(skip)]
@@ -1663,7 +1673,8 @@ pub struct CompletedFile {
 /// One page of the files a finished job delivered whole.
 #[derive(Debug, Clone, SimpleObject)]
 pub struct CompletedFilesPage {
-    /// The job's output folder.
+    /// The job's output folder; for a job sent to an SMB share, its folder
+    /// there.
     pub output_dir: String,
     /// How the job ended.
     pub outcome: JobOutcome,
@@ -1679,6 +1690,12 @@ pub struct CompletedFilesPage {
 pub(crate) enum JobOutputSource {
     /// Read from disk with the totals; this page is already in hand.
     Disk(Vec<JobOutputFile>),
+    /// What the job put on its share, read from `offset` on.
+    Sent {
+        job_id: u64,
+        offset: u64,
+        limit: usize,
+    },
     /// The record an archive kept, read from `offset` on.
     Archived {
         job_id: u64,

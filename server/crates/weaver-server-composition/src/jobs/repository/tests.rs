@@ -1592,19 +1592,127 @@ fn a_send_is_kept_with_its_job_and_leaves_with_it() {
     db.save_share_send(JobId(1), &send).unwrap();
     assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send));
 
-    let output_share = Some(crate::jobs::share_send::OutputShare {
+    use crate::history::cache::HistoryCacheQueries;
+    // A job sent before the port was kept has none.
+    for (id, port) in [(1, Some(1445)), (2, Some(u16::MAX)), (3, None)] {
+        let output_share = Some(crate::jobs::share_send::OutputShare {
+            share_id: 4,
+            host: "nas.invalid".into(),
+            port,
+            share: "media".into(),
+            path: "Media/Job".into(),
+        });
+        let mut history = finished(id);
+        history.output_share = output_share.clone();
+        if id != 1 {
+            db.create_active_job(&sample_job(id)).unwrap();
+        }
+        // A job's move to history, and a row written on its own.
+        db.archive_job(JobId(id), &history).unwrap();
+        history.job_id = 1_000 + id;
+        db.insert_job_history(&history).unwrap();
+        for id in [id, 1_000 + id] {
+            // What the database holds, not the row kept in memory.
+            db.invalidate_job_history_cache(id);
+            assert_eq!(
+                db.get_job_history(id).unwrap().unwrap().output_share,
+                output_share
+            );
+        }
+    }
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+}
+
+#[test]
+fn the_files_a_job_sent_are_kept_with_it_and_leave_with_it() {
+    use crate::history::queries::{SentFileAt, SentFileTotals, SentFiles};
+    use crate::jobs::JobsShareSendPersistenceQueries;
+    use crate::jobs::share_send::{OutputShare, SentFile, ShareSendRow};
+
+    let db = Database::open_in_memory().unwrap();
+    let send = ShareSendRow {
+        share_id: 4,
+        dest_dir: "Media/Job".into(),
+        file: None,
+        sent: true,
+    };
+    // More than one statement holds.
+    let files: std::sync::Arc<[SentFile]> = (0..9_000_u64)
+        .map(|at| SentFile {
+            rel_path: format!("disc/{at:05}.bin"),
+            size_bytes: at,
+        })
+        .collect();
+    let paths = |id, which, from, limit| -> Vec<(u64, String)> {
+        db.list_sent_files(id, which, from, limit)
+            .unwrap()
+            .into_iter()
+            .map(|SentFileAt { at, file }| (at, file.rel_path))
+            .collect()
+    };
+    let totals = |id| db.sent_file_totals(id).unwrap();
+    let all = SentFileTotals {
+        count: 9_000,
+        bytes: 9_000 * 8_999 / 2,
+    };
+
+    // A job not in the queue is not marked sent and lists nothing.
+    db.save_share_sent(JobId(1), &send, files.clone()).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+    assert_eq!(totals(1), None);
+
+    for id in 1..=3 {
+        db.create_active_job(&sample_job(id)).unwrap();
+        db.save_share_sent(JobId(id), &send, files.clone()).unwrap();
+        assert_eq!(db.load_share_send(JobId(id)).unwrap(), Some(send.clone()));
+        assert_eq!(totals(id), Some(all));
+    }
+    // Written again, the list is the new one and not both.
+    db.save_share_sent(JobId(1), &send, files.clone()).unwrap();
+    assert_eq!(totals(1), Some(all));
+    assert_eq!(
+        paths(1, SentFiles::All, 8_998, 10),
+        [
+            (8_998, "disc/08998.bin".to_string()),
+            (8_999, "disc/08999.bin".to_string())
+        ]
+    );
+
+    // On its share, the entry keeps them until it is deleted.
+    let mut history = finished(1);
+    history.status = "partial".to_string();
+    history.output_share = Some(OutputShare {
         share_id: 4,
         host: "nas.invalid".into(),
+        port: None,
         share: "media".into(),
         path: "Media/Job".into(),
     });
-    let mut history = finished(1);
-    history.output_share = output_share.clone();
     db.archive_job(JobId(1), &history).unwrap();
-    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+    assert_eq!(totals(1), Some(all));
+    execute_sql(
+        &db,
+        "INSERT INTO job_history_incomplete_files (job_id, path) VALUES (1, 'disc/00001.bin')",
+        vec![],
+    );
     assert_eq!(
-        db.get_job_history(1).unwrap().unwrap().output_share,
-        output_share
+        paths(1, SentFiles::Whole, 0, 2),
+        [
+            (0, "disc/00000.bin".to_string()),
+            (2, "disc/00002.bin".to_string())
+        ]
+    );
+    assert!(db.delete_job_history(1).unwrap());
+    assert_eq!(totals(1), None);
+
+    // Ended without its share, or dropped from the queue: none are left.
+    db.archive_job(JobId(2), &finished(2)).unwrap();
+    assert_eq!(totals(2), None);
+    db.delete_active_job(JobId(3)).unwrap();
+    assert_eq!(totals(3), None);
+    assert_eq!(
+        fetch_i64(&db, "SELECT COUNT(*) FROM job_sent_files", vec![]),
+        0
     );
 }
 

@@ -5060,6 +5060,7 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serverul a refuzat autentificarea",
   "next.shares.outcome.SESSION_REFUSED": "Serverul a refuzat sesiunea",
   "next.shares.outcome.ACCESS_DENIED": "Contul nu poate folosi partajarea",
+  "next.shares.outcome.WRITE_REFUSED": "Contul nu poate scrie în partajare",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Serverul nu oferă criptare",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Serverul cere criptare, pentru care este nevoie de un cont",
@@ -5067,6 +5068,8 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Răspunsurile serverului nu trec verificarea semnăturii",
   "next.shares.outcome.PROTOCOL_ERROR": "Serverul a încălcat protocolul SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serverul a refuzat accesul la {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Categoria nu mai trimite către această partajare",
   "next.shares.failure.NAME_INVALID": "Partajarea nu acceptă numele",

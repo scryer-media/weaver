@@ -5014,6 +5014,8 @@ export const nextRu: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Сервер отклонил сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Учётной записи нельзя использовать этот ресурс",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Учётной записи нельзя записывать на этот ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Сервер не предлагает шифрование",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -5021,6 +5023,8 @@ export const nextRu: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "На сервере нет такого ресурса",
   "next.shares.outcome.TAMPERED": "Ответы сервера не проходят проверку подписи",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер нарушил протокол SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер отказал в доступе к {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Категория больше не отправляет на этот ресурс",
   "next.shares.failure.NAME_INVALID": "Ресурс не поддерживает это имя",

@@ -450,6 +450,47 @@ pub struct HistoryFileState {
     // bytes; set by an archive that recorded the folder.
     pub archived_file_count: Option<u64>,
     pub archived_file_bytes: Option<u64>,
+    // Where its files were sent; `None` when they stayed on this machine.
+    pub output_share: Option<weaver_server_jobs::jobs::share_send::OutputShare>,
+}
+
+// Which of the files a job put on its share a read is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentFiles {
+    All,
+    // Without those the job left not whole.
+    Whole,
+}
+
+// A page of the files a job put on its share: a range of the primary key, in
+// its order.
+pub fn sent_files_sql(
+    job_id: u64,
+    which: SentFiles,
+    from: u64,
+    limit: usize,
+) -> (String, Vec<SqlArg>) {
+    let whole = match which {
+        SentFiles::All => "",
+        SentFiles::Whole => {
+            " AND NOT EXISTS (
+                 SELECT 1 FROM job_history_incomplete_files
+                  WHERE job_history_incomplete_files.job_id = job_sent_files.job_id
+                    AND job_history_incomplete_files.path = job_sent_files.rel_path)"
+        }
+    };
+    (
+        format!(
+            "SELECT ordinal, rel_path, size_bytes FROM job_sent_files
+              WHERE job_id = {{}} AND ordinal >= {{}}{whole}
+              ORDER BY ordinal LIMIT {{}}"
+        ),
+        vec![
+            SqlArg::I64(job_id as i64),
+            SqlArg::I64(i64::try_from(from).unwrap_or(i64::MAX)),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ],
+    )
 }
 
 // The archived-files page read: a range of the primary key, in its order.

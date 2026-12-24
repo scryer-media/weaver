@@ -8,12 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use super::duplicate::SemanticTerminalCause;
 
-// Where on an SMB share a sent job's files are. The host and the share's
-// name are copies, so they read the same after the share is deleted.
+// Where on an SMB share a sent job's files are. The host, its port and the
+// share's name are copies, so they read the same after the share is deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputShare {
     pub share_id: u32,
     pub host: String,
+    // `None` for a job sent before it was kept.
+    #[serde(default)]
+    pub port: Option<u16>,
     pub share: String,
     // The job's folder, relative to the share and "/"-separated.
     pub path: String,
@@ -167,6 +170,14 @@ pub struct SendingFile {
     pub rel: String,
     // `None` for one with nothing to resume from: it is sent from its start.
     pub checkpoint: Option<SendCheckpoint>,
+}
+
+// A file a job put on its share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentFile {
+    // Relative to the job's folder there and "/"-separated.
+    pub rel_path: String,
+    pub size_bytes: u64,
 }
 
 // A job's row while it is being sent.

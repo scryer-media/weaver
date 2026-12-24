@@ -3445,6 +3445,7 @@ mod logical_reader_tests {
     #[test]
     fn an_archived_entry_and_a_download_summary_round_trip_through_a_bundle() {
         use crate::history::output_files::{OutputFile, OutputFileListing};
+        use crate::history::queries::SentFiles;
         use crate::jobs::download_summary::{DOWNLOAD_SUMMARY_VERSION, DownloadSummary, Layout};
         use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
         use crate::{JobHistoryRow, JobId};
@@ -3522,9 +3523,26 @@ mod logical_reader_tests {
             .stamp_history_archived(&[JobId(77)], 1_800_000_000)
             .unwrap();
 
+        source
+            .run_sql_blocking_read({
+                let datastore = source.datastore();
+                async move {
+                    SqlRuntime::execute(
+                        datastore.write_exec(),
+                        "INSERT INTO job_sent_files (job_id, ordinal, rel_path, size_bytes)
+                         VALUES (77, 0, 'Sample/sample.mkv', 6), (77, 1, 'lantern.mkv', 20)",
+                        &[],
+                    )
+                    .await?;
+                    Ok(())
+                }
+            })
+            .unwrap();
+
         let archive = source.export_logical_backup().unwrap();
         let tables = archive.staging.path().join("tables");
         assert_eq!(archive.tables["job_history_archived_files"].rows, 2);
+        assert_eq!(archive.tables["job_sent_files"].rows, 2);
 
         let target = Database::open_in_memory().unwrap();
         target
@@ -3545,6 +3563,12 @@ mod logical_reader_tests {
         assert_eq!(
             target.list_archived_history_files(77, 0, 10).unwrap().len(),
             2
+        );
+        let sent = target.list_sent_files(77, SentFiles::All, 0, 10).unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent,
+            source.list_sent_files(77, SentFiles::All, 0, 10).unwrap()
         );
         assert_eq!(
             target.history_download_summary(JobId(77)).unwrap(),

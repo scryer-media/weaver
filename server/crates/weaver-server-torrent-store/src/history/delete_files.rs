@@ -11,8 +11,8 @@ use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
-use weaver_server_history::history::job_history_queries::HistoryQueries;
-use weaver_server_history::history::output_files::OutputFileListing;
+use weaver_server_history::history::job_history_queries::{HistoryQueries, SentFileAt, SentFiles};
+use weaver_server_history::history::output_files::{OutputFile, OutputFileListing};
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_history::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
@@ -255,6 +255,43 @@ async fn record_output_files(dir: &std::path::Path, keep: usize) -> Option<Outpu
             None
         }
     }
+}
+
+// What a job put on its share, for the record its archive keeps: its first
+// `keep` files and the totals of all of them. `None` when nothing is listed
+// for it. The share itself is not asked and keeps its files.
+async fn record_sent_files<D: DeleteFilesDatabase>(
+    db: &D,
+    job_id: JobId,
+    keep: usize,
+) -> Result<Option<OutputFileListing>, weaver_server_db::persistence::StateError> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(totals) = db.sent_file_totals(job_id.0)? else {
+            return Ok(None);
+        };
+        let files = db
+            .list_sent_files(job_id.0, SentFiles::All, 0, keep)?
+            .into_iter()
+            .map(|SentFileAt { file, .. }| OutputFile {
+                name: file
+                    .rel_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                rel_path: file.rel_path,
+                size_bytes: file.size_bytes,
+            })
+            .collect();
+        Ok(Some(OutputFileListing {
+            files,
+            total_count: totals.count,
+            total_bytes: totals.bytes,
+        }))
+    })
+    .await
+    .map_err(|error| weaver_server_db::persistence::StateError::Database(error.to_string()))?
 }
 
 // Whether `dir` is there and proven `job_id`'s: a marker naming the job, or
@@ -1229,6 +1266,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
 
     let mut outcomes = BTreeMap::new();
     let mut pending = BTreeMap::new();
+    let mut on_share = BTreeSet::new();
     for job_id in job_ids {
         match states.get(&job_id) {
             None => {
@@ -1242,6 +1280,9 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     );
                 }
                 None => {
+                    if state.output_share.is_some() {
+                        on_share.insert(job_id);
+                    }
                     pending.insert(job_id, state.output_dir.clone().map(PathBuf::from));
                 }
             },
@@ -1382,9 +1423,34 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 continue;
             }
             output => {
-                if let Some(dir) = listed
-                    && let Some(listing) = record_output_files(dir, keep).await
-                {
+                // A job on a share is listed as it was sent: its folder here
+                // is gone.
+                let sent = if on_share.contains(&job_id) {
+                    match record_sent_files(db, job_id, keep).await {
+                        Ok(sent) => sent,
+                        Err(error) => {
+                            outcomes.insert(
+                                job_id,
+                                Archive::new(
+                                    Outcome::Failed,
+                                    None,
+                                    Some(format!(
+                                        "could not read the files on the share: {error}; nothing was removed"
+                                    )),
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let listing = match (sent, listed) {
+                    (Some(sent), _) => Some(sent),
+                    (None, Some(dir)) => record_output_files(dir, keep).await,
+                    (None, None) => None,
+                };
+                if let Some(listing) = listing {
                     records.push((job_id, listing));
                 }
                 proven.push((job_id, recorded, dirs, output));
