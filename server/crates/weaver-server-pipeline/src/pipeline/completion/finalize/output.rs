@@ -13,7 +13,67 @@ use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir}
 use crate::pipeline::full_disk::{Stage, Wants};
 use crate::post_processing::model::PostProcessingSettings;
 use crate::runtime::{file_cache, fs as runtime_fs};
-use weaver_server_disk::runtime::fs::Placement;
+use weaver_server_disk::runtime::fs::{NameCalls, PlacedBy, Placement, Refusal, StepsRefused};
+
+// How many entries of a final move each step placed: a folder renamed whole
+// is one, and a folder copied is each file in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MoveTally {
+    pub exclusive_rename: u32,
+    pub reserved_rename: u32,
+    pub link: u32,
+    pub folder_rename: u32,
+    pub symlink_made: u32,
+    pub same_entry: u32,
+    pub copied: u32,
+    // What the filesystem answered the exclusive rename with, for the first
+    // entry a reserved rename placed.
+    pub reserved_why: Option<Refusal>,
+    // What each step answered, for the first entry copied.
+    pub copied_why: Option<StepsRefused>,
+}
+
+impl MoveTally {
+    fn placed(by: PlacedBy) -> Self {
+        let mut tally = Self::default();
+        match by {
+            PlacedBy::ExclusiveRename => tally.exclusive_rename = 1,
+            PlacedBy::ReservedRename { exclusive_rename } => {
+                tally.reserved_rename = 1;
+                tally.reserved_why = Some(exclusive_rename);
+            }
+            PlacedBy::Link => tally.link = 1,
+            PlacedBy::FolderRename => tally.folder_rename = 1,
+            PlacedBy::SymlinkMade => tally.symlink_made = 1,
+            PlacedBy::SameEntry => tally.same_entry = 1,
+        }
+        tally
+    }
+
+    fn copied(files: u32, why: StepsRefused) -> Self {
+        Self {
+            copied: files,
+            copied_why: Some(why),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        for (count, more) in [
+            (&mut self.exclusive_rename, other.exclusive_rename),
+            (&mut self.reserved_rename, other.reserved_rename),
+            (&mut self.link, other.link),
+            (&mut self.folder_rename, other.folder_rename),
+            (&mut self.symlink_made, other.symlink_made),
+            (&mut self.same_entry, other.same_entry),
+            (&mut self.copied, other.copied),
+        ] {
+            *count = count.saturating_add(more);
+        }
+        self.reserved_why = self.reserved_why.or(other.reserved_why);
+        self.copied_why = self.copied_why.or(other.copied_why);
+    }
+}
 
 #[derive(Debug)]
 struct UnacceptableExtensionMatch {
@@ -346,7 +406,7 @@ pub fn move_path_with_copy_fallback(
     src: &std::path::Path,
     dst: &std::path::Path,
     phase_counters: &PhaseCounters,
-) -> std::io::Result<()> {
+) -> std::io::Result<u32> {
     move_path_by_copy(src, dst, &mut |copied| {
         phase_counters
             .completed_bytes
@@ -356,17 +416,18 @@ pub fn move_path_with_copy_fallback(
 }
 
 // The copy that stands in for a move, each file created exclusively and
-// told to `on_copied` as it lands, which may stop it.
+// told to `on_copied` as it lands, which may stop it. How many files it
+// copied.
 pub fn move_path_by_copy(
     src: &std::path::Path,
     dst: &std::path::Path,
     on_copied: &mut dyn FnMut(u64) -> std::io::Result<()>,
-) -> std::io::Result<()> {
+) -> std::io::Result<u32> {
     let metadata = std::fs::symlink_metadata(src)?;
 
     if metadata.file_type().is_symlink() {
         runtime_fs::rename_no_overwrite(src, dst)?;
-        return Ok(());
+        return Ok(1);
     }
 
     if metadata.is_dir() {
@@ -383,12 +444,14 @@ pub fn move_path_by_copy(
                 error
             }
         })?;
+        let mut files = 0u32;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
-            move_path_by_copy(&entry.path(), &dst.join(entry.file_name()), on_copied)?;
+            let copied = move_path_by_copy(&entry.path(), &dst.join(entry.file_name()), on_copied)?;
+            files = files.saturating_add(copied);
         }
         std::fs::remove_dir(src)?;
-        return Ok(());
+        return Ok(files);
     }
 
     let parent_fingerprint = runtime_fs::prepare_destination_parent(dst)?;
@@ -400,7 +463,7 @@ pub fn move_path_by_copy(
         )));
     }
     std::fs::remove_file(src)?;
-    Ok(())
+    Ok(1)
 }
 
 // The step of a delivery move made by name alone: the metadata change, a
@@ -410,17 +473,17 @@ pub fn rename_path_for_publication(
     src: &std::path::Path,
     dst: &std::path::Path,
 ) -> std::io::Result<Placement> {
-    rename_path_for_publication_with(src, dst, |src, dst| std::fs::hard_link(src, dst))
+    rename_path_for_publication_with(src, dst, &NameCalls::system())
 }
 
 pub fn rename_path_for_publication_with(
     src: &std::path::Path,
     dst: &std::path::Path,
-    link: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    calls: &NameCalls,
 ) -> std::io::Result<Placement> {
     let metadata = std::fs::symlink_metadata(src)?;
     if !metadata.is_dir() {
-        return runtime_fs::place_no_overwrite_with_link(src, dst, link);
+        return runtime_fs::place_no_overwrite_with(src, dst, calls);
     }
 
     match std::fs::symlink_metadata(dst) {
@@ -433,11 +496,15 @@ pub fn rename_path_for_publication_with(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    match std::fs::rename(src, dst) {
-        Ok(()) => Ok(Placement::Placed),
-        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {
-            Ok(Placement::Copy(error))
-        }
+    match (calls.rename)(src, dst) {
+        Ok(()) => Ok(Placement::Placed(PlacedBy::FolderRename)),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => Ok(Placement::Copy {
+            why: StepsRefused {
+                folder_rename: Some(Refusal::of(&error)),
+                ..StepsRefused::default()
+            },
+            error,
+        }),
         Err(error) => Err(error),
     }
 }
@@ -450,7 +517,7 @@ pub fn move_path_with_safe_rename_or_copy_fallback(
     dst: &std::path::Path,
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
-) -> Result<(), (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
     move_path_through(None, src, dst, source_bytes, phase_counters)
 }
 
@@ -706,9 +773,14 @@ fn place_across_test_devices(
     dst: &std::path::Path,
 ) -> std::io::Result<Placement> {
     if !weaver_server_disk::runtime::fs::same_device(src, dst) {
-        return Ok(Placement::Copy(std::io::Error::from(
-            std::io::ErrorKind::CrossesDevices,
-        )));
+        let error = std::io::Error::from(std::io::ErrorKind::CrossesDevices);
+        return Ok(Placement::Copy {
+            why: StepsRefused {
+                link: Some(Refusal::of(&error)),
+                ..StepsRefused::default()
+            },
+            error,
+        });
     }
     rename_path_for_publication(src, dst)
 }
@@ -719,7 +791,7 @@ fn move_path_through(
     dst: &std::path::Path,
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
-) -> Result<(), (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     let place: Place = if COPY_ACROSS.load(Ordering::Acquire) {
         place_across_test_devices
@@ -757,9 +829,9 @@ pub fn move_path_through_using<C>(
     phase_counters: Arc<PhaseCounters>,
     place: Place,
     copy: C,
-) -> Result<(), (std::io::Error, std::io::Error)>
+) -> Result<MoveTally, (std::io::Error, std::io::Error)>
 where
-    C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<()>,
+    C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<u32>,
 {
     move_path_with_safe_rename_or_copy_fallback_using(
         src,
@@ -776,7 +848,7 @@ where
 
 // The one place a move's copy is decided: the step by name says whether
 // only a copy can place the entry, and the copy then runs here, on the
-// mover's thread, reporting each file as it lands.
+// mover's thread, reporting each file as it lands and how many it copied.
 pub fn move_path_with_safe_rename_or_copy_fallback_using<R, C>(
     src: &std::path::Path,
     dst: &std::path::Path,
@@ -784,23 +856,27 @@ pub fn move_path_with_safe_rename_or_copy_fallback_using<R, C>(
     phase_counters: Arc<PhaseCounters>,
     rename: R,
     copy: C,
-) -> Result<(), (std::io::Error, std::io::Error)>
+) -> Result<MoveTally, (std::io::Error, std::io::Error)>
 where
     R: FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<Placement>,
-    C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<()>,
+    C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<u32>,
 {
     match rename(src, dst) {
-        Ok(Placement::Placed) => {
+        Ok(Placement::Placed(by)) => {
             if source_bytes > 0 {
                 phase_counters
                     .completed_bytes
                     .fetch_add(source_bytes, Ordering::Relaxed);
             }
-            Ok(())
+            Ok(MoveTally::placed(by))
         }
-        Ok(Placement::Copy(rename_err)) => {
-            copy(src, dst, &phase_counters).map_err(|copy_err| (rename_err, copy_err))
-        }
+        Ok(Placement::Copy {
+            why,
+            error: rename_err,
+        }) => match copy(src, dst, &phase_counters) {
+            Ok(files) => Ok(MoveTally::copied(files, why)),
+            Err(copy_err) => Err((rename_err, copy_err)),
+        },
         Err(rename_err) => Err((
             rename_err,
             std::io::Error::other("copy fallback not attempted for an error a copy cannot mend"),
@@ -843,7 +919,12 @@ pub fn release_failed_delivery_using<M>(
     move_entry: M,
 ) -> std::io::Result<()>
 where
-    M: Fn(&Path, &Path, u64, Arc<PhaseCounters>) -> Result<(), (std::io::Error, std::io::Error)>,
+    M: Fn(
+        &Path,
+        &Path,
+        u64,
+        Arc<PhaseCounters>,
+    ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
 {
     let returned = staging.map_or(Ok(()), |staging| {
         return_staged_delivery_using(staging, working_dir, move_entry)
@@ -858,7 +939,12 @@ pub fn return_staged_delivery_using<M>(
     move_entry: M,
 ) -> std::io::Result<()>
 where
-    M: Fn(&Path, &Path, u64, Arc<PhaseCounters>) -> Result<(), (std::io::Error, std::io::Error)>,
+    M: Fn(
+        &Path,
+        &Path,
+        u64,
+        Arc<PhaseCounters>,
+    ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
 {
     let entries = match std::fs::read_dir(staging) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -881,7 +967,7 @@ where
                 &HashSet::new(),
                 &mut Vec::new(),
             )
-            .map(|_| ())
+            .map(Option::unwrap_or_default)
         } else {
             let bytes = entry.metadata().map_or(0, |metadata| metadata.len());
             move_entry(&from, &to, bytes, Arc::clone(&counters))
@@ -896,7 +982,7 @@ where
 // already taken in `dst` stays where it is, but one of `again`, a name whose
 // copy found no room before: what stands under it is that copy cut short,
 // and gives way. A name whose copy finds no room now is added to
-// `cut_short`. Whether they were directories to join.
+// `cut_short`. What moved, or None when they were no directories to join.
 fn merge_delivered_dir(
     renames: Option<&Renames>,
     src: &std::path::Path,
@@ -904,14 +990,15 @@ fn merge_delivered_dir(
     phase_counters: Arc<PhaseCounters>,
     again: &HashSet<PathBuf>,
     cut_short: &mut Vec<PathBuf>,
-) -> Result<bool, (std::io::Error, std::io::Error)> {
+) -> Result<Option<MoveTally>, (std::io::Error, std::io::Error)> {
     let real_dir = |path: &std::path::Path| {
         std::fs::symlink_metadata(path)
             .is_ok_and(|metadata| metadata.is_dir() && !metadata_is_link_or_reparse(&metadata))
     };
     if !real_dir(src) || !real_dir(dst) {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut tally = MoveTally::default();
     let unread = |error: std::io::Error| {
         (
             error,
@@ -923,14 +1010,16 @@ fn merge_delivered_dir(
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
         let retried = again.contains(&to);
         if !retried && std::fs::symlink_metadata(&to).is_ok() {
-            merge_delivered_dir(
+            if let Some(joined) = merge_delivered_dir(
                 renames,
                 &from,
                 &to,
                 Arc::clone(&phase_counters),
                 again,
                 cut_short,
-            )?;
+            )? {
+                tally.add(joined);
+            }
             continue;
         }
         let bytes = std::fs::symlink_metadata(&from)
@@ -943,14 +1032,14 @@ fn merge_delivered_dir(
         } else {
             move_path_through(renames, &from, &to, bytes, counters)
         };
-        moved.inspect_err(|(_, copy_err)| {
+        tally.add(moved.inspect_err(|(_, copy_err)| {
             if crate::operations::is_out_of_space(copy_err) {
                 cut_short.push(to.clone());
             }
-        })?;
+        })?);
     }
     let _ = std::fs::remove_dir(src);
-    Ok(true)
+    Ok(Some(tally))
 }
 
 // Whether an entry's move failed because its destination had no room, in
@@ -1002,7 +1091,7 @@ fn move_delivered_entry(
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
     resumed: bool,
-) -> Result<(), (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     {
         let mut room = DESTINATION_ROOM.lock().unwrap();
@@ -1046,18 +1135,22 @@ fn move_delivered_entry(
     if real_dir(&src_metadata) && real_dir(&dst_metadata) {
         // A directory copied part way: what already left it stands in the
         // destination, and each entry still in it follows the same rule.
+        let mut tally = MoveTally::default();
         for entry in std::fs::read_dir(src).map_err(not_cleared)? {
             let entry = entry.map_err(not_cleared)?;
-            move_delivered_entry(
+            tally.add(move_delivered_entry(
                 renames,
                 &entry.path(),
                 &dst.join(entry.file_name()),
                 0,
                 Arc::clone(&phase_counters),
                 true,
-            )?;
+            )?);
         }
-        return std::fs::remove_dir(src).map_err(not_cleared);
+        return match std::fs::remove_dir(src) {
+            Ok(()) => Ok(tally),
+            Err(error) => Err(not_cleared(error)),
+        };
     }
     if real_dir(&dst_metadata) {
         std::fs::remove_dir_all(dst).map_err(not_cleared)?;
@@ -1402,6 +1495,8 @@ async fn run_move_to_claimed_destination(
     };
 
     let mut moved = 0u32;
+    // By which step each entry went, but those of an entry that failed.
+    let mut tally = MoveTally::default();
     let mut failures = Vec::new();
     // Whether an entry failed for want of room at the destination, and what
     // those entries hold: what the move needs free to go on.
@@ -1452,8 +1547,9 @@ async fn run_move_to_claimed_destination(
             })
             .await
             {
-                Ok(Ok(())) => {
+                Ok(Ok(placed)) => {
                     moved += 1;
+                    tally.add(placed);
                 }
                 Ok(Err((rename_err, copy_err))) => {
                     if entry_found_no_room(&rename_err, &copy_err) {
@@ -1528,8 +1624,11 @@ async fn run_move_to_claimed_destination(
                     joined
                 });
                 match joined {
-                    Ok(Ok(true)) => moved += 1,
-                    Ok(Ok(false)) => {}
+                    Ok(Ok(Some(joined))) => {
+                        moved += 1;
+                        tally.add(joined);
+                    }
+                    Ok(Ok(None)) => {}
                     Ok(Err((rename_err, copy_err))) => {
                         if entry_found_no_room(&rename_err, &copy_err) {
                             full = true;
@@ -1568,8 +1667,9 @@ async fn run_move_to_claimed_destination(
             })
             .await
             {
-                Ok(Ok(())) => {
+                Ok(Ok(placed)) => {
                     moved += 1;
+                    tally.add(placed);
                 }
                 Ok(Err((rename_err, copy_err))) => {
                     if entry_found_no_room(&rename_err, &copy_err) {
@@ -1602,6 +1702,12 @@ async fn run_move_to_claimed_destination(
         for failure in &failures {
             warn!(job_id = job_id.0, error = %failure, "failed to move entry to complete directory");
         }
+        info!(
+            job_id = job_id.0,
+            moved,
+            ?tally,
+            "final move stopped with entries left to move"
+        );
         let message = format!(
             "failed to move {} entr{} to complete directory: {}",
             failures.len(),
@@ -1748,6 +1854,7 @@ async fn run_move_to_claimed_destination(
 
     Ok(MoveToCompleteResult {
         moved_entries: moved,
+        tally,
         renamed_members,
     })
 }
@@ -2591,6 +2698,7 @@ impl Pipeline {
                     Ok(outcome) => info!(
                         job_id = job_id.0,
                         moved = outcome.moved_entries,
+                        tally = ?outcome.tally,
                         dest = %dest.display(),
                         elapsed_ms = move_started.elapsed().as_millis(),
                         "final move finished"

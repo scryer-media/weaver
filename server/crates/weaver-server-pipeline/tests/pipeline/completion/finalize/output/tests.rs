@@ -25,7 +25,7 @@ fn safe_move_uses_rename_without_copy_on_the_same_filesystem() {
         },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -57,7 +57,7 @@ fn same_filesystem_directory_publication_renames_without_copy() {
         rename_path_for_publication,
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -87,9 +87,10 @@ fn safe_move_uses_exactly_one_copy_after_cross_device_rename_failure() {
         Arc::clone(&counters),
         |_, _| {
             rename_calls.set(rename_calls.get() + 1);
-            Ok(weaver_server_disk::runtime::fs::Placement::Copy(
-                std::io::Error::new(std::io::ErrorKind::CrossesDevices, "simulated EXDEV"),
-            ))
+            Ok(Placement::Copy {
+                why: StepsRefused::default(),
+                error: std::io::Error::new(std::io::ErrorKind::CrossesDevices, "simulated EXDEV"),
+            })
         },
         |src, dst, counters| {
             copy_calls.set(copy_calls.get() + 1);
@@ -130,7 +131,7 @@ fn safe_move_does_not_copy_after_an_unrelated_rename_failure() {
         },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap_err();
@@ -476,6 +477,9 @@ async fn the_rename_pass_sees_staging_and_working_output_as_one_delivery() {
     .unwrap();
 
     assert_eq!(result.moved_entries, 2);
+    // Each entry was placed by one step, and none was copied.
+    let placed = result.tally.link + result.tally.exclusive_rename + result.tally.folder_rename;
+    assert_eq!((placed, result.tally.copied), (2, 0), "{:?}", result.tally);
     assert_eq!(result.renamed_members.len(), 2);
     assert!(dest.join("Silver Horizon 2024.mkv").is_file());
     assert!(dest.join("Silver Horizon 2024.eng.srt").is_file());
@@ -1154,12 +1158,123 @@ async fn a_part_moved_directory_needs_room_for_what_is_left_of_it() {
     assert_eq!(left_to_copy(&dir, &denied).await, 0);
 }
 
-// A mount that refuses the link a delivery is placed by, as FUSE, SMB and
-// exFAT mounts do: only a copy can place the file.
+// A mount that refuses every call a file is placed by: only a copy can
+// place it.
 fn links_refused(src: &Path, dst: &Path) -> std::io::Result<Placement> {
-    rename_path_for_publication_with(src, dst, |_, _| {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
-    })
+    let denied =
+        |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    rename_path_for_publication_with(
+        src,
+        dst,
+        &NameCalls {
+            first: FirstStep::Link,
+            exclusive_rename: denied,
+            rename: denied,
+            link: denied,
+        },
+    )
+}
+
+// An app's shared storage on Android: links denied and no exclusive rename.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn shared_storage(src: &Path, dst: &Path) -> std::io::Result<Placement> {
+    rename_path_for_publication_with(
+        src,
+        dst,
+        &NameCalls {
+            first: FirstStep::ExclusiveRename,
+            exclusive_rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+            link: |_, _| Err(std::io::Error::from_raw_os_error(libc::EACCES)),
+            ..NameCalls::system()
+        },
+    )
+}
+
+// Each entry of a delivery tells the step that placed it: on a mount with
+// neither links nor the exclusive rename a file goes by a reserved rename
+// and a folder by its own, and a copy tells what refused every other step
+// and how many files it copied.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_move_tells_by_which_step_each_entry_went() {
+    let temp = tempfile::tempdir().unwrap();
+    let working = temp.path().join("working");
+    let complete = temp.path().join("complete");
+    std::fs::create_dir_all(working.join("extras")).unwrap();
+    std::fs::create_dir_all(&complete).unwrap();
+    std::fs::write(working.join("lantern.mkv"), b"film").unwrap();
+    std::fs::write(working.join("extras/one.mkv"), b"one").unwrap();
+    std::fs::write(working.join("extras/two.mkv"), b"two").unwrap();
+    let moved = |name: &str, place: fn(&Path, &Path) -> std::io::Result<Placement>| {
+        move_path_through_using(
+            None,
+            &working.join(name),
+            &complete.join(name),
+            0,
+            Arc::new(PhaseCounters::default()),
+            place,
+            move_path_with_copy_fallback,
+        )
+        .unwrap()
+    };
+
+    assert_eq!(
+        moved("lantern.mkv", shared_storage),
+        MoveTally {
+            reserved_rename: 1,
+            reserved_why: Some(Refusal {
+                cause: RefusalCause::Unsupported,
+                errno: Some(libc::EINVAL),
+            }),
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        moved("extras", shared_storage),
+        MoveTally {
+            folder_rename: 1,
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        std::fs::read(complete.join("lantern.mkv")).unwrap(),
+        b"film"
+    );
+    assert_eq!(
+        std::fs::read(complete.join("extras/two.mkv")).unwrap(),
+        b"two"
+    );
+
+    // The same folder on another filesystem.
+    std::fs::rename(complete.join("extras"), working.join("extras")).unwrap();
+    let other_filesystem = |src: &Path, dst: &Path| {
+        rename_path_for_publication_with(
+            src,
+            dst,
+            &NameCalls {
+                rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV)),
+                ..NameCalls::system()
+            },
+        )
+    };
+    assert_eq!(
+        moved("extras", other_filesystem),
+        MoveTally {
+            copied: 2,
+            copied_why: Some(StepsRefused {
+                folder_rename: Some(Refusal {
+                    cause: RefusalCause::OtherFilesystem,
+                    errno: Some(libc::EXDEV),
+                }),
+                ..StepsRefused::default()
+            }),
+            ..MoveTally::default()
+        }
+    );
+    assert_eq!(
+        std::fs::read(complete.join("extras/one.mkv")).unwrap(),
+        b"one"
+    );
 }
 
 // The destination volume's writer, on its own thread as outside tests, and
@@ -1314,7 +1429,7 @@ fn a_delivery_to_another_spelling_of_its_source_copies_nothing_and_keeps_its_nam
         links_refused,
         |_, _, _| {
             copies.set(copies.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();
@@ -1351,7 +1466,7 @@ fn a_delivery_cut_off_between_link_and_unlink_finishes_without_a_copy() {
         links_refused,
         |_, _, _| {
             copies.set(copies.get() + 1);
-            Ok(())
+            Ok(1)
         },
     )
     .unwrap();

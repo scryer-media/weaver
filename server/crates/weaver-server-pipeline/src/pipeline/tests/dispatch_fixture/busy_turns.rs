@@ -107,6 +107,7 @@ impl BusyTurns {
                 dest: self.complete.join(name),
                 result: Ok(MoveToCompleteResult {
                     moved_entries: 0,
+                    tally: Default::default(),
                     renamed_members: Vec::new(),
                 }),
             })

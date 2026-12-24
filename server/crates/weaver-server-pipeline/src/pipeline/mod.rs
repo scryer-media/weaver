@@ -987,6 +987,8 @@ pub(super) struct PendingDecodeWork {
 #[derive(Debug)]
 pub struct MoveToCompleteResult {
     pub moved_entries: u32,
+    // By which step they were placed.
+    pub tally: completion::finalize::output::MoveTally,
     // Delivered files the deobfuscation pass renamed on the way out.
     pub renamed_members: Vec<crate::ingest::FileRename>,
 }
