@@ -636,8 +636,8 @@ impl TorrentReport {
     }
 
     // Pretty JSON, for the download button and `--json`.
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).expect("report types always serialize")
+    pub fn to_json(&self) -> Result<String, weaver_json::JsonError> {
+        weaver_json::to_string_pretty(self)
     }
 
     // The compact text form, meant to be pasted inside a fenced block.

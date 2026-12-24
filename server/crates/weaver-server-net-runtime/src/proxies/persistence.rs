@@ -48,7 +48,7 @@ async fn insert_route(
         "INSERT INTO proxy_routes (consumer, policy, dns_profile_id) VALUES ({}, {}, COALESCE(CAST({} AS BIGINT), 0)) ON CONFLICT(consumer) DO UPDATE SET policy = excluded.policy, dns_profile_id = COALESCE(CAST({} AS BIGINT), proxy_routes.dns_profile_id)",
         &[
             SqlArg::Text(key),
-            SqlArg::Text(serde_json::to_string(policy).map_err(error)?),
+            SqlArg::Text(weaver_json::to_string(policy).map_err(error)?),
             profile.clone(),
             profile,
         ],
@@ -61,7 +61,7 @@ async fn insert_route(
 pub(super) fn route_policy(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
 ) -> Result<RoutingPolicy, StateError> {
-    let mut policy: RoutingPolicy = serde_json::from_str(&row.text("policy")?).map_err(error)?;
+    let mut policy: RoutingPolicy = weaver_json::from_str(&row.text("policy")?).map_err(error)?;
     policy.dns_profile_id = Some(u32::try_from(row.i64("dns_profile_id")?).map_err(error)?);
     Ok(policy)
 }
@@ -145,7 +145,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             rows.into_iter()
                 .map(|row| {
                     let mut profile: ProxyProfile =
-                        serde_json::from_str(&row.text("config")?).map_err(error)?;
+                        weaver_json::from_str(&row.text("config")?).map_err(error)?;
                     profile.id = u32::try_from(row.i64("id")?).map_err(error)?;
                     profile.dns_profile_id =
                         u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
@@ -155,7 +155,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         })?;
                         let plaintext = decrypt_value(key, &encrypted)
                             .map_err(|_| error("cannot decrypt proxy credentials"))?;
-                        profile.secrets = serde_json::from_str(&plaintext)
+                        profile.secrets = weaver_json::from_str(&plaintext)
                             .map_err(|_| error("invalid stored proxy credentials"))?;
                     }
                     Ok(profile)
@@ -201,7 +201,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         .await?
                     {
                         let members: Vec<u32> =
-                            serde_json::from_str(&row.text("member_ids")?).map_err(error)?;
+                            weaver_json::from_str(&row.text("member_ids")?).map_err(error)?;
                         if members.contains(&id) {
                             let pool = u32::try_from(row.i64("id")?).map_err(error)?;
                             return Err(NetworkRefusal::ProxyInPool { pool }.into());
@@ -344,7 +344,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             .await?
             .ok_or_else(|| error("proxy no longer exists"))?;
             let profile: ProxyProfile =
-                serde_json::from_str(&row.text("config")?).map_err(error)?;
+                weaver_json::from_str(&row.text("config")?).map_err(error)?;
             if profile.revision != revision {
                 return Err(error("proxy revision changed"));
             }
@@ -380,7 +380,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         return Err(error("proxy no longer exists"));
                     };
                     let mut profile: ProxyProfile =
-                        serde_json::from_str(&row.text("config")?).map_err(error)?;
+                        weaver_json::from_str(&row.text("config")?).map_err(error)?;
                     if profile.revision != revision {
                         return Err(error("proxy revision changed"));
                     }
@@ -396,7 +396,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         tx.execute(
                             "UPDATE proxy_profiles SET config = {} WHERE id = {}",
                             &[
-                                SqlArg::Text(serde_json::to_string(&profile).map_err(error)?),
+                                SqlArg::Text(weaver_json::to_string(&profile).map_err(error)?),
                                 SqlArg::I64(i64::from(id)),
                             ],
                         )
@@ -479,7 +479,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
             profile.validate()?;
             let password = encrypt_value(
                 key,
-                &serde_json::to_string(&profile.secrets).map_err(error)?,
+                &weaver_json::to_string(&profile.secrets).map_err(error)?,
             )
             .map_err(error)?;
             sealed.push((profile, password, vpn_link));
@@ -497,8 +497,8 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         }
                     }
                     for row in tx.fetch_all("SELECT kind, member_ids FROM proxy_pools", &[]).await? {
-                        let members: Vec<u32> = serde_json::from_str(&row.text("member_ids")?).map_err(error)?;
-                        let kind: super::ProxyKind = serde_json::from_str(&row.text("kind")?).map_err(error)?;
+                        let members: Vec<u32> = weaver_json::from_str(&row.text("member_ids")?).map_err(error)?;
+                        let kind: super::ProxyKind = weaver_json::from_str(&row.text("kind")?).map_err(error)?;
                         if members.iter().any(|id| kinds.get(id).is_some_and(|saved| *saved != kind)) {
                             return Err(NetworkRefusal::ProxyKindLockedByPool.into());
                         }
@@ -510,7 +510,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                     tx.execute(&format!("UPDATE proxy_profiles SET id = id WHERE id IN ({marks})"), &ids).await?;
                     let mut stored = HashMap::with_capacity(sealed.len());
                     for row in tx.fetch_all(&format!("SELECT id, config FROM proxy_profiles WHERE id IN ({marks})"), &ids).await? {
-                        let existing: ProxyProfile = serde_json::from_str(&row.text("config")?).map_err(error)?;
+                        let existing: ProxyProfile = weaver_json::from_str(&row.text("config")?).map_err(error)?;
                         stored.insert(u32::try_from(row.i64("id")?).map_err(error)?, existing);
                     }
                     let mut accounts = BTreeSet::new();
@@ -522,7 +522,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                             profile.host_key_fingerprint = if reset_trust { None } else { existing.host_key_fingerprint.clone() };
                             // Key rotation rewrites encrypted secrets without changing
                             // the public profile or its runtime revision.
-                            if profile.revision == existing.revision && serde_json::to_value(&*profile).map_err(error)? != serde_json::to_value(existing).map_err(error)? {
+                            if profile.revision == existing.revision && weaver_json::to_value(&*profile).map_err(error)? != weaver_json::to_value(existing).map_err(error)? {
                                 return Err(NetworkRefusal::ProxyRevisionChanged.into());
                             }
                         } else if reset_trust {
@@ -553,7 +553,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                     for (profile, password, vpn_link) in sealed {
                         let row = [
                             SqlArg::I64(i64::from(profile.id)),
-                            SqlArg::Text(serde_json::to_string(&profile).map_err(error)?),
+                            SqlArg::Text(weaver_json::to_string(&profile).map_err(error)?),
                             SqlArg::Text(password),
                             SqlArg::I64(i64::from(profile.dns_profile_id)),
                         ];

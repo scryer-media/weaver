@@ -10,7 +10,6 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use futures::FutureExt;
-use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -18,6 +17,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
+use weaver_json::Value;
 
 use crate::{
     AddTorrent, AddTorrentOptions, ConnectionOptions, ListenerMode, ListenerOptions, Session,
@@ -141,7 +141,7 @@ impl NativePeer {
                 .context("native peer exited before the expected event")?;
             self.events += 1;
             ensure!(self.events <= 1024, "too many native events");
-            let event: Value = serde_json::from_str(&line).context("invalid native JSON event")?;
+            let event: Value = weaver_json::from_str(&line).context("invalid native JSON event")?;
             let kind = event["event"]
                 .as_str()
                 .context("native event has no kind")?;

@@ -320,7 +320,7 @@ mod tests {
                 (
                     kind as usize,
                     kind.to_string(),
-                    serde_json::to_string(&kind).unwrap(),
+                    weaver_json::to_string(&kind).unwrap(),
                     kind.as_str(),
                     names.qbit_connection,
                     names.qbit_flag,
@@ -356,7 +356,7 @@ mod tests {
         by_kind[ConnectionKind::Rtc] = 1;
         assert_eq!(by_kind.iter().map(|(_, n)| *n).sum::<u8>(), 1);
         assert_eq!(
-            serde_json::to_string(&Some(ConnectionKind::Utp)).unwrap(),
+            weaver_json::to_string(&Some(ConnectionKind::Utp)).unwrap(),
             "\"utp\""
         );
     }

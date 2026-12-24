@@ -1100,16 +1100,16 @@ mod tests {
                 r#"{"upload_bps":512,"download_bps":1024}"#,
             ),
         ] {
-            assert_eq!(serde_json::to_string(&config).unwrap(), json);
-            assert_eq!(serde_json::from_str::<LimitsConfig>(json).unwrap(), config);
+            assert_eq!(weaver_json::to_string(&config).unwrap(), json);
+            assert_eq!(weaver_json::from_str::<LimitsConfig>(json).unwrap(), config);
         }
         // Rows written before the field could be closed: absent or Option<NonZeroU32>.
         assert_eq!(
-            serde_json::from_str::<LimitsConfig>("{}").unwrap(),
+            weaver_json::from_str::<LimitsConfig>("{}").unwrap(),
             LimitsConfig::default()
         );
         assert_eq!(
-            serde_json::from_str::<LimitsConfig>(r#"{"download_bps":1024}"#).unwrap(),
+            weaver_json::from_str::<LimitsConfig>(r#"{"download_bps":1024}"#).unwrap(),
             LimitsConfig {
                 upload_bps: LimitKind::Unlimited,
                 download_bps: bps(1024),

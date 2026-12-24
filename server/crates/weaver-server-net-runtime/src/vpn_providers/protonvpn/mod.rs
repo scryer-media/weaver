@@ -117,7 +117,7 @@ struct Verification {
 }
 
 fn error_body(response: &ProviderResponse) -> ErrorBody {
-    serde_json::from_slice(&response.body).unwrap_or_default()
+    weaver_json::from_slice(&response.body).unwrap_or_default()
 }
 
 // The verification an answer asks for, if it asks for one.
@@ -149,7 +149,7 @@ fn refusal(response: &ProviderResponse) -> VpnProviderRefusal {
 }
 
 fn json<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, VpnProviderRefusal> {
-    serde_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
+    weaver_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
 }
 
 fn normalized_totp(code: &str) -> Result<String, VpnProviderRefusal> {
@@ -243,6 +243,28 @@ struct AuthInfo {
 struct TwoFactorInfo {
     #[serde(rename = "Enabled", default)]
     enabled: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthInfoRequest<'a> {
+    username: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthRequest<'a> {
+    client_ephemeral: &'a str,
+    client_proof: &'a str,
+    #[serde(rename = "SRPSession")]
+    srp_session: &'a str,
+    username: &'a str,
+}
+
+#[derive(Serialize)]
+struct TwoFactorRequest<'a> {
+    #[serde(rename = "TwoFactorCode")]
+    code: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -372,7 +394,7 @@ impl VpnProvider for ProtonVpn {
         let version = self.client_version(http).await;
         let email = request.email.trim().to_owned();
 
-        let body = serde_json::to_vec(&serde_json::json!({ "Username": email }))
+        let body = weaver_json::to_vec(&AuthInfoRequest { username: &email })
             .expect("a request serializes");
         let response = http
             .send(self.request(
@@ -401,12 +423,12 @@ impl VpnProvider for ProtonVpn {
         .await;
         let (proofs, info) = proofs?;
 
-        let body = serde_json::to_vec(&serde_json::json!({
-            "ClientEphemeral": proofs.client_ephemeral,
-            "ClientProof": proofs.client_proof,
-            "SRPSession": info.srp_session,
-            "Username": email,
-        }))
+        let body = weaver_json::to_vec(&AuthRequest {
+            client_ephemeral: &proofs.client_ephemeral,
+            client_proof: &proofs.client_proof,
+            srp_session: &info.srp_session,
+            username: &email,
+        })
         .expect("a request serializes");
         let response = http
             .send(self.request(
@@ -456,8 +478,8 @@ impl VpnProvider for ProtonVpn {
         let Some(totp) = totp else {
             return Ok(SignInOutcome::TotpRequired);
         };
-        let body = serde_json::to_vec(&serde_json::json!({ "TwoFactorCode": totp }))
-            .expect("a request serializes");
+        let body =
+            weaver_json::to_vec(&TwoFactorRequest { code: &totp }).expect("a request serializes");
         let mut second = self.request(
             &version,
             "/auth/2fa",

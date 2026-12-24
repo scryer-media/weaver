@@ -480,7 +480,7 @@ where
 
 // A JSON answer, or `BadResponse`.
 pub fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, VpnProviderRefusal> {
-    serde_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
+    weaver_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
 }
 
 // Fetches one list page with a GET and returns its body, or the refusal

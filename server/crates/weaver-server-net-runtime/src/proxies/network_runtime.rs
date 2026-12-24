@@ -574,7 +574,7 @@ impl RouteNames {
         if consumer.shares_legs() {
             format!(
                 "{TORRENT_LEG_OWNER}{}",
-                serde_json::to_string(path).unwrap_or_default()
+                weaver_json::to_string(path).unwrap_or_default()
             )
         } else {
             consumer.key()
@@ -595,7 +595,7 @@ impl RouteNames {
                 continue;
             };
             let profile = if let Some(path) = owner.strip_prefix(TORRENT_LEG_OWNER) {
-                match serde_json::from_str(path) {
+                match weaver_json::from_str(path) {
                     Ok(path) => config.torrent_leg_profile(egress.id, &path),
                     Err(_) => continue,
                 }
@@ -1789,7 +1789,7 @@ impl NetworkRuntime {
             "{}:{:?}:{}:{versions:?}:{pool_versions:?}",
             leg.egress_id,
             bottom.binding(),
-            serde_json::to_string(&leg.path).map_err(|e| RouteError::Fault(e.to_string()))?
+            weaver_json::to_string(&leg.path).map_err(|e| RouteError::Fault(e.to_string()))?
         );
         if versions.iter().any(|(id, _)| {
             config

@@ -56,16 +56,16 @@ fn analyze(source: &str, json: bool, now_epoch_secs: u64) -> Result<String, Stri
         let bytes = read_torrent(Path::new(source), MAX_TORRENT_BYTES)?;
         analyze_metainfo(&bytes, now_epoch_secs).map_err(|error| error.to_string())?
     };
-    Ok(render(report, json))
+    render(report, json)
 }
 
-fn render(report: TorrentReport, json: bool) -> String {
+fn render(report: TorrentReport, json: bool) -> Result<String, String> {
     let report = report.with_weaver_version(env!("CARGO_PKG_VERSION"));
-    if json {
-        report.to_json()
+    Ok(if json {
+        report.to_json().map_err(|error| error.to_string())?
     } else {
         report.to_text().trim_end().to_string()
-    }
+    })
 }
 
 fn read_torrent(path: &Path, limit: u64) -> Result<Vec<u8>, String> {

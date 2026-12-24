@@ -154,7 +154,7 @@ impl Dialer for Leg {
 
 #[tokio::test]
 async fn socks_udp_needs_a_live_association_and_accounts_for_its_control_stream() {
-    let profile: crate::proxies::ProxyProfile = serde_json::from_value(serde_json::json!({
+    let profile: crate::proxies::ProxyProfile = weaver_json::from_value(weaver_json::json!({
         "id":1, "name":"relay", "kind":"Socks5", "enabled":true, "host":"proxy.example",
         "port":1080, "tunnel_addresses":[], "mtu":1500, "timeout_seconds":5, "revision":1
     }))

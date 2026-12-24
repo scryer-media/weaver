@@ -15,7 +15,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
-use std::io::{BufReader, BufWriter};
+use std::io::{BufWriter, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -98,7 +98,7 @@ fn write_dump(
         .open(tempfile_name)
         .with_context(|| format!("error opening {tempfile_name:?}"))?;
     let mut file = BufWriter::new(file);
-    serde_json::to_writer(&mut file, dump)
+    weaver_json::to_writer(&mut file, dump)
         .with_context(|| format!("error serializing DHT routing table to {tempfile_name:?}"))?;
     file.into_inner()
         .map_err(|e| e.into_error())
@@ -109,6 +109,9 @@ fn write_dump(
         .with_context(|| format!("error renaming {tempfile_name:?} to {filename:?}"))
 }
 
+// The two saved tables hold a few thousand nodes of a few hundred bytes each.
+const MAX_DUMP_BYTES: u64 = 16 * 1024 * 1024;
+
 // The saved tables, if any: none when there is no file or it cannot be read
 // as one.
 fn read_dump(config_filename: &Path) -> anyhow::Result<Option<DhtSerialize<RoutingTable>>> {
@@ -118,8 +121,16 @@ fn read_dump(config_filename: &Path) -> anyhow::Result<Option<DhtSerialize<Routi
     }
     match OpenOptions::new().read(true).open(config_filename) {
         Ok(dht_json) => {
-            let reader = BufReader::new(dht_json);
-            match serde_json::from_reader::<_, DhtSerialize<RoutingTable>>(reader) {
+            let mut bytes = Vec::new();
+            dht_json
+                .take(MAX_DUMP_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .with_context(|| format!("error reading {config_filename:?}"))?;
+            if bytes.len() as u64 > MAX_DUMP_BYTES {
+                warn!(filename=?config_filename, "DHT: the saved routing table is too large");
+                return Ok(None);
+            }
+            match weaver_json::from_slice::<DhtSerialize<RoutingTable>>(&bytes) {
                 Ok(r) => {
                     info!(filename=?config_filename, "loaded DHT routing table from");
                     Ok(Some(r))

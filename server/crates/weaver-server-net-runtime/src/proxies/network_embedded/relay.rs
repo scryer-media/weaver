@@ -125,7 +125,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     fn built_in(id: u32) -> ProxyProfile {
-        serde_json::from_value(serde_json::json!({
+        weaver_json::from_value(weaver_json::json!({
             "id": id, "name": format!("i2p-{id}"), "kind": "I2p", "enabled": true,
             "host": "", "port": 0, "tunnel_addresses": [], "mtu": 1500,
             "timeout_seconds": 5, "revision": 1, "i2p_mode": "BuiltIn"

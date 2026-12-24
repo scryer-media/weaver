@@ -71,7 +71,7 @@ fn verification_challenge(
     }
     Some(answer(
         422,
-        serde_json::json!({
+        weaver_json::json!({
             "Code": 9001,
             "Error": "Human verification required",
             "Details": {
@@ -96,7 +96,7 @@ fn mock_proton(script: Script) -> MockHttp {
             }
             answer(
                 200,
-                serde_json::json!({
+                weaver_json::json!({
                     "Code": 1000,
                     "Modulus": MODULUS,
                     "ServerEphemeral": SERVER_EPHEMERAL,
@@ -116,7 +116,7 @@ fn mock_proton(script: Script) -> MockHttp {
             }
             answer(
                 200,
-                serde_json::json!({
+                weaver_json::json!({
                     "Code": 1000,
                     "AccessToken": "full-token",
                     "Scopes": two_fa_script.scopes,
@@ -155,7 +155,7 @@ fn mock_proton(script: Script) -> MockHttp {
             };
             answer(
                 200,
-                serde_json::json!({
+                weaver_json::json!({
                     "Code": 1000,
                     "UID": "uid-1",
                     "AccessToken": token,
@@ -332,6 +332,37 @@ async fn missing_credentials_send_nothing() {
     let refused = proton().sign_in(&http, request("")).await;
     assert_eq!(refused, Err(VpnProviderRefusal::CredentialsMissing));
     assert!(http.seen().is_empty());
+}
+
+// The sign-in requests, byte for byte.
+#[test]
+fn the_sign_in_requests_are_written_as_the_api_reads_them() {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        text(
+            weaver_json::to_vec(&AuthInfoRequest {
+                username: "a\"é@x"
+            })
+            .unwrap()
+        ),
+        r#"{"Username":"a\"é@x"}"#
+    );
+    assert_eq!(
+        text(
+            weaver_json::to_vec(&AuthRequest {
+                client_ephemeral: "e+/=",
+                client_proof: "p",
+                srp_session: "s",
+                username: "u",
+            })
+            .unwrap()
+        ),
+        r#"{"ClientEphemeral":"e+/=","ClientProof":"p","SRPSession":"s","Username":"u"}"#
+    );
+    assert_eq!(
+        text(weaver_json::to_vec(&TwoFactorRequest { code: "012345" }).unwrap()),
+        r#"{"TwoFactorCode":"012345"}"#
+    );
 }
 
 fn session_blob() -> SessionBlob {

@@ -5835,8 +5835,8 @@ async fn test_a_restarted_private_torrent_keeps_its_dht_peer_until_its_wss_track
     // The tracker has the started announce and has not answered: the
     // DHT's peer is dialled and stays.
     let mut socket = accept_wss(&tracker, &acceptor).await?;
-    let start: serde_json::Value =
-        serde_json::from_str(socket.next().await.context("no announce")??.to_text()?)?;
+    let start: weaver_json::Value =
+        weaver_json::from_str(socket.next().await.context("no announce")??.to_text()?)?;
     assert_eq!(start["event"], "started");
     // The DHT's peer answers the handshake, so its connection is live, not
     // waiting out the handshake bound.
@@ -5858,7 +5858,7 @@ async fn test_a_restarted_private_torrent_keeps_its_dht_peer_until_its_wss_track
     // The tracker accepts the announce: the DHT's peer leaves, counted as
     // it goes.
     let dropped = untracked_dropped(&live);
-    let reply = serde_json::json!({
+    let reply = weaver_json::json!({
         "action": "announce", "info_hash": start["info_hash"], "interval": 1800
     });
     socket.send(Message::Text(reply.to_string().into())).await?;
@@ -5886,7 +5886,7 @@ async fn test_a_restarted_private_torrent_keeps_its_dht_peer_until_its_wss_track
 /// and accepts each one.
 fn noting_ws_tracker(
     listener: TcpListener,
-) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+) -> tokio::sync::mpsc::UnboundedReceiver<weaver_json::Value> {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -5897,10 +5897,10 @@ fn noting_ws_tracker(
             tokio::spawn(async move {
                 while let Some(Ok(packet)) = socket.next().await {
                     let Ok(text) = packet.to_text() else { continue };
-                    let Ok(announce) = serde_json::from_str::<serde_json::Value>(text) else {
+                    let Ok(announce) = weaver_json::from_str::<weaver_json::Value>(text) else {
                         continue;
                     };
-                    let reply = serde_json::json!({
+                    let reply = weaver_json::json!({
                         "action": "announce", "info_hash": announce["info_hash"],
                         "interval": 1800
                     });
@@ -5917,8 +5917,8 @@ fn noting_ws_tracker(
 
 /// The next announce a [`noting_ws_tracker`] heard.
 async fn next_ws(
-    heard: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
-) -> anyhow::Result<serde_json::Value> {
+    heard: &mut tokio::sync::mpsc::UnboundedReceiver<weaver_json::Value>,
+) -> anyhow::Result<weaver_json::Value> {
     heard.recv().await.context("the WebSocket tracker stopped")
 }
 
@@ -6145,7 +6145,7 @@ async fn ws_seed_started(
     let mut socket = crate::tracker::ws_handshake(listener).await;
     let started = crate::tracker::ws_message(&mut socket).await;
     anyhow::ensure!(started["event"] == "started", "{started}");
-    let reply = serde_json::json!({
+    let reply = weaver_json::json!({
         "action": "announce", "info_hash": started["info_hash"], "interval": 1800
     });
     socket.send(Message::Text(reply.to_string().into())).await?;

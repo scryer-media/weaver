@@ -382,10 +382,10 @@ impl HttpFixture {
 // over HTTPS, with `/blob` as its download endpoint and `/upload` as its
 // upload one.
 pub fn librespeed_list(servers: &[(&str, SocketAddr, Option<&str>)]) -> Vec<u8> {
-    let entries: Vec<serde_json::Value> = servers
+    let entries: Vec<weaver_json::Value> = servers
         .iter()
         .map(|(id, addr, ping)| {
-            let mut entry = serde_json::json!({
+            let mut entry = weaver_json::json!({
                 "id": id,
                 "name": format!("fixture {id}"),
                 "server": format!("https://{addr}/"),
@@ -395,12 +395,15 @@ pub fn librespeed_list(servers: &[(&str, SocketAddr, Option<&str>)]) -> Vec<u8> 
                 "sponsorName": "",
             });
             if let Some(ping) = ping {
-                entry["pingURL"] = serde_json::Value::from(*ping);
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("pingURL", weaver_json::Value::from(*ping));
             }
             entry
         })
         .collect();
-    serde_json::to_vec(&entries).unwrap()
+    weaver_json::to_vec(&entries).unwrap()
 }
 
 // Connections a silent server has taken, and those its peer has closed.
