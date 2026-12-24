@@ -11,12 +11,16 @@ repository.workspace = true
 indexmap = { workspace = true }
 serde = { workspace = true }
 
-# The same condition as in `src/backend/mod.rs`.
+# The conditions are those of `src/backend/mod.rs`. What reads:
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 sonic-rs = { workspace = true }
 
 [target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
+
+# What writes, where `sonic-rs` has no vector code to write with:
+[target.'cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "avx2", target_feature = "pclmulqdq", target_feature = "sse2"))))'.dependencies]
+serde_json = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }

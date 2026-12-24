@@ -3,28 +3,15 @@
 
 use std::io;
 
-use serde::{Deserialize, Serialize};
-use sonic_rs::error::Category;
+use serde::Serialize;
+use sonic_rs::Serializer;
 use sonic_rs::format::{CompactFormatter, Formatter, PrettyFormatter};
 use sonic_rs::writer::{BufferedWriter, WriteExt};
-use sonic_rs::{Deserializer, Read, Serializer};
 
-use super::{Backend, FIRST_BUFFER, Kept, Layout};
-use crate::depth::{Depth, Guarded};
-use crate::{ErrorKind, JsonError, MAX_DEPTH};
+use super::{FIRST_BUFFER, Kept, Layout, Vector, WriteJson};
+use crate::{ErrorKind, JsonError};
 
-/// `sonic-rs`.
-pub(crate) enum Vector {}
-
-impl Backend for Vector {
-    fn from_str<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, JsonError> {
-        read(Deserializer::from_str(text))
-    }
-
-    fn from_slice<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, JsonError> {
-        read(Deserializer::from_slice(bytes))
-    }
-
+impl WriteJson for Vector {
     fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
         let mut out = Vec::with_capacity(FIRST_BUFFER);
         write(&mut out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))?;
@@ -40,22 +27,6 @@ impl Backend for Vector {
         let written = write(BufferedWriter::new(&mut kept), value, layout);
         kept.finish(written)
     }
-}
-
-fn read<'a, T: Deserialize<'a>>(mut parser: Deserializer<Read<'a>>) -> Result<T, JsonError> {
-    let depth = Depth::new(MAX_DEPTH);
-    T::deserialize(Guarded::new(&mut parser, &depth))
-        .and_then(|value| parser.end().map(|()| value))
-        .map_err(|error| {
-            let kind = match error.classify() {
-                _ if depth.exceeded() => ErrorKind::TooDeep,
-                Category::Eof => ErrorKind::UnexpectedEnd,
-                Category::TypeUnmatched | Category::NotFound => ErrorKind::Shape,
-                Category::Io => ErrorKind::Io,
-                _ => ErrorKind::Syntax,
-            };
-            JsonError::reading(kind, error.line(), error.column())
-        })
 }
 
 fn write<W: WriteExt, T: Serialize + ?Sized>(

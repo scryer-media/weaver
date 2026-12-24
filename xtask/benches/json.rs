@@ -325,6 +325,20 @@ macro_rules! value_rows {
         group.bench_function("write/weaver_json", |b| {
             b.iter(|| weaver_json::to_vec(black_box(&module_held)).unwrap())
         });
+        group.bench_function("parse_and_write/serde_json", |b| {
+            b.iter(|| {
+                let read: serde_json::Value =
+                    serde_json::from_slice(black_box(text.as_bytes())).unwrap();
+                serde_json::to_vec(&read).unwrap()
+            })
+        });
+        group.bench_function("parse_and_write/weaver_json", |b| {
+            b.iter(|| {
+                let read: weaver_json::Value =
+                    weaver_json::from_slice(black_box(text.as_bytes())).unwrap();
+                weaver_json::to_vec(&read).unwrap()
+            })
+        });
         group.finish();
     }};
 }

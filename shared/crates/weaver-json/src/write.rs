@@ -5,12 +5,12 @@ use std::io;
 
 use serde::Serialize;
 
-use crate::backend::{Backend, Chosen, Layout};
+use crate::backend::{Layout, WriteJson, Writer};
 use crate::{ErrorKind, JsonError};
 
 /// Write `value` as compact JSON bytes.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, JsonError> {
-    Chosen::to_vec(value, Layout::Compact)
+    Writer::to_vec(value, Layout::Compact)
 }
 
 /// Write `value` as compact JSON text.
@@ -24,12 +24,12 @@ pub fn to_writer<W: io::Write, T: Serialize + ?Sized>(
     writer: W,
     value: &T,
 ) -> Result<(), JsonError> {
-    Chosen::to_writer(writer, value, Layout::Compact)
+    Writer::to_writer(writer, value, Layout::Compact)
 }
 
 /// Write `value` as JSON bytes indented by two spaces.
 pub fn to_vec_pretty<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, JsonError> {
-    Chosen::to_vec(value, Layout::Pretty)
+    Writer::to_vec(value, Layout::Pretty)
 }
 
 /// Write `value` as JSON text indented by two spaces.
@@ -43,7 +43,7 @@ pub fn to_writer_pretty<W: io::Write, T: Serialize + ?Sized>(
     writer: W,
     value: &T,
 ) -> Result<(), JsonError> {
-    Chosen::to_writer(writer, value, Layout::Pretty)
+    Writer::to_writer(writer, value, Layout::Pretty)
 }
 
 fn text(bytes: Vec<u8>) -> Result<String, JsonError> {

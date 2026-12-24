@@ -2,34 +2,64 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! What the module accepts, reads and writes is held to `serde_json` with
-//! the features Weaver's shipped build turns on, for each backend.
+//! the features Weaver's shipped build turns on, for each pair of a reader
+//! and a writer.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::io;
+use std::marker::PhantomData;
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{Backend, Layout, Portable, Vector};
+use crate::backend::{Layout, Portable, ReadJson, Vector, WriteJson};
 use crate::{ErrorKind, JsonError, MAX_DEPTH, Map, Value, from_value, json, to_value};
+
+trait Backend: ReadJson + WriteJson {}
+
+// Reads with one and writes with the other.
+struct Pair<R, W>(PhantomData<(R, W)>);
+
+impl<R: ReadJson, W: WriteJson> Backend for Pair<R, W> {}
+
+impl<R: ReadJson, W> ReadJson for Pair<R, W> {
+    fn from_str<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, JsonError> {
+        R::from_str(text)
+    }
+
+    fn from_slice<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, JsonError> {
+        R::from_slice(bytes)
+    }
+}
+
+impl<R, W: WriteJson> WriteJson for Pair<R, W> {
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
+        W::to_vec(value, layout)
+    }
+
+    fn to_writer<O: io::Write, T: Serialize + ?Sized>(
+        writer: O,
+        value: &T,
+        layout: Layout,
+    ) -> Result<(), JsonError> {
+        W::to_writer(writer, value, layout)
+    }
+}
 
 macro_rules! on_each_backend {
     ($($case:ident),* $(,)?) => {
-        mod vector {
+        on_each_backend!(@pair vector, Vector, Vector, $($case),*);
+        on_each_backend!(@pair vector_to_portable, Vector, Portable, $($case),*);
+        on_each_backend!(@pair portable_to_vector, Portable, Vector, $($case),*);
+        on_each_backend!(@pair portable, Portable, Portable, $($case),*);
+    };
+    (@pair $name:ident, $reads:ident, $writes:ident, $($case:ident),*) => {
+        mod $name {
             $(
                 #[test]
                 fn $case() {
-                    super::$case::<super::Vector>();
-                }
-            )*
-        }
-
-        mod portable {
-            $(
-                #[test]
-                fn $case() {
-                    super::$case::<super::Portable>();
+                    super::$case::<super::Pair<super::$reads, super::$writes>>();
                 }
             )*
         }
@@ -637,6 +667,38 @@ fn json_in_place_is_what_it_reads_as<B: Backend>() {
     );
     assert_eq!(built.pointer("/constant/03"), None);
     assert!(built["absent"]["deeper"][0].is_null());
+}
+
+// What either reads, both write to the same bytes.
+#[test]
+fn both_writers_write_the_same_bytes() {
+    fn same<T: Serialize + ?Sized>(value: &T) {
+        for layout in [Layout::Compact, Layout::Pretty] {
+            let written = Portable::to_vec(value, layout).unwrap();
+            assert_eq!(Vector::to_vec(value, layout).unwrap(), written);
+            let (mut portable, mut vector) = (Vec::new(), Vec::new());
+            Portable::to_writer(&mut portable, value, layout).unwrap();
+            Vector::to_writer(&mut vector, value, layout).unwrap();
+            assert_eq!(portable, written);
+            assert_eq!(vector, written);
+        }
+    }
+    let mut read = 0;
+    for text in TEXTS {
+        for value in [
+            Vector::from_str::<Value>(text),
+            Portable::from_str::<Value>(text),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            read += 1;
+            same(&value);
+        }
+    }
+    assert!(read > TEXTS.len() / 2, "{read}");
+    same(&shape());
+    same(&to_value(&shape()).unwrap());
 }
 
 // An escape at every place in short text, in a block and around a piece.
