@@ -3056,6 +3056,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "keccak"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6598,6 +6614,8 @@ dependencies = [
  "application-updater",
  "async-graphql",
  "async-graphql-axum",
+ "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "blake3",
@@ -6650,6 +6668,7 @@ dependencies = [
  "weaver-nzb",
  "weaver-server-api",
  "weaver-server-core",
+ "weaver-server-oidc",
  "weaver-yenc",
  "webview2-com",
  "windows",
@@ -6857,6 +6876,8 @@ version = "0.18.2"
 dependencies = [
  "async-graphql",
  "async-stream",
+ "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "brotli",
@@ -6881,6 +6902,7 @@ dependencies = [
  "weaver-posting",
  "weaver-server-core",
  "weaver-server-db",
+ "weaver-server-oidc",
  "weaver-torrent",
  "weaver-tunnel",
  "weaver-yenc",
@@ -6905,6 +6927,7 @@ dependencies = [
  "tracing",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-oidc",
 ]
 
 [[package]]
@@ -7003,6 +7026,7 @@ dependencies = [
  "weaver-server-migrations",
  "weaver-server-net",
  "weaver-server-net-runtime",
+ "weaver-server-oidc",
  "weaver-server-postproc",
  "weaver-server-rss",
  "weaver-server-settings",
@@ -7024,7 +7048,10 @@ dependencies = [
  "application-updater",
  "argon2",
  "artifact-trust",
+ "async-trait",
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "blake3",
  "blake3-scryer-media",
  "chrono",
@@ -7060,6 +7087,7 @@ dependencies = [
  "weaver-server-composition",
  "weaver-server-db",
  "weaver-server-migrations",
+ "weaver-server-oidc",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
  "weaver-server-posting",
@@ -7287,6 +7315,7 @@ dependencies = [
  "weaver-server-ingest",
  "weaver-server-jobs",
  "weaver-server-net",
+ "weaver-server-oidc",
  "weaver-server-postproc",
  "weaver-server-rss",
  "weaver-server-settings",
@@ -7296,6 +7325,22 @@ dependencies = [
  "weaver-tunnel",
  "weaver-yenc",
  "zeroize",
+]
+
+[[package]]
+name = "weaver-server-oidc"
+version = "0.18.2"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

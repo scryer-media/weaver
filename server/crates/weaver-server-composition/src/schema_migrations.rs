@@ -768,6 +768,204 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // Every lookup of the OAuth tables goes through an index, and what belongs
+    // to an app or a link goes with it.
+    #[tokio::test]
+    async fn the_oauth_migration_indexes_its_lookups_and_cascades() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OAuth clients"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for statement in [
+            "INSERT INTO oauth_clients (client_id, name, created_at) VALUES ('c', 'n', 1), ('d', 'n', 1)",
+            "INSERT INTO oauth_client_redirect_uris VALUES ('c', 'https://c/'), ('d', 'https://d/')",
+            "INSERT INTO oauth_grants (id, client_id, redirect_uri, scope, created_at, last_used_at)
+             VALUES (1, 'c', 'https://c/', 'read', 1, 1), (2, 'd', 'https://d/', 'read', 1, 1)",
+            "INSERT INTO oauth_codes VALUES (x'01', 'c', 'https://c/', 'read', 'x', 9, 2, 1),
+                                            (x'02', 'c', 'https://c/', 'read', 'x', 9, NULL, NULL)",
+            "INSERT INTO oauth_tokens
+                (grant_id, refresh_hash, access_hash, access_expires_at, refresh_expires_at, created_at)
+             VALUES (1, x'01', x'01', 9, 9, 1), (2, x'02', x'02', 9, 9, 1)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        for (statement, index) in [
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE access_hash = x'01'",
+                "idx_oauth_tokens_access",
+            ),
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE refresh_hash = x'01'",
+                "idx_oauth_tokens_refresh",
+            ),
+            (
+                "DELETE FROM oauth_tokens WHERE grant_id = 1 AND refresh_expires_at <= 1",
+                "idx_oauth_tokens_grant",
+            ),
+            (
+                "DELETE FROM oauth_grants WHERE id IN (
+                     SELECT grant_id FROM oauth_tokens
+                     WHERE consumed_at IS NULL AND refresh_expires_at <= 1
+                     ORDER BY refresh_expires_at LIMIT 10)",
+                "idx_oauth_tokens_expiry",
+            ),
+            (
+                "SELECT g.id FROM oauth_grants g
+                 JOIN oauth_clients c ON c.client_id = g.client_id
+                 WHERE (SELECT t.refresh_expires_at FROM oauth_tokens t
+                     WHERE t.grant_id = g.id AND t.consumed_at IS NULL) > 1
+                 ORDER BY g.id DESC LIMIT 50 OFFSET 0",
+                "idx_oauth_tokens_live",
+            ),
+            (
+                "DELETE FROM oauth_codes WHERE expires_at <= 1",
+                "idx_oauth_codes_expiry",
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE created_at < 1 AND NOT EXISTS
+                    (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.client_id)",
+                "idx_oauth_grants_client",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter().any(|(.., step)| step.contains(index)),
+                "{statement}: {plan:?}"
+            );
+        }
+
+        let counts = "SELECT (SELECT COUNT(*) FROM oauth_client_redirect_uris),
+                             (SELECT COUNT(*) FROM oauth_grants),
+                             (SELECT COUNT(*) FROM oauth_codes),
+                             (SELECT COUNT(*) FROM oauth_tokens)";
+        for (statement, left) in [
+            ("DELETE FROM oauth_grants WHERE id = 1", (2, 1, 1, 1)),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'c'",
+                (1, 1, 0, 1),
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'd'",
+                (0, 0, 0, 0),
+            ),
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+            let kept: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&pool).await.unwrap();
+            assert_eq!(kept, left, "{statement}");
+        }
+    }
+
+    // Sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn the_sign_in_provider_migration_keeps_password_sessions() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OpenID Connect provider"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO browser_sessions
+                (token_hash, csrf_verifier, origin, created_at, expires_at)
+             VALUES ('hash', 'csrf', 'http://localhost', 1, 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+
+        let kept: (String, Option<String>) =
+            sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, ("password".to_string(), None));
+
+        // Ending one account's sessions reads the unexpired ones by the
+        // expiry index, not the whole table.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN UPDATE browser_sessions SET revoked_at = ?1
+             WHERE expires_at > ?2 AND revoked_at IS NULL
+               AND sign_in = ?3 AND sign_in_subject = ?4",
+        )
+        .bind(1_i64)
+        .bind(1_i64)
+        .bind("oidc")
+        .bind("subject")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .any(|(.., step)| step.contains("idx_browser_sessions_expiry")),
+            "{plan:?}"
+        );
+        for (id, kept) in [(1, true), (1, false), (2, false)] {
+            let saved = sqlx::query(
+                "INSERT INTO oidc_provider
+                    (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                     groups_claim, enabled, password_login_disabled)
+                 VALUES (?1, 'n', 'i', 'c', 's', '', 'groups', 0, 0)",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await;
+            assert_eq!(saved.is_ok(), kept, "id {id}");
+        }
+    }
+
     // 0151: an upload job kept before chose no servers, and a job's choice
     // is stored as given.
     #[tokio::test]
@@ -1629,7 +1827,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 186);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 189);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3688,10 +3886,6 @@ mod tests {
             (shared::UNINDEXED_SQL.to_owned(), None),
             (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
             (
-                shared::HISTORY_LISTED_SQL.replacen("{among}", "'a', 'b'", 1),
-                Some("idx_job_history_files_path"),
-            ),
-            (
                 shared::PLACED_SQL
                     .replacen("{path}", "h.path", 1)
                     .replacen("{among}", "'a', 'b'", 1),
@@ -5167,15 +5361,15 @@ mod tests {
         assert_eq!(stamped, 1);
     }
 
-    // Migration 185 keeps every queued event and every result as a script's.
+    // Migration 188 keeps every queued event and every result as a script's.
     #[tokio::test]
-    async fn sqlite_migration_185_keeps_queued_events_and_results_as_scripts() {
+    async fn sqlite_migration_188_keeps_queued_events_and_results_as_scripts() {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("pre-queue-handlers.db");
         let pool = open_test_pool(&db_path).await;
         let catalog = embedded_catalog().unwrap();
         let payload = embedded_payload_bytes().unwrap();
-        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(187), true)
             .await
             .unwrap();
         sqlx::query(
@@ -5259,6 +5453,56 @@ mod tests {
             kept,
             [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
         );
+        pool.close().await;
+    }
+
+    // Migration 185 drops the lookup of history's files by path, and keeps
+    // what each entry lists, read by its job.
+    #[tokio::test]
+    async fn sqlite_migration_185_drops_the_lookup_of_history_files_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-history-lookup-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        let indexes = "SELECT COUNT(*) FROM sqlite_master
+                        WHERE type = 'index' AND name = 'idx_job_history_files_path'";
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 1);
+        sqlx::query(
+            "INSERT INTO job_history_files (job_id, path, whole)
+             VALUES (1, '/files/a', 0), (2, '/files/a', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 0);
+        let kept: Vec<(i64, String)> =
+            sqlx::query_as("SELECT job_id, path FROM job_history_files ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [1, 2].map(|id| (id, "/files/a".to_owned())));
+        for query in [
+            "SELECT job_id, path, whole FROM job_history_files WHERE job_id IN (1, 2)",
+            "SELECT path FROM job_history_files \
+              WHERE (job_id = 1 AND path = 'a') OR (job_id = 2 AND path = 'b')",
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{query}: {plan:?}"
+            );
+        }
         pool.close().await;
     }
 

@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
+use weaver_server_core::auth::OidcProviderQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::jobs::diagnostic_names::JobsDiagnosticNamesDiagnosticRecentHistoryIdsQueries;
@@ -63,6 +64,7 @@ const PARSE_BUFFER: usize = 64 * 1024;
 pub(super) const STEP_SERVERS: &str = "servers";
 pub(super) const STEP_CATEGORIES: &str = "categories";
 pub(super) const STEP_LOGIN: &str = "login";
+pub(super) const STEP_SIGN_IN_PROVIDER: &str = "sign-in provider";
 pub(super) const STEP_SCHEDULES: &str = "schedules";
 pub(super) const STEP_PROXIES: &str = "proxy profiles";
 pub(super) const STEP_EGRESS: &str = "egress interfaces";
@@ -81,10 +83,11 @@ pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
 pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
 
 // Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 19] = [
+pub(super) const STEPS: [&str; 20] = [
     STEP_SERVERS,
     STEP_CATEGORIES,
     STEP_LOGIN,
+    STEP_SIGN_IN_PROVIDER,
     STEP_SCHEDULES,
     STEP_PROXIES,
     STEP_EGRESS,
@@ -370,6 +373,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
                 .map(|credentials| credentials.username)
                 .into_iter()
                 .collect();
+        },
+    ))?;
+    go(read.one(
+        STEP_SIGN_IN_PROVIDER,
+        || db.oidc_provider_names(),
+        |stored, value| {
+            stored.sign_in_provider = value;
         },
     ))?;
     go(read.one(

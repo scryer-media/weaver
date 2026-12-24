@@ -220,6 +220,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         posting: None,
         torrent_create: None,
         webhooks: None,
+        oidc_sign_in: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -230,6 +231,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
             api_key_cache,
             session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
             security: Arc::new(RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }))
 }
 

@@ -24,8 +24,7 @@ use weaver_server_core::post_processing::handlers::{
 use weaver_server_core::post_processing::model::ScriptEventLabel;
 use weaver_server_core::proxies::route_health::RouteKind;
 use weaver_server_core::proxies::{
-    Consumer, ProxiesPersistenceQueries, ProxyKind, ProxyRuntime, RoutingPolicy,
-    save_outbound_only_through,
+    Consumer, ProxiesPersistenceQueries, ProxyKind, ProxyRuntime, RoutingPolicy, save_only_through,
 };
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::rss::RssQueries;
@@ -748,8 +747,10 @@ async fn a_receiver_its_open_route_cannot_reach_uses_a_try() {
                 .unwrap();
         }
     });
-    let log =
-        held_at_its_first_wait(|db| save_outbound_only_through(db, ProxyKind::Socks5, port)).await;
+    let log = held_at_its_first_wait(|db| {
+        save_only_through(db, Consumer::Outbound, ProxyKind::Socks5, port)
+    })
+    .await;
     assert_eq!(
         log,
         [(
@@ -766,8 +767,10 @@ async fn a_receiver_its_open_route_cannot_reach_uses_a_try() {
 #[tokio::test]
 async fn nothing_is_tried_while_the_routes_proxy_is_down() {
     let (port, _held) = refusing_port().await;
-    let log =
-        held_at_its_first_wait(|db| save_outbound_only_through(db, ProxyKind::Socks5, port)).await;
+    let log = held_at_its_first_wait(|db| {
+        save_only_through(db, Consumer::Outbound, ProxyKind::Socks5, port)
+    })
+    .await;
     assert_eq!(
         log,
         [(

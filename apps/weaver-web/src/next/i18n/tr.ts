@@ -4163,4 +4163,162 @@ export const nextTr: LocaleDictionary = {
     "Write the signing secret in base64, with or without whsec_ ahead of it.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Oturum açılamadı.",
+  "next.oauth.apps": "Bağlı uygulamalar",
+  "next.oauth.empty": "Bağlı uygulama yok.",
+  "next.oauth.host": "Ana makine",
+  "next.oauth.linked": "Bağlanma",
+  "next.oauth.access": "Erişim düzeyi",
+  "next.oauth.revokeTitle": "Uygulamayı iptal et",
+  "next.oauth.revokeBody": "{{name}}, Weaver erişimini kaybedecek.",
+  "next.oauth.allow": "İzin ver",
+  "next.oauth.deny": "Reddet",
+  "next.oauth.unknownApp": "Bu uygulama Weaver'a kayıtlı değil.",
+  "next.oauth.addressMismatch": "Uygulamanın dönüş adresi kayıtlı değil.",
+  "next.oauth.failed": "Weaver uygulamaya yanıt veremedi.",
+  "next.oidc.title": "Tek oturum açma",
+  "next.oidc.on": "Açık",
+  "next.oidc.off": "Kapalı",
+  "next.oidc.provider": "Sağlayıcı",
+  "next.oidc.setUp": "Sağlayıcıyı ayarla",
+  "next.oidc.edit": "Sağlayıcıyı düzenle",
+  "next.oidc.remove": "Sağlayıcıyı kaldır",
+  "next.oidc.removeBody":
+    "{{name}} kaldırılsın mı? Bununla oturum açan herkesin oturumu kapatılır.",
+  "next.oidc.account": "İzin verilen hesap",
+  "next.oidc.useMyAccount": "Hesabımı kullan",
+  "next.oidc.callbackAddress": "Geri çağırma adresi",
+  "next.oidc.logoutAddress": "Sağlayıcının oturum kapatma adresi",
+  "next.oidc.copyAddress": "Adresi kopyala",
+  "next.oidc.enabled": "Bu sağlayıcıyla oturum açmaya izin ver",
+  "next.oidc.displayName": "Ad",
+  "next.oidc.issuer": "Yayımcı",
+  "next.oidc.clientId": "İstemci kimliği",
+  "next.oidc.clientSecret": "İstemci gizli anahtarı",
+  "next.oidc.saved": "Kaydedildi",
+  "next.oidc.caCertificate": "CA sertifikası",
+  "next.oidc.caRemove": "Kayıtlı sertifikayı kaldır",
+  "next.oidc.extraScopes": "Ek kapsamlar",
+  "next.oidc.access": "Kimler oturum açabilir",
+  "next.oidc.requiredGroup": "Gerekli grup",
+  "next.oidc.groupsClaim": "Grup claim'i",
+  "next.oidc.providerOnly": "Parolayla oturum açmayı kapat",
+  "next.oidc.test": "Sağlayıcıyı test et",
+  "next.oidc.testing": "Test ediliyor…",
+  "next.oidc.testOk": "Sağlayıcı çalışıyor.",
+  "next.login.withProvider": "{{name}} ile oturum aç",
+  "next.login.passwordOff": "Parolayla oturum açma kapalı.",
+  "next.networking.signInProvider": "Oturum açma sağlayıcısı",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Tek oturum açma kapalı.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Oturum açma başka bir siteden başlatıldı.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Oturum açma işleminin süresi doldu. Yeniden deneyin.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Oturum açılırken sağlayıcı ayarları değişti. Yeniden deneyin.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED": "Bu hesap oturum açamaz.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED": "Bu hesap gerekli grupta değil.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Sağlayıcı bu hesap için grup göndermedi.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Sağlayıcı grupları Weaver'ın okuyamadığı bir biçimde gönderdi.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Sağlayıcı çok fazla grup gönderdi.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Parolanızı onaylayın, sonra yeniden deneyin.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Hesap bağlanmadan önce oturumunuz sona erdi.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Çok fazla deneme. Daha sonra yeniden deneyin.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver oturum açma işlemini tamamlayamadı.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "En fazla 64 karakterlik bir ad girin.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Bir ayar çok uzun.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Gerekli bir grup veya izin verilen bir hesap girin.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Parolayı kapatmadan önce sağlayıcıyla oturum açın.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Yayımcı geçerli bir HTTPS adresi değil.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "İstemci kimliği geçerli değil.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "İstemci gizli anahtarı eksik veya geçerli değil.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Geri çağırma adresi geçerli değil.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Bir kapsam geçerli değil.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Grup claim'i geçerli değil.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID": "CA sertifikası okunamıyor.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "Sağlayıcıya ulaşılamıyor.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Sağlayıcı zamanında yanıt vermedi.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Sağlayıcının sertifikası güvenilir değil.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Sağlayıcının adresine izin verilmiyor.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "Sağlayıcı kullanılamıyor.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Sağlayıcı hatayla yanıt verdi.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE": "Sağlayıcının yanıtı çok büyük.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Sağlayıcının yanıtı okunamıyor.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Sağlayıcının discovery belgesi geçerli değil.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Sağlayıcı farklı bir yayımcı bildiriyor.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Sağlayıcıda Weaver'ın gerek duyduğu bir özellik yok.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Sağlayıcının imzalama anahtarları geçerli değil.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Sağlayıcı bilinmeyen bir anahtarla imzaladı.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Sağlayıcının geri çağrısı geçerli değil.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Bu oturum açma işlemi bu tarayıcıya ait değil. Yeniden deneyin.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Sağlayıcının geri çağrısı yayımcıyı belirtmiyor.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Geri çağrı farklı bir yayımcıdan geldi.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Sağlayıcı oturum açmayı reddetti.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Sağlayıcı istemciyi reddetti. İstemci kimliğini ve gizli anahtarını denetleyin.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Sağlayıcının token yanıtı geçerli değil.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED": "Sağlayıcının token'ı okunamıyor.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Sağlayıcının token'ında desteklenmeyen bir üst bilgi var.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Sağlayıcı yanlış türde token gönderdi.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Sağlayıcının token'ı izin verilmeyen bir algoritma kullanıyor.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Sağlayıcının token'ının imzası geçersiz.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Sağlayıcının token'ı farklı bir yayımcı belirtiyor.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Sağlayıcının token'ı başka bir uygulama için.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Sağlayıcının token'ı başka bir uygulamaya verilmiş.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Sağlayıcının token'ının süresi doldu. Her iki saati de denetleyin.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Sağlayıcının token'ı henüz geçerli değil. Her iki saati de denetleyin.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Sağlayıcının token'ı çok eski. Her iki saati de denetleyin.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Sağlayıcının token'ında gerekli bir claim eksik.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Sağlayıcının token'ında geçersiz bir claim var.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Sağlayıcının token'ı başka bir oturum açma işlemine ait. Yeniden deneyin.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Sağlayıcının token'ları birbiriyle eşleşmiyor.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Sağlayıcının kullanıcı bilgileri başka bir hesaba ait.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Sağlayıcının kullanıcı bilgileri desteklenmeyen bir biçimde.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver güvenli bir oturum açma işlemi oluşturamadı.",
 };

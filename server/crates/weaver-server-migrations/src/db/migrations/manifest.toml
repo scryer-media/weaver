@@ -2890,34 +2890,85 @@ scope = "all"
 
 [[migration]]
 version = 185
-description = "Queued events and their results name the handler that acts on them"
+description = "History entries are not looked up by a file's path"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0185_queue_handlers/sqlite.sql"
+file = "migrations/0185_history_file_lookup_dropped/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0185_queue_handlers/postgres.sql"
+file = "migrations/0185_history_file_lookup_dropped/postgres.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 186
-description = "Webhooks, with the headers they add and the events they are sent for"
+description = "OpenID Connect provider and browser session sign-in method"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0186_webhooks/sqlite.sql"
+file = "migrations/0186_oidc_provider/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0186_webhooks/postgres.sql"
+file = "migrations/0186_oidc_provider/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 187
+description = "OAuth clients, grants, codes and tokens"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_oauth_server/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_oauth_server/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 188
+description = "Queued events and their results name the handler that acts on them"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_queue_handlers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_queue_handlers/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 189
+description = "Webhooks, with the headers they add and the events they are sent for"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_webhooks/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_webhooks/postgres.sql"
 engine = "postgres"
 scope = "all"

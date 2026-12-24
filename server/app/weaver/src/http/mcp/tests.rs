@@ -138,11 +138,31 @@ fn router_with_log(
             api_key_cache: ApiKeyCache::default(),
             session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
             security,
+            oauth: Default::default(),
         }))
 }
 
 fn router() -> Router {
     router_with(db_with_keys(), Arc::new(RuntimeSecurityConfig::default()))
+}
+
+// An app's access token opens the GraphQL endpoint only.
+#[tokio::test]
+async fn an_access_token_is_not_an_api_key() {
+    let db = db_with_keys();
+    let (_, token) = crate::http::tests::oauth_linking::linked_app(&db).await;
+    let router = router_with(db, Arc::new(RuntimeSecurityConfig::default()));
+    let (status, _, body) = send(
+        &router,
+        rpc_request(
+            Some(&token),
+            None,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["code"], refusal::MCP_API_KEY_INVALID);
 }
 
 fn rpc_request(bearer: Option<&str>, origin: Option<&str>, body: Value) -> Request<Body> {
@@ -460,6 +480,7 @@ async fn mcp_refuses_a_browser_session() {
         created_at: now,
         expires_at: now + 3_600,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     })
     .unwrap();
     let router = router_with(db, security);

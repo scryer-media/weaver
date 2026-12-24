@@ -1,6 +1,6 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, and adds, edits, tests or removes webhooks - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, have indexers searched for cross-seeds, or have Weaver send an HTTP request when something happens, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, lists or revokes the apps linked with OAuth, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, and adds, edits, tests or removes webhooks - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, or have Weaver send an HTTP request when something happens, on their own Weaver server.
 ---
 
 # Configure news servers, categories and webhooks, add cross-seeds
@@ -17,7 +17,7 @@ is shown to the operator first and waits for a yes.
   operator agrees to, so output never lands inside the skill. Files that hold
   a login go in a private subdirectory of it.
 - Scope: `ADMIN` (**Full administration**) for every operation, reads too,
-  except `SubmitCrossSeed`: `CONTROL` is enough.
+  except `ListCategories` and `SubmitCrossSeed`: `CONTROL` is enough.
 - Local tools: `jq`.
 
 ## Operations
@@ -31,9 +31,11 @@ is shown to the operator first and waits for a yes.
 | `TestServerConnection` | `testConfiguredServerConnection` | ADMIN |
 | `PostingSwitch` | `settings` | ADMIN |
 | `SetPostingSwitch` | `updateSettings` | ADMIN |
-| `ListCategories` | `categories` | ADMIN |
+| `ListCategories` | `categories` | CONTROL |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
+| `ListConnectedApps` | `oauthConnectedApps` | ADMIN |
+| `RevokeConnectedApp` | `revokeOauthApp` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
 | `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
 | `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
@@ -90,6 +92,7 @@ Each file's leading comment gives its purpose and a variables example.
      allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
    - webhooks: `references/webhooks.md`, in place of steps 2 to 8
+   - apps linked with OAuth: "Connected apps" below
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or
@@ -135,6 +138,20 @@ Each file's leading comment gives its purpose and a variables example.
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they
    can dispose of them. Do not remove them yourself.
+
+## Connected apps
+
+`ListConnectedApps`: one row per app linked with OAuth, newest first, with its
+access level (`READ`, `CONTROL`, `ADMIN`). `limit` is 50 unless given, at most
+200; `offset` reads the next page. Times are milliseconds since 1970.
+`lastUsedAt` moves when the app renews its tokens, not on every request. A
+link not renewed for 90 days has ended: it is not listed, and the app has to be
+linked again. Web UI: **Settings → Security → Connected apps**.
+
+`RevokeConnectedApp`: show the row's name, host, access level and dates, wait
+for a yes, then send its `grantId`. `true` = removed and its tokens refused at
+once. `false` = no such link: read the list again. Linking an app starts in
+that app, and the operator answers in the browser.
 
 ## Add a cross-seed
 

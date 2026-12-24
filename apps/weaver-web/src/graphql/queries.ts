@@ -2794,6 +2794,94 @@ export const SET_MCP_ENABLED_MUTATION = gql`
   }
 `;
 
+export const OIDC_SETTINGS_QUERY = gql`
+  query OidcSettings {
+    oidcSettings {
+      provider {
+        displayName
+        issuer
+        clientId
+        hasClientSecret
+        extraScopes
+        groupsClaim
+        requiredGroup
+        allowedSubject
+        hasCaCertificate
+        enabled
+        passwordLoginDisabled
+      }
+    }
+  }
+`;
+
+export const SAVE_OIDC_PROVIDER_MUTATION = gql`
+  mutation SaveOidcProvider($input: OidcProviderInput!) {
+    saveOidcProvider(input: $input) {
+      provider {
+        displayName
+        issuer
+        clientId
+        hasClientSecret
+        extraScopes
+        groupsClaim
+        requiredGroup
+        allowedSubject
+        hasCaCertificate
+        enabled
+        passwordLoginDisabled
+      }
+    }
+  }
+`;
+
+export const TEST_OIDC_PROVIDER_MUTATION = gql`
+  mutation TestOidcProvider($input: OidcProviderInput!) {
+    testOidcProvider(input: $input) {
+      ok
+      code
+    }
+  }
+`;
+
+export const DELETE_OIDC_PROVIDER_MUTATION = gql`
+  mutation DeleteOidcProvider {
+    deleteOidcProvider
+  }
+`;
+
+export const START_OIDC_SUBJECT_LINK_MUTATION = gql`
+  mutation StartOidcSubjectLink {
+    startOidcSubjectLink
+  }
+`;
+
+export const OAUTH_CONNECTED_APPS_QUERY = gql`
+  query OauthConnectedApps($limit: Int!, $offset: Int!) {
+    oauthConnectedApps(limit: $limit, offset: $offset) {
+      grantId
+      clientName
+      redirectHost
+      scope
+      linkedAt
+      lastUsedAt
+    }
+  }
+`;
+
+export const REVOKE_OAUTH_APP_MUTATION = gql`
+  mutation RevokeOauthApp($grantId: Int!) {
+    revokeOauthApp(grantId: $grantId)
+  }
+`;
+
+export const OAUTH_CLIENT_QUERY = gql`
+  query OauthClient($clientId: String!, $redirectUri: String!) {
+    oauthClient(clientId: $clientId, redirectUri: $redirectUri) {
+      name
+    }
+  }
+`;
+
 export const NETWORK_ACCESS_QUERY = gql`
   query NetworkAccess {
     networkAccess {

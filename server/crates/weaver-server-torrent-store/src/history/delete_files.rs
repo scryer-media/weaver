@@ -627,7 +627,7 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
         let mut unsettled = BTreeMap::new();
-        let shared = history_shared(&db, &left, &BTreeSet::new());
+        let shared = history_shared(&db, &left);
         for (left, shared) in left.iter().zip(shared) {
             if let Err(doubt) = shared {
                 let job_id = left.job_id;
@@ -649,11 +649,10 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     })
 }
 
-// Who shares the files the jobs of one call list, asked for a run of them at
-// a time right before their files go.
+// Which torrents share the files the jobs of one call list, asked for a run
+// of them at a time right before their files go.
+#[derive(Default)]
 struct SharedFiles {
-    // The entries whose own files are going, and so keep none of another's.
-    going: BTreeSet<JobId>,
     // What the last run asked came to, for those of it still to go.
     read: BTreeMap<JobId, Result<crate::torrents::shared::Shared, crate::torrents::shared::Doubt>>,
 }
@@ -663,13 +662,6 @@ struct SharedFiles {
 const SHARED_AT_ONCE: usize = 64;
 
 impl SharedFiles {
-    fn new(going: BTreeSet<JobId>) -> Self {
-        Self {
-            going,
-            read: BTreeMap::new(),
-        }
-    }
-
     // Something was waited for: what was read before is asked again.
     fn waited(&mut self) {
         self.read.clear();
@@ -693,9 +685,9 @@ impl SharedFiles {
             .filter_map(|id| Some(listed.get(&id)?.left(id)))
             .take(SHARED_AT_ONCE)
             .collect();
-        let (db, going) = (db.clone(), self.going.clone());
+        let db = db.clone();
         self.read = tokio::task::spawn_blocking(move || {
-            let shared = crate::torrents::shared::history_shared(&db, &left, &going);
+            let shared = crate::torrents::shared::history_shared(&db, &left);
             left.iter().map(|left| left.job_id).zip(shared).collect()
         })
         .await
@@ -708,10 +700,10 @@ impl SharedFiles {
 }
 
 // Removes the files a torrent's job listed, whoever made them, leaving what
-// a live torrent holds (`remove_history_files`), and what a torrent or
-// another entry lists, which is that one's from then on
-// (`shared::remove_unshared`). While it is not known what others list,
-// everything stays, not managed.
+// a live torrent holds (`remove_history_files`), and what one lists, which
+// is that one's from then on (`shared::remove_unshared`). What another entry
+// lists goes. While it is not known what others list, everything stays, not
+// managed.
 async fn remove_listed_files(
     job_id: JobId,
     intermediate_dir: &std::path::Path,
@@ -992,8 +984,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     // A script a job gained since its barrier above stops before the job's
     // files go. Nothing is read again unless a script has started since.
     let removal_order: Vec<u64> = stopped.iter().map(|(id, _)| id.0).collect();
-    // The deleted entries are gone, and keep nothing.
-    let mut shares = SharedFiles::new(BTreeSet::new());
+    let mut shares = SharedFiles::default();
     for (turn, (job_id, dirs)) in stopped.into_iter().enumerate() {
         if scripted.waits(db, &removal_order[turn..]).await {
             shares.waited();
@@ -1397,7 +1388,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
     // mark queued while later jobs were listed, stops before the job's files
     // go. Nothing is read again unless a script has started since.
     let removal_order: Vec<u64> = proven.iter().map(|(id, ..)| id.0).collect();
-    let mut shares = SharedFiles::new(proven.iter().map(|(id, ..)| *id).collect());
+    let mut shares = SharedFiles::default();
     let mut stamp = Vec::new();
     for (turn, (job_id, recorded, dirs, output)) in proven.into_iter().enumerate() {
         #[cfg(any(test, feature = "test-support"))]
@@ -1413,8 +1404,6 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             })
             .await
             {
-                // Its files stay, and are its own still.
-                shares.going.remove(&job_id);
                 outcomes.insert(
                     job_id,
                     Archive::new(Outcome::Failed, None, Some(error.to_string())),

@@ -122,8 +122,8 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
 // Start-up, and the retry of what it left: each torrent a removal left
 // retiring finishes its removal from its row. One whose removal asked for
 // its files has them deleted as a live removal deletes them, from its
-// metainfo and what unpacking placed, but for each file another torrent or
-// history lists (`shared::spare_shared`); one that kept them lists them, its
+// metainfo and what unpacking placed, but for each file another torrent
+// lists (`shared::spare_shared`); one that kept them lists them, its
 // kept unpacking folder with them, so the sweep leaves it. Each comes back
 // with its history row, built from its torrents row (`RetiringRow`), and the
 // files that row lists. When what others list does not read, those that
@@ -144,8 +144,9 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
             (row, deletion)
         })
         .collect();
-    // What another torrent or history lists is asked for all of them
-    // before any file goes; one whose question failed stays retiring too.
+    // What another torrent lists is asked for all of them before any file
+    // goes; one whose question failed stays retiring too. Every one that keeps
+    // its files is still stored as it is asked, and lists them.
     let mut going: Vec<(JobId, &mut Deletion)> = planned
         .iter_mut()
         .filter(|(row, _)| row.delete_files)
@@ -154,7 +155,8 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
     for (_, deletion) in &mut going {
         spare_linked(deletion);
     }
-    let mut read = super::shared::spare_shared_all(db, &mut going).into_iter();
+    let mut read = super::shared::spare_shared_all(db, &mut going, &super::shared::Kept::default())
+        .into_iter();
     planned.retain(|(row, _)| !row.delete_files || read.next().unwrap_or(false));
     let emptied = planned
         .iter()
@@ -474,7 +476,7 @@ fn is_plain(path: &Path) -> bool {
 // `base` (`history_base`): `dir`, the folder its row records, or a folder of
 // others' beside it. A listed path stays when a folder between `base` and it
 // is a link, or when it climbs out; one listed to go whole also when a live
-// torrent holds anything in it (`held`). The files another torrent or entry
+// torrent holds anything in it (`held`). The files another torrent
 // lists were left out before (`shared::remove_unshared`). The folders the
 // removals empty go, deepest first, never `base`'s own parents nor one of
 // `protected`. `base` and `dir` go only as the job's folders, once its marker

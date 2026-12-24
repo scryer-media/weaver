@@ -4210,4 +4210,164 @@ export const nextSr: LocaleDictionary = {
     "Write the signing secret in base64, with or without whsec_ ahead of it.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Пријава није успела.",
+  "next.oauth.apps": "Повезане апликације",
+  "next.oauth.empty": "Нема повезаних апликација.",
+  "next.oauth.host": "Домаћин",
+  "next.oauth.linked": "Повезано",
+  "next.oauth.access": "Ниво приступа",
+  "next.oauth.revokeTitle": "Опозови апликацију",
+  "next.oauth.revokeBody": "{{name}} ће изгубити приступ Weaver-у.",
+  "next.oauth.allow": "Дозволи",
+  "next.oauth.deny": "Одбиј",
+  "next.oauth.unknownApp": "Ова апликација није регистрована у Weaver-у.",
+  "next.oauth.addressMismatch": "Повратна адреса апликације није регистрована.",
+  "next.oauth.failed": "Weaver није могао да одговори апликацији.",
+  "next.oidc.title": "Јединствена пријава",
+  "next.oidc.on": "Укључено",
+  "next.oidc.off": "Искључено",
+  "next.oidc.provider": "Провајдер",
+  "next.oidc.setUp": "Подеси провајдера",
+  "next.oidc.edit": "Уреди провајдера",
+  "next.oidc.remove": "Уклони провајдера",
+  "next.oidc.removeBody":
+    "Уклонити {{name}}? Сви који су се тако пријавили биће одјављени.",
+  "next.oidc.account": "Дозвољени налог",
+  "next.oidc.useMyAccount": "Користи мој налог",
+  "next.oidc.callbackAddress": "Адреса повратног позива",
+  "next.oidc.logoutAddress": "Адреса за одјаву од провајдера",
+  "next.oidc.copyAddress": "Копирај адресу",
+  "next.oidc.enabled": "Дозволи пријаву преко овог провајдера",
+  "next.oidc.displayName": "Назив",
+  "next.oidc.issuer": "Издавач",
+  "next.oidc.clientId": "ИД клијента",
+  "next.oidc.clientSecret": "Тајна клијента",
+  "next.oidc.saved": "Сачувано",
+  "next.oidc.caCertificate": "CA сертификат",
+  "next.oidc.caRemove": "Уклони сачувани сертификат",
+  "next.oidc.extraScopes": "Додатни опсези",
+  "next.oidc.access": "Ко може да се пријави",
+  "next.oidc.requiredGroup": "Обавезна група",
+  "next.oidc.groupsClaim": "Claim са групама",
+  "next.oidc.providerOnly": "Искључи пријаву лозинком",
+  "next.oidc.test": "Тестирај провајдера",
+  "next.oidc.testing": "Тестирање…",
+  "next.oidc.testOk": "Провајдер ради.",
+  "next.login.withProvider": "Пријави се преко {{name}}",
+  "next.login.passwordOff": "Пријава лозинком је искључена.",
+  "next.networking.signInProvider": "Провајдер за пријаву",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Јединствена пријава је искључена.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Пријава је покренута са другог сајта.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Пријава је истекла. Покушајте поново.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Подешавања провајдера су се променила током пријаве. Покушајте поново.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Овај налог не може да се пријави.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Овај налог није у обавезној групи.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Провајдер није послао групе за овај налог.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Провајдер је послао групе у облику који Weaver не може да прочита.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Провајдер је послао превише група.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Потврдите лозинку, па покушајте поново.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Ваша сесија је завршена пре него што је налог повезан.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Превише покушаја. Покушајте поново касније.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver није могао да доврши пријаву.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Унесите назив од највише 64 знака.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Једно подешавање је предугачко.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Унесите обавезну групу или дозвољени налог.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Пријавите се преко провајдера пре него што искључите лозинку.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID": "Издавач није исправна HTTPS адреса.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ИД клијента није исправан.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Тајна клијента недостаје или није исправна.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Адреса повратног позива није исправна.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Један опсег није исправан.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claim са групама није исправан.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA сертификат не може да се прочита.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Провајдер није доступан на мрежи.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Провајдер није одговорио на време.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS": "Сертификат провајдера није поуздан.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Адреса провајдера није дозвољена.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Провајдер тренутно није доступан.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Провајдер је одговорио грешком.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Одговор провајдера је превелик.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Одговор провајдера не може да се прочита.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Discovery документ провајдера није исправан.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Провајдер наводи другог издавача.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Провајдеру недостаје функција која је потребна Weaver-у.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Кључеви за потписивање провајдера нису исправни.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Провајдер је потписао непознатим кључем.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Повратни позив провајдера није исправан.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Пријава не припада овом прегледачу. Покушајте поново.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Повратни позив провајдера не наводи издавача.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Повратни позив је стигао од другог издавача.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED": "Провајдер је одбио пријаву.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Провајдер је одбио клијента. Проверите ИД и тајну клијента.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Одговор провајдера са токеном није исправан.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Токен провајдера не може да се прочита.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Токен провајдера има неподржано заглавље.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Провајдер је послао погрешну врсту токена.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Токен провајдера користи алгоритам који није дозвољен.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Токен провајдера има неисправан потпис.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Токен провајдера наводи другог издавача.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Токен провајдера је намењен другој апликацији.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Токен провајдера је издат другој апликацији.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Токен провајдера је истекао. Проверите оба сата.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Токен провајдера још није важећи. Проверите оба сата.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Токен провајдера је престар. Проверите оба сата.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Токену провајдера недостаје обавезан claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Токен провајдера садржи неисправан claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Токен провајдера припада другој пријави. Покушајте поново.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Токени провајдера се међусобно не поклапају.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Подаци о кориснику од провајдера припадају другом налогу.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Подаци о кориснику од провајдера су у неподржаном формату.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver није могао да направи безбедну пријаву.",
 };

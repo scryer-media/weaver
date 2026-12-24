@@ -4235,4 +4235,167 @@ export const nextPt: LocaleDictionary = {
     "Write the signing secret in base64, with or without whsec_ ahead of it.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Não foi possível entrar.",
+  "next.oauth.apps": "Aplicativos conectados",
+  "next.oauth.empty": "Nenhum aplicativo conectado.",
+  "next.oauth.host": "Host",
+  "next.oauth.linked": "Vinculado",
+  "next.oauth.access": "Nível de acesso",
+  "next.oauth.revokeTitle": "Revogar aplicativo",
+  "next.oauth.revokeBody": "{{name}} perderá o acesso ao Weaver.",
+  "next.oauth.allow": "Permitir",
+  "next.oauth.deny": "Negar",
+  "next.oauth.unknownApp": "Este aplicativo não está registrado no Weaver.",
+  "next.oauth.addressMismatch":
+    "O endereço de retorno do aplicativo não está registrado.",
+  "next.oauth.failed": "O Weaver não conseguiu responder ao aplicativo.",
+  "next.oidc.title": "Login único",
+  "next.oidc.on": "Sim",
+  "next.oidc.off": "Não",
+  "next.oidc.provider": "Provedor",
+  "next.oidc.setUp": "Configurar provedor",
+  "next.oidc.edit": "Editar provedor",
+  "next.oidc.remove": "Remover provedor",
+  "next.oidc.removeBody":
+    "Remover {{name}}? Todos que entraram por ele serão desconectados.",
+  "next.oidc.account": "Conta permitida",
+  "next.oidc.useMyAccount": "Usar minha conta",
+  "next.oidc.callbackAddress": "Endereço de retorno",
+  "next.oidc.logoutAddress": "Endereço de logout pelo provedor",
+  "next.oidc.copyAddress": "Copiar endereço",
+  "next.oidc.enabled": "Permitir login com este provedor",
+  "next.oidc.displayName": "Nome",
+  "next.oidc.issuer": "Emissor",
+  "next.oidc.clientId": "ID do cliente",
+  "next.oidc.clientSecret": "Segredo do cliente",
+  "next.oidc.saved": "Salvo",
+  "next.oidc.caCertificate": "Certificado CA",
+  "next.oidc.caRemove": "Remover certificado salvo",
+  "next.oidc.extraScopes": "Escopos extras",
+  "next.oidc.access": "Quem pode entrar",
+  "next.oidc.requiredGroup": "Grupo obrigatório",
+  "next.oidc.groupsClaim": "Claim de grupos",
+  "next.oidc.providerOnly": "Desativar o login com senha",
+  "next.oidc.test": "Testar provedor",
+  "next.oidc.testing": "Testando…",
+  "next.oidc.testOk": "O provedor funciona.",
+  "next.login.withProvider": "Entrar com {{name}}",
+  "next.login.passwordOff": "O login com senha está desativado.",
+  "next.networking.signInProvider": "Provedor de login",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "O login único está desativado.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "O login foi iniciado em outro site.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "O login expirou. Tente novamente.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "As configurações do provedor mudaram durante o login. Tente novamente.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED": "Esta conta não pode entrar.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Esta conta não está no grupo obrigatório.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "O provedor não enviou grupos para esta conta.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "O provedor enviou os grupos em uma forma que o Weaver não consegue ler.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "O provedor enviou grupos demais.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirme sua senha e tente novamente.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Sua sessão terminou antes de a conta ser vinculada.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Tentativas demais. Tente novamente mais tarde.",
+  "next.oidc.reason.SIGN_IN_FAILED": "O Weaver não conseguiu concluir o login.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Digite um nome com no máximo 64 caracteres.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Uma configuração é longa demais.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Digite um grupo obrigatório ou uma conta permitida.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Entre com o provedor antes de desativar a senha.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "O emissor não é um endereço HTTPS válido.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "O ID do cliente não é válido.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "O segredo do cliente está ausente ou não é válido.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "O endereço de retorno não é válido.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Um escopo não é válido.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "O claim de grupos não é válido.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Não é possível ler o certificado CA.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Não é possível acessar o provedor.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "O provedor não respondeu a tempo.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "O certificado do provedor não é confiável.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "O endereço do provedor não é permitido.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "O provedor não está disponível.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "O provedor respondeu com um erro.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "A resposta do provedor é grande demais.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Não é possível ler a resposta do provedor.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "O documento de descoberta do provedor não é válido.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "O provedor informa outro emissor.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Falta ao provedor um recurso de que o Weaver precisa.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "As chaves de assinatura do provedor não são válidas.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "O provedor assinou com uma chave desconhecida.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "O retorno do provedor não é válido.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "O login não pertence a este navegador. Tente novamente.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "O retorno do provedor não informa o emissor.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "O retorno veio de outro emissor.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED": "O provedor recusou o login.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "O provedor recusou o cliente. Verifique o ID e o segredo do cliente.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "A resposta de token do provedor não é válida.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Não é possível ler o token do provedor.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "O token do provedor tem um cabeçalho não compatível.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "O provedor enviou o tipo errado de token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "O token do provedor usa um algoritmo não permitido.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "O token do provedor tem uma assinatura inválida.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "O token do provedor informa outro emissor.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "O token do provedor é para outro aplicativo.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "O token do provedor foi emitido para outro aplicativo.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "O token do provedor expirou. Verifique os dois relógios.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "O token do provedor ainda não é válido. Verifique os dois relógios.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "O token do provedor é antigo demais. Verifique os dois relógios.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Falta um claim obrigatório no token do provedor.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "O token do provedor tem um claim inválido.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "O token do provedor é de outro login. Tente novamente.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Os tokens do provedor não correspondem entre si.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Os dados de usuário do provedor são de outra conta.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Os dados de usuário do provedor estão em um formato não compatível.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "O Weaver não conseguiu criar um login seguro.",
 };

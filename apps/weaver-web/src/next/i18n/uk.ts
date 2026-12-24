@@ -4321,4 +4321,163 @@ export const nextUk: LocaleDictionary = {
     "Write the signing secret in base64, with or without whsec_ ahead of it.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+  "next.oidc.reason.unknown": "Не вдалося ввійти.",
+  "next.oauth.apps": "Під'єднані застосунки",
+  "next.oauth.empty": "Немає під'єднаних застосунків.",
+  "next.oauth.host": "Хост",
+  "next.oauth.linked": "Під'єднано",
+  "next.oauth.access": "Рівень доступу",
+  "next.oauth.revokeTitle": "Відкликати доступ застосунку",
+  "next.oauth.revokeBody": "{{name}} втратить доступ до Weaver.",
+  "next.oauth.allow": "Дозволити",
+  "next.oauth.deny": "Відхилити",
+  "next.oauth.unknownApp": "Цей застосунок не зареєстровано у Weaver.",
+  "next.oauth.addressMismatch":
+    "Адресу повернення застосунку не зареєстровано.",
+  "next.oauth.failed": "Weaver не зміг відповісти застосунку.",
+  "next.oidc.title": "Єдиний вхід",
+  "next.oidc.on": "Увімк.",
+  "next.oidc.off": "Вимк.",
+  "next.oidc.provider": "Постачальник",
+  "next.oidc.setUp": "Налаштувати постачальника",
+  "next.oidc.edit": "Змінити постачальника",
+  "next.oidc.remove": "Вилучити постачальника",
+  "next.oidc.removeBody":
+    "Вилучити {{name}}? Усі, хто ввійшов через нього, вийдуть із системи.",
+  "next.oidc.account": "Дозволений обліковий запис",
+  "next.oidc.useMyAccount": "Використати мій обліковий запис",
+  "next.oidc.callbackAddress": "Адреса зворотного виклику",
+  "next.oidc.logoutAddress": "Адреса виходу за запитом постачальника",
+  "next.oidc.copyAddress": "Копіювати адресу",
+  "next.oidc.enabled": "Дозволити вхід через цього постачальника",
+  "next.oidc.displayName": "Назва",
+  "next.oidc.issuer": "Видавець",
+  "next.oidc.clientId": "ID клієнта",
+  "next.oidc.clientSecret": "Секрет клієнта",
+  "next.oidc.saved": "Збережено",
+  "next.oidc.caCertificate": "Сертифікат ЦС",
+  "next.oidc.caRemove": "Вилучити збережений сертифікат",
+  "next.oidc.extraScopes": "Додаткові області доступу",
+  "next.oidc.access": "Хто може ввійти",
+  "next.oidc.requiredGroup": "Обов'язкова група",
+  "next.oidc.groupsClaim": "Claim із групами",
+  "next.oidc.providerOnly": "Вимкнути вхід за паролем",
+  "next.oidc.test": "Перевірити постачальника",
+  "next.oidc.testing": "Перевірка…",
+  "next.oidc.testOk": "Постачальник працює.",
+  "next.login.withProvider": "Увійти через {{name}}",
+  "next.login.passwordOff": "Вхід за паролем вимкнено.",
+  "next.networking.signInProvider": "Постачальник входу",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Єдиний вхід вимкнено.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED": "Вхід розпочато з іншого сайту.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Час входу минув. Спробуйте ще раз.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Налаштування постачальника змінилися під час входу. Спробуйте ще раз.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Цьому обліковому запису вхід не дозволено.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Цей обліковий запис не входить до обов'язкової групи.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Постачальник не надіслав груп для цього облікового запису.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Постачальник надіслав групи у вигляді, який Weaver не може прочитати.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Постачальник надіслав забагато груп.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Підтвердьте пароль і спробуйте ще раз.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Ваш сеанс завершився до прив'язки облікового запису.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED": "Забагато спроб. Спробуйте пізніше.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver не вдалося завершити вхід.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Введіть назву не довшу за 64 символи.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Одне з налаштувань задовге.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Укажіть обов'язкову групу або дозволений обліковий запис.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Увійдіть через постачальника, перш ніж вимикати пароль.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Видавець не є дійсною адресою HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ID клієнта недійсний.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Секрет клієнта відсутній або недійсний.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Адреса зворотного виклику недійсна.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Одна з областей доступу недійсна.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claim із групами недійсний.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Не вдається прочитати сертифікат ЦС.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Не вдається зв'язатися з постачальником.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Постачальник не відповів вчасно.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Сертифікат постачальника не є довіреним.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Адресу постачальника не дозволено.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "Постачальник недоступний.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Постачальник відповів помилкою.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Відповідь постачальника завелика.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Не вдається прочитати відповідь постачальника.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Документ discovery постачальника недійсний.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Постачальник указує іншого видавця.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Постачальнику бракує функції, потрібної Weaver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID": "Ключі підпису постачальника недійсні.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Постачальник підписав невідомим ключем.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Зворотний виклик постачальника недійсний.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Цей вхід не належить цьому браузеру. Спробуйте ще раз.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Зворотний виклик постачальника не вказує видавця.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Зворотний виклик надійшов від іншого видавця.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Постачальник відмовив у вході.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Постачальник відхилив клієнта. Перевірте ID і секрет клієнта.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Відповідь постачальника з токеном недійсна.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Не вдається прочитати токен постачальника.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Токен постачальника має непідтримуваний заголовок.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Постачальник надіслав токен неправильного типу.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Токен постачальника використовує недозволений алгоритм.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Токен постачальника має недійсний підпис.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Токен постачальника вказує іншого видавця.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Токен постачальника призначений для іншої програми.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Токен постачальника видано іншій програмі.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Термін дії токена постачальника минув. Перевірте обидва годинники.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Токен постачальника ще не дійсний. Перевірте обидва годинники.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Токен постачальника застарий. Перевірте обидва годинники.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "У токені постачальника бракує обов'язкового claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Токен постачальника містить недійсний claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Токен постачальника належить до іншого входу. Спробуйте ще раз.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Токени постачальника не відповідають один одному.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Дані користувача від постачальника належать іншому обліковому запису.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Дані користувача від постачальника мають непідтримуваний формат.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver не вдалося створити безпечний вхід.",
 };

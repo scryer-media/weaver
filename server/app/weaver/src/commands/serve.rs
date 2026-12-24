@@ -673,6 +673,9 @@ pub(crate) async fn run(
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
             webhooks: Some(Arc::new(webhooks)),
+            oidc_sign_in: Some(weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(
+                proxies.clone(),
+            )),
         },
         backup.clone(),
     );

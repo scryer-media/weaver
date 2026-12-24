@@ -10,6 +10,7 @@ members = [
     "server/crates/weaver-server-migrations",
     "server/crates/weaver-server-settings",
     "server/crates/weaver-server-auth",
+    "server/crates/weaver-server-oidc",
     "server/crates/weaver-server-ingest",
     "server/crates/weaver-server-jobs",
     "server/crates/weaver-server-history",
@@ -108,6 +109,7 @@ arrayvec = "0.7"
 async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"

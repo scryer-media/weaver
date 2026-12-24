@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_core::auth::OidcProviderQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_core::categories::queries::CategoriesQueries;
@@ -861,6 +862,43 @@ async fn file_identity_and_graph_member_names_go_through_the_filter() {
         log,
         "INFO renamed job-9/file-2.bin to job-9/file-3.mkv\n\
          INFO member job-9/file-4.mkv wrote job-9/file-5.mkv\n"
+    );
+}
+
+// The sign-in provider's names, address and client secret stay out of a package.
+#[tokio::test]
+async fn the_sign_in_provider_goes_through_the_filter() {
+    use weaver_server_core::auth::{Secret, StoredOidcProvider};
+
+    let mut db = Database::open_in_memory().expect("database");
+    db.set_encryption_key(weaver_server_core::persistence::encryption::EncryptionKey::generate());
+    db.save_oidc_provider(&StoredOidcProvider {
+        display_name: "Olafs Login".into(),
+        issuer: "https://login.olaf.example.test/app/".into(),
+        client_id: "olaf-client".into(),
+        client_secret: Secret::new("olaf-client-secret"),
+        extra_scopes: String::new(),
+        groups_claim: "groups".into(),
+        required_group: Some("olaf-group".into()),
+        allowed_subject: Some("olaf-subject".into()),
+        ca_pem: None,
+        enabled: true,
+        password_login_disabled: false,
+    })
+    .expect("provider");
+    let names = stored_names(&db).await;
+    let shown = format!("{:?}", names.stored.sign_in_provider);
+    assert!(!shown.contains("olaf-client-secret"), "{shown}");
+    let components = vec![Component::bytes(
+        "weaver.log",
+        b"WARN Olafs Login at login.olaf.example.test refused olaf-subject of olaf-group for olaf-client\n"
+            .to_vec(),
+    )];
+    let (components, _) = sanitize_components(components, names, plain_local()).await;
+    let log = String::from_utf8(components[0].outcome.clone().expect("sanitized")).expect("utf-8");
+    assert_eq!(
+        log,
+        "WARN <sign-in-provider> at sign-in-host refused <sign-in-account> of <sign-in-group> for <sign-in-client>\n"
     );
 }
 
@@ -1943,6 +1981,7 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
             .map(|credentials| credentials.username)
             .into_iter()
             .collect(),
+        sign_in_provider: db.oidc_provider_names().expect("sign-in provider"),
         servers: db.list_servers().expect("servers"),
         schedules: db.list_schedules().expect("schedules"),
         proxies: db.list_proxy_profiles().expect("proxies"),

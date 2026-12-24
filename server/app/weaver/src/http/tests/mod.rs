@@ -105,6 +105,7 @@ fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     };
 
     Router::new()
@@ -2261,6 +2262,8 @@ mod i2p_router_metrics;
 mod nzbget_history_ended_rows;
 mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;
+pub(in crate::http) mod oauth_linking;
+mod oidc_sign_in;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
@@ -2290,6 +2293,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         api_key_cache: ApiKeyCache::default(),
         session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
         security,
+        oauth: Default::default(),
     };
     let router = Router::new()
         .route("/api/backup/create", post(backup::backup_create_handler))
@@ -2354,6 +2358,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         created_at: now - 3_600,
         expires_at: now + 3_600,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     })
     .unwrap();
     let expired = router

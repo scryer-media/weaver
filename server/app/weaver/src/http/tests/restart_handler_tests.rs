@@ -20,6 +20,7 @@ fn restart_test_router(controller: RestartController, api_key_cache: ApiKeyCache
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::new(security.clone()),
+        oauth: Default::default(),
     };
     let peer_addr: SocketAddr = "127.0.0.1:49152".parse().unwrap();
 

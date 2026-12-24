@@ -23,12 +23,14 @@ import {
   useLoginRequired,
   type AuthStatus,
 } from "@/lib/login-required";
+import { setupSignInEntry } from "@/lib/setup-sign-in";
 import { AppRoot } from "./next/AppRoot";
 
 /// The pages a browser sees before the app itself are loaded on their own, so
 /// a signed-out or not-yet-set-up browser downloads nothing it cannot use yet.
 const LoginPage = lazy(() => import("./next/pages/LoginPage"));
 const SetupPage = lazy(() => import("./next/pages/SetupPage"));
+const SetupSignIn = lazy(() => import("./next/features/SetupSignIn"));
 const SecurityUpgradePage = lazy(
   () => import("./next/pages/SecurityUpgradePage"),
 );
@@ -117,11 +119,35 @@ function AppProviders() {
   return (
     <TranslateContext.Provider value={contextValue}>
       <Provider value={client}>
-        <SecurityUpgradeGate>
-          <AppRoot />
-        </SecurityUpgradeGate>
+        <SetupSignInGate>
+          <SecurityUpgradeGate>
+            <AppRoot />
+          </SecurityUpgradeGate>
+        </SetupSignInGate>
       </Provider>
     </TranslateContext.Provider>
+  );
+}
+
+/// The single sign-on step, on the page loads that follow finishing setup and
+/// coming back from the provider. Linking comes back to a settings address, so
+/// the app then opens from its front page rather than from that one.
+function SetupSignInGate({ children }: { children: React.ReactNode }) {
+  const [entry, setEntry] = useState(setupSignInEntry);
+  if (entry === null) {
+    return <>{children}</>;
+  }
+  const onDone = () => {
+    if (entry === "linking") {
+      window.location.replace(new URL(".", document.baseURI));
+      return;
+    }
+    setEntry(null);
+  };
+  return (
+    <Suspense fallback={<GatePlaceholder />}>
+      <SetupSignIn entry={entry} onDone={onDone} />
+    </Suspense>
   );
 }
 
