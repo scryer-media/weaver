@@ -84,19 +84,14 @@ fn download_bandwidth(bytes_per_sec: u64) -> Bandwidth {
 }
 
 #[tokio::test]
-async fn a_scheduled_speed_limit_holds_over_pauses_and_reloaded_limits() {
+async fn a_scheduled_speed_limit_holds_over_pauses_and_the_limit_saved_at_start() {
     let temp_dir = tempfile::tempdir().unwrap();
-    let mut pipeline = BandwidthFixture::new(&temp_dir, 16 * 1024 * 1024, 0).await;
+    let mut pipeline =
+        BandwidthFixture::started_with(&temp_dir, download_bandwidth(768 * 1024)).await;
 
-    pipeline
-        .reported_handle()
-        .set_bandwidth(download_bandwidth(512 * 1024))
-        .await
-        .unwrap();
-    pipeline.apply_queue_intents().await;
     assert_eq!(
         pipeline.state().download_block().speed_limit_in_force,
-        Some(512 * 1024)
+        Some(768 * 1024)
     );
     assert!(!pipeline.state().download_block().speed_limit_by_schedule);
 
@@ -138,13 +133,7 @@ async fn a_scheduled_speed_limit_holds_over_pauses_and_reloaded_limits() {
         assert!(pipeline.state().download_block().speed_limit_by_schedule);
     }
 
-    pipeline
-        .reported_handle()
-        .restore_bandwidth(download_bandwidth(768 * 1024))
-        .await
-        .unwrap();
-    pipeline.apply_queue_intents().await;
-    // A reload records the saved limit but leaves the scheduled one in force.
+    // The saved limit is kept under the scheduled one in force.
     assert_eq!(
         pipeline.configured_bandwidth(),
         download_bandwidth(768 * 1024)
@@ -734,6 +723,82 @@ async fn active_rate_limit_does_not_prelease_multiple_bodies() {
 
     assert_eq!(pipeline.articles_in_flight(), 1);
     assert_eq!(queued_articles(&pipeline, job_id), 3);
+}
+
+// The first dispatch of a run is held to the limit it was started with: no
+// intent is taken and no tick runs before it.
+#[tokio::test]
+async fn a_saved_limit_holds_the_first_dispatch_after_a_start() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    // A debt at one byte a second that no test run outlasts.
+    let mut pipeline =
+        DispatchFixture::with_saved_limits(&temp_dir, 8 * 1024 * 1024, 4, download_bandwidth(1))
+            .await;
+    let job_id = JobId(31235);
+    let files = (0..4)
+        .map(|index| (format!("saved-limit-{index}.bin"), 512 * 1024))
+        .collect::<Vec<_>>();
+    pipeline
+        .add_job(job_id, standalone_job_spec("Saved Limit", &files))
+        .await;
+
+    pipeline.dispatch();
+
+    assert_eq!(pipeline.articles_in_flight(), 1);
+    assert_eq!(queued_articles(&pipeline, job_id), 3);
+    assert!(pipeline.rate_should_wait());
+}
+
+// So is it to a scheduled limit in force at the start, under a saved one that
+// would let everything through.
+#[tokio::test]
+async fn a_scheduled_limit_holds_the_first_dispatch_after_a_start() {
+    use weaver_server_orchestration::bandwidth::schedule::{
+        ScheduleServices, spawn_evaluator_with_services,
+    };
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::with_saved_limits(
+        &temp_dir,
+        8 * 1024 * 1024,
+        4,
+        download_bandwidth(1024 * 1024 * 1024),
+    )
+    .await;
+    let job_id = JobId(31236);
+    let files = (0..4)
+        .map(|index| (format!("scheduled-limit-{index}.bin"), 512 * 1024))
+        .collect::<Vec<_>>();
+    pipeline
+        .add_job(job_id, standalone_job_spec("Scheduled Limit", &files))
+        .await;
+    let rule = bandwidth::ScheduleEntry {
+        id: "slow".into(),
+        enabled: true,
+        label: String::new(),
+        days: vec![],
+        time: "00:00".into(),
+        times: vec![],
+        every_hour_at_minute: None,
+        action: global_speed(Some(1)),
+    };
+    let (events, _) = broadcast::channel(1);
+    let handle =
+        weaver_server_pipeline::SchedulerHandle::new(events, pipeline.shared_state().clone());
+    let (mut evaluator, replayed) = spawn_evaluator_with_services(
+        handle,
+        Arc::new(tokio::sync::RwLock::new(vec![rule])),
+        ScheduleServices::default(),
+    );
+    evaluator.start_global_limits(pipeline.pipeline_mut()).await;
+    // The replay's own hold on downloads is over: the limit alone holds them.
+    replayed.await.unwrap().unwrap();
+
+    pipeline.dispatch();
+
+    assert_eq!(pipeline.articles_in_flight(), 1);
+    assert_eq!(queued_articles(&pipeline, job_id), 3);
+    assert!(pipeline.rate_should_wait());
+    evaluator.shutdown().await;
 }
 
 #[tokio::test]

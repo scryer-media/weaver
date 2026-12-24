@@ -16,6 +16,7 @@ use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::metrics::LedgerTotals;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
@@ -171,9 +172,9 @@ pub struct Live {
     pub held: Option<Held>,
     pub(super) about: About,
     pub counters: TorrentCounters,
-    // The payload its ledger held as downloaded when this run of weaver took
-    // it: more since means it downloaded in this run.
-    pub(super) downloaded_at_start: u64,
+    // What its ledger held when this run of weaver took it: more downloaded
+    // since means it downloaded in this run.
+    pub(super) start: LedgerTotals,
     // What the session reported at the last kept reading, for the ledger's
     // deltas; the next session it runs in counts on from here.
     pub seen: TorrentTotals,
@@ -365,6 +366,17 @@ pub(super) struct UnlockedStep {
     _turn: tokio::sync::OwnedMutexGuard<()>,
 }
 
+// How the restore of a torrent's job from its checkpoint stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreState {
+    // Its job is here, or there is none to restore.
+    Done,
+    // It is to come back, in its turn.
+    Coming,
+    // It waits for torrents to be on: until then none begins.
+    Off,
+}
+
 impl Live {
     // The name its file goes by when it is one file with no folder of its
     // own, by its layout.
@@ -432,7 +444,7 @@ impl Live {
             route: RouteSlot::default(),
             held: None,
             about: About::default(),
-            downloaded_at_start: counters.downloaded_bytes,
+            start: LedgerTotals::of(&counters),
             counters,
             seen: TorrentTotals::default(),
             timed: Timed::at(now),
@@ -838,7 +850,7 @@ impl Live {
     // seeds.
     pub fn reading(&self, now: i64) -> Reading {
         let mut reading = self.sampled(now);
-        let (state, _) = status::project(&self.observed(reading.engine.clone()));
+        let state = status::project(&self.observed(reading.engine.clone())).state;
         reading.timed = self.timed.advanced(
             now,
             matches!(reading.engine, Engine::Live { .. }),
@@ -1056,6 +1068,17 @@ impl Live {
         self.store.is_none() && self.layout.is_some()
     }
 
+    // How its restore stands: none runs while torrents are off.
+    fn restore_state(&self) -> RestoreState {
+        if !self.awaits_restore() {
+            RestoreState::Done
+        } else if self.held.as_ref().is_some_and(Held::off) {
+            RestoreState::Off
+        } else {
+            RestoreState::Coming
+        }
+    }
+
     // Where it moves now that it is complete, while it owes that move.
     pub(super) fn landing_to(&self) -> Option<&String> {
         self.record.move_to.as_ref().filter(|_| self.complete())
@@ -1113,9 +1136,14 @@ impl Live {
             // In no session while its job is yet to come back, it shows that
             // it starts from what was saved, as qBittorrent shows a torrent
             // whose resume data it is still loading (CheckingResumeData).
-            engine: match engine {
-                Engine::Absent if self.awaits_restore() => Engine::Starting,
-                engine => engine,
+            // With torrents off nothing brings the job back: it is in no
+            // session, and its hold says why.
+            engine: match self.restore_state() {
+                RestoreState::Coming => match engine {
+                    Engine::Absent => Engine::Starting,
+                    engine => engine,
+                },
+                RestoreState::Done | RestoreState::Off => engine,
             },
             // One whose stored metainfo does not decrypt has its metadata;
             // it is held, not fetching, and says why.

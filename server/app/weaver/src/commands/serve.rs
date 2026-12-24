@@ -378,7 +378,7 @@ pub(crate) async fn run(
     // Construction seeds the Queue globals. Replay must follow that seed so
     // accepted schedule intents cannot be overwritten by startup defaults.
     // Spawning installs the initial replay hold before the actor or intake starts.
-    let (schedule_task, schedules_replayed) =
+    let (mut schedule_task, schedules_replayed) =
         weaver_server_core::bandwidth::schedule::spawn_evaluator_with_services(
             handle.clone(),
             shared_schedules.clone(),
@@ -405,6 +405,11 @@ pub(crate) async fn run(
         Some(Arc::clone(&system_profile)),
     );
     let post_processing_executor = pipeline.post_processing_executor();
+    // The torrent client reads the rates it starts on once, here at the start,
+    // and moves bytes before the pipeline runs: the scheduled limit and split
+    // that apply now are in force by then. The rest of the first replay is
+    // waited for below, once the pipeline runs.
+    schedule_task.start_global_limits(&mut pipeline).await;
     // The torrent client starts with the server, on when the settings turn it
     // on, and runs on the pipeline's budget; one that cannot start leaves the
     // rest of the server running. A run without torrents builds no client:

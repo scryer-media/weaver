@@ -197,11 +197,7 @@ impl HistoryQuery {
         let handle = ctx.data::<SchedulerHandle>()?.clone();
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
 
-        let live_job = match handle.get_job(JobId(job_id)) {
-            Ok(info) => Some(info),
-            Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-            Err(e) => return Err(crate::observability::scheduler_error(e)),
-        };
+        let live_job = crate::jobs::paging::read_row(handle.state(), JobId(job_id));
         let live_only = live_job.is_some();
 
         let (events, history) = spawn_blocking_with(
@@ -420,11 +416,9 @@ async fn load_job_detail_snapshot_with(
     + 'static,
 ) -> Result<JobDetailSnapshot> {
     let snapshot_started = Instant::now();
-    let live_job = match handle.get_job(JobId(job_id)) {
-        Ok(info) => Some(info),
-        Err(weaver_server_core::SchedulerError::JobNotFound(_)) => None,
-        Err(error) => return Err(crate::observability::scheduler_error(error)),
-    };
+    // Live as `queueItem` has it: the queue holds a row for it. A finished job
+    // is history's, also while the queue still remembers it.
+    let live_job = crate::jobs::paging::read_row(handle.state(), JobId(job_id));
     let live_only = live_job.is_some();
 
     let (events, history, delete_states) = spawn_blocking_with(

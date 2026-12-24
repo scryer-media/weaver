@@ -189,7 +189,7 @@ impl JobDetailReloadGate {
 // This job's queue row, serialized, or `None` when the queue holds no row
 // for it. Read from the queue's shared rows; copies this one row alone.
 fn live_fingerprint(handle: &SchedulerHandle, job_id: u64) -> Option<Vec<u8>> {
-    let info = handle.get_job(JobId(job_id)).ok()?;
+    let info = crate::jobs::paging::read_row(handle.state(), JobId(job_id))?;
     serde_json::to_vec(&info).ok()
 }
 

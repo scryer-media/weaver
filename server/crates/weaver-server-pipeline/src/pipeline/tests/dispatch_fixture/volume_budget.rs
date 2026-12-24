@@ -188,6 +188,24 @@ impl DispatchFixture {
         )
     }
 
+    /// A pipeline started with `saved` as its saved global limits.
+    pub async fn with_saved_limits(
+        temp: &TempDir,
+        base: usize,
+        connections: usize,
+        saved: crate::proxies::Bandwidth,
+    ) -> Self {
+        let (mut pipeline, _, _) = crate::pipeline::tests::new_direct_pipeline_with_saved_limits(
+            temp,
+            base,
+            connections,
+            saved,
+        )
+        .await;
+        pipeline.audit_lane_holdings = true;
+        Self(pipeline)
+    }
+
     pub async fn with_threaded_writers(temp: &TempDir, base: usize, connections: usize) -> Self {
         crate::pipeline::graph::disk::threads::with_real_writers(Self::with_backlog(
             temp,

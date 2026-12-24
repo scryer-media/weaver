@@ -619,30 +619,58 @@ pub async fn new_direct_pipeline_at_roots(
         backlog_base_bytes,
         total_connections,
         direct_store,
-        SystemProfile {
-            cpu: CpuProfile {
-                physical_cores: 4,
-                logical_cores: 4,
-                simd: SimdSupport::default(),
-                cgroup_limit: None,
-            },
-            memory: MemoryProfile {
-                total_bytes: 8 * 1024 * 1024 * 1024,
-                available_bytes: 8 * 1024 * 1024 * 1024,
-                cgroup_limit: None,
-                guessed: false,
-            },
-            disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
-                filesystem: FilesystemType::Apfs,
-                sequential_write_mbps: 1000.0,
-                random_read_iops: 50_000.0,
-                same_filesystem: true,
-            },
-        },
+        four_core_machine(),
         false,
     )
     .await
+}
+
+// [`new_direct_pipeline_with_backlog`], started with `bandwidth` as its saved
+// global limits.
+pub async fn new_direct_pipeline_with_saved_limits(
+    temp_dir: &TempDir,
+    backlog_base_bytes: usize,
+    total_connections: usize,
+    bandwidth: crate::proxies::Bandwidth,
+) -> (Pipeline, PathBuf, PathBuf) {
+    new_direct_pipeline_configured(
+        DirectRoots {
+            data: temp_dir.path().join("data"),
+            intermediate: temp_dir.path().join("intermediate"),
+            complete: temp_dir.path().join("complete"),
+            db: temp_dir.path().join("weaver.db"),
+        },
+        backlog_base_bytes,
+        total_connections,
+        None,
+        four_core_machine(),
+        |config| config.bandwidth = bandwidth,
+    )
+    .await
+}
+
+fn four_core_machine() -> SystemProfile {
+    SystemProfile {
+        cpu: CpuProfile {
+            physical_cores: 4,
+            logical_cores: 4,
+            simd: SimdSupport::default(),
+            cgroup_limit: None,
+        },
+        memory: MemoryProfile {
+            total_bytes: 8 * 1024 * 1024 * 1024,
+            available_bytes: 8 * 1024 * 1024 * 1024,
+            cgroup_limit: None,
+            guessed: false,
+        },
+        disk: DiskProfile {
+            storage_class: StorageClass::Ssd,
+            filesystem: FilesystemType::Apfs,
+            sequential_write_mbps: 1000.0,
+            random_read_iops: 50_000.0,
+            same_filesystem: true,
+        },
+    }
 }
 
 // [`new_direct_pipeline_at_roots`] on a machine the test describes, for the
@@ -659,6 +687,45 @@ pub async fn new_direct_pipeline_on_machine(
     profile: SystemProfile,
     webrtc: bool,
 ) -> (Pipeline, PathBuf, PathBuf) {
+    new_direct_pipeline_configured(
+        DirectRoots {
+            data: data_dir,
+            intermediate: intermediate_dir,
+            complete: complete_dir,
+            db: db_path,
+        },
+        backlog_base_bytes,
+        total_connections,
+        direct_store,
+        profile,
+        |config| config.torrent.webrtc = webrtc,
+    )
+    .await
+}
+
+// Where a direct pipeline keeps its files and its database.
+struct DirectRoots {
+    data: PathBuf,
+    intermediate: PathBuf,
+    complete: PathBuf,
+    db: PathBuf,
+}
+
+// Every direct pipeline here is built by this one: `configure` edits the
+// saved settings the pipeline starts from.
+async fn new_direct_pipeline_configured(
+    DirectRoots {
+        data: data_dir,
+        intermediate: intermediate_dir,
+        complete: complete_dir,
+        db: db_path,
+    }: DirectRoots,
+    backlog_base_bytes: usize,
+    total_connections: usize,
+    direct_store: Option<crate::settings::DirectStoreOverrides>,
+    profile: SystemProfile,
+    configure: impl FnOnce(&mut Config),
+) -> (Pipeline, PathBuf, PathBuf) {
     let mut db = Database::open(&db_path).unwrap();
     // Jobs added through the handle persist their archive password, which
     // needs a key, exactly as a running server has one.
@@ -667,13 +734,10 @@ pub async fn new_direct_pipeline_on_machine(
     // A drained fixture can page its holds regardless of host disk headroom.
     // Keep any explicit reserve supplied by the scenario.
     direct_store.holds_disk_reserve_bytes.get_or_insert(1);
-    let config: SharedConfig = Arc::new(RwLock::new(Config {
+    let mut config = Config {
         upload_cap: None,
         seeding: None,
-        torrent: crate::settings::TorrentConfig {
-            webrtc,
-            ..Default::default()
-        },
+        torrent: Default::default(),
         posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,
@@ -699,7 +763,9 @@ pub async fn new_direct_pipeline_on_machine(
         }),
         metrics: Default::default(),
         config_path: None,
-    }));
+    };
+    configure(&mut config);
+    let config: SharedConfig = Arc::new(RwLock::new(config));
 
     let (event_tx, _) = broadcast::channel::<PipelineEvent>(1024);
     let shared_state = SharedPipelineState::new(PipelineMetrics::new(), vec![]);

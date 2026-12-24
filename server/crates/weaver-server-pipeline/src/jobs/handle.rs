@@ -1814,7 +1814,23 @@ impl SchedulerHandle {
         &self,
         bandwidth: crate::proxies::Bandwidth,
     ) -> Result<(), SchedulerError> {
-        self.send_bandwidth(bandwidth, true).await
+        self.state.queue.write_intent(|inner| {
+            let split_changed = inner.globals.bandwidth.split != bandwidth.split;
+            inner.globals.bandwidth = bandwidth;
+            // An operator's edit is in force at once: the schedule's rate
+            // gives way until its next rule fires. A split the operator sets
+            // gives way to no scheduled one until the next split rule fires;
+            // editing the limits alone leaves a scheduled split in force.
+            inner.globals.scheduled_bandwidth = None;
+            if split_changed {
+                inner.globals.scheduled_split = None;
+            }
+            Change::changed(())
+        });
+        if let Some(runtime) = self.proxy_runtime() {
+            runtime.network.update_i2p_bandwidth(Some(bandwidth), None);
+        }
+        Ok(())
     }
 
     // Save the global bandwidth limits as the operator's edit: the store,
@@ -1849,43 +1865,6 @@ impl SchedulerHandle {
         };
         self.save_bandwidth(db, config, bandwidth).await?;
         Ok(bandwidth)
-    }
-
-    // Load the saved global bandwidth limits, as a configuration reload
-    // does. A scheduled limit in force still applies under them.
-    pub async fn restore_bandwidth(
-        &self,
-        bandwidth: crate::proxies::Bandwidth,
-    ) -> Result<(), SchedulerError> {
-        self.send_bandwidth(bandwidth, false).await
-    }
-
-    async fn send_bandwidth(
-        &self,
-        bandwidth: crate::proxies::Bandwidth,
-        replaces_schedule: bool,
-    ) -> Result<(), SchedulerError> {
-        let scheduled = self.state.queue.write_intent(|inner| {
-            let split_changed = inner.globals.bandwidth.split != bandwidth.split;
-            inner.globals.bandwidth = bandwidth;
-            // An operator's edit is in force at once: the schedule's rate
-            // gives way until its next rule fires. A split the operator sets
-            // gives way to no scheduled one until the next split rule fires;
-            // editing the limits alone leaves a scheduled split in force.
-            if replaces_schedule {
-                inner.globals.scheduled_bandwidth = None;
-                if split_changed {
-                    inner.globals.scheduled_split = None;
-                }
-            }
-            Change::changed(inner.globals.scheduled_bandwidth)
-        });
-        if let Some(runtime) = self.proxy_runtime() {
-            runtime
-                .network
-                .update_i2p_bandwidth(Some(bandwidth), scheduled);
-        }
-        Ok(())
     }
 
     pub async fn set_max_concurrent_nzbs(

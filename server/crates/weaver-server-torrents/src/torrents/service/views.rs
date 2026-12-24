@@ -18,7 +18,7 @@ use crate::tags::TagsQueries;
 use crate::torrents::file_paths::{TorrentFilePathsQueries, name_under};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
-    Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
+    LedgerTotals, Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
 use crate::torrents::model::{CrossSeed, LinkedFault, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -62,6 +62,8 @@ pub struct TorrentView {
     pub detail: Option<String>,
     /// The reason the service states itself, when `detail` is its words.
     pub stated: Option<status::Stated>,
+    /// What stopped it, while its state is `Stopped`.
+    pub stop_cause: Option<status::StopCause>,
     /// While its start waits for room: what it needs on its disk, and what
     /// the disk leaves, or the most it ever holds, as a usenet job shows.
     pub disk_need_bytes: Option<u64>,
@@ -221,6 +223,7 @@ impl TorrentView {
             state,
             detail,
             stated,
+            stop_cause,
             disk_need_bytes,
             disk_free_bytes,
             route_reason,
@@ -309,6 +312,7 @@ impl TorrentView {
             state: *state,
             detail: detail.clone(),
             stated: *stated,
+            stop_cause: *stop_cause,
             disk_need_bytes: *disk_need_bytes,
             disk_free_bytes: *disk_free_bytes,
             route_reason: *route_reason,
@@ -667,6 +671,7 @@ const COMPLETED_CHUNK: usize = 4096;
 
 // What the exporter reads of a torrent beside its view.
 struct Unviewed {
+    start: LedgerTotals,
     wanted_bytes: u64,
     hash_failed_bytes: u64,
     redundant_bytes: u64,
@@ -692,6 +697,7 @@ impl Unviewed {
             pieces: view.pieces,
             downloaded_bytes: view.downloaded_bytes,
             uploaded_bytes: view.uploaded_bytes,
+            start: self.start,
             hash_failed_bytes: self.hash_failed_bytes,
             redundant_bytes: self.redundant_bytes,
             active_seconds: view.active_seconds,
@@ -766,15 +772,15 @@ impl TorrentService {
         });
         let sessions = with_routes_of(sessions, &torrents);
         {
-            let mut at = super::locked(&self.inner.published_at);
-            *at = torrents
-                .iter()
-                .enumerate()
-                .map(|(place, torrent)| (torrent.job_id, place))
-                .collect();
-            self.inner
-                .published
-                .send_replace(Arc::new(Published { torrents, sessions }));
+            // Two publishes may cross: the figures of the older reading,
+            // landing last, would take away a torrent added since and bring
+            // back one that left.
+            let mut shelf = super::locked(&self.inner.published_at);
+            if shelf.put(stamp, torrents.iter().map(|torrent| torrent.job_id)) {
+                self.inner
+                    .published
+                    .send_replace(Arc::new(Published { torrents, sessions }));
+            }
         }
         if let Some(queue) = self.queue() {
             let views = rows.into_iter().map(|(view, _)| view).collect();
@@ -844,11 +850,11 @@ impl TorrentService {
         }
         self.inner.snapshot.put_some(&rows, stamp);
         {
-            let at = super::locked(&self.inner.published_at);
+            let shelf = super::locked(&self.inner.published_at);
             self.inner.published.send_if_modified(|published| {
                 let mut moved = false;
                 for figures in series {
-                    let Some(&place) = at.get(&figures.job_id) else {
+                    let Some(place) = shelf.place(figures.job_id, stamp) else {
                         continue;
                     };
                     if published.torrents.get(place) != Some(&figures) {
@@ -997,7 +1003,11 @@ impl TorrentService {
         let mut observed = torrent.observed(reading.engine.clone());
         observed.goal_met =
             status::stopped_goal_met(&policy, counters, have, now, record.wound_down());
-        let (state, why) = status::project(&observed);
+        let status::Projected {
+            state,
+            why,
+            stopped,
+        } = status::project(&observed);
         let status::WhyParts {
             detail,
             stated,
@@ -1044,6 +1054,7 @@ impl TorrentService {
             state,
             detail,
             stated,
+            stop_cause: stopped,
             disk_need_bytes: torrent
                 .start_refused
                 .and_then(|refused| refused.figures().0),
@@ -1816,6 +1827,7 @@ impl TorrentService {
             &reading.file_have,
         );
         Unviewed {
+            start: torrent.start,
             wanted_bytes,
             hash_failed_bytes: reading.counters.failed_bytes,
             redundant_bytes: reading.counters.redundant_bytes,
@@ -2020,12 +2032,25 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::NeedsCertificate => JobStatus::Stalled,
         // Held stopped until the operator starts it again.
         TorrentState::FilesMissing => JobStatus::Paused,
-        // A stop with any reason but its met goal is a failure.
-        TorrentState::Stopped => match view.detail.as_deref() {
-            _ if view.stated == Some(status::Stated::GoalMet) => JobStatus::Complete,
-            None if view.completed_at_ms.is_some() => JobStatus::Complete,
-            detail => JobStatus::Failed {
-                error: detail.unwrap_or_default().to_owned(),
+        TorrentState::Stopped => match view.stop_cause {
+            Some(status::StopCause::GoalMet) => JobStatus::Complete,
+            // Once torrents are on it goes on from where it is.
+            Some(status::StopCause::TorrentsOff) if view.completed_at_ms.is_none() => {
+                JobStatus::Queued
+            }
+            Some(status::StopCause::TorrentsOff) => JobStatus::Complete,
+            // Stopped with nothing wrong, once it had completed.
+            Some(status::StopCause::Asked) | None if view.completed_at_ms.is_some() => {
+                JobStatus::Complete
+            }
+            Some(
+                status::StopCause::Asked
+                | status::StopCause::RestoreHeld
+                | status::StopCause::Error
+                | status::StopCause::Linked,
+            )
+            | None => JobStatus::Failed {
+                error: view.detail.clone().unwrap_or_default(),
             },
         },
     }

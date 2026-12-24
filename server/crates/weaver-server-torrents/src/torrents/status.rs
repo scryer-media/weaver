@@ -175,16 +175,15 @@ pub enum Held {
 }
 
 impl Held {
-    // Torrents being off stops every torrent; a route opening queues it;
-    // any other hold stalls it.
-    fn off(&self) -> bool {
+    /// Torrents are off. That stops every torrent; a route opening queues
+    /// it, and any other hold stalls it.
+    pub fn off(&self) -> bool {
         matches!(self, Self::RouteDown(failure) if failure.reason == TorrentRouteReason::TorrentsDisabled)
     }
 
-    fn state(&self) -> TorrentState {
-        if self.off() {
-            TorrentState::Stopped
-        } else if self.reason() == TorrentRouteReason::Opening {
+    // The state of one a hold other than torrents being off keeps waiting.
+    fn waiting(&self) -> TorrentState {
+        if self.reason() == TorrentRouteReason::Opening {
             // In no session yet, as one with no session waits for one.
             TorrentState::Queued
         } else {
@@ -284,6 +283,51 @@ impl From<String> for Why {
     }
 }
 
+/// What stopped a torrent, for a reader that decides by it: set by
+/// `project`, and only beside `TorrentState::Stopped`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StopCause {
+    /// It was asked to stop.
+    Asked,
+    /// Its seeding goal was met.
+    GoalMet,
+    /// Torrents are off: it goes on once they are on.
+    TorrentsOff,
+    /// It was asked to stop, and its restore is held for a fault.
+    RestoreHeld,
+    /// An error of its own or its session's stopped it.
+    Error,
+    /// Files that are another torrent's too, which it may not write.
+    Linked,
+}
+
+/// What a torrent shows: its state, the reason behind it when there is one
+/// to give, and what stopped it while it is stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Projected {
+    pub state: TorrentState,
+    pub why: Option<Why>,
+    pub stopped: Option<StopCause>,
+}
+
+impl Projected {
+    fn new(state: TorrentState, why: Option<Why>) -> Self {
+        Self {
+            state,
+            why,
+            stopped: None,
+        }
+    }
+
+    fn stopped(cause: StopCause, why: Option<Why>) -> Self {
+        Self {
+            state: TorrentState::Stopped,
+            why,
+            stopped: Some(cause),
+        }
+    }
+}
+
 /// Everything a torrent's state is read from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observed {
@@ -365,39 +409,43 @@ pub fn stopped_goal_met(
     goal_left(&policy, counters, held_bytes, now_ms).is_none()
 }
 
-/// The state and the reason behind it, when there is one to give.
-pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
+/// The state, the reason behind it when there is one to give, and what
+/// stopped it.
+pub fn project(seen: &Observed) -> Projected {
     // A torrent starting from what was saved shows that before anything
     // else, a move or a stop included (qBittorrent
     // `TorrentImpl::updateState`, torrentimpl.cpp:1291-1293, decides
     // CheckingResumeData first).
     if matches!(seen.engine, Engine::Starting) {
-        return (TorrentState::CheckingResumeData, None);
+        return Projected::new(TorrentState::CheckingResumeData, None);
     }
     // A move shows next: the torrent's files are on their way, whatever
     // else the engine is doing with them (qBittorrent
     // `TorrentImpl::updateState` decides Moving before Checking).
     if seen.moving {
-        return (TorrentState::Moving, None);
+        return Projected::new(TorrentState::Moving, None);
     }
     // Files not there show next, whatever the torrent was asked to be
     // (qBittorrent `TorrentImpl::updateState` decides MissingFiles after
     // Moving and before anything else, torrentimpl.cpp:1299-1301).
     if seen.files_missing {
-        return (TorrentState::FilesMissing, None);
+        return Projected::new(TorrentState::FilesMissing, None);
     }
     match seen.intent {
         TorrentIntent::Paused => {
-            return (
+            return Projected::new(
                 TorrentState::Paused,
                 seen.restore_held.clone().map(Why::Said),
             );
         }
         TorrentIntent::Stopped => {
-            let why = seen.restore_held.clone().map(Why::Said).or_else(|| {
-                (seen.seeding() && seen.goal_met).then_some(Why::Stated(Stated::GoalMet))
-            });
-            return (TorrentState::Stopped, why);
+            if let Some(held) = &seen.restore_held {
+                return Projected::stopped(StopCause::RestoreHeld, Some(held.as_str().into()));
+            }
+            if seen.seeding() && seen.goal_met {
+                return Projected::stopped(StopCause::GoalMet, Some(Stated::GoalMet.into()));
+            }
+            return Projected::stopped(StopCause::Asked, None);
         }
         TorrentIntent::Resumed => {}
     }
@@ -405,62 +453,71 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
     // queue (qBittorrent `TorrentImpl::updateState` decides Checking before
     // Queued, and only for a torrent that is not stopped).
     if matches!(seen.engine, Engine::Checking) {
-        return (TorrentState::CheckingFiles, None);
+        return Projected::new(TorrentState::CheckingFiles, None);
     }
     // A hold on the queue leaves the torrent as it was asked to be, and
     // holds it in the queue, as it does any other job; the hold says whose.
     if let Some(origin) = seen.paused_by {
-        return (TorrentState::Queued, Some(Stated::Held(origin).into()));
+        return Projected::new(TorrentState::Queued, Some(Stated::Held(origin).into()));
     }
     if let Some(held) = &seen.held {
-        return (
-            held.state(),
-            Some(Why::Route(held.reason(), held.diagnostic())),
-        );
+        let why = Some(Why::Route(held.reason(), held.diagnostic()));
+        // Off stops it; any other hold leaves it waiting.
+        return if held.off() {
+            Projected::stopped(StopCause::TorrentsOff, why)
+        } else {
+            Projected::new(held.waiting(), why)
+        };
     }
     if !seen.has_metadata {
-        return (
+        return Projected::new(
             TorrentState::FetchingMetadata,
             seen.fetch.map(|phase| Stated::Fetching(phase).into()),
         );
     }
     if seen.queued {
-        return (TorrentState::Queued, None);
+        return Projected::new(TorrentState::Queued, None);
     }
     // Kept from starting for room on its disk, it waits in the queue and
     // says so as a usenet job does. Waiting in upload mode is told below.
     if seen.disk_space && !matches!(seen.engine, Engine::Live { .. }) {
-        return (TorrentState::Queued, Some(seen.disk_stated().into()));
+        return Projected::new(TorrentState::Queued, Some(seen.disk_stated().into()));
     }
     match &seen.engine {
         // In no session yet: it waits for one to take it.
-        Engine::Absent => (TorrentState::Queued, None),
-        Engine::Starting => (TorrentState::CheckingResumeData, None),
-        Engine::Checking => (TorrentState::CheckingFiles, None),
+        Engine::Absent => Projected::new(TorrentState::Queued, None),
+        Engine::Starting => Projected::new(TorrentState::CheckingResumeData, None),
+        Engine::Checking => Projected::new(TorrentState::CheckingFiles, None),
         // A torrent seeds whatever its unpacking came to.
         Engine::Live { .. } | Engine::Paused { .. } if seen.seeding() => {
             let why = seen
                 .move_failed
                 .as_ref()
                 .map(|error| Why::Said(error.to_string()));
-            (TorrentState::Seeding, why)
+            Projected::new(TorrentState::Seeding, why)
         }
         // Waiting for room, it says so as a usenet job does.
         Engine::Live {
             upload_mode: true, ..
-        } if seen.disk_space => (TorrentState::Stalled, Some(seen.disk_stated().into())),
+        } if seen.disk_space => {
+            Projected::new(TorrentState::Stalled, Some(seen.disk_stated().into()))
+        }
         Engine::Live {
             upload_mode: true, ..
-        } if seen.listers_unknown => (TorrentState::Stalled, Some(Stated::ListersUnknown.into())),
+        } if seen.listers_unknown => {
+            Projected::new(TorrentState::Stalled, Some(Stated::ListersUnknown.into()))
+        }
         Engine::Live {
             upload_mode: true, ..
-        } => (TorrentState::Stalled, Some(Stated::DiskFull.into())),
-        Engine::Live { peers: 0, .. } => (TorrentState::Stalled, None),
-        Engine::Live { .. } => (TorrentState::Downloading, None),
-        Engine::Paused { .. } => (TorrentState::Paused, None),
-        Engine::NeedsCertificate => (TorrentState::NeedsCertificate, None),
-        Engine::Error(error) => (TorrentState::Stopped, Some(error.as_str().into())),
-        Engine::Linked(fault) => (TorrentState::Stopped, Some(Stated::Linked(*fault).into())),
+        } => Projected::new(TorrentState::Stalled, Some(Stated::DiskFull.into())),
+        Engine::Live { peers: 0, .. } => Projected::new(TorrentState::Stalled, None),
+        Engine::Live { .. } => Projected::new(TorrentState::Downloading, None),
+        Engine::Paused { .. } => Projected::new(TorrentState::Paused, None),
+        Engine::NeedsCertificate => Projected::new(TorrentState::NeedsCertificate, None),
+        Engine::Error(error) => Projected::stopped(StopCause::Error, Some(error.as_str().into())),
+        Engine::Linked(fault) => {
+            Projected::stopped(StopCause::Linked, Some(Stated::Linked(*fault).into()))
+        }
     }
 }
 
@@ -584,6 +641,85 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    // What a torrent shows, without what stopped it.
+    fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
+        let shown = super::project(seen);
+        assert_eq!(
+            shown.stopped.is_some(),
+            shown.state == TorrentState::Stopped
+        );
+        (shown.state, shown.why)
+    }
+
+    // Each cause of a stop, from what makes it.
+    #[test]
+    fn a_stop_names_its_cause() {
+        let held = Some("its restore is held: disk gone".to_owned());
+        let asked = Observed {
+            intent: TorrentIntent::Stopped,
+            ..seen(Engine::Paused { finished: true })
+        };
+        let off = Some(Held::RouteDown(TorrentRouteReason::TorrentsDisabled.into()));
+        for (observed, cause) in [
+            (asked.clone(), Some(StopCause::Asked)),
+            (
+                Observed {
+                    goal_met: true,
+                    ..asked.clone()
+                },
+                Some(StopCause::GoalMet),
+            ),
+            (
+                Observed {
+                    goal_met: true,
+                    restore_held: held.clone(),
+                    ..asked.clone()
+                },
+                Some(StopCause::RestoreHeld),
+            ),
+            // The one it was asked for stands while torrents are off.
+            (
+                Observed {
+                    held: off.clone(),
+                    ..asked
+                },
+                Some(StopCause::Asked),
+            ),
+            (
+                Observed {
+                    held: off.clone(),
+                    ..seen(Engine::Absent)
+                },
+                Some(StopCause::TorrentsOff),
+            ),
+            (
+                Observed {
+                    held: off,
+                    intent: TorrentIntent::Paused,
+                    ..seen(Engine::Absent)
+                },
+                None,
+            ),
+            (
+                Observed {
+                    held: Some(Held::SessionLimit),
+                    ..seen(Engine::Absent)
+                },
+                None,
+            ),
+            (
+                seen(Engine::Error("disk gone".into())),
+                Some(StopCause::Error),
+            ),
+            (
+                seen(Engine::Linked(LinkedFault::Write)),
+                Some(StopCause::Linked),
+            ),
+        ] {
+            assert_eq!(super::project(&observed).stopped, cause, "{observed:?}");
+        }
+    }
 
     // The torrents the queue lets run.
     fn active(torrents: &[Queued], max_active: u32, holds: &HoldSet) -> BTreeSet<JobId> {

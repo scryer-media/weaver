@@ -153,6 +153,139 @@ fn rates(pipeline: &BandwidthFixture, torrents: &Torrents) -> (Option<u64>, Opti
     (pipeline.rate(), torrents.given())
 }
 
+fn saved_limits() -> weaver_server_composition::proxies::Bandwidth {
+    weaver_server_composition::proxies::Bandwidth {
+        upload_bps: Some(5 * MB),
+        ..bandwidth(Some(100 * MB), Some(80))
+    }
+}
+
+// The saved limits and split hold from construction: nothing is posted to
+// the queue, no intent is taken and no tick runs.
+#[tokio::test(start_paused = true)]
+async fn the_saved_limits_are_in_force_from_the_start() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = BandwidthFixture::started_with(&temp_dir, saved_limits()).await;
+
+    let block = pipeline.state().download_block();
+    assert_eq!(block.speed_limit_in_force, Some(100 * MB));
+    assert!(!block.speed_limit_by_schedule);
+    assert_eq!(pipeline.configured_bandwidth(), saved_limits());
+    assert_eq!(pipeline.rate(), Some(100 * MB));
+    assert_eq!(
+        pipeline.state().bandwidth_split(),
+        SplitState {
+            stored: split(80),
+            in_force: split(80),
+            cap: Some(100 * MB),
+            rates: SplitRates {
+                usenet: Some(100 * MB),
+                torrent: None,
+            },
+        }
+    );
+
+    // Torrents seated later take their side of the limits it started with.
+    let torrents = Arc::new(Torrents::default());
+    pipeline
+        .state()
+        .classes()
+        .seat(Arc::clone(&torrents) as Arc<dyn JobClass>);
+    pipeline.refresh_periodic_snapshot();
+    assert_eq!(rates(&pipeline, &torrents), (Some(80 * MB), Some(20 * MB)));
+    assert_eq!(torrents.rates().upload, Some(5 * MB));
+}
+
+// The torrent client starts on its share before the pipeline runs, so usenet
+// is held to the other side of the same split as the run begins: before any
+// tick, the two together never pass the saved limit.
+#[tokio::test(start_paused = true)]
+async fn usenet_and_torrents_start_within_the_saved_limit_together() {
+    for (cap, usenet_pct) in [
+        (100 * MB, Some(80)),
+        (100 * MB, None),
+        (100 * MB + 1, Some(33)),
+        (1, Some(50)),
+        (0, Some(80)),
+    ] {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut pipeline =
+            BandwidthFixture::started_with(&temp_dir, bandwidth(Some(cap), usenet_pct)).await;
+        pipeline.hold_a_download().await;
+        // As the server starts its client: on its start rates, then seated.
+        let torrents = Arc::new(Torrents::default());
+        torrents.set_rates(pipeline.torrent_start_rates());
+        let started_at = torrents.given();
+        pipeline
+            .state()
+            .classes()
+            .seat(Arc::clone(&torrents) as Arc<dyn JobClass>);
+
+        pipeline.begin_run().await;
+
+        let (usenet, torrent) = rates(&pipeline, &torrents);
+        let total = usenet.expect("usenet is limited") + torrent.expect("torrents are limited");
+        assert!(total <= cap, "{usenet:?} and {torrent:?} pass {cap}");
+        assert_eq!(torrent, started_at, "the run began on the start rates");
+        let state = pipeline.state().bandwidth_split();
+        assert_eq!((state.rates.usenet, state.rates.torrent), (usenet, torrent));
+    }
+}
+
+// With no torrent client seated there is no other side: usenet begins the
+// run on the whole saved limit, whatever split is saved.
+#[tokio::test(start_paused = true)]
+async fn usenet_starts_on_the_whole_saved_limit_with_no_torrent_client() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline =
+        BandwidthFixture::started_with(&temp_dir, bandwidth(Some(100 * MB), Some(80))).await;
+    pipeline.hold_a_download().await;
+
+    pipeline.begin_run().await;
+
+    assert_eq!(pipeline.rate(), Some(100 * MB));
+}
+
+// The schedule in force at the start is replayed over the limits the
+// pipeline started with, and lifting it goes back to them.
+#[tokio::test(start_paused = true)]
+async fn a_schedule_replayed_at_the_start_holds_over_the_saved_limits() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = BandwidthFixture::started_with(&temp_dir, saved_limits()).await;
+    let replay = [
+        speed_limit(Some(10 * MB), Some(MB)),
+        ScheduleAction::BandwidthSplit {
+            usenet_pct: Some(50),
+        },
+    ];
+    for action in replay {
+        handle(&pipeline)
+            .apply_schedule_action(action)
+            .await
+            .unwrap();
+    }
+    pipeline.apply_queue_intents().await;
+
+    let block = pipeline.state().download_block();
+    assert_eq!(block.speed_limit_in_force, Some(10 * MB));
+    assert!(block.speed_limit_by_schedule);
+    assert_eq!(pipeline.rate(), Some(10 * MB));
+    let state = pipeline.state().bandwidth_split();
+    assert_eq!((state.stored, state.in_force), (split(80), split(50)));
+    assert_eq!(pipeline.configured_bandwidth(), saved_limits());
+
+    schedule(&mut pipeline, speed_limit(None, None)).await;
+    schedule(
+        &mut pipeline,
+        ScheduleAction::BandwidthSplit { usenet_pct: None },
+    )
+    .await;
+    let block = pipeline.state().download_block();
+    assert_eq!(block.speed_limit_in_force, Some(100 * MB));
+    assert!(!block.speed_limit_by_schedule);
+    assert_eq!(pipeline.state().bandwidth_split().in_force, split(80));
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_split_shares_the_download_limit_between_usenet_and_torrents() {
     let temp_dir = tempfile::tempdir().unwrap();

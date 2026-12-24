@@ -143,6 +143,15 @@ impl SessionRates {
         state.lay_over();
     }
 
+    /// The rates in force across the sessions, open or not.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn in_force(&self) -> ClassRates {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rates
+    }
+
     /// Read again what each egress an open session runs on allows, from
     /// `allows`, and put it in force. The work is one read per egress and
     /// one pass over the open sessions, however many torrents they run.

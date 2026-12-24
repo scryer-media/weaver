@@ -658,6 +658,7 @@ fn held_torrent(
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: Some(TorrentRouteReason::LegDown),
@@ -820,6 +821,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         }),
         downloaded_bytes: 2048,
         uploaded_bytes: 512,
+        start: Default::default(),
         hash_failed_bytes: 1024,
         redundant_bytes: 1024,
         active_seconds: 120,
@@ -883,6 +885,36 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         events: vec![(TorrentEvent::Added, 2), (TorrentEvent::Failed, 0)],
         fetches: vec![(FetchOutcome::Resolved, 0)],
         check: Default::default(),
+    }
+}
+
+// A stop for a fault is the torrent's failure, by the words it stopped
+// with; a stop for anything else is none.
+#[test]
+fn only_a_stop_for_a_fault_is_a_failure() {
+    use crate::torrents::TorrentState;
+    use crate::torrents::status::StopCause;
+
+    let words = "disk full";
+    let (_, hash) = sentinel_torrent();
+    for (stop_cause, detail, failure) in [
+        (StopCause::Error, Some(words), true),
+        (StopCause::RestoreHeld, Some(words), true),
+        (StopCause::Linked, Some(words), true),
+        (StopCause::GoalMet, None, false),
+        (StopCause::Asked, None, false),
+        (StopCause::TorrentsOff, None, false),
+    ] {
+        let mut held = held_torrent(None, hash);
+        held.view.state = TorrentState::Stopped;
+        held.view.stop_cause = Some(stop_cause);
+        held.view.detail = detail.map(str::to_owned);
+        let section = super::torrent::TorrentJobSection::from_held(&held, NOW as i64 * 1000);
+        assert_eq!(
+            section.failure,
+            failure.then(|| FailureVerdict::classify(words)),
+            "{stop_cause:?}"
+        );
     }
 }
 

@@ -889,6 +889,30 @@ impl Pipeline {
         weaver_tunnel::metrics::record_socket_idle_retired(retired as u64);
     }
 
+    /// Take the global limits waiting in the queue, the operator's and the
+    /// schedule's, and put them in force. The pipeline takes them on each of
+    /// its turns; the start of a run takes them once before that, so what
+    /// starts ahead of the pipeline reads the limits in force.
+    pub fn take_global_limits(&mut self) {
+        let (bandwidth, scheduled_bandwidth, scheduled_split) =
+            self.shared_state.queue.read(|inner| {
+                (
+                    inner.globals.bandwidth,
+                    inner.globals.scheduled_bandwidth,
+                    inner.globals.scheduled_split,
+                )
+            });
+        if self.configured_bandwidth != bandwidth
+            || self.scheduled_bandwidth != scheduled_bandwidth
+            || self.scheduled_split != scheduled_split
+        {
+            self.configured_bandwidth = bandwidth;
+            self.scheduled_bandwidth = scheduled_bandwidth;
+            self.scheduled_split = scheduled_split;
+            self.apply_global_rate();
+        }
+    }
+
     async fn apply_queue_globals(&mut self) {
         let (pending, give_backs) = self.shared_state.queue.write(|inner| {
             Change::unchanged((
@@ -962,15 +986,7 @@ impl Pipeline {
         }
         let globals = self.shared_state.queue.read(|inner| inner.globals.clone());
         self.apply_holds(globals.holds.clone()).await;
-        if self.configured_bandwidth != globals.bandwidth
-            || self.scheduled_bandwidth != globals.scheduled_bandwidth
-            || self.scheduled_split != globals.scheduled_split
-        {
-            self.configured_bandwidth = globals.bandwidth;
-            self.scheduled_bandwidth = globals.scheduled_bandwidth;
-            self.scheduled_split = globals.scheduled_split;
-            self.apply_global_rate();
-        }
+        self.take_global_limits();
         if self.propagation_delay != globals.propagation_delay {
             self.propagation_delay = globals.propagation_delay;
             let held: Vec<_> = self

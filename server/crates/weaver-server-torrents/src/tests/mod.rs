@@ -9,4 +9,5 @@ mod network_test_via;
 mod network_torrent;
 mod proxy_runtime;
 mod rss_torrents;
+mod start_rates;
 mod watch_folder_torrents;
