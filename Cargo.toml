@@ -13,6 +13,7 @@ members = [
     "server/crates/weaver-server-auth",
     "server/crates/weaver-server-import",
     "server/crates/weaver-server-import-torrents",
+    "server/crates/weaver-server-oidc",
     "server/crates/weaver-server-ingest",
     "server/crates/weaver-server-jobs",
     "server/crates/weaver-server-history",
@@ -116,6 +117,7 @@ arrayvec = "0.7"
 async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"
@@ -273,10 +275,13 @@ par3-rs = { version = "0.9.3", default-features = false }
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
 unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
 
+# Dev and test builds keep no symbol table: it is most of each test binary's
+# size. Panic backtraces show addresses instead of function names.
 [profile.dev]
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 
 [profile.release]
 lto = "fat"
@@ -372,6 +377,7 @@ opt-level = 3
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 debug-assertions = false
 overflow-checks = true
 

@@ -417,6 +417,7 @@ impl SpeedTestService {
             Consumer::Post(_)
             | Consumer::Rss(_)
             | Consumer::Outbound
+            | Consumer::SignIn
             | Consumer::CrossSeedSearch
             | Consumer::Torrent(_) => None,
         };
@@ -432,6 +433,7 @@ impl SpeedTestService {
                 Consumer::Post(id) => format!("server {id} posting"),
                 Consumer::Rss(id) => format!("feed {id}"),
                 Consumer::Outbound => "Default outbound".into(),
+                Consumer::SignIn => "Sign-in provider".into(),
                 Consumer::CrossSeedSearch => "Cross-seed search".into(),
                 Consumer::Torrent(TorrentScope::Default) => "Default torrent".into(),
                 Consumer::Torrent(TorrentScope::Category(id)) => format!("torrent category {id}"),
@@ -700,6 +702,7 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             Consumer::Post(_)
             | Consumer::Rss(_)
             | Consumer::Outbound
+            | Consumer::SignIn
             | Consumer::CrossSeedSearch
             | Consumer::Torrent(_),
         ) => Err(NetworkRefusal::SpeedTestUsenetNeedsServer.into()),
@@ -709,6 +712,7 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             | Consumer::Post(_)
             | Consumer::Rss(_)
             | Consumer::Outbound
+            | Consumer::SignIn
             | Consumer::CrossSeedSearch,
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {

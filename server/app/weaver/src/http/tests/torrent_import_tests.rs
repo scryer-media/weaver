@@ -39,6 +39,7 @@ fn router(db: Database, torrents: Option<TorrentService>) -> Router {
             api_key_cache,
             session_token: SessionToken(Arc::new("browser-session-token".to_string())),
             security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }),
     )
 }

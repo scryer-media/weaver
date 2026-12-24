@@ -103,7 +103,11 @@ async fn stopping(service: &TorrentService) -> tokio::task::JoinHandle<()> {
 }
 
 // The torrent's observed state once `wanted` holds of it.
-async fn seen(service: &TorrentService, job_id: JobId, wanted: impl Fn(&Live) -> bool) -> Observed {
+pub(super) async fn seen(
+    service: &TorrentService,
+    job_id: JobId,
+    wanted: impl Fn(&Live) -> bool,
+) -> Observed {
     let mut published = service.inner.published.subscribe();
     loop {
         published.borrow_and_update();
@@ -417,4 +421,391 @@ async fn work_on_files_asked_for_after_a_stop_began_is_refused() {
     assert_eq!(files_under(&dir), before);
     let after = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(after.storage_dir, stored.storage_dir);
+}
+
+// The torrent's completion, come while another move of its files is under
+// way: its landing waits for that move, nothing raised yet.
+async fn landing_held(service: &TorrentService) {
+    let mut waiting = service.inner.holds.seams.landings_held.subscribe();
+    waiting.wait_for(|held| *held == 1).await.unwrap();
+}
+
+// The save path `job_id` is shown by.
+async fn save_path(service: &TorrentService, job_id: JobId) -> PathBuf {
+    PathBuf::from(service.torrent(job_id).await.unwrap().paths().0)
+}
+
+// A torrent that completes while a file of it is renamed lands once the
+// rename ends, in the same run, and its end is raised then, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_waits_for_a_rename_under_way_and_follows_it() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let mut raised = rig.service.inner.finished.subscribe();
+    let places = downloading(&rig.service, rig.dir.path()).await;
+    let (renaming, release) = held(&rig.service.inner.holds.renaming);
+    let (service, job_id) = (rig.service.clone(), places.job_id);
+    let renamed = tokio::spawn(async move { service.rename_file(job_id, 0, "set/b.bin").await });
+    renaming.await.unwrap();
+    fetched(&rig.service, &places).await;
+    landing_held(&rig.service).await;
+    places.assert_owed(&rig.db);
+    assert_eq!(ends(&rig.db), 0, "its end is raised once it is there");
+
+    release.send(()).unwrap();
+    renamed.await.unwrap().unwrap();
+    let queued = rig
+        .db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    assert_eq!(
+        queued[0].cwd, places.save,
+        "raised where its files then are"
+    );
+    let there = places.save.join("show");
+    let stored = places.stored(&rig.db);
+    assert_eq!(stored.storage_dir.as_deref(), there.to_str());
+    assert_eq!(stored.move_to, None);
+    rig.service.stop().await;
+    assert_eq!(files_under(&there), [there.join("set/b.bin")]);
+    assert_eq!(std::fs::read(there.join("set/b.bin")).unwrap(), data());
+    assert!(!places.folder.exists(), "its download folder is gone");
+    assert_eq!(ends(&rig.db), 1);
+    raised.recv().await.unwrap();
+    assert!(raised.is_empty(), "raised once");
+}
+
+// The same while its folder is renamed, which moves its directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_waits_for_a_folders_rename_and_follows_it() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let mut raised = rig.service.inner.finished.subscribe();
+    let places = downloading(&rig.service, rig.dir.path()).await;
+    let (moving, release) = held(&rig.service.inner.holds.moving);
+    let (service, job_id) = (rig.service.clone(), places.job_id);
+    let renamed = tokio::spawn(async move {
+        service
+            .rename_root_folder_as(
+                weaver_server_auth::auth::CallerScope::Admin,
+                job_id,
+                "other",
+            )
+            .await
+    });
+    moving.await.unwrap();
+    fetched(&rig.service, &places).await;
+    landing_held(&rig.service).await;
+    places.assert_owed(&rig.db);
+    assert_eq!(ends(&rig.db), 0);
+
+    release.send(()).unwrap();
+    renamed.await.unwrap().unwrap();
+    rig.db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    rig.service.stop().await;
+    places.assert_landed_as(&rig.db, "other");
+    assert_eq!(ends(&rig.db), 1);
+    raised.recv().await.unwrap();
+    assert!(raised.is_empty(), "raised once");
+}
+
+// `show` with a second file, unwanted: complete without it, and its move to
+// its save folder failed, so it is owed still.
+async fn owed_short_of_a_file(rig: &Rig) -> (Places, Vec<u8>) {
+    let mut settings = rig.service.settings();
+    let incomplete = rig.dir.path().join("incomplete");
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let (first, second) = (data(), vec![7_u8; 16_384]);
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(metainfo(
+                "show",
+                &[("a.bin", &first), ("b.bin", &second)],
+                16_384,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    let places = Places {
+        job_id,
+        folder: incomplete.join(job_id.0.to_string()),
+        save: rig.dir.path().join("complete/tv"),
+    };
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
+        .await
+        .unwrap();
+    std::fs::create_dir_all(places.save.parent().unwrap()).unwrap();
+    std::fs::write(&places.save, b"in the way").unwrap();
+    let whole = [first, second].concat();
+    fetch_pieces(&rig.service, job_id, &whole, Some(&[0, 1, 2, 3]), |_| {}).await;
+    seen(&rig.service, job_id, |torrent| {
+        torrent.move_failed.is_some()
+    })
+    .await;
+    (places, whole)
+}
+
+// A torrent that completes again while the location an operator asked for
+// is moved to: that move is the one it owed, so it is over with it, and the
+// new end of its download is raised after it, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_waits_for_an_operators_move_and_is_over_with_it() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let (places, whole) = owed_short_of_a_file(&rig).await;
+    rig.db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    let mut raised = rig.service.inner.finished.subscribe();
+    let elsewhere = rig.dir.path().join("elsewhere");
+    let (moving, release) = held(&rig.service.inner.holds.moving);
+    let (service, job_id) = (rig.service.clone(), places.job_id);
+    let to = elsewhere.to_string_lossy().into_owned();
+    let moved = tokio::spawn(async move { service.set_location(job_id, to).await });
+    moving.await.unwrap();
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Normal)])
+        .await
+        .unwrap();
+    seen(&rig.service, job_id, |torrent| !torrent.complete()).await;
+    fetch_pieces(&rig.service, job_id, &whole, Some(&[4]), |_| {}).await;
+    landing_held(&rig.service).await;
+    places.assert_owed(&rig.db);
+    assert!(raised.is_empty(), "the new end is not raised yet");
+
+    release.send(()).unwrap();
+    moved.await.unwrap().unwrap();
+    raised.recv().await.unwrap();
+    rig.service.stop().await;
+    let asked = Places {
+        save: elsewhere.clone(),
+        ..places
+    };
+    asked.assert_landed(&rig.db);
+    assert_eq!(
+        std::fs::read(elsewhere.join("show/b.bin")).unwrap(),
+        whole[65_536..]
+    );
+    assert!(raised.is_empty(), "raised once");
+    // The queue holds a job's last end only.
+    rig.db.admitted_so_far().await;
+    let queued = rig.db.queued_script_events(QueueEvent::TorrentDownloaded);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].cwd, elsewhere);
+}
+
+// The service stops while the landing waits: the rename ends and nothing
+// is begun after it, and the next start lands the torrent and raises its
+// end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_that_waits_when_the_service_stops_is_the_next_starts() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let raised = rig.service.inner.finished.subscribe();
+    let places = downloading(&rig.service, rig.dir.path()).await;
+    let (renaming, release) = held(&rig.service.inner.holds.renaming);
+    let (service, job_id) = (rig.service.clone(), places.job_id);
+    let renamed = tokio::spawn(async move { service.rename_file(job_id, 0, "b.bin").await });
+    renaming.await.unwrap();
+    fetched(&rig.service, &places).await;
+    landing_held(&rig.service).await;
+    let stop = stopping(&rig.service).await;
+    release.send(()).unwrap();
+    renamed.await.unwrap().unwrap();
+    stop.await.unwrap();
+    let stored = places.stored(&rig.db);
+    let dir = places.folder.join("show");
+    assert!(stored.completed_at_ms.is_some());
+    assert_eq!(stored.storage_dir.as_deref(), dir.to_str());
+    assert_eq!(stored.move_to.as_deref(), places.save.to_str());
+    assert_eq!(files_under(&dir), [dir.join("b.bin")]);
+    assert_eq!(ends(&rig.db), 0);
+    assert!(raised.is_empty());
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.open().await.unwrap();
+    rig.db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    again.stop().await;
+    let there = places.save.join("show");
+    let stored = places.stored(&rig.db);
+    assert_eq!(stored.storage_dir.as_deref(), there.to_str());
+    assert_eq!(stored.move_to, None);
+    assert_eq!(files_under(&there), [there.join("b.bin")]);
+    assert!(!places.folder.exists());
+    assert_eq!(ends(&rig.db), 1);
+}
+
+// A torrent that completes while its unpacked files are placed beside its
+// own lands once they are, with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_waits_for_the_placing_of_unpacked_files() {
+    let archive: &[u8] = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let mut raised = rig.service.inner.finished.subscribe();
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(rig.dir.path().join("incomplete"));
+    rig.service.set_settings(settings).await;
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(metainfo(
+                "set",
+                &[("set.rar", archive)],
+                128,
+                false,
+            )))
+        })
+        .await
+        .unwrap();
+    let (reached, placing) = oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let mut reached = Some(reached);
+    *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |_: &Path| {
+        if let Some(reached) = reached.take() {
+            reached.send(()).unwrap();
+            released.recv().unwrap();
+        }
+    }));
+    fetch_pieces(&rig.service, job_id, archive, None, |_| {}).await;
+    placing.await.unwrap();
+    // The settle that placed them completes it once they are; one that
+    // comes while they are placed is this.
+    rig.service.completed(job_id).await;
+    assert_eq!(
+        *rig.service
+            .inner
+            .holds
+            .seams
+            .landings_held
+            .subscribe()
+            .borrow(),
+        1
+    );
+    assert_eq!(ends(&rig.db), 0);
+    release.send(()).unwrap();
+    rig.db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    rig.service.stop().await;
+    let there = rig.dir.path().join("complete/tv/set");
+    assert_eq!(
+        files_under(&there),
+        [there.join("set.rar"), there.join("small.txt")]
+    );
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.storage_dir.as_deref(), there.to_str());
+    assert_eq!(stored.move_to, None);
+    assert!(
+        !rig.dir
+            .path()
+            .join(format!("incomplete/{}", job_id.0))
+            .exists()
+    );
+    assert_eq!(ends(&rig.db), 1);
+    raised.recv().await.unwrap();
+    assert!(raised.is_empty(), "raised once");
+}
+
+// A location given to a torrent still downloading in its incomplete folder,
+// alone or in a batch, moves nothing: it is where the torrent is shown to
+// be saved from then, and where it lands once complete, and nowhere else.
+async fn a_location_is_where_it_lands(batch: bool) {
+    use weaver_server_auth::auth::CallerScope;
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let mut raised = rig.service.inner.finished.subscribe();
+    let places = downloading(&rig.service, rig.dir.path()).await;
+    let job_id = places.job_id;
+    let service = &rig.service;
+    assert_eq!(save_path(service, job_id).await, places.save);
+    fetch_pieces(service, job_id, &data(), Some(&[0, 1]), |_| {}).await;
+    let before = places.stored(&rig.db);
+    let files = files_under(&places.folder);
+    let content = service.torrent(job_id).await.unwrap().paths().1;
+    let set = |to: String| async move {
+        if batch {
+            service
+                .set_location_many_as(CallerScope::Admin, &[job_id], &to)
+                .await
+                .remove(&job_id)
+                .unwrap()
+        } else {
+            service
+                .set_location_as(CallerScope::Admin, job_id, to)
+                .await
+        }
+    };
+
+    // One that is no absolute path, or cannot be made, changes nothing.
+    let in_the_way = rig.dir.path().join("in-the-way");
+    std::fs::write(&in_the_way, b"a file").unwrap();
+    for refused in [
+        "elsewhere".to_owned(),
+        in_the_way.join("under").to_string_lossy().into_owned(),
+    ] {
+        assert!(matches!(set(refused).await, Err(ActionError::Invalid(_))));
+        assert_eq!(places.stored(&rig.db).move_to, before.move_to);
+        assert_eq!(save_path(service, job_id).await, places.save);
+    }
+
+    let elsewhere = rig.dir.path().join("elsewhere");
+    set(elsewhere.to_string_lossy().into_owned()).await.unwrap();
+    let stored = places.stored(&rig.db);
+    assert_eq!(stored.move_to.as_deref(), elsewhere.to_str());
+    assert_eq!(stored.storage_dir, before.storage_dir);
+    assert_eq!(stored.save_path, before.save_path, "where it downloads");
+    assert_eq!(stored.completed_at_ms, None);
+    assert_eq!(files_under(&places.folder), files, "no file moved");
+    assert_eq!(files_under(&elsewhere), Vec::<PathBuf>::new());
+    let shown = service.torrent(job_id).await.unwrap();
+    assert_eq!(
+        shown.paths(),
+        (elsewhere.to_string_lossy().into_owned(), content)
+    );
+
+    fetch_pieces(service, job_id, &data(), Some(&[2, 3]), |_| {}).await;
+    rig.db
+        .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
+        .await;
+    assert_eq!(save_path(service, job_id).await, elsewhere);
+    rig.service.stop().await;
+    assert!(!places.save.exists(), "it never was where it was to go");
+    let asked = Places {
+        save: elsewhere,
+        ..places
+    };
+    asked.assert_landed(&rig.db);
+    assert_eq!(ends(&rig.db), 1);
+    raised.recv().await.unwrap();
+    assert!(raised.is_empty(), "raised once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_where_the_torrent_lands() {
+    a_location_is_where_it_lands(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_in_a_batch_while_downloading_is_where_the_torrent_lands() {
+    a_location_is_where_it_lands(true).await;
 }

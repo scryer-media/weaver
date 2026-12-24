@@ -463,4 +463,6 @@ pub enum CallerIdentity {
     // A running script, named by its run. It is a caller only for as long as
     // that run lasts.
     ScriptRun(String),
+    // An app the operator linked, named by its link.
+    OauthGrant(i64),
 }

@@ -166,6 +166,8 @@ pub(super) async fn endpoint_over(
     )
     .unwrap();
     handle.set_proxy_runtime(proxies.clone());
+    let starter_lists =
+        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     let application_upgrade =
@@ -209,6 +211,7 @@ pub(super) async fn endpoint_over(
             config.clone(),
         ),
         update_check,
+        starter_lists,
         application_upgrade,
         schedules: Arc::new(RwLock::new(vec![])),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity(),
@@ -227,6 +230,7 @@ pub(super) async fn endpoint_over(
         posting: None,
         torrent_create: None,
         rules: None,
+        oidc_sign_in: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))
@@ -237,6 +241,7 @@ pub(super) async fn endpoint_over(
             api_key_cache,
             session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
             security: Arc::new(RuntimeSecurityConfig::default()),
+            oauth: Default::default(),
         }))
 }
 

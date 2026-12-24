@@ -53,6 +53,8 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
+import { useConnectedApps } from "./useConnectedApps";
+import { useSingleSignOn } from "./useSingleSignOn";
 
 /**
  * Security: who may reach this weaver, and with what.
@@ -219,6 +221,8 @@ function SecurityPanelBody({
   const client = useClient();
   const authenticated = network.authenticatedAccess;
   const passwordCheck = usePasswordCheck();
+  const singleSignOn = useSingleSignOn(passwordCheck.run);
+  const connectedApps = useConnectedApps(passwordCheck.run);
 
   const [{ data: loginData, fetching: loginFetching }, refetchLogin] =
     useQuery<{ adminLoginStatus: LoginStatus }>({
@@ -1083,7 +1087,7 @@ function SecurityPanelBody({
         },
       };
 
-  const blocks: SettingsBlock[] = [
+  const blocks: (SettingsBlock | null)[] = [
     {
       kind: "section",
       id: "sign-in",
@@ -1093,6 +1097,7 @@ function SecurityPanelBody({
         : t("next.security.notConfigured"),
       fields: [signInField],
     },
+    singleSignOn.block,
     {
       kind: "section",
       id: "access",
@@ -1188,6 +1193,7 @@ function SecurityPanelBody({
         ],
       })),
     },
+    connectedApps.block,
   ];
 
   const banner = (text: string, color: string, tone: string) => (
@@ -1201,6 +1207,12 @@ function SecurityPanelBody({
 
   return (
     <>
+      {singleSignOn.problem
+        ? banner(singleSignOn.problem, WV.error, "text-wv-error-text")
+        : null}
+      {connectedApps.problem
+        ? banner(connectedApps.problem, WV.error, "text-wv-error-text")
+        : null}
       {authenticated && !network.rememberedPolicyValid
         ? banner(
             t("next.security.policyInvalid"),
@@ -1515,6 +1527,8 @@ function SecurityPanelBody({
         onDismiss={() => setRemoveKey(null)}
       />
 
+      {singleSignOn.dialogs}
+      {connectedApps.dialogs}
       {passwordCheck.dialog}
     </>
   );

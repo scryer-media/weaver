@@ -132,6 +132,7 @@ weaver-server-auth = { path = "../weaver-server-auth", features = ["test-support
 weaver-server-ingest = { path = "../weaver-server-ingest", features = ["test-support"] }
 weaver-server-jobs = { path = "../weaver-server-jobs", features = ["test-support"] }
 weaver-server-base = { path = "../weaver-server-base", features = ["test-support"] }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }
 weaver-server-db = { path = "../weaver-server-db", features = ["test-support"] }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false, features = ["test-support"] }

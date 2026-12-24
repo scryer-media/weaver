@@ -330,7 +330,7 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::CrossSeedSearch => Purpose::Outbound,
+            Consumer::Outbound | Consumer::SignIn | Consumer::CrossSeedSearch => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err("a server's route does not carry fetches".into());
             }
@@ -353,6 +353,7 @@ impl NetworkRuntime {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             Consumer::Outbound
+            | Consumer::SignIn
             | Consumer::CrossSeedSearch
             | Consumer::Server(_)
             | Consumer::Post(_) => Purpose::Outbound,

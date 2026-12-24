@@ -662,7 +662,8 @@ async fn removed(links: Mount) {
     announces_answered(seed.service(), source).await;
     let (events_heard, _) = seed.stop().await;
     assert_eq!(events_heard, ["started", "stopped"]);
-    assert_eq!(events(&source_heard), ["started", "", "stopped"]);
+    // It became a seed in this run, before it had a tracker to tell.
+    assert_eq!(events(&source_heard), ["started", "completed", "stopped"]);
     for request in source_heard.borrow().iter() {
         assert_eq!(from(request), from(&of_source), "{request}");
     }

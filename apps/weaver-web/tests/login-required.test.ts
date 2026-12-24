@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   recheckLoginRequired,
+  signInWaysOf,
   watchForSignOut,
 } from "../src/lib/login-required.ts";
 
@@ -57,5 +58,25 @@ test("browser refusals recheck sign-in without replaying the refused request", a
     else Reflect.deleteProperty(globalThis, "window");
     if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
     else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("the Android app offers no provider, and leaves the password as the server says", () => {
+  for (const passwordLogin of [true, false]) {
+    const status = {
+      enabled: true,
+      oidc: { displayName: "Example" },
+      passwordLogin,
+    };
+    assert.deepEqual(signInWaysOf(status, null), {
+      provider: "Example",
+      password: passwordLogin,
+    });
+    for (const app of ["phone", "tv"] as const) {
+      assert.deepEqual(signInWaysOf(status, app), {
+        provider: null,
+        password: passwordLogin,
+      });
+    }
   }
 });

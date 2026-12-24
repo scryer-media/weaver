@@ -28,6 +28,35 @@ impl AuthQuery {
         })
     }
 
+    /// The sign-in provider's settings.
+    #[graphql(guard = "AdminGuard")]
+    async fn oidc_settings(&self, ctx: &Context<'_>) -> Result<crate::auth::oidc::OidcSettings> {
+        crate::auth::oidc::settings(ctx).await
+    }
+
+    /// The apps linked with OAuth, newest first.
+    #[graphql(guard = "AdminGuard")]
+    async fn oauth_connected_apps(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Apps per page: 50 when absent, at most 200.")] limit: Option<u32>,
+        #[graphql(desc = "Apps to skip.")] offset: Option<u32>,
+    ) -> Result<Vec<crate::auth::oauth::OauthConnectedApp>> {
+        crate::auth::oauth::connected_apps(ctx, limit, offset).await
+    }
+
+    /// The registered app that asks to be linked. Refused unless
+    /// `redirectUri` is one the app registered.
+    #[graphql(guard = "AdminGuard")]
+    async fn oauth_client(
+        &self,
+        ctx: &Context<'_>,
+        client_id: String,
+        redirect_uri: String,
+    ) -> Result<crate::auth::oauth::OauthClient> {
+        crate::auth::oauth::client(ctx, client_id, redirect_uri).await
+    }
+
     /// Admin-facing auth status moved to query semantics.
     #[graphql(guard = "AdminGuard")]
     async fn admin_login_status(

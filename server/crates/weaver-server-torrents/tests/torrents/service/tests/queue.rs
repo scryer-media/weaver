@@ -309,6 +309,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         completed_at_ms: None,
         storage_dir: None,
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),

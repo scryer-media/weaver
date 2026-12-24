@@ -316,6 +316,7 @@ fn a_refused_delete_names_what_holds_the_item() {
         (Consumer::Server(7), "server 7"),
         (Consumer::Rss(8), "RSS feed 8"),
         (Consumer::Outbound, "the default outbound route"),
+        (Consumer::SignIn, "the sign-in provider route"),
         (
             Consumer::Torrent(TorrentScope::Default),
             "the default torrent route",
@@ -1057,7 +1058,12 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
         ..Default::default()
     };
     let torrent = Consumer::Torrent(TorrentScope::Default);
-    for consumer in [Consumer::Server(1), Consumer::Rss(3), Consumer::Outbound] {
+    for consumer in [
+        Consumer::Server(1),
+        Consumer::Rss(3),
+        Consumer::Outbound,
+        Consumer::SignIn,
+    ] {
         for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
             assert_eq!(
                 refused(db.save_proxy_routing_policy(consumer, &policy(rung.clone()))),

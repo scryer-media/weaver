@@ -58,6 +58,7 @@ import {
   useStableEtaSpeed,
 } from "@/lib/hooks/use-stable-queue-eta";
 import { useTranslate } from "@/lib/context/translate-context";
+import { oidcReasonText } from "@/lib/oidc";
 import { statusToken } from "@/lib/status-tokens";
 import {
   showsSeeding,
@@ -152,6 +153,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
 import { DownloadCard } from "./downloads/DownloadCard";
 import { JobDetail } from "./JobDetailPage";
 import { useJobPane } from "../components/use-job-pane";
+import { useOidcReason } from "../components/use-oidc-reason";
 import { useJobPanes } from "../components/use-panes";
 import { HoldStrip } from "../components/HoldStrip";
 import { PanelFrame } from "../shell/PhoneShell";
@@ -502,7 +504,11 @@ export function DownloadsPage() {
     matched: number;
     run: () => void;
   } | null>(null);
-  const [report, setReport, reportId] = useReport();
+  // Why a sign-in with the provider ended, for a browser already signed in.
+  const signInReason = useOidcReason();
+  const [report, setReport, reportId] = useReport(
+    signInReason === null ? null : oidcReasonText(t, signInReason),
+  );
 
   const client = useClient();
 

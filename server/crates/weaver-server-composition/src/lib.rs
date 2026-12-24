@@ -48,6 +48,7 @@ pub mod host_network {
 }
 
 pub use weaver_server_base::{clock, e2e_clock, e2e_failpoint, error, events, security};
+pub use weaver_server_net_runtime::sign_in;
 
 pub use bandwidth::rate_limiter::TokenBucket;
 pub use error::Error;

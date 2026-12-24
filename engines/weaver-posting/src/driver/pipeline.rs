@@ -32,7 +32,7 @@ use super::ledger::{Claim, Ledger, Post, Task, check_regular, next_task};
 use super::{PostJob, PostJobError, PostProgress, WholeFileHashes};
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
-use crate::geometry::FileParts;
+use crate::geometry::{FileParts, GeometryError};
 use crate::identity::FileRef;
 use crate::resume::RecoveryFile;
 use crate::walk::{OpenWalkedError, open_walked};
@@ -158,7 +158,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     pub(crate) fn ship_part(
         &self,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
         raw: &[u8],
         file_crc32: Option<u32>,
         wait: bool,
@@ -198,7 +198,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     pub(crate) fn measure_part(
         &self,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
         raw: &[u8],
     ) -> Result<(), Option<PostJobError>> {
         let mut buffers = self.measure.borrow_mut();
@@ -239,11 +239,48 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     // Open file `index`, the worker's next file, read from `path` at
     // `size`. False when the job is stopping.
     pub(crate) fn open(&self, index: u32, path: &Path, size: u64) -> Result<bool, PostJobError> {
+        self.open_cut(
+            index,
+            path,
+            size,
+            FileParts::new(size, self.job.article_bytes),
+        )
+    }
+
+    // As `open`, for a PAR2 file the job made, whose recovery packets start
+    // at `recovery_starts`: each starts an article.
+    pub(crate) fn open_par2(
+        &self,
+        index: u32,
+        path: &Path,
+        size: u64,
+        recovery_starts: &[u64],
+    ) -> Result<bool, PostJobError> {
+        self.open_cut(
+            index,
+            path,
+            size,
+            FileParts::par2_aligned(size, self.job.article_bytes, recovery_starts),
+        )
+    }
+
+    fn open_cut(
+        &self,
+        index: u32,
+        path: &Path,
+        size: u64,
+        parts: Result<FileParts, GeometryError>,
+    ) -> Result<bool, PostJobError> {
         if self.ledger.shared.halted() {
             return Ok(false);
         }
-        check_regular(&self.job.files[index as usize].name, path, size)?;
-        self.ledger.open(self.job, self.progress, index, size)?;
+        let name = &self.job.files[index as usize].name;
+        check_regular(name, path, size)?;
+        let parts = parts.map_err(|source| PostJobError::Geometry {
+            name: name.clone(),
+            source,
+        })?;
+        self.ledger.open(self.job, self.progress, index, parts)?;
         self.paths.borrow_mut().push((index, path.to_path_buf()));
         Ok(true)
     }
@@ -309,7 +346,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     // a part that cannot make an article, stops the job.
     pub(crate) fn post(&self) {
         let mut reader = Reader {
-            input: Vec::with_capacity(usize::try_from(self.job.article_bytes).unwrap_or(0)),
+            input: Vec::with_capacity(usize::try_from(self.job.largest_part()).unwrap_or(0)),
             measure: Vec::new(),
             head: Vec::new(),
             open: None,
@@ -324,9 +361,9 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
                     post,
                     parts,
                     file_crc32,
-                } => self.resend(&mut reader, post, parts, file_crc32),
+                } => self.resend(&mut reader, post, &parts, file_crc32),
                 Task::Fresh { post, parts, ship } => {
-                    self.fresh(&mut reader, &mut running, post, parts, ship)
+                    self.fresh(&mut reader, &mut running, post, &parts, ship)
                 }
             };
             match result {
@@ -345,7 +382,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         &self,
         reader: &mut Reader,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
         file_crc32: Option<u32>,
     ) -> Result<(), Option<PostJobError>> {
         self.read(reader, post, parts)?;
@@ -369,7 +406,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         reader: &mut Reader,
         running: &mut Option<Running>,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
         ship: bool,
     ) -> Result<(), Option<PostJobError>> {
         self.read(reader, post, parts)?;
@@ -416,7 +453,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         &self,
         reader: &mut Reader,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
     ) -> Result<(), Option<PostJobError>> {
         let name = &self.job.files[post.file as usize].name;
         if reader.open.as_ref().is_none_or(|(at, _)| *at != post.file) {
@@ -461,7 +498,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     }
 
     // The file's yEnc name.
-    fn name<'n>(&self, reader: &'n mut Reader, post: Post, parts: FileParts) -> &'n str {
+    fn name<'n>(&self, reader: &'n mut Reader, post: Post, parts: &FileParts) -> &'n str {
         if reader.name.as_ref().is_none_or(|(at, _)| *at != post.file) {
             let reference = self.reference(post.file, parts);
             let name = self.job.identity.article(&reference, 0, 0).yenc_name;
@@ -470,7 +507,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         &reader.name.as_ref().expect("named above").1
     }
 
-    fn reference(&self, file: u32, parts: FileParts) -> FileRef<'r> {
+    fn reference(&self, file: u32, parts: &FileParts) -> FileRef<'r> {
         FileRef {
             index: file,
             total_files: u32::try_from(self.job.files.len()).unwrap_or(u32::MAX),
@@ -485,7 +522,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         &self,
         reader: &mut Reader,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
         file_crc32: Option<u32>,
     ) -> Result<u32, Option<PostJobError>> {
         self.name(reader, post, parts);
@@ -510,7 +547,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         &self,
         reader: &mut Reader,
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
     ) -> Result<(u32, u32), Option<PostJobError>> {
         let mut measure = std::mem::take(&mut reader.measure);
         let measured = self.measure_raw(&mut reader.head, &mut measure, &reader.input, post, parts);
@@ -524,7 +561,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         measure: &mut Vec<u8>,
         raw: &[u8],
         post: Post,
-        parts: FileParts,
+        parts: &FileParts,
     ) -> Result<(u32, u32), Option<PostJobError>> {
         let reference = self.reference(post.file, parts);
         let identity = self

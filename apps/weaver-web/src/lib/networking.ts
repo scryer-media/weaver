@@ -167,8 +167,9 @@ export type PoolFlow = {
   members: PoolMemberFlow[];
 };
 /**
- * What owns a route: a server, a server's posting, a feed, the search for
- * cross-seeds, Default outbound, which carries every other fetch, or torrent traffic: the default route, or
+ * What owns a route: a server, a server's posting, a feed, the sign-in
+ * provider, the search for cross-seeds, Default outbound, which carries every
+ * other fetch, or torrent traffic: the default route, or
  * one category's or one tracker rule's own.
  */
 export type ConsumerKind =
@@ -176,6 +177,7 @@ export type ConsumerKind =
   | "SERVER_POSTING"
   | "RSS"
   | "OUTBOUND"
+  | "SIGN_IN"
   | "CROSS_SEED_SEARCH"
   | "TORRENT_DEFAULT"
   | "TORRENT_CATEGORY"
@@ -196,6 +198,8 @@ export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
   isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
 /** Default outbound's key: there is one, and it is never made or removed. */
 export const OUTBOUND_CONSUMER = "outbound";
+/** The sign-in provider's key: there is one, and it is never made or removed. */
+export const SIGN_IN_CONSUMER = "sign-in";
 /** The key of the route cross-seeds are searched for on: there is one. */
 export const CROSS_SEED_SEARCH_CONSUMER = "cross_seed_search";
 /** The default torrent route's key: there is one, like Default outbound. */

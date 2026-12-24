@@ -1327,6 +1327,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
             created_at: now - 3600,
             expires_at: now + 3600,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
     let kept = harness.db.create_secret("Kept", "hunter2").unwrap();

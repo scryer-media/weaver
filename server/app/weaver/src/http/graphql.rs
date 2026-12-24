@@ -257,7 +257,13 @@ impl WebSocketAuthorization {
                 }
                 headers
             }
-            WebSocketCredential::ApiKey(headers) => headers,
+            WebSocketCredential::ApiKey(headers) => {
+                if let Some(caller) = super::auth::resolve_access_token(request_auth, headers).await
+                {
+                    return Ok(caller);
+                }
+                headers
+            }
         };
         super::auth::resolve_caller(
             &request_auth.db,
@@ -524,7 +530,11 @@ pub(super) async fn graphql_handler(
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
-    let resolved = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+    let machine = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+        Some(resolved) => Some(resolved),
+        None => super::auth::resolve_access_token(&request_auth, &headers).await,
+    };
+    let resolved = match machine {
         Some(resolved) => resolved,
         None => super::auth::resolve_caller(
             &request_auth.db,
@@ -542,6 +552,7 @@ pub(super) async fn graphql_handler(
         resolved.identity,
         weaver_server_api::auth::CallerIdentity::ApiKey(_)
             | weaver_server_api::auth::CallerIdentity::ScriptRun(_)
+            | weaver_server_api::auth::CallerIdentity::OauthGrant(_)
     ) {
         super::auth::validate_browser_csrf(&request_auth.db, &request_auth.security, &headers)
             .await
@@ -929,6 +940,7 @@ mod tests {
             api_key_cache: ApiKeyCache::default(),
             session_token: super::super::SessionToken(Arc::new("process-token".into())),
             security: Arc::new(security),
+            oauth: Default::default(),
         }
     }
 
@@ -942,6 +954,7 @@ mod tests {
             created_at: epoch_seconds(),
             expires_at,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         }
     }
 

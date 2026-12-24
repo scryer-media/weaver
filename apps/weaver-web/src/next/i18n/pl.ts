@@ -1382,6 +1382,7 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiwum przekracza limit rozmiaru lub rekordów",
   "next.i2p.issue.empty": "Brak użytecznych rekordów routerów",
   "next.i2p.issue.duplicate": "Brak nowych rekordów routerów",
+  "next.i2p.fetchList": "Pobierz podpisaną listę z GitHub",
   "next.i2p.proposedList": "Użyj wbudowanej listy startowej",
   "next.i2p.editSources": "Edytuj źródła HTTPS lub użyj lokalnego pliku SU3",
   "next.i2p.httpsLines": "Źródła HTTPS, jeden adres URL w wierszu",
@@ -2671,6 +2672,15 @@ export const nextPl: LocaleDictionary = {
     "Tylko trasa torrentów może używać serwera proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
+  "next.i2p.fetch.unreachable":
+    "Trasa wychodząca nie dotarła do listy startowej I2P.",
+  "next.i2p.fetch.notPublished": "Lista startowa I2P nie jest opublikowana.",
+  "next.i2p.fetch.status":
+    "Serwer listy startowej I2P zwrócił nieoczekiwany stan HTTP.",
+  "next.i2p.fetch.signature":
+    "Lista startowa I2P nie przeszła weryfikacji podpisu.",
+  "next.i2p.fetch.older":
+    "Oferowana lista startowa I2P jest starsza niż lista, którą ten Weaver już widział.",
   "next.i2p.conflict.changeInProgress":
     "Inna zmiana routera I2P jest jeszcze wprowadzana. Spróbuj ponownie po jej zakończeniu.",
   "next.i2p.conflict.stopping":
@@ -4602,4 +4612,168 @@ export const nextPl: LocaleDictionary = {
   "next.refusal.RULES_UNAVAILABLE": "Reguły nie są dostępne na tym serwerze.",
   "next.rules.health.FAILING": "Błędy",
   "next.settings.panel.rules": "Reguły",
+  "next.oidc.reason.unknown": "Logowanie nie powiodło się.",
+  "next.oauth.apps": "Połączone aplikacje",
+  "next.oauth.empty": "Brak połączonych aplikacji.",
+  "next.oauth.host": "Host",
+  "next.oauth.linked": "Połączono",
+  "next.oauth.access": "Poziom dostępu",
+  "next.oauth.revokeTitle": "Unieważnij aplikację",
+  "next.oauth.revokeBody": "{{name}} utraci dostęp do Weavera.",
+  "next.oauth.allow": "Zezwól",
+  "next.oauth.deny": "Odmów",
+  "next.oauth.unknownApp": "Ta aplikacja nie jest zarejestrowana w Weaverze.",
+  "next.oauth.addressMismatch":
+    "Adres zwrotny aplikacji nie jest zarejestrowany.",
+  "next.oauth.failed": "Weaver nie mógł odpowiedzieć aplikacji.",
+  "next.oidc.title": "Logowanie jednokrotne",
+  "next.oidc.on": "Wł.",
+  "next.oidc.off": "Wył.",
+  "next.oidc.provider": "Dostawca",
+  "next.oidc.setUp": "Skonfiguruj dostawcę",
+  "next.oidc.edit": "Edytuj dostawcę",
+  "next.oidc.remove": "Usuń dostawcę",
+  "next.oidc.removeBody":
+    "Usunąć {{name}}? Wszyscy zalogowani w ten sposób zostaną wylogowani.",
+  "next.oidc.account": "Dozwolone konto",
+  "next.oidc.useMyAccount": "Użyj mojego konta",
+  "next.oidc.callbackAddress": "Adres zwrotny",
+  "next.oidc.logoutAddress": "Adres wylogowania przez dostawcę",
+  "next.oidc.copyAddress": "Kopiuj adres",
+  "next.oidc.enabled": "Zezwól na logowanie przez tego dostawcę",
+  "next.oidc.displayName": "Nazwa",
+  "next.oidc.issuer": "Wystawca",
+  "next.oidc.clientId": "Identyfikator klienta",
+  "next.oidc.clientSecret": "Klucz tajny klienta",
+  "next.oidc.saved": "Zapisano",
+  "next.oidc.caCertificate": "Certyfikat CA",
+  "next.oidc.caRemove": "Usuń zapisany certyfikat",
+  "next.oidc.extraScopes": "Dodatkowe zakresy",
+  "next.oidc.access": "Kto może się zalogować",
+  "next.oidc.requiredGroup": "Wymagana grupa",
+  "next.oidc.groupsClaim": "Claim z grupami",
+  "next.oidc.providerOnly": "Wyłącz logowanie hasłem",
+  "next.oidc.test": "Testuj dostawcę",
+  "next.oidc.testing": "Testowanie…",
+  "next.oidc.testOk": "Dostawca działa.",
+  "next.login.withProvider": "Zaloguj się przez {{name}}",
+  "next.login.passwordOff": "Logowanie hasłem jest wyłączone.",
+  "next.networking.signInProvider": "Dostawca logowania",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Logowanie jednokrotne jest wyłączone.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Logowanie rozpoczęto z innej witryny.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Logowanie wygasło. Spróbuj ponownie.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Ustawienia dostawcy zmieniły się podczas logowania. Spróbuj ponownie.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "To konto nie może się zalogować.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "To konto nie należy do wymaganej grupy.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Dostawca nie przesłał grup dla tego konta.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Dostawca przesłał grupy w postaci, której Weaver nie może odczytać.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Dostawca przesłał zbyt wiele grup.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Potwierdź hasło i spróbuj ponownie.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Twoja sesja zakończyła się przed połączeniem konta.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Zbyt wiele prób. Spróbuj ponownie później.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver nie mógł dokończyć logowania.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Podaj nazwę o długości do 64 znaków.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Jedno z ustawień jest za długie.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Podaj wymaganą grupę lub dozwolone konto.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Zaloguj się przez dostawcę, zanim wyłączysz hasło.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Wystawca nie jest prawidłowym adresem HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID":
+    "Identyfikator klienta jest nieprawidłowy.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Brakuje klucza tajnego klienta lub jest on nieprawidłowy.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Adres zwrotny jest nieprawidłowy.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID":
+    "Jeden z zakresów jest nieprawidłowy.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claim z grupami jest nieprawidłowy.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Nie można odczytać certyfikatu CA.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Nie można połączyć się z dostawcą.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Dostawca nie odpowiedział na czas.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Certyfikat dostawcy nie jest zaufany.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Adres dostawcy jest niedozwolony.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "Dostawca jest niedostępny.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Dostawca odpowiedział błędem.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Odpowiedź dostawcy jest za duża.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Nie można odczytać odpowiedzi dostawcy.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Dokument discovery dostawcy jest nieprawidłowy.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Dostawca podaje innego wystawcę.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Dostawcy brakuje funkcji potrzebnej programowi Weaver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Klucze podpisujące dostawcy są nieprawidłowe.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "Dostawca podpisał nieznanym kluczem.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Wywołanie zwrotne dostawcy jest nieprawidłowe.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "To logowanie nie należy do tej przeglądarki. Spróbuj ponownie.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Wywołanie zwrotne dostawcy nie podaje wystawcy.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Wywołanie zwrotne przyszło od innego wystawcy.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED": "Dostawca odmówił logowania.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Dostawca odrzucił klienta. Sprawdź identyfikator i klucz tajny klienta.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Odpowiedź dostawcy z tokenem jest nieprawidłowa.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Nie można odczytać tokenu dostawcy.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Token dostawcy ma nieobsługiwany nagłówek.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Dostawca przesłał token niewłaściwego typu.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Token dostawcy używa niedozwolonego algorytmu.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Token dostawcy ma nieprawidłowy podpis.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Token dostawcy podaje innego wystawcę.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Token dostawcy jest przeznaczony dla innej aplikacji.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Token dostawcy wystawiono dla innej aplikacji.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Token dostawcy wygasł. Sprawdź oba zegary.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Token dostawcy nie jest jeszcze ważny. Sprawdź oba zegary.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Token dostawcy jest za stary. Sprawdź oba zegary.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "W tokenie dostawcy brakuje wymaganego claimu.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Token dostawcy zawiera nieprawidłowy claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Token dostawcy dotyczy innego logowania. Spróbuj ponownie.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Tokeny dostawcy nie pasują do siebie.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Dane użytkownika od dostawcy dotyczą innego konta.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Dane użytkownika od dostawcy mają nieobsługiwany format.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver nie mógł utworzyć bezpiecznego logowania.",
 };

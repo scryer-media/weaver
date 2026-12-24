@@ -12,13 +12,14 @@
 // paths apart, the same file on disk. Two names of one file, as a hard link
 // is, are two files here: removing one leaves the other.
 //
-// A torrent being removed with its files lists nothing; one removed that
-// keeps them lists them still, and once it is gone its history entry does
-// (`job_history_files`), until its files are archived. A removal asks after
-// all of these (`Listers::Kept`), a move or a rename after stored torrents
-// alone. History is known by its paths as written, in the two spellings a
-// path is asked in. Where the answer is not known (`Doubt`) the caller takes
-// every file as shared.
+// A torrent being removed with its files lists nothing; one being removed
+// that keeps them lists them until it is gone, and to the end of the request
+// that removes it (`Kept`). History keeps nothing: a file
+// only a history entry lists, a removed torrent's or a finished job's, goes.
+// A removal asks after what unpacking placed for the others too
+// (`Listers::WithPlaced`), a move or a rename after their own files alone.
+// Where the answer is not known (`Doubt`) the caller takes every file as
+// shared.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -51,14 +52,6 @@ pub const LISTED_SQL: &str = "SELECT p.path_hash AS path_hash, p.job_id AS job_i
        FROM torrent_file_paths p JOIN torrents t ON t.job_id = p.job_id \
       WHERE p.path_hash IN ({among}) AND p.job_id <> {} \
         AND (t.retiring IS NULL OR t.retiring <> 'deleted') \
-      LIMIT {}";
-
-// The history entries that list a file at one of the paths asked for, and
-// the folder each records: a range of the path index for each. An archived
-// entry's files went, whatever is there now.
-pub const HISTORY_LISTED_SQL: &str = "SELECT f.path AS path, f.job_id AS job_id, h.output_dir AS dir \
-       FROM job_history_files f JOIN job_history h ON h.job_id = f.job_id \
-      WHERE f.path IN ({among}) AND h.archived_at IS NULL \
       LIMIT {}";
 
 // What unpacking placed for the torrents that hold one of the folders asked
@@ -100,15 +93,28 @@ pub enum Doubt {
     TooMany,
 }
 
+impl Doubt {
+    // The same doubt, for another it holds for too.
+    fn again(&self) -> Self {
+        match self {
+            Self::NotIndexed(job_id) => Self::NotIndexed(*job_id),
+            Self::LookupFailed(error) => {
+                Self::LookupFailed(StateError::Database(error.to_string()))
+            }
+            Self::TooMany => Self::TooMany,
+        }
+    }
+}
+
 /// The files another torrent lists too, each by its place in the paths
 /// asked about, and who lists it. None there: a torrent may list the file,
 /// but its own files do not read, so it could not be confirmed; or the file
-/// is kept for a job (`kept`).
+/// was placed by another's unpacking (`kept`).
 #[derive(Debug, Default)]
 pub struct Shared {
     files: BTreeMap<usize, Vec<IndexedFile>>,
-    // The jobs a file is kept for that no torrent's metainfo says: a
-    // history entry that lists it, or a torrent whose unpacking placed it.
+    // The torrents a file is kept for whose metainfo does not say it: their
+    // unpacking placed it.
     kept: BTreeMap<usize, BTreeSet<JobId>>,
     // The folder each of those that list any has its files in, as the
     // filesystem spells it, for a hand-over.
@@ -125,17 +131,12 @@ pub struct Asked<'a> {
 
 /// Whose lists a question goes by.
 #[derive(Clone, Copy, Debug)]
-pub enum Listers<'a> {
+pub enum Listers {
     /// The torrents stored, by their own files.
     Stored,
-    /// Those, what unpacking placed for them, and the history entries of
-    /// torrents that went and left their files, but for the entries named,
-    /// whose own files are going.
-    Kept { going: &'a BTreeSet<JobId> },
+    /// Those, and by what unpacking placed for them.
+    WithPlaced,
 }
-
-// No history entry is going.
-const NONE_GOING: &BTreeSet<JobId> = &BTreeSet::new();
 
 impl Shared {
     pub fn is_empty(&self) -> bool {
@@ -219,7 +220,7 @@ type Place = (usize, usize);
 pub fn shared_among<D: TorrentDatabase>(
     db: &D,
     asks: &[Asked<'_>],
-    listers: Listers<'_>,
+    listers: Listers,
 ) -> Result<Vec<Shared>, Doubt> {
     let mut shared: Vec<Shared> = asks.iter().map(|_| Shared::default()).collect();
     if asks.iter().all(|ask| ask.paths.is_empty()) {
@@ -268,8 +269,8 @@ pub fn shared_among<D: TorrentDatabase>(
             folders.insert(folder, path_hash(folder));
         }
     }
-    // One torrent asked about is left out by the lookup. History's jobs
-    // have no rows there, and no torrent has the id -1.
+    // One torrent asked about is left out by the lookup. A job in history
+    // has no rows there, and no torrent has the id -1.
     let but = match asks {
         [ask] => stored(ask.job_id.0)?,
         _ => -1,
@@ -362,56 +363,25 @@ pub fn shared_among<D: TorrentDatabase>(
             }
         }
     }
-    let going = match listers {
+    match listers {
         Listers::Stored => return Ok(shared),
-        Listers::Kept { going } => going,
-    };
-    // By their paths as written: history's, and the first part of each path
-    // a torrent holds.
-    let mut texts: HashMap<String, Vec<Place>> = HashMap::new();
-    for (place, path) in spellings() {
-        texts
-            .entry(path.to_string_lossy().into_owned())
-            .or_default()
-            .push(place);
+        Listers::WithPlaced => {}
     }
-    let paths: Vec<String> = texts.keys().cloned().collect();
-    let tops: Vec<String> = folders
-        .keys()
-        .map(|folder| folder.to_string_lossy().into_owned())
-        .chain(paths.iter().cloned())
+    // What unpacking placed is found by the first part of its path, which its
+    // torrent holds as written.
+    let tops: Vec<String> = spellings()
+        .map(|(_, path)| path.as_path())
+        .chain(folders.keys().copied())
+        .map(|path| path.to_string_lossy().into_owned())
         .filter(|path| !path.is_empty())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
     let datastore = db.borrow().datastore();
-    let (history, placed) = db.borrow().run_sql_blocking_read(async move {
-        let history = kept_rows(&datastore, HISTORY_LISTED_SQL, "path", &paths).await?;
-        let placed = kept_rows(&datastore, &placed_sql(datastore.engine()), "name", &tops).await?;
-        Ok::<_, StateError>((history, placed))
-    })?;
-    let (Some(history), Some(placed)) = (history, placed) else {
-        return Err(Doubt::TooMany);
-    };
-    let mut keep = |places: Option<&Vec<Place>>, by: JobId, dir: Option<&str>| {
-        for &(ask, at) in places.into_iter().flatten() {
-            if asks[ask].job_id == by {
-                continue;
-            }
-            shared[ask].kept.entry(at).or_default().insert(by);
-            if let Some(dir) = dir {
-                shared[ask]
-                    .folders
-                    .entry(by)
-                    .or_insert_with(|| resolved(Path::new(dir)));
-            }
-        }
-    };
-    for row in history {
-        if !going.contains(&row.job_id) {
-            keep(texts.get(&row.text), row.job_id, row.dir.as_deref());
-        }
-    }
+    let placed = db
+        .borrow()
+        .run_sql_blocking_read(async move { placed_rows(&datastore, &tops).await })?
+        .ok_or(Doubt::TooMany)?;
     let mut bases: HashMap<String, PathBuf> = HashMap::new();
     for row in placed {
         let Some(dir) = row.dir else {
@@ -420,8 +390,18 @@ pub fn shared_among<D: TorrentDatabase>(
         let base = bases
             .entry(dir)
             .or_insert_with_key(|dir| resolved(Path::new(dir)));
-        let places = asked.get(&path_hash(&base.join(&row.text)));
-        keep(places, row.job_id, base.to_str());
+        let places = asked.get(&path_hash(&base.join(&row.name)));
+        for &(ask, at) in places.into_iter().flatten() {
+            if asks[ask].job_id == row.job_id {
+                continue;
+            }
+            let shared = &mut shared[ask];
+            shared.kept.entry(at).or_default().insert(row.job_id);
+            shared
+                .folders
+                .entry(row.job_id)
+                .or_insert_with(|| base.clone());
+        }
     }
     Ok(shared)
 }
@@ -439,23 +419,21 @@ fn placed_sql(engine: SqlEngine) -> String {
     )
 }
 
-// A row of the lookups by paths as written: the job, the path or name it
-// lists, and the folder it is under.
-struct KeptRow {
+// One of the files unpacking placed: the torrent it was for, its name, and
+// the folder it is under.
+struct PlacedRow {
     job_id: JobId,
-    text: String,
+    name: String,
     dir: Option<String>,
 }
 
-// The rows `sql` has for `paths`, its `column` as their text, one statement
-// for each bind-sized chunk of them. None when they are more than are looked
-// at.
-async fn kept_rows(
+// The rows of `PLACED_SQL` for `paths`, one statement for each bind-sized
+// chunk of them. None when they are more than are looked at.
+async fn placed_rows(
     datastore: &StoreDatastore,
-    sql: &str,
-    column: &str,
     paths: &[String],
-) -> Result<Option<Vec<KeptRow>>, StateError> {
+) -> Result<Option<Vec<PlacedRow>>, StateError> {
+    let sql = placed_sql(datastore.engine());
     let mut found = Vec::new();
     // One bind is the limit.
     let chunk = max_rows_for_engine(datastore.engine(), 1)
@@ -471,9 +449,9 @@ async fn kept_rows(
             .chain([SqlArg::I64(i64::try_from(room).unwrap_or(i64::MAX))])
             .collect();
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
-            found.push(KeptRow {
+            found.push(PlacedRow {
                 job_id: JobId(count(&row, "job_id")?),
-                text: row.text(column)?,
+                name: row.text("name")?,
                 dir: row.opt_text("dir")?,
             });
         }
@@ -580,14 +558,158 @@ impl Sharer {
 // its torrent.
 const REMOVALS_AT_ONCE: usize = 64;
 
-// Leaves out of each of `deletions` every file another torrent lists or
-// history keeps, and passes a folder of a torrent's own on to one of those
-// (`hand_over`): the last of them to go with its files takes both. Where it
-// is not known who lists what, every file stays, and is still listed as the
-// torrent's (`Deletion::spared`). Never fails: what is not certain stays.
+/// The files a removal of many torrents keeps for those of them that leave
+/// their files, by the torrent that would take them. A keeper lists its files
+/// while it is stored, and one request writes its torrents to history some at
+/// a time: this is read before the first of them goes, so a keeper counts to
+/// the end of its request.
+#[derive(Debug, Default)]
+pub struct Kept(HashMap<JobId, Result<KeptFiles, Doubt>>);
+
+// Of one torrent's files, by their paths.
+#[derive(Debug, Default)]
+struct KeptFiles {
+    // Who lists each, as `Shared` has it.
+    files: HashMap<PathBuf, Vec<IndexedFile>>,
+    placed: HashMap<PathBuf, BTreeSet<JobId>>,
+    folders: HashMap<JobId, PathBuf>,
+}
+
+impl Kept {
+    /// What `keepers` keep of each of `going`, torrents that go with their
+    /// files, all of them still stored. One lookup for each run of them. For
+    /// a thread that may block.
+    pub fn read<D: TorrentDatabase>(
+        db: &D,
+        keepers: &BTreeSet<JobId>,
+        going: impl IntoIterator<Item = (JobId, Deletion)>,
+    ) -> Self {
+        let mut kept = HashMap::new();
+        let mut going = going.into_iter();
+        loop {
+            let mut run: Vec<_> = going.by_ref().take(REMOVALS_AT_ONCE).collect();
+            if run.is_empty() {
+                return Self(kept);
+            }
+            let paths: Vec<Vec<PathBuf>> = run
+                .iter_mut()
+                .map(|(job_id, deletion)| asked_of(*job_id, deletion))
+                .collect();
+            let asks: Vec<Asked<'_>> = run
+                .iter()
+                .zip(&paths)
+                .map(|((job_id, deletion), paths)| Asked {
+                    job_id: *job_id,
+                    dir: &deletion.dir,
+                    paths,
+                })
+                .collect();
+            let shared = each_shared(db, &asks);
+            for ((ask, paths), shared) in asks.iter().zip(&paths).zip(shared) {
+                let files = shared.map(|shared| KeptFiles::of(shared, paths, keepers));
+                if !matches!(&files, Ok(files) if files.is_empty()) {
+                    kept.insert(ask.job_id, files);
+                }
+            }
+        }
+    }
+
+    /// Every file of each of `going` stays: what is kept of them could not
+    /// be read.
+    pub fn unread(going: impl IntoIterator<Item = JobId>, error: &str) -> Self {
+        let doubt = Doubt::LookupFailed(StateError::Database(error.to_owned()));
+        Self(
+            going
+                .into_iter()
+                .map(|job_id| (job_id, Err(doubt.again())))
+                .collect(),
+        )
+    }
+
+    // `shared`, what others list of `asked`, the files of `job_id`, and what
+    // is kept of them here.
+    fn and(
+        &self,
+        job_id: JobId,
+        asked: &[PathBuf],
+        shared: Result<Shared, Doubt>,
+    ) -> Result<Shared, Doubt> {
+        let Some(kept) = self.0.get(&job_id) else {
+            return shared;
+        };
+        let kept = kept.as_ref().map_err(Doubt::again)?;
+        let mut shared = shared?;
+        for (at, path) in asked.iter().enumerate() {
+            if let Some(by) = kept.files.get(path) {
+                let listing = shared.files.entry(at).or_default();
+                for file in by {
+                    if !listing.contains(file) {
+                        listing.push(*file);
+                    }
+                }
+            }
+            if let Some(by) = kept.placed.get(path) {
+                shared.kept.entry(at).or_default().extend(by);
+            }
+        }
+        for (job_id, folder) in &kept.folders {
+            shared
+                .folders
+                .entry(*job_id)
+                .or_insert_with(|| folder.clone());
+        }
+        Ok(shared)
+    }
+}
+
+impl KeptFiles {
+    // What of `shared`, places in `paths`, is one of `keepers`'. A file whose
+    // lister could not be confirmed may be.
+    fn of(shared: Shared, paths: &[PathBuf], keepers: &BTreeSet<JobId>) -> Self {
+        let Shared {
+            files,
+            kept,
+            mut folders,
+        } = shared;
+        folders.retain(|job_id, _| keepers.contains(job_id));
+        Self {
+            files: files
+                .into_iter()
+                .filter_map(|(at, mut by)| {
+                    let unconfirmed = by.is_empty();
+                    by.retain(|file| keepers.contains(&file.job_id));
+                    (unconfirmed || !by.is_empty()).then(|| (paths[at].clone(), by))
+                })
+                .collect(),
+            placed: kept
+                .into_iter()
+                .filter_map(|(at, mut by)| {
+                    by.retain(|job_id| keepers.contains(job_id));
+                    (!by.is_empty()).then(|| (paths[at].clone(), by))
+                })
+                .collect(),
+            folders,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.placed.is_empty()
+    }
+}
+
+// Leaves out of each of `deletions` every file another torrent lists, and
+// passes a folder of a torrent's own on to one of those (`hand_over`): the
+// last of them to go with its files takes both. Where it is not known who
+// lists what, every file stays, and is still listed as the torrent's
+// (`Deletion::spared`). Never fails: what is not certain stays. What `kept`
+// has stays too, whether its keeper is still stored or not.
 // For a thread that may block.
-pub fn spare_shared<D: TorrentDatabase>(db: &D, deletions: &mut [(JobId, &mut Deletion)]) {
-    let read = spare_shared_all(db, deletions);
+pub fn spare_shared<D: TorrentDatabase>(
+    db: &D,
+    deletions: &mut [(JobId, &mut Deletion)],
+    kept: &Kept,
+) {
+    let read = spare_shared_all(db, deletions, kept);
     for ((job_id, deletion), read) in deletions.iter_mut().zip(read) {
         if !read {
             let asked = asked_of(*job_id, deletion);
@@ -602,6 +724,7 @@ pub fn spare_shared<D: TorrentDatabase>(db: &D, deletions: &mut [(JobId, &mut De
 pub(super) fn spare_shared_all<D: TorrentDatabase>(
     db: &D,
     deletions: &mut [(JobId, &mut Deletion)],
+    kept: &Kept,
 ) -> Vec<bool> {
     let mut read = Vec::with_capacity(deletions.len());
     for run in deletions.chunks_mut(REMOVALS_AT_ONCE) {
@@ -618,9 +741,10 @@ pub(super) fn spare_shared_all<D: TorrentDatabase>(
                 paths,
             })
             .collect();
-        let shared = each_shared(db, &asks, NONE_GOING);
+        let shared = each_shared(db, &asks);
         drop(asks);
         for (((job_id, deletion), paths), shared) in run.iter_mut().zip(paths).zip(shared) {
+            let shared = kept.and(*job_id, &paths, shared);
             read.push(!matches!(shared, Err(Doubt::LookupFailed(_))));
             if let Err(Doubt::LookupFailed(error)) = &shared {
                 tracing::warn!(job_id = job_id.0, %error, "could not read who lists a removed torrent's files; they stay");
@@ -634,29 +758,16 @@ pub(super) fn spare_shared_all<D: TorrentDatabase>(
 
 // Of each of `asks`, what others keep, by one lookup; or by one for each half
 // of them when they meet more than one looks at.
-fn each_shared<D: TorrentDatabase>(
-    db: &D,
-    asks: &[Asked<'_>],
-    going: &BTreeSet<JobId>,
-) -> Vec<Result<Shared, Doubt>> {
-    match shared_among(db, asks, Listers::Kept { going }) {
+fn each_shared<D: TorrentDatabase>(db: &D, asks: &[Asked<'_>]) -> Vec<Result<Shared, Doubt>> {
+    match shared_among(db, asks, Listers::WithPlaced) {
         Ok(shared) => shared.into_iter().map(Ok).collect(),
         Err(Doubt::TooMany) if asks.len() > 1 => {
             let (one, other) = asks.split_at(asks.len() / 2);
-            let mut shared = each_shared(db, one, going);
-            shared.extend(each_shared(db, other, going));
+            let mut shared = each_shared(db, one);
+            shared.extend(each_shared(db, other));
             shared
         }
-        Err(doubt) => {
-            let again = |doubt: &Doubt| match doubt {
-                Doubt::NotIndexed(job_id) => Doubt::NotIndexed(*job_id),
-                Doubt::LookupFailed(error) => {
-                    Doubt::LookupFailed(StateError::Database(error.to_string()))
-                }
-                Doubt::TooMany => Doubt::TooMany,
-            };
-            asks.iter().map(|_| Err(again(&doubt))).collect()
-        }
+        Err(doubt) => asks.iter().map(|_| Err(doubt.again())).collect(),
     }
 }
 
@@ -689,7 +800,7 @@ fn spare(
     tracing::info!(
         job_id = job_id.0,
         files = shared.count(),
-        "files of a removed torrent stay: another torrent or history lists them"
+        "files of a removed torrent stay: another torrent lists them"
     );
     if let Err(error) = hand_over(job_id, deletion, &asked, &shared) {
         tracing::warn!(job_id = job_id.0, %error, "the folder a removed torrent leaves to another could not be marked as that one's; its own removal will leave the folder on disk");
@@ -715,14 +826,10 @@ pub struct Left {
     pub paths: Vec<PathBuf>,
 }
 
-/// Which files of each of `left` a torrent stored or another history entry
-/// lists, but for the entries `going`, whose own files go too. One lookup for
-/// each run of them. For a thread that may block.
-pub fn history_shared<D: TorrentDatabase>(
-    db: &D,
-    left: &[Left],
-    going: &BTreeSet<JobId>,
-) -> Vec<Result<Shared, Doubt>> {
+/// Which files of each of `left` a torrent stored lists; what another
+/// history entry lists is not asked. One lookup for each run of them. For a
+/// thread that may block.
+pub fn history_shared<D: TorrentDatabase>(db: &D, left: &[Left]) -> Vec<Result<Shared, Doubt>> {
     let asks: Vec<Asked<'_>> = left
         .iter()
         .map(|left| Asked {
@@ -732,16 +839,15 @@ pub fn history_shared<D: TorrentDatabase>(
         })
         .collect();
     asks.chunks(REMOVALS_AT_ONCE)
-        .flat_map(|asks| each_shared(db, asks, going))
+        .flat_map(|asks| each_shared(db, asks))
         .collect()
 }
 
 // Has `remove` take what history may of `files`, those a torrent that is
-// gone lists under `dir`: all but the ones another lists (`shared`, asked of
-// them in their order).
-// The folder is then passed on to it, as the removal of the torrent with its
-// files would have (`spare_shared`), while the folder's marker names the
-// job. After, not before, as the marker `remove` goes by moves with it. For
+// gone lists under `dir`: all but the ones another torrent lists (`shared`,
+// asked of them in their order). The folder is then passed on to it, as the
+// removal of the torrent with its files would have (`spare_shared`), while
+// the folder's marker names the job. After, not before, as the marker `remove` goes by moves with it. For
 // a thread that may block.
 pub fn remove_unshared<R>(
     job_id: JobId,
@@ -756,7 +862,7 @@ pub fn remove_unshared<R>(
     tracing::info!(
         job_id = job_id.0,
         files = shared.count(),
-        "files history lists for a removed torrent stay: another torrent or history entry lists them"
+        "files history lists for a removed torrent stay: another torrent lists them"
     );
     let paths: Vec<PathBuf> = files.iter().map(|file| PathBuf::from(&file.path)).collect();
     let its: Vec<HistoryFile> = files
@@ -926,7 +1032,7 @@ fn hand_over(
     }
     let its: HashSet<&PathBuf> = deletion.paths.iter().chain(&deletion.made).collect();
     let root = key_of(&resolved(&deletion.dir));
-    // A torrent stored takes it before a history entry does.
+    // One that lists a file takes it before one whose unpacking placed one.
     let listing = shared
         .files()
         .filter(|(at, _)| its.contains(&asked[*at]))

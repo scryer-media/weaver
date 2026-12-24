@@ -38,6 +38,9 @@ async-stream = { version = "0.3", default-features = false }
 axum = { workspace = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
+weaver-server-oidc = { path = "../weaver-server-oidc" }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }

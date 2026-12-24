@@ -1285,6 +1285,7 @@ export const nextNb: LocaleDictionary = {
     "Arkivet overstiger grensen for størrelse eller oppføringer",
   "next.i2p.issue.empty": "Ingen brukbare ruteroppføringer",
   "next.i2p.issue.duplicate": "Ingen nye ruteroppføringer",
+  "next.i2p.fetchList": "Hent signert liste fra GitHub",
   "next.i2p.proposedList": "Bruk den innebygde startlisten",
   "next.i2p.editSources": "Rediger HTTPS-kilder eller bruk en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-kilder, én URL per linje",
@@ -2532,6 +2533,14 @@ export const nextNb: LocaleDictionary = {
     "Bare en torrentrute kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
+  "next.i2p.fetch.unreachable":
+    "Den utgående ruten nådde ikke I2P-startlisten.",
+  "next.i2p.fetch.notPublished": "I2P-startlisten er ikke publisert.",
+  "next.i2p.fetch.status":
+    "Verten for I2P-startlisten svarte med en uventet HTTP-status.",
+  "next.i2p.fetch.signature": "I2P-startlisten besto ikke signaturkontrollen.",
+  "next.i2p.fetch.older":
+    "Den tilbudte I2P-startlisten er eldre enn en denne Weaver allerede har sett.",
   "next.i2p.conflict.changeInProgress":
     "En annen endring av I2P-ruteren pågår fortsatt. Prøv igjen når den er ferdig.",
   "next.i2p.conflict.stopping":
@@ -4417,4 +4426,165 @@ export const nextNb: LocaleDictionary = {
     "Regler er ikke tilgjengelige på denne serveren.",
   "next.rules.health.FAILING": "Svikter",
   "next.settings.panel.rules": "Regler",
+  "next.oidc.reason.unknown": "Påloggingen mislyktes.",
+  "next.oauth.apps": "Tilkoblede apper",
+  "next.oauth.empty": "Ingen tilkoblede apper.",
+  "next.oauth.host": "Vert",
+  "next.oauth.linked": "Koblet til",
+  "next.oauth.access": "Tilgangsnivå",
+  "next.oauth.revokeTitle": "Tilbakekall app",
+  "next.oauth.revokeBody": "{{name}} mister tilgangen til Weaver.",
+  "next.oauth.allow": "Tillat",
+  "next.oauth.deny": "Avslå",
+  "next.oauth.unknownApp": "Denne appen er ikke registrert hos Weaver.",
+  "next.oauth.addressMismatch": "Appens returadresse er ikke registrert.",
+  "next.oauth.failed": "Weaver kunne ikke svare appen.",
+  "next.oidc.title": "Enkel pålogging",
+  "next.oidc.on": "På",
+  "next.oidc.off": "Av",
+  "next.oidc.provider": "Leverandør",
+  "next.oidc.setUp": "Konfigurer leverandør",
+  "next.oidc.edit": "Rediger leverandør",
+  "next.oidc.remove": "Fjern leverandør",
+  "next.oidc.removeBody":
+    "Fjerne {{name}}? Alle som er logget inn med den, blir logget ut.",
+  "next.oidc.account": "Tillatt konto",
+  "next.oidc.useMyAccount": "Bruk min konto",
+  "next.oidc.callbackAddress": "Callback-adresse",
+  "next.oidc.logoutAddress": "Adresse for utlogging fra leverandøren",
+  "next.oidc.copyAddress": "Kopier adresse",
+  "next.oidc.enabled": "Tillat pålogging med denne leverandøren",
+  "next.oidc.displayName": "Navn",
+  "next.oidc.issuer": "Utsteder",
+  "next.oidc.clientId": "Klient-ID",
+  "next.oidc.clientSecret": "Klienthemmelighet",
+  "next.oidc.saved": "Lagret",
+  "next.oidc.caCertificate": "CA-sertifikat",
+  "next.oidc.caRemove": "Fjern lagret sertifikat",
+  "next.oidc.extraScopes": "Ekstra scopes",
+  "next.oidc.access": "Hvem kan logge inn",
+  "next.oidc.requiredGroup": "Påkrevd gruppe",
+  "next.oidc.groupsClaim": "Claim med grupper",
+  "next.oidc.providerOnly": "Slå av pålogging med passord",
+  "next.oidc.test": "Test leverandør",
+  "next.oidc.testing": "Tester…",
+  "next.oidc.testOk": "Leverandøren fungerer.",
+  "next.login.withProvider": "Logg inn med {{name}}",
+  "next.login.passwordOff": "Pålogging med passord er slått av.",
+  "next.networking.signInProvider": "Påloggingsleverandør",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Enkel pålogging er slått av.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Påloggingen ble startet fra et annet nettsted.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Påloggingen er utløpt. Prøv igjen.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Leverandørens innstillinger ble endret under påloggingen. Prøv igjen.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Denne kontoen har ikke lov til å logge inn.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Denne kontoen er ikke i den påkrevde gruppen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Leverandøren sendte ingen grupper for denne kontoen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Leverandøren sendte gruppene i en form Weaver ikke kan lese.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Leverandøren sendte for mange grupper.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bekreft passordet ditt, og prøv igjen.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Økten din ble avsluttet før kontoen ble koblet til.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "For mange forsøk. Prøv igjen senere.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver kunne ikke fullføre påloggingen.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Skriv inn et navn på høyst 64 tegn.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "En innstilling er for lang.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Skriv inn en påkrevd gruppe eller en tillatt konto.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Logg inn med leverandøren før du slår av passordet.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Utstederen er ikke en gyldig HTTPS-adresse.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Klient-ID-en er ikke gyldig.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Klienthemmeligheten mangler eller er ikke gyldig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Callback-adressen er ikke gyldig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Et scope er ikke gyldig.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claimet med grupper er ikke gyldig.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA-sertifikatet kan ikke leses.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "Leverandøren kan ikke nås.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Leverandøren svarte ikke i tide.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Leverandørens sertifikat er ikke klarert.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Leverandørens adresse er ikke tillatt.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Leverandøren er ikke tilgjengelig.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Leverandøren svarte med en feil.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Svaret fra leverandøren er for stort.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Svaret fra leverandøren kan ikke leses.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Leverandørens discovery-dokument er ikke gyldig.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Leverandøren oppgir en annen utsteder.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Leverandøren mangler en funksjon Weaver trenger.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Leverandørens signeringsnøkler er ikke gyldige.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Leverandøren signerte med en ukjent nøkkel.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Leverandørens callback er ikke gyldig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Påloggingen hører ikke til denne nettleseren. Prøv igjen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Leverandørens callback oppgir ikke utstederen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Callback kom fra en annen utsteder.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Leverandøren avviste påloggingen.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Leverandøren avviste klienten. Kontroller klient-ID og klienthemmelighet.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Leverandørens tokensvar er ikke gyldig.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Leverandørens token kan ikke leses.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Leverandørens token har en header som ikke støttes.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Leverandøren sendte feil type token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Leverandørens token bruker en algoritme som ikke er tillatt.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Leverandørens token har en ugyldig signatur.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Leverandørens token oppgir en annen utsteder.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Leverandørens token er til et annet program.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Leverandørens token ble utstedt til et annet program.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Leverandørens token er utløpt. Kontroller begge klokkene.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Leverandørens token er ikke gyldig ennå. Kontroller begge klokkene.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Leverandørens token er for gammelt. Kontroller begge klokkene.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Leverandørens token mangler et påkrevd claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Leverandørens token har et ugyldig claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Leverandørens token hører til en annen pålogging. Prøv igjen.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Leverandørens tokener passer ikke sammen.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Leverandørens brukeropplysninger gjelder en annen konto.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Leverandørens brukeropplysninger er i et format som ikke støttes.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver kunne ikke opprette en sikker pålogging.",
 };

@@ -62,6 +62,7 @@ pub struct SchemaContext {
     pub rss: RssService,
     pub watch_folder: WatchFolderService,
     pub update_check: weaver_server_core::update_check::UpdateCheckService,
+    pub starter_lists: weaver_server_core::i2p_starter::StarterListService,
     pub application_upgrade: weaver_server_core::application_upgrade::ApplicationUpgradeService,
     pub schedules: weaver_server_core::bandwidth::schedule::SharedSchedules,
     pub log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer,
@@ -99,6 +100,9 @@ pub struct SchemaContext {
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
     // The operator's rules; `None` where there are none (tests).
     pub rules: Option<Arc<weaver_server_rules_jobs::Rules>>,
+    // Signing in with an OpenID Connect provider; `None` where there is none
+    // (tests).
+    pub oidc_sign_in: Option<weaver_server_core::auth::oidc_sign_in::OidcSignIn>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -201,6 +205,7 @@ pub fn build_schema_with_backup(
     .data(context.rss)
     .data(context.watch_folder)
     .data(context.update_check)
+    .data(context.starter_lists)
     .data(context.application_upgrade)
     .data(context.schedules)
     .data(context.log_buffer)
@@ -209,6 +214,7 @@ pub fn build_schema_with_backup(
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
     .data(context.script_runtimes)
+    .data(weaver_server_core::auth::oauth_server::OauthServer::default())
     .data(context.torrent_availability)
     .data(replay)
     .data(history_delete_manager)
@@ -226,6 +232,9 @@ pub fn build_schema_with_backup(
     }
     if let Some(rules) = context.rules {
         schema = schema.data(rules);
+    }
+    if let Some(oidc_sign_in) = context.oidc_sign_in {
+        schema = schema.data(oidc_sign_in);
     }
     schema.finish()
 }

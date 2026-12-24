@@ -319,8 +319,9 @@ impl PieceTracker {
     /// This is used when pausing a torrent: a piece a peer was fetching, and
     /// one whose hash check is still queued or running (no longer in
     /// flight, still taken), goes back to the queue to be fetched again on
-    /// resume. A check that finishes after the pause finds the torrent
-    /// gone and changes nothing.
+    /// resume. A check that finishes after the pause finds the run over
+    /// and changes nothing. A piece that passed its check and is with the
+    /// storage stays out, and is had, or queued again, when its write ends.
     pub fn into_chunks(mut self) -> ChunkTracker {
         // No piece holds a slot past here: a block of it found later goes
         // to the tracker, which is gone. A piece in flight goes back to the
@@ -767,7 +768,23 @@ impl PieceTracker {
         }
     }
 
+    /// The piece passed its check and its storage has it: see
+    /// [`ChunkTracker::piece_had`].
+    pub(crate) fn piece_had(
+        &mut self,
+        piece: ValidPieceIndex,
+        file_infos: &[FileInfo],
+    ) -> Vec<usize> {
+        self.chunks.piece_had(piece, file_infos)
+    }
+
+    /// See [`ChunkTracker::hand_over`].
+    pub(crate) fn hand_over(&mut self, piece: ValidPieceIndex) -> crate::chunk_tracker::HandOver {
+        self.chunks.hand_over(piece)
+    }
+
     /// Mark piece as downloaded after successful hash verification.
+    #[cfg(test)]
     pub fn mark_piece_hash_ok(&mut self, piece: ValidPieceIndex) {
         self.chunks.mark_piece_downloaded(piece);
     }
@@ -1234,18 +1251,6 @@ impl PieceTracker {
         priorities: impl IntoIterator<Item = (ValidPieceIndex, PiecePriority)>,
     ) -> crate::chunk_tracker::HaveNeededSelected {
         self.chunks.set_piece_priorities(priorities)
-    }
-
-    /// Update per-file have bytes when a piece completes. True when the
-    /// piece made the file whole.
-    pub fn update_file_have_on_piece_completed(
-        &mut self,
-        piece_id: ValidPieceIndex,
-        file_id: usize,
-        file_info: &FileInfo,
-    ) -> bool {
-        self.chunks
-            .update_file_have_on_piece_completed(piece_id, file_id, file_info)
     }
 
     /// Flush the have pieces bitfield to disk.

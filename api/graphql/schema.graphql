@@ -2759,6 +2759,20 @@ input I2pBootstrapInput {
 	signers: [I2pSignerInput!]!
 }
 
+"""
+A signed starter list whose signature holds. Nothing in it is trusted yet.
+"""
+type I2pFetchedList {
+	"""
+	The number of the release the list was signed for.
+	"""
+	release: Int!
+	"""
+	The exact text to preview and accept.
+	"""
+	json: String!
+}
+
 type I2pListNameChange {
 	name: String!
 	change: I2pListNameChangeKind!
@@ -3819,6 +3833,12 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	"""
+	Download and authenticate the signed starter list through the outbound
+	route. Nothing is accepted until the operator previews and confirms
+	these exact bytes. A list older than one verified before is refused.
+	"""
+	fetchI2pList: I2pFetchedList!
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
 	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
 	"""
@@ -3885,6 +3905,32 @@ type MutationRoot {
 	Revoke every durable browser session after a recent password check.
 	"""
 	signOutAll: Boolean!
+	"""
+	Save the sign-in provider. An enabled provider, and one whose address,
+	client or certificates changed, has to answer first; the refusal names
+	the failing step in its `code` and `step`.
+	"""
+	saveOidcProvider(input: OidcProviderInput!): OidcSettings!
+	"""
+	Ask a sign-in provider for its discovery document and keys without
+	saving anything.
+	"""
+	testOidcProvider(input: OidcProviderInput!): OidcProviderTest!
+	"""
+	Remove a linked app's access. Its tokens stop working at once. False
+	when there was no such link.
+	"""
+	revokeOauthApp(grantId: Int!): Boolean!
+	"""
+	Remove the sign-in provider and end every session it signed in. False
+	when there was none.
+	"""
+	deleteOidcProvider: Boolean!
+	"""
+	The path, under the base URL, that signs this browser in with the
+	provider and makes that account the only one that may sign in.
+	"""
+	startOidcSubjectLink: String!
 	previewRssFeed(id: Int!): [RssSeenItem!]!
 	"""
 	Add a new RSS feed.
@@ -4489,6 +4535,8 @@ type MutationRoot {
 	setTorrentForced(id: Int!, forced: Boolean!): Torrent!
 	"""
 	Move the torrent's directory under `path`; it goes on from there.
+	One still downloading in its incomplete folder goes on there, and
+	moves under `path` once complete.
 	A key that only controls may name only a path under the default
 	save folder or a category's folder.
 	"""
@@ -4793,6 +4841,7 @@ enum NetworkConsumerKind {
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
 	SERVER_POSTING
+	SIGN_IN
 }
 
 """
@@ -4880,6 +4929,164 @@ type NetworkRoute {
 type Networking {
 	bandwidth: Bandwidth!
 	bandwidthSplit: BandwidthSplitState!
+}
+
+"""
+A registered app that asks to be linked.
+"""
+type OauthClient {
+	"""
+	The name the app registered.
+	"""
+	name: String!
+}
+
+"""
+An app linked with OAuth.
+"""
+type OauthConnectedApp {
+	grantId: Int!
+	"""
+	The name the app registered.
+	"""
+	clientName: String!
+	"""
+	The host the app is answered at.
+	"""
+	redirectHost: String!
+	scope: ApiKeyScope!
+	"""
+	When the app was linked, in milliseconds since 1970.
+	"""
+	linkedAt: Float!
+	"""
+	When the app last renewed its access, in milliseconds since 1970.
+	"""
+	lastUsedAt: Float!
+}
+
+"""
+The sign-in provider to save or test.
+"""
+input OidcProviderInput {
+	displayName: String!
+	issuer: String!
+	clientId: String!
+	"""
+	Leave out to keep the saved one.
+	"""
+	clientSecret: String
+	extraScopes: [String!]! = []
+	groupsClaim: String! = "groups"
+	requiredGroup: String
+	allowedSubject: String
+	"""
+	PEM certificates. Leave out to keep the saved ones; null removes them.
+	"""
+	caCertificate: String
+	enabled: Boolean!
+	passwordLoginDisabled: Boolean! = false
+}
+
+"""
+The saved sign-in provider. Its client secret is never returned.
+"""
+type OidcProviderSettings {
+	displayName: String!
+	issuer: String!
+	clientId: String!
+	hasClientSecret: Boolean!
+	"""
+	Scopes asked for besides `openid profile email`, and `groups` where the
+	provider lists it.
+	"""
+	extraScopes: [String!]!
+	"""
+	The claim that lists the account's groups.
+	"""
+	groupsClaim: String!
+	"""
+	A group the account must be in to sign in.
+	"""
+	requiredGroup: String
+	"""
+	The only account (`sub`) that may sign in.
+	"""
+	allowedSubject: String
+	"""
+	Whether the provider's certificate is checked against an extra
+	certificate authority as well.
+	"""
+	hasCaCertificate: Boolean!
+	enabled: Boolean!
+	"""
+	Whether the provider is the only way to sign in.
+	"""
+	passwordLoginDisabled: Boolean!
+}
+
+"""
+What a check of the sign-in provider stopped at.
+"""
+enum OidcProviderStep {
+	"""
+	A setting is missing or not usable.
+	"""
+	SETTINGS
+	"""
+	The provider did not answer.
+	"""
+	UNREACHABLE
+	"""
+	The provider did not answer in time.
+	"""
+	TIMEOUT
+	"""
+	The provider's certificate was refused.
+	"""
+	TLS
+	"""
+	The provider's address is private and those are not allowed.
+	"""
+	ADDRESS_REFUSED
+	"""
+	The discovery document was not usable.
+	"""
+	DISCOVERY
+	"""
+	The discovery document names another issuer.
+	"""
+	ISSUER_MISMATCH
+	"""
+	The signing keys were not usable.
+	"""
+	KEYS
+}
+
+"""
+The answer to a check of the sign-in provider.
+"""
+type OidcProviderTest {
+	ok: Boolean!
+	"""
+	Where the check stopped; null when it passed.
+	"""
+	step: OidcProviderStep
+	"""
+	The reason's stable code; null when the check passed.
+	"""
+	code: String
+	message: String
+}
+
+"""
+Signing in with an OpenID Connect provider.
+"""
+type OidcSettings {
+	"""
+	The saved provider; null when there is none.
+	"""
+	provider: OidcProviderSettings
 }
 
 enum OperatingSystemGql {
@@ -5804,6 +6011,12 @@ type QueryRoot {
 	"""
 	proposedI2pList: String!
 	"""
+	The newest signed starter list downloaded and authenticated since
+	Weaver started, if any. No host is contacted and nothing is trusted
+	until the operator previews and accepts these exact bytes.
+	"""
+	i2pSignedList: I2pFetchedList
+	"""
 	Inspect a locally supplied JSON list. No host is contacted and no
 	changes are saved. The operator must verify the source of the list.
 	"""
@@ -5818,6 +6031,28 @@ type QueryRoot {
 	trusted network) is `ADMIN`. Read from the request, never the database.
 	"""
 	callerScope: ApiKeyScope!
+	"""
+	The sign-in provider's settings.
+	"""
+	oidcSettings: OidcSettings!
+	"""
+	The apps linked with OAuth, newest first.
+	"""
+	oauthConnectedApps(
+		"""
+		Apps per page: 50 when absent, at most 200.
+		"""
+		limit: Int,
+		"""
+		Apps to skip.
+		"""
+		offset: Int
+	): [OauthConnectedApp!]!
+	"""
+	The registered app that asks to be linked. Refused unless
+	`redirectUri` is one the app registered.
+	"""
+	oauthClient(clientId: String!, redirectUri: String!): OauthClient!
 	"""
 	Admin-facing auth status moved to query semantics.
 	"""
@@ -9386,7 +9621,8 @@ type Torrent {
 	"""
 	rootFolder: String
 	"""
-	The folder that holds the torrent's output.
+	The folder that holds the torrent's output, or the one it moves under
+	once complete while it is elsewhere.
 	"""
 	savePath: String
 	"""

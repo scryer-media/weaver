@@ -518,9 +518,10 @@ pub(crate) fn of_scheduler(error: &SchedulerError) -> ActionResult {
 pub(crate) fn of_action(error: &ActionError) -> ActionResult {
     match error {
         ActionError::NotFound(_) => ActionResult::JobGone,
-        ActionError::UnmetGoal(_) | ActionError::Invalid(_) | ActionError::Conflict(_) => {
-            ActionResult::NotApplicable
-        }
+        ActionError::UnmetGoal(_)
+        | ActionError::Invalid(_)
+        | ActionError::Conflict(_)
+        | ActionError::Moving => ActionResult::NotApplicable,
         ActionError::State(_)
         | ActionError::Forbidden(_)
         | ActionError::Rename(_)

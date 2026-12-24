@@ -87,6 +87,9 @@ tempfile = { workspace = true }
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+async-trait = { workspace = true }
+aws-lc-rs = { workspace = true }
+weaver-server-oidc = { path = "../../crates/weaver-server-oidc" }
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false, features = ["test-support"] }
 tower = { workspace = true, default-features = false }
 # The piece hashes of the torrents the tests make.

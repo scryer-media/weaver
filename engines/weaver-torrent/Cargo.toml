@@ -13,6 +13,9 @@ repository.workspace = true
 # private and unique-local addresses. Refuses to build without debug
 # assertions, so it can never reach a release binary.
 e2e-local-trackers = []
+# For other crates' tests: a piece they put in the storage by hand is
+# counted as one the torrent fetched.
+test-support = []
 
 [dependencies]
 anyhow = { workspace = true }

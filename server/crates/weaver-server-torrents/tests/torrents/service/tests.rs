@@ -450,6 +450,48 @@ async fn fetch_pieces(
     only: Option<&[u32]>,
     then: impl FnOnce(&Live),
 ) {
+    store_pieces(service, job_id, whole, only, |torrent| {
+        let count = torrent.layout.as_ref().unwrap().piece_count();
+        session_counts(
+            torrent,
+            (0..count).filter(|piece| only.is_none_or(|only| only.contains(piece))),
+        );
+        then(torrent);
+    })
+    .await;
+}
+
+// The torrent's session, running or paused, counts `pieces`, which its store
+// has, as it counts those it fetches itself once they are stored.
+fn session_counts(torrent: &Live, pieces: impl IntoIterator<Item = u32>) {
+    if let Some(attached) = &torrent.attached {
+        for piece in pieces {
+            attached.handle.stored_by_hand(piece).unwrap();
+        }
+    }
+}
+
+// `session_counts` for a torrent whose pieces were written with nothing
+// held, once its session's check of it is over.
+async fn session_counted(
+    service: &TorrentService,
+    job_id: JobId,
+    pieces: impl IntoIterator<Item = u32>,
+) {
+    let handle = handle_of(service, job_id).await;
+    let _ = handle.wait_until_initialized().await;
+    session_counts(&service.inner.live.lock().await[&job_id], pieces);
+}
+
+// `fetch_pieces` as far as the torrent's store: its session has not counted
+// them yet.
+async fn store_pieces(
+    service: &TorrentService,
+    job_id: JobId,
+    whole: &[u8],
+    only: Option<&[u32]>,
+    then: impl FnOnce(&Live),
+) {
     // The check its session makes of a torrent it took in is over first.
     // Until then a piece written here is one that check may have read
     // short and fails after it is had: a session fetches none while it

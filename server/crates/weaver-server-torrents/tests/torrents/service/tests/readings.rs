@@ -590,6 +590,83 @@ async fn an_older_reading_never_takes_a_row_back() {
     assert!(rows[0].view.tags.is_empty());
 }
 
+// `publisher` begins while a reading of the torrent is under way, and reads
+// it after that one: its row stands, whichever is put first.
+async fn put_over_an_earlier_reading(
+    service: &TorrentService,
+    job_id: JobId,
+    name: &str,
+    publisher: impl Future<Output = ()>,
+) {
+    let earlier = service.torrent(job_id).await.unwrap();
+    assert_ne!(earlier.name, name);
+    let mut publisher = std::pin::pin!(publisher);
+    {
+        let mut live = service.inner.live.lock().await;
+        // It goes as far as the lock held here.
+        let waits = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(publisher.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waits);
+        // The reading made under this hold is the earlier one.
+        let stamp = service.snapshot().stamp();
+        service.snapshot().put_one(job_id, Some(&earlier), stamp);
+        live.get_mut(&job_id).unwrap().record.name = name.to_owned();
+    }
+    publisher.await;
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, name);
+}
+
+// Two publishers whose readings of a torrent cross leave the row of the
+// later reading: each kind of publisher over a reading made before its own,
+// and a publish that read first and lands last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_later_of_two_crossing_readings_is_the_row() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("first", 1)))
+        })
+        .await
+        .unwrap();
+    let service = &rig.service;
+    settled(service, 1).await;
+    put_over_an_earlier_reading(service, job_id, "every", service.publish()).await;
+    put_over_an_earlier_reading(service, job_id, "one", service.publish_job(job_id)).await;
+    let hashes = [handle_of(service, job_id).await.info_hash()].into();
+    put_over_an_earlier_reading(service, job_id, "some", service.publish_hashes(&hashes)).await;
+
+    let (reached, has_read) = tokio::sync::oneshot::channel();
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    *locked(&service.inner.holds.seams.publish_read_meets) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = gate.recv();
+    }));
+    let older = tokio::spawn({
+        let service = service.clone();
+        async move { service.publish().await }
+    });
+    has_read.await.unwrap();
+    service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .record
+        .name = "last".to_owned();
+    service.publish_job(job_id).await;
+    open.send(()).unwrap();
+    older.await.unwrap();
+    assert_eq!(service.snapshot().row(job_id).unwrap().view.name, "last");
+    service.stop().await;
+}
+
 // A page of the queue under a state filter, and a follow of the page's
 // torrents, do not go stale as a torrent moves from downloading to seeding:
 // the settle that sees it complete publishes it, which moves both its queue

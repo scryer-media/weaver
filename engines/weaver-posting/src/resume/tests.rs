@@ -514,15 +514,15 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 7u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 8u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 4u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
     // (see `a_format_4_plan_loads_with_no_renames`).
-    for found in [0u16, 1, 2, 8] {
+    for found in [0u16, 1, 2, 9] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 7 };
+        let refused = ResumeError::Version { found, expected: 8 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     // A checkpoint of an earlier format, saved before a PAR2 index file
@@ -832,9 +832,10 @@ fn lone_plan() -> JobPlan {
 }
 
 // `plan` as a plan saved before format 5 loads: each file posted under its
-// set name.
+// set name, and its PAR2 files cut as every format before 8 cut them.
 fn posted_as_named(plan: &JobPlan) -> JobPlan {
     let mut plan = plan.clone();
+    plan.settings.par2_cut = CutStyle::Fixed;
     for file in &mut plan.files {
         file.posted = file.name.clone();
     }
@@ -847,17 +848,63 @@ fn files_at_before_5(plan: &JobPlan) -> usize {
     6 + 4 + plan.name.len() + 4 + plan.base.to_str().unwrap().len() + 4
 }
 
+// The plan's bytes in format 7: nothing of how its PAR2 files are cut. The
+// field is found as the one byte that changes with it.
+fn as_format_7(plan: &JobPlan) -> Vec<u8> {
+    let encoded = |cut: CutStyle| {
+        let mut plan = plan.clone();
+        plan.settings.par2_cut = cut;
+        encode_plan(&plan).unwrap()
+    };
+    let mut bytes = encoded(CutStyle::Fixed);
+    let at = bytes
+        .iter()
+        .zip(&encoded(CutStyle::Par2PacketAligned))
+        .position(|(a, b)| a != b)
+        .unwrap();
+    bytes.remove(at);
+    bytes[4..6].copy_from_slice(&7u16.to_le_bytes());
+    bytes
+}
+
+// A plan saved in format 7, before a job recorded how its PAR2 files are
+// cut, loads as one cut at the fixed article size. Each cut decodes to
+// itself, and no other value does.
+#[test]
+fn a_format_7_plan_loads_with_the_fixed_cut() {
+    let mut plan = plan();
+    assert_eq!(plan.settings.par2_cut, CutStyle::Par2PacketAligned);
+    let decoded = decode_plan(&as_format_7(&plan)).unwrap();
+    assert_eq!(decoded.settings.par2_cut, CutStyle::Fixed);
+    let aligned = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&aligned).unwrap(), plan);
+    plan.settings.par2_cut = CutStyle::Fixed;
+    assert_eq!(decoded, plan);
+    let mut bytes = encode_plan(&plan).unwrap();
+    assert_eq!(decode_plan(&bytes).unwrap(), plan);
+    let at = bytes
+        .iter()
+        .zip(&aligned)
+        .position(|(a, b)| a != b)
+        .unwrap();
+    bytes[at] = 2;
+    assert_eq!(
+        decode_plan(&bytes),
+        Err(ResumeError::Value("a PAR2 article cut"))
+    );
+}
+
 // The plan's bytes in format 5: no recovery percentage in its settings. The
 // field is found as the first byte that changes with it.
 fn as_format_5(plan: &JobPlan) -> Vec<u8> {
-    let bytes = encode_plan(plan).unwrap();
+    let bytes = as_format_7(plan);
     let mut other = plan.clone();
     other.settings.recovery_percent = if plan.settings.recovery_percent == 77 {
         78
     } else {
         77
     };
-    let changed = encode_plan(&other).unwrap();
+    let changed = as_format_7(&other);
     let at = bytes
         .iter()
         .zip(&changed)
@@ -874,6 +921,7 @@ fn as_format_5(plan: &JobPlan) -> Vec<u8> {
 #[test]
 fn a_format_5_plan_loads_with_the_default_recovery() {
     let mut plan = plan();
+    plan.settings.par2_cut = CutStyle::Fixed;
     plan.settings.recovery_percent = DEFAULT_RECOVERY_PERCENT;
     let decoded = decode_plan(&as_format_5(&plan)).unwrap();
     assert_eq!(decoded, plan);

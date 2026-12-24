@@ -30,6 +30,7 @@ function routeShown(kind: ConsumerKind, interests: Interests): boolean {
     case "SERVER_POSTING":
     case "RSS":
     case "OUTBOUND":
+    case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
     case "TORRENT_CATEGORY":
     case "TORRENT_TRACKER":

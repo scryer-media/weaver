@@ -1307,6 +1307,7 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.issue.limit": "L'archivio supera il limite di dimensione o di voci",
   "next.i2p.issue.empty": "Nessuna voce router utilizzabile",
   "next.i2p.issue.duplicate": "Nessuna nuova voce router",
+  "next.i2p.fetchList": "Ottieni elenco firmato da GitHub",
   "next.i2p.proposedList": "Usa l’elenco iniziale integrato",
   "next.i2p.editSources": "Modifica le fonti HTTPS o usa un file SU3 locale",
   "next.i2p.httpsLines": "Fonti HTTPS, un URL per riga",
@@ -2586,6 +2587,15 @@ export const nextIt: LocaleDictionary = {
     "Solo un percorso torrent può usare un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Un percorso che usa I2P può usare solo proxy I2P, senza percorso diretto.",
+  "next.i2p.fetch.unreachable":
+    "Il percorso in uscita non ha raggiunto l'elenco iniziale I2P.",
+  "next.i2p.fetch.notPublished": "L'elenco iniziale I2P non è pubblicato.",
+  "next.i2p.fetch.status":
+    "L'host dell'elenco iniziale I2P ha risposto con uno stato HTTP imprevisto.",
+  "next.i2p.fetch.signature":
+    "L'elenco iniziale I2P non ha superato la verifica della firma.",
+  "next.i2p.fetch.older":
+    "L'elenco iniziale I2P offerto è più vecchio di uno già visto da questo Weaver.",
   "next.i2p.conflict.changeInProgress":
     "Un’altra modifica del router I2P è ancora in corso. Riprova quando termina.",
   "next.i2p.conflict.stopping":
@@ -4510,4 +4520,170 @@ export const nextIt: LocaleDictionary = {
     "Le regole non sono disponibili su questo server.",
   "next.rules.health.FAILING": "In errore",
   "next.settings.panel.rules": "Regole",
+  "next.oidc.reason.unknown": "Accesso non riuscito.",
+  "next.oauth.apps": "App collegate",
+  "next.oauth.empty": "Nessuna app collegata.",
+  "next.oauth.host": "Host",
+  "next.oauth.linked": "Collegata",
+  "next.oauth.access": "Livello di accesso",
+  "next.oauth.revokeTitle": "Revoca app",
+  "next.oauth.revokeBody": "{{name}} perderà l'accesso a Weaver.",
+  "next.oauth.allow": "Consenti",
+  "next.oauth.deny": "Nega",
+  "next.oauth.unknownApp": "Questa app non è registrata in Weaver.",
+  "next.oauth.addressMismatch":
+    "L'indirizzo di ritorno dell'app non è registrato.",
+  "next.oauth.failed": "Weaver non ha potuto rispondere all'app.",
+  "next.oidc.title": "Accesso unico",
+  "next.oidc.on": "Sì",
+  "next.oidc.off": "No",
+  "next.oidc.provider": "Provider",
+  "next.oidc.setUp": "Configura provider",
+  "next.oidc.edit": "Modifica provider",
+  "next.oidc.remove": "Rimuovi provider",
+  "next.oidc.removeBody":
+    "Rimuovere {{name}}? Chi ha effettuato l'accesso con questo provider verrà disconnesso.",
+  "next.oidc.account": "Account consentito",
+  "next.oidc.useMyAccount": "Usa il mio account",
+  "next.oidc.callbackAddress": "Indirizzo di callback",
+  "next.oidc.logoutAddress": "Indirizzo di disconnessione dal provider",
+  "next.oidc.copyAddress": "Copia indirizzo",
+  "next.oidc.enabled": "Consenti l'accesso con questo provider",
+  "next.oidc.displayName": "Nome",
+  "next.oidc.issuer": "Emittente",
+  "next.oidc.clientId": "ID client",
+  "next.oidc.clientSecret": "Segreto client",
+  "next.oidc.saved": "Salvato",
+  "next.oidc.caCertificate": "Certificato CA",
+  "next.oidc.caRemove": "Rimuovi certificato salvato",
+  "next.oidc.extraScopes": "Scope aggiuntivi",
+  "next.oidc.access": "Chi può accedere",
+  "next.oidc.requiredGroup": "Gruppo richiesto",
+  "next.oidc.groupsClaim": "Claim dei gruppi",
+  "next.oidc.providerOnly": "Disattiva l'accesso con password",
+  "next.oidc.test": "Prova provider",
+  "next.oidc.testing": "Test in corso…",
+  "next.oidc.testOk": "Il provider funziona.",
+  "next.login.withProvider": "Accedi con {{name}}",
+  "next.login.passwordOff": "L'accesso con password è disattivato.",
+  "next.networking.signInProvider": "Provider di accesso",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "L'accesso unico è disattivato.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "L'accesso è stato avviato da un altro sito.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "L'accesso è scaduto. Riprova.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Le impostazioni del provider sono cambiate durante l'accesso. Riprova.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Questo account non può accedere.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Questo account non è nel gruppo richiesto.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Il provider non ha inviato gruppi per questo account.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Il provider ha inviato i gruppi in una forma che Weaver non può leggere.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Il provider ha inviato troppi gruppi.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Conferma la password, poi riprova.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "La sessione è terminata prima che l'account fosse collegato.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Troppi tentativi. Riprova più tardi.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver non è riuscito a completare l'accesso.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Inserisci un nome di 64 caratteri al massimo.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Un'impostazione è troppo lunga.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Inserisci un gruppo richiesto o un account consentito.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Accedi con il provider prima di disattivare la password.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "L'emittente non è un indirizzo HTTPS valido.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "L'ID client non è valido.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Il segreto client manca o non è valido.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "L'indirizzo di callback non è valido.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Uno scope non è valido.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Il claim dei gruppi non è valido.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Il certificato CA non è leggibile.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Il provider non è raggiungibile.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Il provider non ha risposto in tempo.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Il certificato del provider non è attendibile.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "L'indirizzo del provider non è consentito.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Il provider non è disponibile.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Il provider ha risposto con un errore.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "La risposta del provider è troppo grande.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "La risposta del provider non è leggibile.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Il documento discovery del provider non è valido.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Il provider indica un emittente diverso.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Al provider manca una funzione necessaria a Weaver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Le chiavi di firma del provider non sono valide.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Il provider ha firmato con una chiave sconosciuta.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Il callback del provider non è valido.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "L'accesso non appartiene a questo browser. Riprova.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Il callback del provider non indica l'emittente.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Il callback è arrivato da un emittente diverso.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Il provider ha rifiutato l'accesso.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Il provider ha rifiutato il client. Controlla l'ID e il segreto client.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "La risposta con il token del provider non è valida.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Il token del provider non è leggibile.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Il token del provider ha un'intestazione non supportata.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Il provider ha inviato un token del tipo sbagliato.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Il token del provider usa un algoritmo non consentito.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Il token del provider ha una firma non valida.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Il token del provider indica un emittente diverso.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Il token del provider è per un'altra applicazione.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Il token del provider è stato emesso per un'altra applicazione.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Il token del provider è scaduto. Controlla entrambi gli orologi.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Il token del provider non è ancora valido. Controlla entrambi gli orologi.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Il token del provider è troppo vecchio. Controlla entrambi gli orologi.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Al token del provider manca un claim richiesto.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Il token del provider contiene un claim non valido.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Il token del provider appartiene a un altro accesso. Riprova.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "I token del provider non corrispondono tra loro.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "I dati utente del provider sono di un altro account.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "I dati utente del provider sono in un formato non supportato.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver non è riuscito a creare un accesso sicuro.",
 };

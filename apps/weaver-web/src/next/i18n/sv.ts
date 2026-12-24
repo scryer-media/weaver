@@ -1279,6 +1279,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
   "next.i2p.issue.empty": "Inga användbara routerposter",
   "next.i2p.issue.duplicate": "Inga nya routerposter",
+  "next.i2p.fetchList": "Hämta signerad lista från GitHub",
   "next.i2p.proposedList": "Använd den inbyggda startlistan",
   "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
   "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
@@ -2535,6 +2536,15 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
+  "next.i2p.fetch.unreachable":
+    "Den utgående rutten nådde inte I2P-startlistan.",
+  "next.i2p.fetch.notPublished": "I2P-startlistan är inte publicerad.",
+  "next.i2p.fetch.status":
+    "Värden för I2P-startlistan svarade med en oväntad HTTP-status.",
+  "next.i2p.fetch.signature":
+    "I2P-startlistan klarade inte signaturkontrollen.",
+  "next.i2p.fetch.older":
+    "Den erbjudna I2P-startlistan är äldre än en som denna Weaver redan har sett.",
   "next.i2p.conflict.changeInProgress":
     "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
   "next.i2p.conflict.stopping":
@@ -4420,4 +4430,165 @@ export const nextSv: LocaleDictionary = {
     "Regler är inte tillgängliga på den här servern.",
   "next.rules.health.FAILING": "Misslyckas",
   "next.settings.panel.rules": "Regler",
+  "next.oidc.reason.unknown": "Inloggningen misslyckades.",
+  "next.oauth.apps": "Anslutna appar",
+  "next.oauth.empty": "Inga anslutna appar.",
+  "next.oauth.host": "Värd",
+  "next.oauth.linked": "Länkad",
+  "next.oauth.access": "Åtkomstnivå",
+  "next.oauth.revokeTitle": "Återkalla app",
+  "next.oauth.revokeBody": "{{name}} förlorar åtkomsten till Weaver.",
+  "next.oauth.allow": "Tillåt",
+  "next.oauth.deny": "Neka",
+  "next.oauth.unknownApp": "Den här appen är inte registrerad hos Weaver.",
+  "next.oauth.addressMismatch": "Appens returadress är inte registrerad.",
+  "next.oauth.failed": "Weaver kunde inte svara appen.",
+  "next.oidc.title": "Enkel inloggning",
+  "next.oidc.on": "På",
+  "next.oidc.off": "Av",
+  "next.oidc.provider": "Leverantör",
+  "next.oidc.setUp": "Konfigurera leverantör",
+  "next.oidc.edit": "Redigera leverantör",
+  "next.oidc.remove": "Ta bort leverantör",
+  "next.oidc.removeBody":
+    "Ta bort {{name}}? Alla som loggat in med den loggas ut.",
+  "next.oidc.account": "Tillåtet konto",
+  "next.oidc.useMyAccount": "Använd mitt konto",
+  "next.oidc.callbackAddress": "Callback-adress",
+  "next.oidc.logoutAddress": "Adress för utloggning från leverantören",
+  "next.oidc.copyAddress": "Kopiera adress",
+  "next.oidc.enabled": "Tillåt inloggning med den här leverantören",
+  "next.oidc.displayName": "Namn",
+  "next.oidc.issuer": "Utfärdare",
+  "next.oidc.clientId": "Klient-ID",
+  "next.oidc.clientSecret": "Klienthemlighet",
+  "next.oidc.saved": "Sparat",
+  "next.oidc.caCertificate": "CA-certifikat",
+  "next.oidc.caRemove": "Ta bort sparat certifikat",
+  "next.oidc.extraScopes": "Extra scopes",
+  "next.oidc.access": "Vem som får logga in",
+  "next.oidc.requiredGroup": "Obligatorisk grupp",
+  "next.oidc.groupsClaim": "Claim med grupper",
+  "next.oidc.providerOnly": "Stäng av inloggning med lösenord",
+  "next.oidc.test": "Testa leverantör",
+  "next.oidc.testing": "Testar…",
+  "next.oidc.testOk": "Leverantören fungerar.",
+  "next.login.withProvider": "Logga in med {{name}}",
+  "next.login.passwordOff": "Inloggning med lösenord är avstängd.",
+  "next.networking.signInProvider": "Inloggningsleverantör",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Enkel inloggning är avstängd.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Inloggningen startades från en annan webbplats.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Inloggningen har gått ut. Försök igen.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Leverantörens inställningar ändrades under inloggningen. Försök igen.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Det här kontot får inte logga in.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Det här kontot ingår inte i den obligatoriska gruppen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Leverantören skickade inga grupper för det här kontot.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Leverantören skickade grupperna i en form som Weaver inte kan läsa.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Leverantören skickade för många grupper.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bekräfta ditt lösenord och försök sedan igen.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Din session avslutades innan kontot länkades.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "För många försök. Försök igen senare.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver kunde inte slutföra inloggningen.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Ange ett namn på högst 64 tecken.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "En inställning är för lång.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Ange en obligatorisk grupp eller ett tillåtet konto.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Logga in med leverantören innan du stänger av lösenordet.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Utfärdaren är inte en giltig HTTPS-adress.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Klient-ID:t är inte giltigt.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Klienthemligheten saknas eller är inte giltig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Callback-adressen är inte giltig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Ett scope är inte giltigt.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claimet med grupper är inte giltigt.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA-certifikatet kan inte läsas.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "Leverantören kan inte nås.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Leverantören svarade inte i tid.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Leverantörens certifikat är inte betrott.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Leverantörens adress är inte tillåten.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Leverantören är inte tillgänglig.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Leverantören svarade med ett fel.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Leverantörens svar är för stort.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Leverantörens svar kan inte läsas.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Leverantörens discovery-dokument är inte giltigt.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Leverantören uppger en annan utfärdare.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Leverantören saknar en funktion som Weaver behöver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Leverantörens signeringsnycklar är inte giltiga.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Leverantören signerade med en okänd nyckel.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Leverantörens callback är inte giltig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Inloggningen hör inte till den här webbläsaren. Försök igen.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Leverantörens callback anger inte utfärdaren.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Callbacken kom från en annan utfärdare.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Leverantören nekade inloggningen.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Leverantören nekade klienten. Kontrollera klient-ID och klienthemlighet.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Leverantörens tokensvar är inte giltigt.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Leverantörens token kan inte läsas.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Leverantörens token har en header som inte stöds.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Leverantören skickade fel typ av token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Leverantörens token använder en algoritm som inte är tillåten.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Leverantörens token har en ogiltig signatur.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Leverantörens token anger en annan utfärdare.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Leverantörens token är avsedd för ett annat program.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Leverantörens token utfärdades till ett annat program.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Leverantörens token har gått ut. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Leverantörens token är inte giltig än. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Leverantörens token är för gammal. Kontrollera båda klockorna.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Leverantörens token saknar ett obligatoriskt claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Leverantörens token har ett ogiltigt claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Leverantörens token hör till en annan inloggning. Försök igen.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Leverantörens tokens stämmer inte överens med varandra.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Leverantörens användaruppgifter gäller ett annat konto.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Leverantörens användaruppgifter har ett format som inte stöds.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver kunde inte skapa en säker inloggning.",
 };

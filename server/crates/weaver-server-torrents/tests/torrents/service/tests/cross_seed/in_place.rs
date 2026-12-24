@@ -10,6 +10,7 @@ use weaver_server_torrents::torrents::rename::RenameCode;
 use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
 
 use super::super::super::intake::Placement;
+use super::super::landing::seen;
 use super::partial::{lacking, with_one_more};
 use super::shared_files::{refusal, text, tree};
 use super::*;
@@ -157,8 +158,8 @@ async fn a_source_removed_hands_its_files_to_the_cross_seed_in_place() {
 }
 
 // Files that were there before its source came stay while either torrent
-// lists them, in whichever order the two go, and while the history entry of
-// one that kept them does. They go with the last entry.
+// lists them, in whichever order the two go, and go with the last. The
+// entries of earlier ones that kept them stay, and keep none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_there_before_both_go_with_the_last_of_them() {
     for source_first in [true, false] {
@@ -181,10 +182,8 @@ async fn files_there_before_both_go_with_the_last_of_them() {
         held.remove(pair[0]).await;
         assert_eq!(tree(&held.dir), before);
         held.remove(pair[1]).await;
-        assert_eq!(tree(&held.dir), before);
-        let entries = [held.source, twin];
-        for (at, entry) in entries.into_iter().enumerate() {
-            assert!(held.dir.exists(), "before entry {at}");
+        assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
+        for (at, entry) in [held.source, twin].into_iter().enumerate() {
             let refused = held.delete_entry_of(entry).await;
             assert!(refused.is_none(), "entry {at}: {refused:?}");
         }
@@ -494,36 +493,60 @@ async fn a_whole_cross_seed_is_in_place_only_where_it_cannot_be_linked() {
     service.stop().await;
 }
 
-// Its source has still to move to the folder it is kept in, so its files are
-// not to stay where they are: it waits, and is added once they do.
+// Its source is whole and could not move to its save folder, so it has still
+// to: its files are not to stay where they are, and one in place of them is
+// refused, to be asked for again. It is added once they are where they stay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_waits_for_one_that_is_to_move() {
-    let held = Held::new().await;
-    let service = &held.rig.service;
-    // Its source's completion is written, and with it whether that moves
-    // the files: a place set before then is one it moves them to.
-    let db = &held.rig.db;
-    let mut settles = service.inner.settled.subscribe();
-    settles
-        .wait_for(|_| {
-            db.get_torrent(held.source)
-                .unwrap()
-                .is_some_and(|row| row.completed_at_ms.is_some())
-        })
-        .await
-        .unwrap();
-    let to = |place: Option<String>| async {
-        let mut live = service.inner.live.lock().await;
-        live.get_mut(&held.source).unwrap().record.move_to = place;
-    };
-    to(Some(text(&held.rig.dir.path().join("kept")))).await;
+    // The source downloads in a folder of its own, and a file is where the
+    // folder it is saved under goes.
+    let mut usual = PathBuf::new();
+    let mut held = Held::with(|settings| {
+        usual = settings.complete_dir.clone();
+        let kept = usual.with_file_name("kept");
+        std::fs::write(&kept, b"in the way").unwrap();
+        settings.torrent.incomplete_dir = Some(usual.with_file_name("incomplete"));
+        settings.complete_dir = kept;
+    })
+    .await;
+    let service = held.rig.service.clone();
+    let kept = held.rig.dir.path().join("kept");
+    let observed = seen(&service, held.source, |source| source.move_failed.is_some()).await;
+    assert!(
+        matches!(observed.move_failed, Some(ActionError::Invalid(_))),
+        "{observed:?}"
+    );
+    let owes = held.stored(held.source);
+    assert!(owes.completed_at_ms.is_some(), "it is complete");
+    assert_eq!(owes.move_to, Some(text(&kept.join("tv"))));
+    assert_eq!(owes.storage_dir, Some(text(&held.dir)));
+    // Cross-seeds go where nothing is in the way: only the source's move is
+    // left to refuse one.
+    let mut settings = service.settings();
+    settings.complete_dir = usual.clone();
+    service.set_settings(settings).await;
+    let placed = usual.join("tv/cross-seed");
+
     let [a, b] = content();
     let refused = held.refused(renamed(&a, &b, false, None), NO_LINKS).await;
     assert_eq!(refused, held.not_placed(cross_place::Refusal::SourceClosed));
     assert_eq!(refused.wait(), Some(CrossSeedWait::SourceUnread));
     held.assert_nothing_added().await;
-    to(None).await;
+    assert!(!placed.exists());
+
+    // Over once it returns, its row written.
+    std::fs::remove_file(&kept).unwrap();
+    service
+        .set_location(held.source, text(&kept.join("tv")))
+        .await
+        .unwrap();
+    let landed = held.stored(held.source);
+    let left = std::mem::replace(&mut held.dir, kept.join("tv/held"));
+    assert_eq!(landed.move_to, None);
+    assert_eq!(landed.storage_dir, Some(text(&held.dir)));
+    assert!(!left.exists());
     held.over().await;
+    assert!(!placed.exists());
     service.stop().await;
 }
 

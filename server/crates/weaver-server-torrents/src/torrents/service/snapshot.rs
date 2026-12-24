@@ -256,10 +256,11 @@ pub struct Snapshot {
     // Whether the rows are every torrent's: false from the start of a load
     // of the stored torrents until a publish after it ends.
     unready: AtomicBool,
-    // The stamp of the last reading begun: a reading takes one before it
-    // reads a torrent, and a row is never set from a reading older than the
-    // one it holds, so a publish that read every torrent and lands after a
-    // newer reading of one does not take that torrent back.
+    // The stamp of the last reading begun: a reading takes one under the
+    // live lock it reads the torrents under, so the order of the stamps is
+    // the order of the readings, and a row is never set from a reading older
+    // than the one it holds, so a publish that read every torrent and lands
+    // after a newer reading of one does not take that torrent back.
     stamps: AtomicU64,
     // How many times `rows_of` has read the rows, for tests that count it.
     #[cfg(any(test, feature = "test-support"))]
@@ -370,7 +371,8 @@ impl Snapshot {
         self.unready.store(true, Ordering::Release);
     }
 
-    // A stamp for a reading about to begin, newer than every one before.
+    // A stamp for a reading about to begin, newer than every one before:
+    // taken under the live lock the torrents are read under.
     pub fn stamp(&self) -> u64 {
         self.stamps.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -483,7 +485,7 @@ impl Snapshot {
         self.replace(views, true, self.stamp());
     }
 
-    // `stamp` is the one taken before the views were read.
+    // `stamp` is the one taken under the lock the views were read under.
     pub fn replace(&self, views: &[(TorrentView, FileTotals)], every: bool, stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;
@@ -514,7 +516,8 @@ impl Snapshot {
     }
 
     // The rows of some torrents, read as a publish of every torrent reads
-    // them; the others stand. `stamp` is the one taken before they were read.
+    // them; the others stand. `stamp` is the one taken under the lock they
+    // were read under.
     pub fn put_some(&self, views: &[(TorrentView, FileTotals)], stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;
@@ -526,7 +529,7 @@ impl Snapshot {
     }
 
     // One torrent's view, read whole, or none when it is gone; `stamp` is
-    // the one taken before it was read.
+    // the one taken under the lock it was read under.
     pub fn put_one(&self, job_id: JobId, view: Option<&TorrentView>, stamp: u64) {
         let mut rows = self.write();
         let next = rows.revision + 1;

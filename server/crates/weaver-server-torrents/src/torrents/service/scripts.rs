@@ -46,7 +46,7 @@ fn torrent_context(
     dirs: &ScriptDirs,
     of_job: impl FnOnce(&JobExecutionContext) -> EventContext,
 ) -> EventContext {
-    let (save, content) = view.paths();
+    let (holds, content) = view.places();
     let content = PathBuf::from(content);
     let mut context = of_job(&JobExecutionContext {
         job_id: view.job_id.0,
@@ -71,8 +71,8 @@ fn torrent_context(
             ..Default::default()
         },
     });
-    if !save.is_empty() {
-        context.cwd = PathBuf::from(save);
+    if !holds.is_empty() {
+        context.cwd = PathBuf::from(holds);
     } else if let Some(complete) = &dirs.complete {
         context.cwd = complete.clone();
     }

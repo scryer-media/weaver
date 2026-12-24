@@ -349,6 +349,8 @@ impl TestHarness {
 
         let scheduled_resume =
             weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
+        let starter_lists =
+            weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
         let update_check =
             weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
         // The upgrade surface is part of the schema, so the harness carries one
@@ -381,6 +383,8 @@ impl TestHarness {
             )
             .expect("the script toolchains")
         });
+        let oidc_sign_in =
+            weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(proxies.clone());
         let application_upgrade =
             weaver_server_core::application_upgrade::ApplicationUpgradeService::new(
                 db.clone(),
@@ -456,6 +460,7 @@ impl TestHarness {
             rss,
             watch_folder,
             update_check: update_check.clone(),
+            starter_lists,
             application_upgrade,
             schedules: shared_schedules,
             log_buffer: log_buffer.clone(),
@@ -501,6 +506,7 @@ impl TestHarness {
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
             rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
+            oidc_sign_in: Some(oidc_sign_in),
         });
 
         Self {
