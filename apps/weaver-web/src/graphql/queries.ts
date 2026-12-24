@@ -11,6 +11,7 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
     waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
@@ -51,6 +52,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
     error
     failure {
       code

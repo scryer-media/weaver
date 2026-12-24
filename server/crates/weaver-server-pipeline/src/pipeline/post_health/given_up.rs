@@ -28,20 +28,34 @@ pub struct FileLosses {
     pub missing: usize,
     // Articles given up for any end but the feed's having stopped asking.
     pub lost: usize,
-    // The health-counted bytes of every article given up.
+    // The health-counted bytes of every article given up, the abandoned ones
+    // among them.
     pub bytes: u64,
     // The health-counted bytes of the articles every server said are gone.
     pub missing_bytes: u64,
 }
 
+// What an article's end says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loss {
+    // Every server said it is gone.
+    Gone,
+    // It was asked for, and no try brought a usable body.
+    Failed,
+    // The feed stopped asking for it, and nothing says it is gone.
+    Abandoned,
+}
+
 #[derive(Debug, Default)]
 pub struct GivenUp {
-    // Each article with the end this run saw it come to: `None` for one
-    // lost in a run before a restart, which every server had failed.
+    // Each article with the end this run saw it come to, or its verdict kept
+    // for one the feed abandoned: `None` for any other lost in a run before
+    // a restart, which every server had failed.
     articles: HashMap<SegmentId, Option<SegmentTerminalState>>,
     // By file index.
     files: BTreeMap<u32, FileLosses>,
-    bytes: u64,
+    failed_bytes: u64,
+    abandoned_bytes: u64,
     missing_bytes: u64,
     // Where each article of each file starts, in the bytes the post declares
     // for the file, by file index and ordinal.
@@ -146,11 +160,15 @@ impl GivenUp {
         let index = segment.file_id.file_index;
         let file = self.files.entry(index).or_default();
         file.bytes += bytes;
-        self.bytes += bytes;
-        if end != Some(SegmentTerminalState::Abandoned) {
-            file.lost += 1;
+        let loss = loss_at(end);
+        match loss {
+            Loss::Gone | Loss::Failed => {
+                file.lost += 1;
+                self.failed_bytes += bytes;
+            }
+            Loss::Abandoned => self.abandoned_bytes += bytes,
         }
-        if gone_at(end) {
+        if loss == Loss::Gone {
             file.missing += 1;
             file.missing_bytes += bytes;
             if let Some(first_articles) = self.first_articles.as_mut() {
@@ -175,12 +193,20 @@ impl GivenUp {
     // Whether every server said the article is gone: what `missing_bytes`
     // already counts it in.
     pub(in crate::pipeline) fn gone(&self, segment: SegmentId) -> bool {
-        self.articles.get(&segment).is_some_and(|end| gone_at(*end))
+        self.articles
+            .get(&segment)
+            .is_some_and(|end| loss_at(*end) == Loss::Gone)
     }
 
-    // The health-counted bytes of every article given up.
-    pub fn bytes(&self) -> u64 {
-        self.bytes
+    // The health-counted bytes of every article asked for that will never
+    // arrive.
+    pub fn failed_bytes(&self) -> u64 {
+        self.failed_bytes
+    }
+
+    // The health-counted bytes of the articles the feed stopped asking for.
+    pub fn abandoned_bytes(&self) -> u64 {
+        self.abandoned_bytes
     }
 
     // The health-counted bytes of the articles every server said are gone,
@@ -223,17 +249,21 @@ impl GivenUp {
     }
 }
 
-// Whether an article given up at `end` is one every server said is gone:
-// `None` is one lost before a restart, which every server had failed.
-fn gone_at(end: Option<SegmentTerminalState>) -> bool {
-    end.is_none_or(|end| {
-        matches!(
-            end,
+// What an article given up at `end` is: `None` is one lost before a
+// restart, which every server had failed.
+fn loss_at(end: Option<SegmentTerminalState>) -> Loss {
+    match end {
+        None
+        | Some(
             SegmentTerminalState::Missing
-                | SegmentTerminalState::Unservable
-                | SegmentTerminalState::UnservableNotFound
-        )
-    })
+            | SegmentTerminalState::Unservable
+            | SegmentTerminalState::UnservableNotFound,
+        ) => Loss::Gone,
+        Some(SegmentTerminalState::RetriesExhausted | SegmentTerminalState::DecodeExhausted) => {
+            Loss::Failed
+        }
+        Some(SegmentTerminalState::Abandoned) => Loss::Abandoned,
+    }
 }
 
 // The parts of `range` the ranges in `gone` cover.

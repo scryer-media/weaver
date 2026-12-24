@@ -60,9 +60,9 @@ decide on `outcome`.
 `shareDest` on the category (`categories.md`): `{"shareId": 1, "folder": "tv"}`.
 `folder` is relative to the share, `/`-separated; `""` is the share's root.
 
-- A finished Usenet job gets its own folder there. Its state is `SENDING`
-  meanwhile, and the local copy goes once every file is on the share. A
-  torrent is not sent.
+- A finished Usenet job gets its own folder there. Meanwhile its `state` is
+  `FINALIZING` and its `deliveryStage` is `SENDING`, and the local copy goes
+  once every file is on the share. A torrent is not sent.
 - `jobOutputFiles` and `completedFiles` list what a sent job put there, with
   paths under `//host/share/`, from Weaver's own record: the share is not
   asked. Archiving the entry leaves the files on the share.

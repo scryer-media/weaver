@@ -266,6 +266,8 @@ fn info(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 7,
         health: 990,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 4,
         completed_files: 1,

@@ -450,9 +450,9 @@ async fn an_operators_web_seed_after_the_metadata_is_asked_on_loopback_across_a_
 }
 
 // A web seed the torrent file names is the torrent's: on loopback it is
-// never asked, and the operator naming the same URL again leaves it the
-// torrent's. The torrent completes from a seed the operator named, the
-// only path the double hears.
+// never asked, and stays the torrent's when the operator edits another seed
+// into it. The torrent completes from a seed the operator named, the only
+// path the double hears.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_files_own_web_seed_on_loopback_is_not_asked() {
     use weaver_server_torrent_store::torrents::metainfo::with_web_seeds;
@@ -478,8 +478,14 @@ async fn a_torrent_files_own_web_seed_on_loopback_is_not_asked() {
         .add_opened(request(AddSource::Metainfo(bytes.to_vec())))
         .await
         .unwrap();
+    let passing = "http://passing.invalid/own.bin";
     rig.service
-        .add_web_seeds(job_id, vec![own.clone()])
+        .add_web_seeds(job_id, values(&[passing]))
+        .await
+        .unwrap();
+    assert_eq!(operator_rows(&rig.db, job_id), 1);
+    rig.service
+        .edit_web_seed(job_id, passing.to_owned(), own.clone())
         .await
         .unwrap();
     assert_eq!(operator_rows(&rig.db, job_id), 0);
@@ -549,19 +555,16 @@ async fn web_seeds_a_trackers_copy_names_are_the_torrents_across_a_restart() {
     assert_eq!(job_have(&again, job_id).await, 0);
     assert!(double.paths.try_recv().is_err());
 
-    // The operator naming the URL the torrent lists leaves it the
-    // torrent's; taken out and named again by them, it is theirs.
+    // The operator's add of a URL the torrent lists makes it theirs, where
+    // it was in the list; the torrent naming it again leaves it theirs.
     again
         .add_web_seeds(job_id, vec![copy.clone()])
         .await
         .unwrap();
-    assert_eq!(operator_rows(&rig.db, job_id), 0);
+    assert_eq!(operator_rows(&rig.db, job_id), 1);
+    assert_eq!(listed(&again, job_id).await, [copy.clone(), public.clone()]);
     again
-        .remove_web_seeds(job_id, vec![copy.clone()])
-        .await
-        .unwrap();
-    again
-        .add_web_seeds(job_id, vec![copy.clone()])
+        .add_torrent_named_web_seeds(job_id, vec![copy.clone()])
         .await
         .unwrap();
     assert_eq!(operator_rows(&rig.db, job_id), 1);

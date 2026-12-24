@@ -20,7 +20,7 @@ it ended: `COMPLETE`, `PARTIAL`, `FAILED`, or null while it runs. Decide on
 | `CHECKING`, `VERIFYING` | Checking files against the recovery data |
 | `REPAIRING` | Repairing from recovery data |
 | `EXTRACTING` | Unpacking archives |
-| `FINALIZING` | Moving output to the complete folder |
+| `FINALIZING` | Moving output to the complete folder, or sending it to an SMB share (`deliveryStage` says which) |
 | `POST_PROCESSING` | Post-processing scripts run |
 | `COMPLETED` | Delivered whole |
 | `FAILED` | Failed, cancelled, or Partial (see `outcome`) |
@@ -88,7 +88,7 @@ means writes wait for buffered data to reach disk.
 | `CANCELLED` | history | Cancelled |
 | `WAITING_FOR_VOLUMES` | live | Unpack waits for archive volumes still to arrive |
 | `AWAITING_REPAIR` | live | Unpack waits for a repair |
-| `UNHEALTHY_ARTICLES` | live | Articles lost (`failedBytes` > 0) and not finished |
+| `UNHEALTHY_ARTICLES` | live | More was lost than recovery can cover; `lostBytes` is how much. When the servers say the articles are gone, the files that lost one are no longer fetched. A smaller loss shows in `failedBytes` and `health` alone |
 
 ## Failed sends (`failure.code`)
 
