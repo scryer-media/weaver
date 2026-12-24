@@ -919,31 +919,49 @@ test("a table wider than the page is read across with the arrows", async () => {
   await close();
 });
 
-test("down stops at the end of a page whose last control is scrolled out of sight", async () => {
+test("text past the last control is read with the focus on the area it is in, never on a control out of sight", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
     const box = document.createElement("div");
     box.setAttribute("role", "dialog");
     box.style.cssText = "position:fixed;inset:0;padding-top:100px";
     box.innerHTML =
-      '<button data-testid="above">Above</button><div data-remote-scroll style="overflow-y:auto;height:400px"><button data-testid="last">Last</button><div style="height:600px">Text</div></div>';
+      '<button data-testid="above">Above</button><div data-testid="area" class="overflow-y-auto" style="overflow-y:auto;height:400px"><button data-testid="last">Last</button><div style="height:1000px">Text</div></div>';
     document.body.append(box);
     box.querySelector('[data-testid="last"]').focus();
   });
   const seen = () =>
     page.evaluate(() => [
       document.activeElement.dataset.testid,
-      document.activeElement.parentElement.scrollTop,
+      Math.round(document.querySelector('[data-testid="area"]').scrollTop),
     ]);
-  await page.keyboard.press("ArrowDown");
-  const end = await seen();
-  assert.equal(end[0], "last");
-  assert.ok(end[1] > 200, `scrolled only ${end[1]}px`);
-  await page.keyboard.press("ArrowDown");
-  assert.deepEqual(await seen(), end);
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  assert.equal((await seen())[0], "above");
+  // Down reads on, a part of the area at a time, to its end and no further.
+  const read = [];
+  for (const _ of [1, 2, 3, 4]) {
+    await page.keyboard.press("ArrowDown");
+    read.push(await seen());
+  }
+  const end = await page
+    .getByTestId("area")
+    .evaluate((area) => area.scrollHeight - area.clientHeight);
+  assert.deepEqual(read, [
+    ["area", 240],
+    ["area", 480],
+    ["area", end],
+    ["area", end],
+  ]);
+  // Up reads back the same way, and takes the control as it comes into view.
+  const back = [];
+  for (const _ of [1, 2, 3, 4]) {
+    await page.keyboard.press("ArrowUp");
+    back.push(await seen());
+  }
+  assert.deepEqual(back, [
+    ["area", end - 240],
+    ["area", end - 480],
+    ["last", 0],
+    ["above", 0],
+  ]);
   await close();
 });
 

@@ -356,7 +356,15 @@ function moveFocus(from: Control, direction: Direction): boolean {
     if (limit !== null && (scope === null || !limit.contains(scope)))
       scope = limit;
     const next = nextIn(scope ?? region ?? document, from, origin, direction);
-    if (next !== null) {
+    // An area being read is read on until the control ahead comes into view.
+    const reading = scope !== null && scope === from;
+    const readsOn =
+      scope !== null &&
+      reading &&
+      next !== null &&
+      !inView(scope, next) &&
+      unseen(scope, direction) >= LINE;
+    if (next !== null && !readsOn) {
       goTo(
         direction === "up" || direction === "down" ? openTab(next, from) : next,
       );
@@ -367,7 +375,14 @@ function moveFocus(from: Control, direction: Direction): boolean {
     if (scope !== null && scope !== limit) {
       const more = unseen(scope, direction);
       if (more > 0) scope.scrollBy(scrollStep(scope, direction));
-      if (more >= LINE) return true;
+      if (more >= LINE) {
+        if (readsOn && inView(scope, next)) goTo(next);
+        // Focus stays in sight: the area has it once its text has moved the
+        // control away.
+        else if (!reading && !inView(scope, from))
+          scope.focus({ preventScroll: true });
+        return true;
+      }
     }
     if (scope === null && region !== null) {
       const beyond = acrossRegions(region, from, direction);
@@ -383,6 +398,18 @@ function moveFocus(from: Control, direction: Direction): boolean {
     if (origin.bottom <= area.top || origin.top >= area.bottom) origin = area;
     scope = scope.parentElement?.closest<HTMLElement>(AREA) ?? limit;
   }
+}
+
+/** Whether an area shows all of a control, or as much as it has room for. */
+function inView(area: HTMLElement, control: Control): boolean {
+  const seen = area.getBoundingClientRect();
+  const box = control.getBoundingClientRect();
+  const fits = (from: number, to: number, start: number, end: number) =>
+    (from >= start - 1 && to <= end + 1) || (from <= start && to >= end);
+  return (
+    fits(box.top, box.bottom, seen.top, seen.bottom) &&
+    fits(box.left, box.right, seen.left, seen.right)
+  );
 }
 
 /** The height of the smallest line of text on the TV's screens. */
