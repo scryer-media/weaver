@@ -3087,6 +3087,8 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Трекери, DHT и LSD се питају за учеснике",
   "next.torrents.stated.FETCH_WAITING": "Нема учесника од трекера",
+  "next.torrents.stated.COPY_FAILED":
+    "Заустављен: копирање података датотеке није успело",
   "next.torrents.stated.LINKED_FILES":
     "Заустављен: дели датотеке са другим торентом",
   "next.torrents.stated.LISTED_FILES":

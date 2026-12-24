@@ -3078,6 +3078,8 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Dotaz na peery u trackerů, v DHT a LSD",
   "next.torrents.stated.FETCH_WAITING": "Od trackerů žádní peeři",
+  "next.torrents.stated.COPY_FAILED":
+    "Zastaveno: data souboru se nepodařilo zkopírovat",
   "next.torrents.stated.LINKED_FILES":
     "Zastaveno: soubory sdílí s jiným torrentem",
   "next.torrents.stated.LISTED_FILES":

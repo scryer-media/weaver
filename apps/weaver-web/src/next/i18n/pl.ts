@@ -3197,6 +3197,8 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Odpytywanie trackerów, DHT i LSD o peery",
   "next.torrents.stated.FETCH_WAITING": "Brak peerów z trackerów",
+  "next.torrents.stated.COPY_FAILED":
+    "Zatrzymano: nie udało się skopiować danych pliku",
   "next.torrents.stated.LINKED_FILES":
     "Zatrzymano: pliki wspólne z innym torrentem",
   "next.torrents.stated.LISTED_FILES":

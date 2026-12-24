@@ -8,6 +8,7 @@
 use crate::persistence::sql_runtime::Commit;
 #[cfg(any(test, feature = "test-support"))]
 use crate::torrents::TorrentInsert;
+use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -1806,14 +1807,19 @@ impl TorrentService {
         self.queue_resume(torrent, now, true)
     }
 
-    // Stop the torrent for good, as its goal or a refusal does: its intent
-    // is written, and the ledger and peers as they stand, queued.
-    pub async fn stop_torrent(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
+    // Stop the torrent for good, `kept` saying what for: that is written,
+    // and the ledger and peers as they stand, queued.
+    pub async fn stop_torrent(
+        &self,
+        torrent: &mut Live,
+        kept: KeptIntent,
+        now: i64,
+    ) -> Option<Landing> {
         let job_id = torrent.record.job_id;
         torrent.settle(now);
-        torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Stopped));
+        torrent.keep_intent(kept);
         if let Err(error) = self
-            .db(move |db| db.update_torrent_intent(job_id, TorrentIntent::Stopped))
+            .db(move |db| db.update_torrent_intents(&[(kept, &[job_id])]))
             .await
         {
             tracing::warn!(job_id = job_id.0, error = %error, "could not keep a torrent's stop");

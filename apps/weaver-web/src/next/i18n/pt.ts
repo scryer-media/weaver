@@ -3109,6 +3109,8 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Pedindo pares a rastreadores, DHT e LSD",
   "next.torrents.stated.FETCH_WAITING": "Nenhum par dos rastreadores",
+  "next.torrents.stated.COPY_FAILED":
+    "Parado: não foi possível copiar os dados de um ficheiro",
   "next.torrents.stated.LINKED_FILES":
     "Parado: partilha ficheiros com outro torrent",
   "next.torrents.stated.LISTED_FILES":

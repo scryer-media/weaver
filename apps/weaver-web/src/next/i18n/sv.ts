@@ -3047,6 +3047,8 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Frågar spårare, DHT och LSD efter jämlikar",
   "next.torrents.stated.FETCH_WAITING": "Inga jämlikar från spårarna",
+  "next.torrents.stated.COPY_FAILED":
+    "Stoppad: det gick inte att kopiera data från en fil",
   "next.torrents.stated.LINKED_FILES":
     "Stoppad: delar filer med en annan torrent",
   "next.torrents.stated.LISTED_FILES":

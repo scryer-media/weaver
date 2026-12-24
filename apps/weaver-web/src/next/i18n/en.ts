@@ -3001,6 +3001,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Asking trackers, DHT and LSD for peers",
   "next.torrents.stated.FETCH_WAITING": "No peers from trackers",
+  "next.torrents.stated.COPY_FAILED": "Stopped: could not copy a file's data",
   "next.torrents.stated.LINKED_FILES":
     "Stopped: files shared with another torrent",
   "next.torrents.stated.LISTED_FILES":

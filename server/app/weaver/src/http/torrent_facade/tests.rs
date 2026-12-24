@@ -852,6 +852,39 @@ fn every_weaver_state_maps_to_one_client_state() {
             },
             "queuedDL",
         ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedUP",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        // A failed copy is a fault, complete or not.
+        (
+            TorrentView {
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);

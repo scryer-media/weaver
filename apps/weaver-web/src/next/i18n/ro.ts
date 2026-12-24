@@ -3173,6 +3173,8 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Se cer parteneri de la trackere, DHT și LSD",
   "next.torrents.stated.FETCH_WAITING": "Niciun partener de la trackere",
+  "next.torrents.stated.COPY_FAILED":
+    "Oprit: datele unui fișier nu au putut fi copiate",
   "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
   "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
   "next.torrents.stated.LISTERS_UNKNOWN":

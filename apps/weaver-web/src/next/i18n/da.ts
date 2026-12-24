@@ -3036,6 +3036,8 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Spørger trackere, DHT og LSD efter modparter",
   "next.torrents.stated.FETCH_WAITING": "Ingen modparter fra trackere",
+  "next.torrents.stated.COPY_FAILED":
+    "Stoppet: kunne ikke kopiere data fra en fil",
   "next.torrents.stated.LINKED_FILES":
     "Stoppet: deler filer med en anden torrent",
   "next.torrents.stated.LISTED_FILES":

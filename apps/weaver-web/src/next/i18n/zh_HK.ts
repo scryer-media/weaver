@@ -2811,6 +2811,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.torrents.stated.FETCH_TRACKERS": "正在向追蹤器尋找同路人",
   "next.torrents.stated.FETCH_DISCOVERY": "正在向追蹤器、DHT 及 LSD 尋找同路人",
   "next.torrents.stated.FETCH_WAITING": "追蹤器未提供任何同路人",
+  "next.torrents.stated.COPY_FAILED": "已停止：無法複製檔案的資料",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
   "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
   "next.torrents.stated.LISTERS_UNKNOWN":

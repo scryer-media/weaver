@@ -3166,6 +3166,8 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "Αναζήτηση peer από tracker, DHT και LSD",
   "next.torrents.stated.FETCH_WAITING": "Κανένα peer από tracker",
+  "next.torrents.stated.COPY_FAILED":
+    "Σταμάτησε: αδύνατη η αντιγραφή δεδομένων αρχείου",
   "next.torrents.stated.LINKED_FILES":
     "Σταμάτησε: κοινά αρχεία με άλλο torrent",
   "next.torrents.stated.LISTED_FILES":

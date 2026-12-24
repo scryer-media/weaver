@@ -3073,6 +3073,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY":
     "トラッカー、DHT、LSD にピアを問い合わせ中",
   "next.torrents.stated.FETCH_WAITING": "トラッカーからピアなし",
+  "next.torrents.stated.COPY_FAILED":
+    "停止: ファイルのデータをコピーできませんでした",
   "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
   "next.torrents.stated.LISTED_FILES":
     "停止: 他のトレントに同じファイルがあります",

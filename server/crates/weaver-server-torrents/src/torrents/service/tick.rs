@@ -21,7 +21,7 @@ use crate::torrents::sessions::{
 };
 use crate::torrents::status::{Engine, Held};
 use crate::torrents::store::TorrentStore;
-use crate::torrents::{FilePriority, UnpackEnd};
+use crate::torrents::{FilePriority, KeptIntent, UnpackEnd};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
@@ -1291,7 +1291,9 @@ impl TorrentService {
                         // The levels were stored before the copy; those
                         // memory still holds are stored back.
                         self.store_back(torrent, reopened.is_some()).await;
-                        landing = self.stop_torrent(torrent, now).await;
+                        landing = self
+                            .stop_torrent(torrent, KeptIntent::CopyFailed, now)
+                            .await;
                         torrent.copy_error = Some(Arc::new(error));
                     }
                 }
