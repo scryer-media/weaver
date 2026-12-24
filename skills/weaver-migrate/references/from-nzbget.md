@@ -13,10 +13,11 @@
 | Everything else (RSS, dupe settings) | not covered here; the Weaver web UI |
 
 First-run setup reads `nzbget.conf`, which the operator uploads in the web UI. A
-folder is saved only when it exists on the Weaver host under the same path; a
-category whose folder does not is saved without one. Weaver takes scripts from
-one folder: the first of NZBGet's that exists. NZBGet's queue and history are
-not imported.
+folder under `~/` is read under the home folder of the user Weaver runs as, and
+a category's relative folder under `DestDir`. A folder is saved only when it
+exists on the Weaver host under that path; a category whose folder does not is
+saved without one. Weaver takes scripts from one folder: the first of NZBGet's
+that exists. NZBGet's queue and history are not imported.
 
 A task becomes a schedule that is on. A server task is saved only when that
 server is in Weaver. A script task becomes a **disabled** job with the task's

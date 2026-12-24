@@ -15,6 +15,7 @@ use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries
 use weaver_server_core::settings::{SettingsSchedulesQueries, SharedConfig};
 use weaver_server_import::{ImportedScript, ScriptTrigger, TlsMode};
 
+use super::home::HomeFolder;
 use super::read::{ReadConfig, identity, read_config};
 use super::schedules::{self, Covered, NamedJobs, SavedParts, ServerIds};
 use super::types::{
@@ -50,7 +51,7 @@ pub(super) async fn preview(
     )
     .await;
     let db = ctx.data::<Database>()?.clone();
-    read_config(input, move |read| {
+    read_config(HomeFolder::of_request(ctx), input, move |read| {
         let jobs = Jobs::read(&db, &read)?;
         let entries: Vec<ScheduleEntry> = if read.schedules.is_empty() {
             Vec::new()

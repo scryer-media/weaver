@@ -13,7 +13,9 @@
 | Everything else (RSS, sorting, notifications) | not covered here; the Weaver web UI |
 
 First-run setup reads `sabnzbd.ini`, which the operator uploads in the web UI.
-A folder is saved only when it exists on the Weaver host under the same path; a
+A folder under `~/`, or a relative one, is read under the home folder of the
+user Weaver runs as; a category's relative folder is under the complete folder.
+A folder is saved only when it exists on the Weaver host under that path; a
 category whose folder does not is saved without one. A category's priority,
 post-processing level and `None` script do not carry over. SABnzbd's queue and
 history are not imported.

@@ -7,6 +7,7 @@
 
 mod apply;
 mod errors;
+mod home;
 mod preview;
 mod read;
 mod schedules;
@@ -15,6 +16,7 @@ mod types;
 use async_graphql::{Context, Object, Result};
 
 use crate::auth::AdminGuard;
+pub use home::HomeFolder;
 use types::{ClientConfigApplied, ClientConfigInput, ClientConfigPreview, ImportSection};
 
 #[derive(Default)]

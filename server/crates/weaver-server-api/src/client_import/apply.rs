@@ -25,6 +25,7 @@ use weaver_server_import::{
     LimitAction, LimitMatch, ScriptTrigger, TlsMode,
 };
 
+use super::home::HomeFolder;
 use super::read::{ConfigCategory, ConfigFolder, ReadConfig, TorrentChange, read_config};
 use super::schedules::{Covered, NamedJobs, ServerIds, new_entries, run_scripts, save_jobs};
 use super::types::{
@@ -51,7 +52,7 @@ pub(super) async fn apply(
     input: ClientConfigInput,
     sections: &[ImportSection],
 ) -> Result<ClientConfigApplied> {
-    let mut read = read_config(input, Ok).await?;
+    let mut read = read_config(HomeFolder::of_request(ctx), input, Ok).await?;
     let sections: BTreeSet<ImportSection> = sections.iter().copied().collect();
     // What scripts are and where they come from is changed only soon after
     // signing in. That is asked before anything is saved.

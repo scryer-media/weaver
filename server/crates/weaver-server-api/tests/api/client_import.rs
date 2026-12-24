@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::path::Path;
+
 use async_graphql::{Response, Variables};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerScope;
+use weaver_server_api::client_import::HomeFolder;
 use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget, Weekday};
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries,
@@ -12,7 +15,7 @@ use weaver_server_core::post_processing::instances::{
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 
-use crate::common::{TestHarness, assert_no_errors, response_data};
+use crate::common::{TestHarness, assert_no_errors, local_request, response_data};
 
 const SABNZBD: &str = include_str!("../../../weaver-server-import/tests/fixtures/sabnzbd.ini");
 const NZBGET: &str = include_str!("../../../weaver-server-import/tests/fixtures/nzbget.conf");
@@ -43,14 +46,34 @@ fn encode(file: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(file)
 }
 
+// The home folder of the user running the tests is never asked for.
+async fn execute(
+    harness: &TestHarness,
+    home: Option<&Path>,
+    query: &str,
+    variables: Value,
+) -> Response {
+    let request = local_request(query)
+        .data(HomeFolder::new(home.map(Path::to_path_buf)))
+        .variables(Variables::from_json(variables));
+    harness.schema.execute(request).await
+}
+
 async fn preview(harness: &TestHarness, input: Value) -> Response {
-    harness
-        .execute_with_variables(PREVIEW, Variables::from_json(json!({ "input": input })))
-        .await
+    execute(harness, None, PREVIEW, json!({ "input": input })).await
 }
 
 async fn previewed(harness: &TestHarness, input: Value, secrets: &[&str]) -> Value {
-    let response = preview(harness, input).await;
+    previewed_at(harness, None, input, secrets).await
+}
+
+async fn previewed_at(
+    harness: &TestHarness,
+    home: Option<&Path>,
+    input: Value,
+    secrets: &[&str],
+) -> Value {
+    let response = execute(harness, home, PREVIEW, json!({ "input": input })).await;
     assert_no_errors(&response);
     let answer = response_data(&response)["previewClientConfig"].clone();
     let text = answer.to_string();
@@ -61,15 +84,22 @@ async fn previewed(harness: &TestHarness, input: Value, secrets: &[&str]) -> Val
 }
 
 async fn applied(harness: &TestHarness, config: &str, sections: &[&str]) -> Vec<Value> {
-    let response = harness
-        .execute_with_variables(
-            APPLY,
-            Variables::from_json(json!({
-                "input": { "configBase64": encode(config) },
-                "sections": sections,
-            })),
-        )
-        .await;
+    applied_at(harness, None, config, sections).await
+}
+
+async fn applied_at(
+    harness: &TestHarness,
+    home: Option<&Path>,
+    config: &str,
+    sections: &[&str],
+) -> Vec<Value> {
+    let response = execute(
+        harness,
+        home,
+        APPLY,
+        json!({ "input": { "configBase64": encode(config) }, "sections": sections }),
+    )
+    .await;
     assert_no_errors(&response);
     response_data(&response)["applyClientConfig"]["sections"]
         .as_array()
@@ -855,4 +885,242 @@ async fn client_import_saves_a_scheduled_script_with_its_times() {
     assert_eq!(harness.db.script_instances().unwrap(), jobs);
     let answer = previewed(&harness, json!({ "configBase64": encode(&config) }), &[]).await;
     assert_eq!(states(&answer)[1], "ALREADY_SAVED");
+}
+
+// The path and the state of each folder of a preview.
+fn folder_rows(preview: &Value) -> Vec<(&str, &str)> {
+    preview["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|folder| {
+            (
+                folder["path"].as_str().unwrap(),
+                folder["state"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn category_rows(preview: &Value) -> Vec<(&str, &str)> {
+    preview["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|category| {
+            (
+                category["folder"].as_str().unwrap(),
+                category["folderState"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+const HOME_NZBGET: &str = "MainDir=~/Downloads
+DestDir=${MainDir}/dst
+InterDir=${MainDir}/inter
+NzbDir=~/nzb
+ScriptDir=~/scripts;/opt/absent
+Category1.Name=Series
+Category1.DestDir=~/series
+Category2.Name=Films
+Category2.DestDir=films
+";
+
+const HOME_SABNZBD: &str = "[misc]
+download_dir = Downloads/incomplete
+complete_dir = Downloads/complete
+dirscan_dir = ~/watch
+script_dir = scripts
+[categories]
+[[films]]
+dir = films
+[[series]]
+dir = ~/series
+";
+
+#[tokio::test]
+async fn client_import_completes_nzbget_folders_under_the_home_folder() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let complete = folder(&root, "Downloads/dst");
+    let films = folder(&root, "Downloads/dst/films");
+    let incomplete = folder(&root, "Downloads/inter");
+    let watch = folder(&root, "nzb");
+    let scripts = folder(&root, "scripts");
+    let series = folder(&root, "series");
+    let input = json!({ "configBase64": encode(HOME_NZBGET) });
+
+    let answer = previewed_at(&harness, Some(&home), input, &[]).await;
+    assert_eq!(answer["client"], "NZBGET");
+    assert_eq!(
+        folder_rows(&answer),
+        [
+            (complete.as_str(), "USABLE"),
+            (&incomplete, "USABLE"),
+            (&watch, "USABLE"),
+            (&scripts, "USABLE"),
+            ("/opt/absent", "MISSING"),
+        ]
+    );
+    assert_eq!(
+        category_rows(&answer),
+        [(series.as_str(), "USABLE"), (&films, "USABLE")]
+    );
+
+    let sections = applied_at(
+        &harness,
+        Some(&home),
+        HOME_NZBGET,
+        &["FOLDERS", "CATEGORIES"],
+    )
+    .await;
+    assert_eq!(sections[1], section("CATEGORIES", 2, 0, json!([])));
+    {
+        let config = harness.config.read().await;
+        assert_eq!(config.complete_dir.as_deref(), Some(complete.as_str()));
+        assert_eq!(
+            config.intermediate_dir.as_deref(),
+            Some(incomplete.as_str())
+        );
+        assert_eq!(
+            config
+                .categories
+                .iter()
+                .map(|category| category.dest_dir.as_deref())
+                .collect::<Vec<_>>(),
+            [Some(series.as_str()), Some(films.as_str())]
+        );
+    }
+    assert_eq!(
+        harness.db.post_processing_script_directory().unwrap(),
+        Path::new(&scripts)
+    );
+}
+
+#[tokio::test]
+async fn client_import_completes_sabnzbd_folders_under_the_home_folder() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let complete = folder(&root, "Downloads/complete");
+    let films = folder(&root, "Downloads/complete/films");
+    let incomplete = folder(&root, "Downloads/incomplete");
+    let watch = folder(&root, "watch");
+    let scripts = folder(&root, "scripts");
+    let series = folder(&root, "series");
+    let input = json!({ "configBase64": encode(HOME_SABNZBD) });
+
+    let answer = previewed_at(&harness, Some(&home), input, &[]).await;
+    assert_eq!(answer["client"], "SABNZBD");
+    assert_eq!(
+        folder_rows(&answer),
+        [
+            (complete.as_str(), "USABLE"),
+            (&incomplete, "USABLE"),
+            (&watch, "USABLE"),
+            (&scripts, "USABLE"),
+        ]
+    );
+    assert_eq!(
+        category_rows(&answer),
+        [(films.as_str(), "USABLE"), (&series, "USABLE")]
+    );
+
+    let sections = applied_at(
+        &harness,
+        Some(&home),
+        HOME_SABNZBD,
+        &["FOLDERS", "CATEGORIES"],
+    )
+    .await;
+    assert_eq!(sections[1], section("CATEGORIES", 2, 0, json!([])));
+    let config = harness.config.read().await;
+    assert_eq!(config.complete_dir.as_deref(), Some(complete.as_str()));
+    assert_eq!(
+        config.intermediate_dir.as_deref(),
+        Some(incomplete.as_str())
+    );
+    assert_eq!(
+        config
+            .categories
+            .iter()
+            .map(|category| category.dest_dir.as_deref())
+            .collect::<Vec<_>>(),
+        [Some(films.as_str()), Some(series.as_str())]
+    );
+}
+
+#[tokio::test]
+async fn client_import_shows_where_a_missing_home_folder_would_be() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let at = |name: &str| home.join(name).to_string_lossy().into_owned();
+    let input = json!({ "configBase64": encode(HOME_SABNZBD) });
+
+    let answer = previewed_at(&harness, Some(&home), input, &[]).await;
+    assert_eq!(
+        folder_rows(&answer),
+        [
+            (at("Downloads/complete").as_str(), "MISSING"),
+            (&at("Downloads/incomplete"), "MISSING"),
+            (&at("watch"), "MISSING"),
+            (&at("scripts"), "MISSING"),
+        ]
+    );
+    assert_eq!(
+        category_rows(&answer),
+        [
+            (at("Downloads/complete/films").as_str(), "MISSING"),
+            (&at("series"), "MISSING"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn client_import_keeps_folders_as_written_without_a_home_folder() {
+    let harness = TestHarness::new().await;
+    let input = json!({ "configBase64": encode(HOME_SABNZBD) });
+
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(
+        folder_rows(&answer),
+        [
+            ("Downloads/complete", "MISSING"),
+            ("Downloads/incomplete", "MISSING"),
+            ("~/watch", "MISSING"),
+            ("scripts", "MISSING"),
+        ]
+    );
+    assert_eq!(
+        category_rows(&answer),
+        [("films", "MISSING"), ("~/series", "MISSING")]
+    );
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn client_import_keeps_the_folders_of_a_windows_config_as_written() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let config = r"[misc]
+download_dir = Downloads\incomplete
+complete_dir = D:\Downloads
+dirscan_dir = \\nas\watch
+script_dir = ~
+";
+
+    let input = json!({ "client": "SABNZBD", "configBase64": encode(config) });
+    let answer = previewed_at(&harness, Some(root.path()), input, &[]).await;
+    assert_eq!(
+        folder_rows(&answer),
+        [
+            (r"D:\Downloads", "MISSING"),
+            (r"Downloads\incomplete", "MISSING"),
+            (r"\\nas\watch", "MISSING"),
+            (root.path().to_str().unwrap(), "USABLE"),
+        ]
+    );
 }

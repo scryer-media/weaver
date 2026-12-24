@@ -16,6 +16,7 @@ use weaver_server_import::{
 };
 
 use super::errors::ClientConfigError;
+use super::home::HomeFolder;
 use super::types::{
     ClientConfigInput, ImportFolderKind, ImportFolderState, ImportSkipReason, ImportTorrentSetting,
     InvalidReason,
@@ -139,6 +140,7 @@ fn display_limit<T: ToString>(limit: &Limit<T>) -> String {
 /// runtime. An upload past the largest a config may be is refused before any
 /// of it is decoded.
 pub(super) async fn read_config<T: Send + 'static>(
+    home: HomeFolder,
     input: ClientConfigInput,
     with: impl FnOnce(ReadConfig) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -151,10 +153,11 @@ pub(super) async fn read_config<T: Send + 'static>(
     {
         return Err(ClientConfigError::TooLarge.into());
     }
-    spawn_blocking_with(move || with(decode_and_read(&input)?), |error| error).await
+    spawn_blocking_with(move || with(decode_and_read(&home, &input)?), |error| error).await
 }
 
 fn decode_and_read(
+    home: &HomeFolder,
     input: &ClientConfigInput,
 ) -> std::result::Result<ReadConfig, ClientConfigError> {
     let config = decode(&input.config_base64)?;
@@ -172,7 +175,7 @@ fn decode_and_read(
             categories: categories.as_deref(),
         },
     )?;
-    Ok(ReadConfig::of(client, plan))
+    Ok(ReadConfig::of(home, client, plan))
 }
 
 fn decode(file: &str) -> std::result::Result<Vec<u8>, ClientConfigError> {
@@ -182,7 +185,7 @@ fn decode(file: &str) -> std::result::Result<Vec<u8>, ClientConfigError> {
 }
 
 impl ReadConfig {
-    fn of(client: SourceClient, plan: ImportPlan) -> Self {
+    fn of(home: &HomeFolder, client: SourceClient, plan: ImportPlan) -> Self {
         let mut skipped = Skipped::default();
         for skip in &plan.skipped {
             skipped.count(skip.reason.into(), 1);
@@ -202,10 +205,11 @@ impl ReadConfig {
                 ) => false,
             });
         }
-        let categories = categories(client, &plan, &mut skipped);
+        let folders = folders(home, client, plan.folders, &mut skipped);
+        let categories = categories(home, client, &folders, &plan.categories, &mut skipped);
         Self {
             client,
-            folders: folders(plan.folders, &mut skipped),
+            folders,
             categories,
             limits: ImportedLimits {
                 download: storable_rate(plan.limits.download, &mut skipped),
@@ -255,8 +259,8 @@ impl Skipped {
     }
 }
 
-// Whether a folder is there is asked of the disk itself: a relative path or
-// one under `~/` is the other client's to complete, so it is no folder here.
+// Whether a folder is there is asked of the disk itself. A path still relative
+// here could not be completed, so it is no folder.
 fn look_up(path: String) -> FolderAt {
     let folder = Path::new(&path);
     let state = if !folder.is_absolute() {
@@ -271,7 +275,12 @@ fn look_up(path: String) -> FolderAt {
     FolderAt { path, state }
 }
 
-fn folders(folders: ImportedFolders, skipped: &mut Skipped) -> Vec<ConfigFolder> {
+fn folders(
+    home: &HomeFolder,
+    client: SourceClient,
+    folders: ImportedFolders,
+    skipped: &mut Skipped,
+) -> Vec<ConfigFolder> {
     let mut found: Vec<ConfigFolder> = [
         (ImportFolderKind::Complete, folders.complete),
         (ImportFolderKind::Incomplete, folders.incomplete),
@@ -281,7 +290,7 @@ fn folders(folders: ImportedFolders, skipped: &mut Skipped) -> Vec<ConfigFolder>
     .filter_map(|(kind, path)| {
         Some(ConfigFolder {
             kind,
-            at: look_up(path?),
+            at: look_up(home.complete(client, path?)),
         })
     })
     .collect();
@@ -290,7 +299,9 @@ fn folders(folders: ImportedFolders, skipped: &mut Skipped) -> Vec<ConfigFolder>
     for path in scripts
         .split([',', ';'])
         .map(str::trim)
-        .filter(|path| !path.is_empty() && seen.insert(*path))
+        .filter(|path| !path.is_empty())
+        .map(|path| home.complete(client, path.to_owned()))
+        .filter(|path| seen.insert(path.clone()))
     {
         let known = found
             .iter()
@@ -302,23 +313,25 @@ fn folders(folders: ImportedFolders, skipped: &mut Skipped) -> Vec<ConfigFolder>
         }
         found.push(ConfigFolder {
             kind: ImportFolderKind::Scripts,
-            at: look_up(path.to_owned()),
+            at: look_up(path),
         });
     }
     found
 }
 
 fn categories(
+    home: &HomeFolder,
     client: SourceClient,
-    plan: &ImportPlan,
+    folders: &[ConfigFolder],
+    categories: &[ImportedCategory],
     skipped: &mut Skipped,
 ) -> Vec<ConfigCategory> {
-    let complete = plan
-        .folders
-        .complete
-        .as_deref()
+    let complete = folders
+        .iter()
+        .find(|folder| folder.kind == ImportFolderKind::Complete)
+        .map(|folder| folder.at.path.as_str())
         .filter(|complete| Path::new(complete).is_absolute());
-    plan.categories
+    categories
         .iter()
         .filter_map(|category| {
             // SABnzbd's `*` is every other job's defaults, not a category.
@@ -328,31 +341,17 @@ fn categories(
             }
             count_lost(category, skipped);
             let folder = match client {
-                SourceClient::Sabnzbd => under(complete, category.folder.as_deref()),
-                SourceClient::Nzbget => category.folder.clone(),
-                SourceClient::Qbittorrent => under(complete, category.save_path.as_deref()),
+                SourceClient::Sabnzbd | SourceClient::Nzbget => &category.folder,
+                SourceClient::Qbittorrent => &category.save_path,
             };
             Some(ConfigCategory {
                 name: category.name.clone(),
-                folder: folder.map(look_up),
+                folder: folder
+                    .clone()
+                    .map(|folder| look_up(home.complete_category(client, complete, folder))),
             })
         })
         .collect()
-}
-
-// A category's folder as the client completes it: a relative one is under the
-// folder for complete jobs.
-fn under(complete: Option<&str>, folder: Option<&str>) -> Option<String> {
-    let folder = folder?;
-    Some(match complete {
-        Some(complete) if Path::new(folder).is_relative() && !folder.starts_with('~') => {
-            Path::new(complete)
-                .join(folder)
-                .to_string_lossy()
-                .into_owned()
-        }
-        _ => folder.to_owned(),
-    })
 }
 
 // What a category sets that a Weaver category has no setting for.
