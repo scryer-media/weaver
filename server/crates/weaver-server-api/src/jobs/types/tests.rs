@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_core::JobStatus;
+use weaver_server_core::jobs::feed_verdict::FeedStop;
 use weaver_server_core::jobs::ids::JobId;
 
 fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
@@ -143,6 +144,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -595,13 +597,97 @@ fn job_status_gql_maps_checking_to_verifying() {
 
 #[test]
 fn queue_item_surfaces_unhealthy_attention() {
-    let mut job = base_job(JobStatus::Downloading);
-    job.failed_bytes = 1234;
-    job.health = 875;
-    let item = queue_item_from_job(&job);
-    let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "UNHEALTHY_ARTICLES");
-    assert!(attention.message.contains("1234"));
+    let stops = [
+        FeedStop::Health {
+            health: 700,
+            critical: 850,
+            sampled: None,
+        },
+        FeedStop::FirstArticles {
+            missing: 10,
+            total: 12,
+        },
+    ];
+    for stop in stops {
+        for state in [
+            weaver_server_core::DownloadState::Downloading,
+            weaver_server_core::DownloadState::Queued,
+        ] {
+            let mut job = base_job(JobStatus::Downloading);
+            job.download_state = state;
+            job.failed_bytes = 1234;
+            job.health = 700;
+            job.feed_stop = Some(stop.clone());
+            let item = queue_item_from_job(&job);
+            let attention = item.attention.expect("attention should exist");
+            assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
+            assert_eq!(
+                attention.message,
+                "1234 bytes are currently missing or unhealthy for this item"
+            );
+            assert_eq!(attention.lost_bytes, Some(1234));
+        }
+    }
+}
+
+// What recovery may still cover asks nothing of the operator, waiting or
+// downloading: the item's failed bytes and health already say it.
+#[test]
+fn a_loss_recovery_can_cover_raises_no_attention() {
+    for state in [
+        weaver_server_core::DownloadState::Downloading,
+        weaver_server_core::DownloadState::Queued,
+    ] {
+        let mut job = base_job(JobStatus::Downloading);
+        job.download_state = state;
+        job.failed_bytes = 100;
+        job.health = 900;
+        let item = queue_item_from_job(&job);
+        assert_eq!(item.attention, None);
+        assert_eq!(item.failed_bytes, 100);
+    }
+}
+
+// The code is typed inside the server and answers with the released word.
+#[tokio::test]
+async fn attention_answers_its_released_codes() {
+    struct Query(QueueAttention);
+    #[async_graphql::Object]
+    impl Query {
+        async fn attention(&self) -> &QueueAttention {
+            &self.0
+        }
+    }
+    for (code, word) in [
+        (AttentionCode::JobFailed, "JOB_FAILED"),
+        (AttentionCode::Attention, "ATTENTION"),
+        (AttentionCode::Cancelled, "CANCELLED"),
+        (AttentionCode::WaitingForVolumes, "WAITING_FOR_VOLUMES"),
+        (AttentionCode::AwaitingRepair, "AWAITING_REPAIR"),
+        (AttentionCode::UnhealthyArticles, "UNHEALTHY_ARTICLES"),
+    ] {
+        let schema = async_graphql::Schema::new(
+            Query(QueueAttention {
+                code,
+                message: "words".to_string(),
+                lost_bytes: None,
+            }),
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        );
+        let answer = schema
+            .execute("{ attention { code message lostBytes } }")
+            .await
+            .into_result()
+            .unwrap();
+        assert_eq!(
+            answer.data.into_json().unwrap(),
+            serde_json::json!({
+                "attention": { "code": word, "message": "words", "lostBytes": null }
+            })
+        );
+        assert_eq!(serde_json::to_value(code).unwrap(), word);
+    }
 }
 
 #[test]
@@ -623,7 +709,7 @@ fn queue_item_exposes_waiting_post_state_attention() {
     assert_eq!(item.state, QueueItemState::Downloading);
     assert_eq!(item.post_state, QueuePostState::WaitingForVolumes);
     let attention = item.attention.expect("attention should exist");
-    assert_eq!(attention.code, "WAITING_FOR_VOLUMES");
+    assert_eq!(attention.code, AttentionCode::WaitingForVolumes);
 }
 
 #[test]

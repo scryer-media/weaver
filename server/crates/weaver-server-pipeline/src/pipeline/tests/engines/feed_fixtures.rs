@@ -243,3 +243,9 @@ pub fn given_up_bytes(pipeline: &Pipeline) -> (u64, u64, u64) {
             .map_or(0, GivenUp::abandoned_bytes),
     )
 }
+
+// Why the post was given up, as the job's queue row says it.
+pub fn reported_stop(pipeline: &Pipeline) -> Option<String> {
+    let stop = pipeline.job_report(JOB)?.feed_stop?;
+    Some(stop.to_string())
+}

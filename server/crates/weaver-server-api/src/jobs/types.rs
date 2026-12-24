@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 
-use async_graphql::{Enum, InputObject, SimpleObject, Upload};
+use async_graphql::{ComplexObject, Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -322,10 +322,48 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
+/// What an attention object says of its item. `as_str` is its one conversion
+/// to the released `code`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttentionCode {
+    JobFailed,
+    Attention,
+    Cancelled,
+    WaitingForVolumes,
+    AwaitingRepair,
+    UnhealthyArticles,
+}
+
+impl AttentionCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::JobFailed => "JOB_FAILED",
+            Self::Attention => "ATTENTION",
+            Self::Cancelled => "CANCELLED",
+            Self::WaitingForVolumes => "WAITING_FOR_VOLUMES",
+            Self::AwaitingRepair => "AWAITING_REPAIR",
+            Self::UnhealthyArticles => "UNHEALTHY_ARTICLES",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(complex)]
 pub struct QueueAttention {
-    pub code: String,
+    #[graphql(skip)]
+    pub code: AttentionCode,
     pub message: String,
+    /// The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
+    #[serde(default)]
+    pub lost_bytes: Option<u64>,
+}
+
+#[ComplexObject]
+impl QueueAttention {
+    async fn code(&self) -> &'static str {
+        self.code.as_str()
+    }
 }
 
 /// Kind of manual queue move. Offset carries its distance in the mutation's
@@ -2584,38 +2622,44 @@ fn attention_for_live_job(
     if let Some(error) = &info.error {
         return Some(QueueAttention {
             code: match state {
-                QueueItemState::Failed => "JOB_FAILED".to_string(),
-                _ => "ATTENTION".to_string(),
+                QueueItemState::Failed => AttentionCode::JobFailed,
+                _ => AttentionCode::Attention,
             },
             message: error.clone(),
+            lost_bytes: None,
         });
     }
 
     match info.post_state {
         weaver_server_core::PostState::WaitingForVolumes => {
             return Some(QueueAttention {
-                code: "WAITING_FOR_VOLUMES".to_string(),
+                code: AttentionCode::WaitingForVolumes,
                 message: "Waiting for additional archive volumes before extraction can continue"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         weaver_server_core::PostState::AwaitingRepair => {
             return Some(QueueAttention {
-                code: "AWAITING_REPAIR".to_string(),
+                code: AttentionCode::AwaitingRepair,
                 message: "Waiting for verification or repair before extraction can resume"
                     .to_string(),
+                lost_bytes: None,
             });
         }
         _ => {}
     }
 
-    if info.failed_bytes > 0 && state != QueueItemState::Completed {
+    // A loss recovery may still cover is no reason to act: only one the feed
+    // gave the post up over is.
+    if info.feed_stop.is_some() && state != QueueItemState::Completed {
         return Some(QueueAttention {
-            code: "UNHEALTHY_ARTICLES".to_string(),
+            code: AttentionCode::UnhealthyArticles,
             message: format!(
                 "{} bytes are currently missing or unhealthy for this item",
                 info.failed_bytes
             ),
+            lost_bytes: Some(info.failed_bytes),
         });
     }
 

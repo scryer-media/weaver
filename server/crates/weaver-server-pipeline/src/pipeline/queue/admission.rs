@@ -300,6 +300,7 @@ pub fn initial_info(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: spec.files.len() as u32,
         completed_files: 0,

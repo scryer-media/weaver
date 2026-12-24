@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use weaver_server_core::jobs::JobsDownloadSummaryPersistenceQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::{
     AsyncOperationState, AsyncOperationTargetState,
     HistoryDeleteOperationSummary as CoreHistoryDeleteOperationSummary,
@@ -17,8 +18,9 @@ use weaver_server_core::{
 
 use crate::jobs::release_display::release_display_info;
 use crate::jobs::types::{
-    Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter, ProtocolGql,
-    QueueAttention, QueueFilterInput, QueueItemState, matches_attribute_filter_prepared,
+    AttentionCode, Attribute, DuplicateSummaryInfo, JobOutcome, JobStatusGql, PreparedQueueFilter,
+    ProtocolGql, QueueAttention, QueueFilterInput, QueueItemState,
+    matches_attribute_filter_prepared,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -942,20 +944,22 @@ fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
 }
 
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {
-    if row.status.eq_ignore_ascii_case("cancelled") {
+    if HistoryStatus::parse(&row.status) == Some(HistoryStatus::Cancelled) {
         return Some(QueueAttention {
-            code: "CANCELLED".to_string(),
+            code: AttentionCode::Cancelled,
             message: "item was cancelled".to_string(),
+            lost_bytes: None,
         });
     }
 
     row.error_message.as_ref().map(|message| QueueAttention {
         code: if state == QueueItemState::Failed {
-            "JOB_FAILED".to_string()
+            AttentionCode::JobFailed
         } else {
-            "ATTENTION".to_string()
+            AttentionCode::Attention
         },
         message: message.clone(),
+        lost_bytes: None,
     })
 }
 

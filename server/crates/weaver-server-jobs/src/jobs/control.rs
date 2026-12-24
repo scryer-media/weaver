@@ -656,6 +656,10 @@ pub struct JobInfo {
     // counter, which knows nothing of the repairs and discards that answered
     // its misses.
     pub health: u32,
+    // Why the feed gave the post up, once its loss is past what recovery can
+    // make whole. `None` while recovery may cover what is lost.
+    #[serde(default)]
+    pub feed_stop: Option<crate::jobs::feed_verdict::FeedStop>,
     // Files the settlement dropped from the delivery, with the bytes each one
     // took out of the accounting. Empty for every job that discarded nothing.
     #[serde(default)]
@@ -771,6 +775,7 @@ impl std::fmt::Debug for JobInfo {
             phase_progress,
             failed_bytes,
             health,
+            feed_stop,
             terminal_discards,
             total_files,
             completed_files,
@@ -815,6 +820,7 @@ impl std::fmt::Debug for JobInfo {
             .field("phase_progress", phase_progress)
             .field("failed_bytes", failed_bytes)
             .field("health", health)
+            .field("feed_stop", feed_stop)
             .field("terminal_discards", terminal_discards)
             .field("total_files", total_files)
             .field("completed_files", completed_files)

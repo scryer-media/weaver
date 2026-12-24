@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, broadcast};
 
 use crate::jobs::types::{
-    PersistedQueueEvent, QueueDeliveryStage, QueueDownloadState, QueueEvent, QueueEventKind,
-    QueueItem, QueueItemState, QueuePhase, QueuePostState, QueueWaitReason, encode_event_cursor,
-    global_queue_state, queue_event_from_record, queue_item_from_job,
+    AttentionCode, PersistedQueueEvent, QueueDeliveryStage, QueueDownloadState, QueueEvent,
+    QueueEventKind, QueueItem, QueueItemState, QueuePhase, QueuePostState, QueueWaitReason,
+    encode_event_cursor, global_queue_state, queue_event_from_record, queue_item_from_job,
 };
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::events::model::PipelineEvent;
@@ -34,7 +34,7 @@ type DetailSignature = (
     Option<String>,
     Option<i64>,
 );
-type AttentionSignature = Option<(String, String)>;
+type AttentionSignature = Option<(AttentionCode, String)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProgressSignature {
     overall_bucket: u8,
@@ -556,7 +556,7 @@ fn queue_event_detail_signature(item: &QueueItem) -> DetailSignature {
 fn queue_event_attention_signature(item: &QueueItem) -> AttentionSignature {
     item.attention
         .as_ref()
-        .map(|value| (value.code.clone(), value.message.clone()))
+        .map(|value| (value.code, value.message.clone()))
 }
 
 fn queue_event_progress_signature(item: &QueueItem) -> ProgressSignature {
@@ -647,6 +647,7 @@ mod tests {
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 1,

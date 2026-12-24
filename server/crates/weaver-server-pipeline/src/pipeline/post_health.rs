@@ -1515,6 +1515,9 @@ impl Pipeline {
         warn!(job_id = job_id.0, reason = %stop, "post given up: files that lost an article are no longer fetched");
         self.post_probes.dead.insert(job_id, stop);
         self.abandon_dead_files(job_id);
+        // The job's row says so: a round's answer books nothing that would
+        // have its report written.
+        self.reports_due.insert(job_id);
     }
 
     // A dead post's file with a missing article is abandoned: every article
