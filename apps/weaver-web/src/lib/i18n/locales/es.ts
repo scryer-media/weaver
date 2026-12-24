@@ -91,7 +91,8 @@ const es: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Quitar archivo",
   "upload.rejected": "La subida fue rechazada por el servidor.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "La subida preparada ha caducado. Vuelve a añadir el archivo.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Cuota de salida",

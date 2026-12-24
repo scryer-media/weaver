@@ -91,7 +91,8 @@ const ko: LocaleDictionary = {
   "upload.priorityHigh": "높음",
   "upload.removeFile": "파일 제거",
   "upload.rejected": "업로드가 서버에서 거부되었습니다.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "준비된 업로드가 만료되었습니다. 파일을 다시 추가하세요.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "송신 할당량",
