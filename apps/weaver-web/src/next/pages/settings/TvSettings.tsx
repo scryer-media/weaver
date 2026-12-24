@@ -9,7 +9,14 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { Link, useBlocker, useLocation, useNavigate } from "react-router";
+import {
+  Link,
+  NavigationType,
+  useBlocker,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
 import {
   remoteColumn,
@@ -235,14 +242,18 @@ function PanelColumn({
         ?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(covering)}"]`)
         ?.focus();
   }, [covering]);
-  useLayoutEffect(() => {
+  // A page of the group that led on to a panel is not what is open now.
+  const ledOn =
+    useNavigationType() === NavigationType.Push && place.kind === "panel";
+  const comeBack = useEffectEvent(() => {
     if (leftGroup === null) return;
     const row = list.current?.querySelector<HTMLElement>(
-      `[data-group="${leftGroup}"]`,
+      ledOn ? '[aria-current="page"]' : `[data-group="${leftGroup}"]`,
     );
     leftGroup = null;
     row?.focus();
-  }, []);
+  });
+  useLayoutEffect(() => comeBack(), []);
   return (
     <nav
       ref={list}

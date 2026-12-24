@@ -477,6 +477,20 @@ test("Networking takes the whole screen, its diagram's boxes open their editors,
   await close();
 });
 
+test("a page of Networking that leads on to another panel leaves the remote on that panel's row", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/proxies").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("action-i2p-router").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("settings-nav").waitFor();
+  assert.equal(await path(page), "/settings/torrents/i2p");
+  await focusOn(page, "tv-settings-torrents/general");
+  await close();
+});
+
 test("up from a page comes to the tab that is open, not the one nearest above", async () => {
   const { page, close } = await open();
   await settings(page);
