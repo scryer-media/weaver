@@ -95,7 +95,8 @@ export function TvFigures({
     <div
       data-testid={tvIds.figures}
       className={cn(
-        "flex flex-none gap-6 border-b border-wv-card-line bg-wv-card py-3.5",
+        // A path that takes two lines leaves the figures on one line.
+        "flex flex-none items-end gap-6 border-b border-wv-card-line bg-wv-card py-3.5",
         STRIP,
       )}
     >
@@ -117,7 +118,9 @@ export function TvFigures({
 function Figure({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0 flex-1">
-      <div className={cn("truncate text-wv-muted", TEXT_SMALL)}>{label}</div>
+      <div className={cn("[overflow-wrap:anywhere] text-wv-muted", TEXT_SMALL)}>
+        {label}
+      </div>
       <div className="truncate text-[length:calc(var(--spacing)*6)] leading-[1.4] font-semibold">
         {children}
       </div>

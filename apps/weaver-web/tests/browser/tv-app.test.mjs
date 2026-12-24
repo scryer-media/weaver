@@ -295,6 +295,29 @@ test("the queue's lines tell each download's kind, size, speed and state", async
   await close();
 });
 
+test("with no bytes left to fetch, the line under the queue says why", async () => {
+  const { page, close } = await open();
+  const line = page.locator("[data-tv-footer]");
+  for (const [counts, words] of [
+    [[{ state: "PAUSED", count: 4 }], "Paused"],
+    [
+      [
+        { state: "STALLED", count: 1 },
+        { state: "SEEDING", count: 3 },
+      ],
+      "Stalled",
+    ],
+    [[{ state: "EXTRACTING", count: 4 }], "0 B left"],
+  ]) {
+    await page.evaluate(
+      (counts) => window.androidFixture.nothingLeft(counts),
+      counts,
+    );
+    await line.getByText(words, { exact: true }).waitFor();
+  }
+  await close();
+});
+
 test("a press on a line opens its actions, Back closes them onto the line", async () => {
   const { page, close } = await open();
   await row(page, 2).getByRole("button").focus();
@@ -332,12 +355,15 @@ test("a press on a line opens its actions, Back closes them onto the line", asyn
 
 test("Details opens the job from its line, and Back returns to the line", async () => {
   const { page, close } = await open();
+  const before = await page.evaluate(() => history.length);
   await row(page, 2).getByRole("button").focus();
   await page.keyboard.press("Enter");
   await focusOn(page, "context-menu-item-open");
   await page.keyboard.press("Enter");
   await page.getByTestId("tv-lead").waitFor();
   assert.equal(await page.getByTestId("tv-lead").textContent(), "62%");
+  // Back's next stop is the page the line was noted on, not the panel's place.
+  assert.equal(await page.evaluate(() => history.length), before + 1);
   // The rail still marks Downloads as the place.
   assert.equal(
     await page.getByTestId("nav-downloads").getAttribute("aria-current"),
@@ -410,6 +436,8 @@ test("a seeding torrent leads with its ratio, and its trackers show no passkey",
   await page.getByTestId("tv-swarm").focus();
   await page.keyboard.press("Enter");
   await page.getByTestId("tv-peer-0").waitFor();
+  // It opens on what can be done here, not on the way out.
+  await focusOn(page, "tv-reannounce");
   assert.match(
     await page.getByTestId("tv-tracker-0").textContent(),
     /^tracker\.fixture\.invalid.*Working/,
@@ -744,6 +772,48 @@ test("Monitoring's tabs are the ones of the other pages", async () => {
   await close();
 });
 
+/** What within `testId` is cut off instead of shown whole. */
+const cut = (page, testId) =>
+  page.getByTestId(testId).evaluate((area) =>
+    [area, ...area.querySelectorAll("*")]
+      .filter((part) => part.scrollWidth > part.clientWidth + 1)
+      .filter((part) => getComputedStyle(part).overflowX !== "visible")
+      .map((part) => part.textContent),
+  );
+
+test("the pipeline's figures and the storage paths show whole", async () => {
+  const { page, close } = await open({ path: "/monitoring/engine" });
+  const pipeline = page.getByTestId("monitoring-pipeline");
+  await pipeline.getByText(/downloads, \d+ repairs$/).waitFor();
+  assert.deepEqual(await cut(page, "monitoring-pipeline"), []);
+
+  const free = (path, gigabytes) => ({
+    labels: [path],
+    path,
+    error: null,
+    drive: null,
+    capacityCaveat: null,
+    capacity: {
+      totalBytes: gigabytes * 4 * 1024 ** 3,
+      usedBytes: gigabytes * 3 * 1024 ** 3,
+      freeBytes: gigabytes * 1024 ** 3,
+    },
+  });
+  await answer(page, "StorageVolumes", {
+    systemInfo: {
+      configuredStorage: [
+        free("/data/user/0/media.example.weaver/files/weaver/intermediate", 7),
+        free("/storage/emulated/0/Android/data/media.example.weaver/files", 9),
+      ],
+    },
+  });
+  await page.evaluate(() => window.androidFixture.navigate("/"));
+  const figures = page.getByTestId("tv-figures");
+  await figures.getByText(/^\/storage\/emulated/).waitFor();
+  assert.deepEqual(await cut(page, "tv-figures"), []);
+  await close();
+});
+
 test("the rail leads to the tab that is open", async () => {
   const { page, close } = await open({ path: "/monitoring" });
   await page.getByTestId("monitoring-tab-torrents").click();
@@ -773,6 +843,34 @@ test("a table wider than the page is read across with the arrows", async () => {
   assert.equal(await left(), 200);
   await page.keyboard.press("ArrowLeft");
   assert.equal(await left(), 0);
+  await close();
+});
+
+test("down stops at the end of a page whose last control is scrolled out of sight", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const box = document.createElement("div");
+    box.setAttribute("role", "dialog");
+    box.style.cssText = "position:fixed;inset:0;padding-top:100px";
+    box.innerHTML =
+      '<button data-testid="above">Above</button><div data-remote-scroll style="overflow-y:auto;height:400px"><button data-testid="last">Last</button><div style="height:600px">Text</div></div>';
+    document.body.append(box);
+    box.querySelector('[data-testid="last"]').focus();
+  });
+  const seen = () =>
+    page.evaluate(() => [
+      document.activeElement.dataset.testid,
+      document.activeElement.parentElement.scrollTop,
+    ]);
+  await page.keyboard.press("ArrowDown");
+  const end = await seen();
+  assert.equal(end[0], "last");
+  assert.ok(end[1] > 200, `scrolled only ${end[1]}px`);
+  await page.keyboard.press("ArrowDown");
+  assert.deepEqual(await seen(), end);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  assert.equal((await seen())[0], "above");
   await close();
 });
 

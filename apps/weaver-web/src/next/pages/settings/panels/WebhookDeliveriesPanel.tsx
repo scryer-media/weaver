@@ -19,6 +19,7 @@ import {
 } from "../../../features/webhooks/OutcomeMark";
 import type { WebhookName } from "../../../features/webhooks/types";
 import { useCursorPages } from "../../../features/webhooks/use-cursor-pages";
+import { eventLabel } from "../../../features/webhooks/words";
 import {
   PanelControls,
   SettingsBlocks,
@@ -114,6 +115,7 @@ export function WebhookDeliveriesPanel() {
       ) : undefined,
       rows: (pages.rows ?? []).map((delivery) => {
         const at = formatDate(delivery.at);
+        const event = eventLabel(t, delivery.event);
         const status = delivery.httpStatus ?? EM_DASH;
         const duration =
           delivery.durationMs === null
@@ -121,9 +123,9 @@ export function WebhookDeliveriesPanel() {
             : formatRunDuration(delivery.durationMs);
         return {
           id: String(delivery.id),
-          searchText: delivery.event,
+          searchText: event,
           touch: {
-            name: delivery.event,
+            name: event,
             status: (
               <OutcomeStatus
                 outcome={delivery.outcome}
@@ -155,8 +157,8 @@ export function WebhookDeliveriesPanel() {
             <Cell key="at" mono className="text-wv-muted" title={at}>
               {at}
             </Cell>,
-            <Cell key="event" mono title={delivery.event}>
-              {delivery.event}
+            <Cell key="event" title={event}>
+              {event}
             </Cell>,
             <OutcomeMark
               key="outcome"

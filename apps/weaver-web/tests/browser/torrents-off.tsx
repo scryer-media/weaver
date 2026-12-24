@@ -97,7 +97,7 @@ Object.assign(window, {
 let settings = {
   seeding: null,
   uploadCap: null,
-  torrent: { enabled: presence?.enabled ?? true },
+  torrent: { enabled: presence?.enabled ?? true, stunServer: "" },
 };
 // An empty queue: Downloads shows its empty state.
 const emptyPage = {

@@ -78,6 +78,8 @@ export function Card({
     <div
       className={cn(
         "mx-3 flex-none overflow-hidden rounded-wv-card border wv-touch:first:mt-3 border-wv-card-edge bg-wv-card",
+        // A row's focus ring is drawn inside it: it turns the card's corners.
+        "[&>*:first-child]:rounded-t-[inherit] [&>*:last-child]:rounded-b-[inherit]",
         className,
       )}
     >

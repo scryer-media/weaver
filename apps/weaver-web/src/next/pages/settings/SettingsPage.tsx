@@ -225,6 +225,8 @@ export function SettingsScreen({
     setFlagsState((current) =>
       current.saves === next.saves &&
       current.dirty === next.dirty &&
+      current.edited === next.edited &&
+      current.fate === next.fate &&
       current.busy === next.busy &&
       current.status === next.status &&
       current.failed === next.failed

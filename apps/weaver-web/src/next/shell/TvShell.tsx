@@ -70,7 +70,7 @@ export function TvShell({
         {...remoteRegion("rail")}
         className="flex min-h-0 w-75 flex-none flex-col border-r border-wv-line-strong bg-wv-rail py-[var(--wv-safe-y)]"
       >
-        <Rail place={tvPlace ?? placeOf(pathname)} />
+        <Rail place={tvPlace ?? placeOf(pathname)} open={placeOf(pathname)} />
       </aside>
       <div
         {...remoteRegion("page")}
@@ -114,7 +114,15 @@ const ENTRY =
   "flex h-12.5 flex-none cursor-pointer items-center gap-3.5 rounded-[calc(var(--spacing)*3)] px-4 text-left text-[length:calc(var(--spacing)*4.75)]";
 
 /** The rail's own content, drawn again only as a count or the speed moves. */
-const Rail = memo(function Rail({ place }: { place: TvPlace | null }) {
+const Rail = memo(function Rail({
+  place,
+  open,
+}: {
+  /** The entry that is lit. */
+  place: TvPlace | null;
+  /** The screen that is open; a job's page is none of them. */
+  open: TvPlace | null;
+}) {
   const t = useTranslate();
   const { version, historyCount } = useNextData("version", "historyCount");
   const downloadCount = useNextDataSelector(
@@ -159,6 +167,8 @@ const Rail = memo(function Rail({ place }: { place: TvPlace | null }) {
             <Link
               key={screen.to}
               to={screen.to}
+              // Its own entry starts a screen over; Back still leaves it.
+              replace={screen.to === open}
               aria-current={isActive ? "page" : undefined}
               data-testid={testIds.navLink(screen.icon)}
               className={cn(

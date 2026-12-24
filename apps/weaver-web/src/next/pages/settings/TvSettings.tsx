@@ -13,6 +13,7 @@ import { Link, useBlocker, useLocation, useNavigate } from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
 import { remoteColumn, remoteRegion, remoteTabs } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
 import { PAGE_SCALE, TV_SCALE, TvScroll } from "../../components/tv";
 import { STRIP, TvAction, TvTabs } from "../../components/tv-page";
@@ -126,22 +127,29 @@ export function TvSettings({
  * it is asked about, as a form is.
  */
 function useDraftQuestion(
-  { flags: { dirty }, onRevert }: PanelBar,
+  { flags: { dirty, edited = dirty, fate }, onRevert }: PanelBar,
   name: string,
 ): ReactNode {
   const navigate = useNavigate();
   const root = useRef<HTMLElement>(null);
   // Where the draft is being left for, when that is not Back.
   const onward = useRef<(() => void) | null>(null);
+  // The draft was saved by what moves on: there is nothing to ask about.
+  const saved = useRef<"no" | "blocked" | "moving">("no");
   // Back takes the draft's own layer off, and is no navigation yet.
   const { state: move, reset } = useBlocker(
     ({ historyAction, currentLocation, nextLocation }) => {
-      if (
-        !dirty ||
-        historyAction === "POP" ||
-        nextLocation.pathname === currentLocation.pathname
-      )
+      if (!edited || historyAction === "POP" || saved.current === "moving")
         return false;
+      const becomes: DraftFate =
+        nextLocation.pathname !== currentLocation.pathname
+          ? "dropped"
+          : (fate?.(
+              new URLSearchParams(currentLocation.search),
+              new URLSearchParams(nextLocation.search),
+            ) ?? "kept");
+      if (becomes === "kept") return false;
+      saved.current = becomes === "saved" ? "blocked" : "no";
       onward.current = () =>
         void navigate(nextLocation, {
           replace: historyAction === "REPLACE",
@@ -151,8 +159,8 @@ function useDraftQuestion(
     },
   );
   const { leave, question } = useUnsavedQuestion({
-    form: { edited: dirty },
-    open: dirty,
+    form: { edited },
+    open: edited,
     root,
     name,
     onLeave: () => {
@@ -160,13 +168,23 @@ function useDraftQuestion(
       leaveLayers(onward.current ?? (() => window.history.back()));
     },
   });
-  useBackDismiss(dirty, () => {
+  useBackDismiss(edited, () => {
     onward.current = null;
     return leave();
   });
   const ask = useEffectEvent(() => {
     reset?.();
-    leave();
+    const go = onward.current;
+    if (saved.current === "no" || go === null) {
+      leave();
+      return;
+    }
+    // It takes the place of the form, once the draft's layer is off it.
+    leaveLayers(() => {
+      saved.current = "moving";
+      go();
+      saved.current = "no";
+    });
   });
   useEffect(() => {
     if (move === "blocked") ask();

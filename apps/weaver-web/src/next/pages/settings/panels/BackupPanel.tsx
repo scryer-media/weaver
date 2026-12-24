@@ -337,6 +337,9 @@ export function BackupPanel() {
   const [busy, setBusy] = useState(false);
   const [backupGeneration, setBackupGeneration] = useState(0);
   const createAction = useBackupAdminAction();
+  const [storedEdited, setStoredEdited] = useState(false);
+  // A new round starts the stored settings over from what is saved.
+  const [storedRound, setStoredRound] = useState(0);
 
   // The TV has no files to restore from, and nowhere to keep a download.
   const files = !onTv();
@@ -363,6 +366,10 @@ export function BackupPanel() {
   usePanelStatus(
     errorLine ?? createAction.error ?? note,
     error !== null || createAction.error !== null,
+    {
+      edited: storedEdited,
+      revert: () => setStoredRound((round) => round + 1),
+    },
   );
 
   useEffect(() => {
@@ -855,7 +862,11 @@ export function BackupPanel() {
       </PanelControls>
 
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
-      <StoredBackups generation={backupGeneration} />
+      <StoredBackups
+        key={storedRound}
+        generation={backupGeneration}
+        onEdited={setStoredEdited}
+      />
       {createAction.reauthentication}
 
       <ConfirmDialog

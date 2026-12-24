@@ -60,3 +60,6 @@ export function watchEdits(form: HTMLElement): {
     },
   };
 }
+
+/** What becomes of a draft when its panel goes to another query. */
+export type DraftFate = "kept" | "saved" | "dropped";

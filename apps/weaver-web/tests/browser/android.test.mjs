@@ -665,14 +665,20 @@ test("focus follows a row the queue moves", async () => {
   await context.close();
 });
 
-test("focus comes back to a control that was disabled while it worked", async () => {
+test("focus goes to a control nearby while its own is disabled, and comes back", async () => {
   const { page, context, errors } = await open();
   const limit = page.getByTestId("tv-speed-limit");
   await limit.focus();
   await limit.evaluate((button) => {
     button.disabled = true;
   });
-  await page.waitForFunction(() => document.activeElement === document.body);
+  // It goes on at once, with no key pressed, to one that can be used.
+  await page.waitForFunction(
+    (limit) =>
+      document.activeElement !== limit &&
+      document.activeElement.matches("button, a[href], input, [tabindex]"),
+    await limit.elementHandle(),
+  );
   await limit.evaluate((button) => {
     button.disabled = false;
   });
@@ -691,7 +697,13 @@ test("focus moves on when a control is disabled and then taken away", async () =
   await limit.evaluate((button) => {
     button.disabled = true;
   });
-  await page.waitForFunction(() => document.activeElement === document.body);
+  // It goes on at once, with no key pressed, to one that can be used.
+  await page.waitForFunction(
+    (limit) =>
+      document.activeElement !== limit &&
+      document.activeElement.matches("button, a[href], input, [tabindex]"),
+    await limit.elementHandle(),
+  );
   await limit.evaluate((button) => button.remove());
   await page.waitForFunction(
     () =>
@@ -1414,7 +1426,7 @@ test("on a TV a field reached with the arrows calls up the keyboard only on OK",
   const host = page.getByLabel("Host");
   await host.waitFor();
   await page.keyboard.press("ArrowRight");
-  const port = page.getByLabel("Port");
+  const port = page.getByLabel("Port", { exact: true });
   await page.waitForFunction(
     () => document.activeElement?.getAttribute("aria-label") === "Port",
   );
@@ -1446,7 +1458,7 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
     query: "screen=first-run",
   });
   await toProvider(page);
-  const port = page.getByLabel("Port");
+  const port = page.getByLabel("Port", { exact: true });
   const tls = page.getByRole("switch", { name: "Encrypted connection (TLS)" });
   await port.waitFor();
   assert.equal(await port.inputValue(), "563");

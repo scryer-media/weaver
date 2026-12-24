@@ -45,6 +45,7 @@ import {
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
+import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
 import { filterBlocks, type SearchRegistry } from "./search";
@@ -1107,10 +1108,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
 
 /* -------------------------------------------------------------------- shell */
 
+export type DraftFateAt = (
+  from: URLSearchParams,
+  to: URLSearchParams,
+) => DraftFate;
+
 export interface PanelFlags {
   /** The panel is edited as a draft: Save and Revert have something to act on. */
   saves: boolean;
   dirty: boolean;
+  /**
+   * Whether leaving loses something typed, where that is not the same as
+   * having something to save: a new record as it was offered has not been
+   * edited.
+   */
+  edited?: boolean;
+  /** What a move to another query of its panel does to a draft; it is kept unless this says not. */
+  fate?: DraftFateAt;
   busy: boolean;
   /** Replaces the status bar's "All changes saved" — a result, or a failure. */
   status: ReactNode;
@@ -1316,6 +1330,8 @@ export function PanelControls({ children }: { children: ReactNode }) {
  */
 export function usePanelState({
   dirty,
+  edited = dirty,
+  fate,
   busy = false,
   status = null,
   failed = false,
@@ -1323,6 +1339,9 @@ export function usePanelState({
   revert,
 }: {
   dirty: boolean;
+  edited?: boolean;
+  /** One function for good: a fresh one each render would publish each time. */
+  fate?: DraftFateAt;
   busy?: boolean;
   status?: ReactNode;
   failed?: boolean;
@@ -1341,9 +1360,9 @@ export function usePanelState({
 
   useEffect(() => {
     if (active) {
-      setFlags({ saves: true, dirty, busy, status, failed });
+      setFlags({ saves: true, dirty, edited, fate, busy, status, failed });
     }
-  }, [active, busy, dirty, failed, setFlags, status]);
+  }, [active, busy, dirty, edited, failed, fate, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
@@ -1367,23 +1386,43 @@ export function usePanelState({
  *
  * The list-shaped panels write the moment a dialog is confirmed, so Save and
  * Revert have nothing to act on — but a sync report or a failed delete still
- * belongs in the status bar.
+ * belongs in the status bar. One with a Save of its own beside its fields names
+ * those as `edits`: leaving them loses what was typed.
  */
-export function usePanelStatus(status: ReactNode, failed = false): void {
-  const { setFlags } = useShell();
+export function usePanelStatus(
+  status: ReactNode,
+  failed = false,
+  edits?: { edited: boolean; revert: () => void },
+): void {
+  const { actionsRef, setFlags } = useShell();
   const active = useSettingsPanelActive();
+  const edited = edits?.edited ?? false;
+
+  useEffect(() => {
+    if (active && edits) {
+      actionsRef.current = { save: () => {}, revert: edits.revert };
+    }
+  });
 
   useEffect(() => {
     if (active) {
-      setFlags({ saves: false, dirty: false, busy: false, status, failed });
+      setFlags({
+        saves: false,
+        dirty: false,
+        edited,
+        busy: false,
+        status,
+        failed,
+      });
     }
-  }, [active, failed, setFlags, status]);
+  }, [active, edited, failed, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
       return;
     }
-    return () =>
+    return () => {
+      actionsRef.current = null;
       setFlags({
         saves: false,
         dirty: false,
@@ -1391,7 +1430,8 @@ export function usePanelStatus(status: ReactNode, failed = false): void {
         status: null,
         failed: false,
       });
-  }, [active, setFlags]);
+    };
+  }, [actionsRef, active, setFlags]);
 }
 
 /**

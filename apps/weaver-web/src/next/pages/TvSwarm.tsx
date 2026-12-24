@@ -83,8 +83,9 @@ export function TvSwarm({
   noteId?: number;
 }) {
   const t = useTranslate();
-  const back = useRef<HTMLButtonElement>(null);
-  useTvPageFocus(back);
+  // The lines of trackers and peers hold no control.
+  const first = useRef<HTMLButtonElement>(null);
+  useTvPageFocus(first);
   const now = useNow(1000, true);
   const [{ fetching }, reannounce] = useMutation(REANNOUNCE_TORRENT_MUTATION);
   const { peers } = useTorrentPeers(torrent);
@@ -102,10 +103,11 @@ export function TvSwarm({
       noteId={noteId}
       footer={
         <TvFooter>
-          <TvAction ref={back} testId={tvIds.back} onClick={onBack}>
+          <TvAction testId={tvIds.back} onClick={onBack}>
             {t("next.firstRun.back")}
           </TvAction>
           <TvAction
+            ref={first}
             className="ml-auto"
             disabled={fetching}
             testId={tvIds.reannounce}

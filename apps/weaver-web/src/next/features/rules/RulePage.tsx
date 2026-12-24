@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { EmptyState } from "@/next/components/chrome";
 import { SecondaryButton } from "@/next/components/controls";
-import { Tabs } from "@/next/components/Tabs";
+import { PanelTabs } from "@/next/components/panel-tabs";
 import type {
   RequestFailure,
   RuleDetail,
@@ -162,7 +162,7 @@ export function RulePage({
   };
   return (
     <>
-      <Tabs
+      <PanelTabs
         tabs={[
           { id: "rule", label: t("next.rules.column.rule") },
           {

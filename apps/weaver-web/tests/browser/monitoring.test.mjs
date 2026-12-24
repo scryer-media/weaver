@@ -156,3 +156,31 @@ test("on a touch screen the overview takes two columns from 54rem of width and o
   assert.equal(errors.length, 0, errors.join("\n"));
   await context.close();
 });
+
+test("with every job paused the overview says so, and not that nothing is left", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+  });
+  page.setDefaultTimeout(0);
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === baseUrl
+      ? route.continue()
+      : route.abort(),
+  );
+  await page.goto(
+    `${baseUrl}/tests/browser/monitoring.html?dashboard=overview&full&paused`,
+  );
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("*")].some(
+      (node) => node.childElementCount === 0 && /^6 /.test(node.textContent),
+    ),
+  );
+  const note = await page.evaluate(
+    () =>
+      [...document.querySelectorAll("*")].find(
+        (node) => node.childElementCount === 0 && /^6 /.test(node.textContent),
+      ).textContent,
+  );
+  assert.match(note, /Paused$/);
+  await page.close();
+});

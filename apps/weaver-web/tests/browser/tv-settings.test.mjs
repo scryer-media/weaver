@@ -155,7 +155,9 @@ const ROWS = [
   "tv-settings-torrents/general",
   "tv-settings-networking/overview",
   "tv-settings-schedules",
+  "tv-settings-rules",
   "tv-settings-scripts/configuration",
+  "tv-settings-webhooks/configuration",
   "tv-settings-watch-folder",
   "tv-settings-backup",
   "tv-settings-devices",
@@ -238,6 +240,136 @@ test("Settings opens on the way in from a browser, and one Back leaves it", asyn
   await close();
 });
 
+test("Settings' own entry in the rail starts it over, and one Back still leaves it", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "general");
+  await page.getByTestId("field-maxRetries").waitFor();
+  await press(page, "ArrowLeft", "nav-settings");
+  await page.keyboard.press("Enter");
+  await at(page, "/settings");
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+test("turning torrents on shows the routes they opened, each in full, and offers no import of files", async () => {
+  const { page, close } = await open();
+  const answer = (name, data) =>
+    page.evaluate(
+      ([name, data]) => window.androidFixture.answer(name, data),
+      [name, data],
+    );
+  const settingsWith = (enabled) => ({
+    seeding: null,
+    uploadCap: null,
+    torrent: { enabled, stunServer: "" },
+  });
+  const route = {
+    key: "96db",
+    scopes: [
+      { scope: "DEFAULT", name: null },
+      { scope: "CATEGORY", name: "linux images" },
+    ],
+    open: false,
+    listenAddress: null,
+    utp: true,
+    mappings: [],
+    externalAddresses: [],
+    reason: "TORRENTS_DISABLED",
+    resolvedBy: null,
+    exposure: null,
+  };
+  await answer("TorrentSettings", { settings: settingsWith(false) });
+  await answer("TorrentRoutes", { torrentRoutes: [route] });
+  await answer("TrackerRules", { trackerRules: [] });
+  await settings(page);
+  await panel(page, "torrents/general");
+  await press(page, "ArrowRight", "field-enableTorrents");
+  assert.equal(
+    await page.getByTestId("tv-settings-pages-tab-torrents/import").count(),
+    0,
+  );
+  await page.keyboard.press("Enter");
+  await focusOn(page, "confirm-dismiss");
+  const address = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:19467";
+  await answer("TorrentSettings", { settings: settingsWith(true) });
+  await answer("UpdateTorrentSettings", {
+    updateSettings: settingsWith(true),
+  });
+  await answer("TorrentRoutes", {
+    torrentRoutes: [
+      { ...route, open: true, reason: null, listenAddress: address },
+    ],
+  });
+  await press(page, "ArrowRight", "confirm-accept");
+  await page.keyboard.press("Enter");
+  const shown = page.getByTestId("row-torrentRoutes-96db");
+  await shown.getByText(`${address} TCP+uTP`).waitFor();
+  // The switch stands where the button was, and has the focus it had.
+  await focusOn(page, "field-enabled");
+  assert.equal(await shown.getByText("Torrents disabled").count(), 0);
+  assert.deepEqual(
+    await shown.evaluate((row) =>
+      [...row.querySelectorAll("*")]
+        .filter((part) => part.scrollWidth > part.clientWidth + 1)
+        .filter((part) => getComputedStyle(part).overflow === "hidden")
+        .map((part) => part.textContent),
+    ),
+    [],
+  );
+  await close();
+});
+
+test("a host added to a tracker rule leaves focus on the field for the next one", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("TorrentSettings", {
+      settings: {
+        seeding: null,
+        uploadCap: null,
+        torrent: { enabled: true, stunServer: "" },
+      },
+    });
+    answer("TorrentRoutes", { torrentRoutes: [] });
+    answer("TrackerRules", { trackerRules: [] });
+  });
+  await settings(page);
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/torrents/general"),
+  );
+  await page.getByTestId("add-trackerRules").focus();
+  await page.keyboard.press("Enter");
+  const form = page.getByRole("dialog");
+  await form.getByRole("radio", { name: "Public Tracker" }).focus();
+  await page.keyboard.press("Enter");
+  const host = form.getByPlaceholder("tracker.example").last();
+  await host.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("linux.example");
+  await form.getByRole("button", { name: "Add", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await form.getByText("linux.example").first().waitFor();
+  assert.ok(await host.evaluate((field) => document.activeElement === field));
+  assert.equal(await host.inputValue(), "");
+  await close();
+});
+
+test("a section's note is shown in full, on as many lines as it needs", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await page.evaluate(() => window.androidFixture.navigate("/settings/backup"));
+  const note = page.getByText("Keeps three backups", { exact: false });
+  await note.first().waitFor();
+  assert.ok(
+    await note
+      .first()
+      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+  );
+  await close();
+});
+
 test("anywhere but on a TV, Settings opens on General", async () => {
   for (const form of [null, "tablet", "phone"]) {
     const { page, close } = await open({ form });
@@ -277,6 +409,21 @@ test("a group's pages are tabs over its panel, and one Back still leaves Setting
       .getByTestId("tv-settings-scripts/configuration")
       .getAttribute("aria-current"),
     "page",
+  );
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+test("passing over a number field is no edit: nothing to save, and Back does not ask", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "scripts/configuration");
+  await page.getByTestId("field-concurrency").focus();
+  await press(page, "ArrowUp", "field-executionEnabled");
+  assert.equal(
+    await page.locator('[data-testid="settings-save"]:enabled').count(),
+    0,
   );
   await page.goBack();
   await page.getByTestId("queue-tab-all").waitFor();
@@ -693,6 +840,104 @@ const discard = async (page) => {
   await question(page).waitFor({ state: "detached" });
 };
 
+test("the I2P router's settings, with a Save of their own, are not left edited without a question", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("I2pStatus", {
+      i2pRouterStatus: {
+        state: "OFF",
+        reason: null,
+        supported: true,
+        changePending: false,
+        outboundOnly: false,
+        sourceIssues: [],
+        counters: null,
+      },
+    });
+    answer("I2pSettings", {
+      i2pRouterSettings: {
+        inheritInbound: true,
+        inheritOutbound: true,
+        inboundKib: null,
+        outboundKib: null,
+        autoMemory: true,
+        autoTcp: true,
+        autoUdp: true,
+        autoAddresses: true,
+        maxMemoryMib: 512,
+        profile: {
+          memoryMib: 64,
+          tcpMaxLinks: 32,
+          udpMaxLinks: 64,
+          maxAddresses: 4,
+          workers: 1,
+        },
+        memoryMib: 64,
+        tcpMaxLinks: 32,
+        udpMaxLinks: 64,
+        maxAddresses: 4,
+        socketCeiling: 100,
+        ipv4: true,
+        ipv6: false,
+        listenPort: null,
+        publicEndpoint: null,
+        reachability: "AUTO",
+        relay: null,
+        dnsProfileId: null,
+      },
+    });
+  });
+  await settings(page);
+  await page.evaluate(() =>
+    window.androidFixture.navigate("/settings/torrents/i2p"),
+  );
+  const ipv6 = page.getByTestId("field-ipv6");
+  await ipv6.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("[data-testid='field-ipv6']")
+        .getAttribute("aria-checked") === "true",
+  );
+  // The panel's own button is the one that saves.
+  assert.equal(await page.getByTestId("settings-save").count(), 0);
+  await backAsks(page);
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  assert.equal(await ipv6.getAttribute("aria-checked"), "true");
+  await backAsks(page);
+  await press(page, "ArrowRight", "confirm-accept");
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => !location.pathname.endsWith("/settings/torrents/i2p"),
+  );
+  await close();
+});
+
+test("a backup folder typed and not saved is not left without a question", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await page.evaluate(() => window.androidFixture.navigate("/settings/backup"));
+  const path = page.getByTestId("field-backupPath");
+  await path.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/spare");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-testid='field-backupPath']").value ===
+      "/spare",
+  );
+  await backAsks(page);
+  await discard(page);
+  await page.waitForFunction(
+    () => !location.pathname.endsWith("/settings/backup"),
+  );
+  await close();
+});
+
 test("Back from an edited form asks first, on Keep editing, and leaves an unedited one", async () => {
   const { page, close } = await open();
   await settings(page);
@@ -816,6 +1061,307 @@ test("another page chosen over an edited draft asks first, and one Back still le
   await close();
 });
 
+test("a rule as it was offered is left without a question, and an edited one asks on every way out", async () => {
+  const { page, close } = await open();
+  const enter = async (testId) => {
+    await page.getByTestId(testId).focus();
+    await page.keyboard.press("Enter");
+  };
+  await settings(page);
+  await panel(page, "rules");
+  await enter("add-rules");
+  await focusOn(page, "field-rule-blank");
+  await enter("rule-template-option-tag-private");
+  await focusOn(page, "field-rule-name");
+  // BACK is the way back, and no button says so.
+  assert.equal(await page.getByTestId("field-rules-back").count(), 0);
+  // It can be saved as it stands, and nothing typed is lost by leaving it.
+  assert.equal(await page.getByTestId("settings-save").isEnabled(), true);
+  await page.goBack();
+  await page.getByTestId("rule-template-option-tag-private").waitFor();
+  assert.equal(await question(page).count(), 0);
+
+  await enter("rule-template-option-tag-private");
+  await page.getByTestId("field-rule-name").focus();
+  await type(page, " too");
+  await page.goBack();
+  await asked(page);
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  assert.match(await page.getByTestId("field-rule-name").inputValue(), / too$/);
+  await page.goBack();
+  await asked(page);
+  await discard(page);
+  await page.getByTestId("rule-template-option-tag-private").waitFor();
+  await page.goBack();
+  await page.getByTestId("rules-tab-actions").waitFor();
+
+  // Saved, the new rule opens as a rule: that is no way out.
+  await enter("add-rules");
+  await enter("rule-template-option-tag-private");
+  await page.getByTestId("field-rule-name").focus();
+  await type(page, " kept");
+  await enter("settings-save");
+  await page.getByTestId("rule-tab-revisions").waitFor();
+  assert.equal(await question(page).count(), 0);
+  // The page is drawn anew, and focus is in it, not in the list beside it.
+  await page.waitForFunction(() => {
+    const focused = document.activeElement;
+    return (
+      focused?.matches("button, input") === true &&
+      focused.closest("[data-remote-column], aside") === null
+    );
+  });
+  // Its other tabs keep an edit.
+  await page.getByTestId("field-rule-name").focus();
+  await type(page, " again");
+  await enter("rule-tab-actions");
+  await page.waitForFunction(() => location.search.includes("view=actions"));
+  assert.equal(await question(page).count(), 0);
+  // BACK leaves the rule, not the tab for the one before it.
+  await enter("rule-tab-rule");
+  await page.waitForFunction(() => !location.search.includes("view="));
+  await page.goBack();
+  await asked(page);
+  await discard(page);
+  // The templates it was made from are not on the way back to the list.
+  const on = (testId) =>
+    page.waitForFunction(
+      (testId) => document.activeElement?.dataset.testid === testId,
+      testId,
+    );
+  await on("add-rules");
+  await page.locator("[data-testid^='row-rules-']").first().focus();
+  const row = await page.evaluate(() => document.activeElement.dataset.testid);
+  await page.keyboard.press("Enter");
+  await page.getByTestId("rule-tab-revisions").waitFor();
+  await page.goBack();
+  await on(row);
+  await enter("rules-tab-actions");
+  await page.waitForFunction(() => location.search === "?view=actions");
+  await page.goBack();
+  // Out of Settings, and not to its other tab.
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+/** Settings at the one webhook there is, sent for two events. */
+async function webhooks(page) {
+  const events = ["JOB_DOWNLOADED", "TORRENT_ADDED"];
+  await page.evaluate((events) => {
+    const { answer } = window.androidFixture;
+    answer("Webhooks", {
+      webhooks: {
+        webhooks: [
+          {
+            id: 1,
+            name: "Notify",
+            enabled: true,
+            events,
+            destination: "https://hooks.example.invalid",
+            lastDelivery: null,
+          },
+        ],
+        nextAfter: null,
+      },
+    });
+    answer("WebhookEventFacts", {
+      webhookEventFacts: events.map((event) => ({ event, facts: [] })),
+    });
+  }, events);
+  await settings(page);
+  await panel(page, "webhooks/configuration");
+}
+/** The test of that webhook, open. */
+async function webhookTest(page) {
+  await page
+    .getByTestId("row-webhooks-1")
+    .getByRole("button", { name: "More actions" })
+    .focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("webhook-test").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-webhookTestEvent");
+}
+
+test("the arrows go down a dialog from its field to its action, not to Close", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await webhookTest(page);
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "webhook-test-send");
+  await close();
+});
+
+test("a webhook's events and a rule's facts and outputs are told in words", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  const row = page.getByTestId("row-webhooks-1");
+  await row.waitFor();
+  assert.match(await row.textContent(), /All files downloaded \+1/);
+  await webhookTest(page);
+  assert.equal(
+    await page.getByTestId("field-webhookTestEvent").textContent(),
+    "All files downloaded",
+  );
+  await page.goBack();
+
+  await page.evaluate(() => window.androidFixture.navigate("/settings/rules"));
+  for (const testId of ["add-rules", "rule-template-option-tag-private"]) {
+    await page.getByTestId(testId).focus();
+    await page.keyboard.press("Enter");
+  }
+  await page.getByTestId("section-rule-when").waitFor();
+  assert.match(
+    await page.getByTestId("section-rule-when").textContent(),
+    /Private/,
+  );
+  assert.match(
+    await page.getByTestId("section-rule-then").textContent(),
+    /Add tag/,
+  );
+  await close();
+});
+
+test("RSS names its own rules apart from the page called Rules", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rss");
+  const section = page.getByTestId("section-rules");
+  await section.waitFor();
+  assert.match(await section.textContent(), /^Feed rules/);
+  await close();
+});
+
+test("the tabs inside a panel are the TV's own", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rules");
+  const strip = page.locator("[data-tv-strip]").filter({
+    has: page.getByTestId("rules-tab-actions"),
+  });
+  await strip.waitFor();
+  const box = await page.getByTestId("rules-tab-list").boundingBox();
+  assert.ok(box.height >= 44, `${box.height}`);
+  await press(page, "ArrowRight", "add-rules");
+  await press(page, "ArrowUp", "rules-tab-list");
+  await press(page, "ArrowRight", "rules-tab-actions");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => location.search === "?view=actions");
+  await close();
+});
+
+test("the arrows go past a rule's code until OK opens it, and out of it again", async () => {
+  const { page, close } = await open();
+  const enter = async (testId) => {
+    await page.getByTestId(testId).focus();
+    await page.keyboard.press("Enter");
+  };
+  await settings(page);
+  await panel(page, "rules");
+  await enter("add-rules");
+  await enter("rule-template-option-tag-private");
+  await enter("rule-editor-tab-REGO");
+  const code = page.getByRole("textbox", { name: "Rego", exact: true });
+  await code.waitFor();
+  // The code a builder rule makes is only read.
+  await press(page, "ArrowDown", "field-rule-edit-as-rego");
+  await press(page, "ArrowDown", "field-rule-source");
+  await press(page, "ArrowUp", "field-rule-edit-as-rego");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-rule-edit-as-rego").waitFor({
+    state: "detached",
+  });
+  // The editor that takes its place takes the focus, and is all on screen.
+  await focusOn(page, "field-rule-source");
+  await page.waitForFunction(() => {
+    const box = document
+      .querySelector("[data-testid='field-rule-source']")
+      .getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight;
+  });
+
+  await page.getByTestId("rule-editor-tab-REGO").focus();
+  await press(page, "ArrowDown", "field-rule-source");
+  // Focus alone calls up no keyboard.
+  assert.equal(await code.getAttribute("contenteditable"), "false");
+  await press(page, "ArrowUp", "rule-editor-tab-REGO");
+  await press(page, "ArrowDown", "field-rule-source");
+
+  await page.keyboard.press("Enter");
+  assert.equal(await code.getAttribute("contenteditable"), "true");
+  const before = await code.innerText();
+  await page.keyboard.type("#");
+  assert.equal(await code.innerText(), `#${before}`);
+  // The keyboard leaves the line being typed in sight.
+  await page.keyboard.press("Control+End");
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".cm-activeLine").getBoundingClientRect().bottom <=
+      innerHeight,
+  );
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.keyboard.press("Control+Home");
+  // The cursor goes a line down and up again, and then there is no line left.
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "field-rule-source");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Home");
+  await focusOn(page, "field-rule-source");
+  await press(page, "ArrowUp", "rule-editor-tab-REGO");
+  await press(page, "ArrowDown", "field-rule-source");
+  assert.equal(await code.getAttribute("contenteditable"), "false");
+  await close();
+});
+
+test("the ring on a card turns the card's corners", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rules");
+  await page.getByTestId("add-rules").focus();
+  await page.keyboard.press("Enter");
+  const card = page.getByTestId("field-rule-blank");
+  await card.waitFor();
+  const radii = await card.evaluate((button) => [
+    getComputedStyle(button).borderRadius,
+    getComputedStyle(button.parentElement).borderRadius,
+  ]);
+  assert.notEqual(radii[1], "0px");
+  assert.equal(radii[0], radii[1]);
+  await close();
+});
+
+test("a form that opens before its fields are read starts on its first field", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "webhooks/configuration");
+  await page.getByTestId("add-webhooks").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("field-webhookName").waitFor();
+  await focusOn(page, "field-webhookName");
+  await close();
+});
+
+test("an arrow with nothing that way in a dialog is not left to the WebView", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "webhooks/configuration");
+  await page.getByTestId("add-webhooks").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-webhookName");
+  await press(page, "ArrowDown", "field-webhookMethod-option-POST");
+  await page.evaluate(() =>
+    window.addEventListener("keydown", (event) => {
+      window.arrowKept = event.defaultPrevented;
+    }),
+  );
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.evaluate(() => window.arrowKept), true);
+  await focusOn(page, "field-webhookMethod-option-POST");
+  await close();
+});
+
 test("a whole screen's draft is asked about, and Discard returns to its row", async () => {
   const { page, close } = await open();
   await page.evaluate(() =>
@@ -850,6 +1396,26 @@ test("a whole screen's draft is asked about, and Discard returns to its row", as
     await discard(page);
     await page.getByTestId("settings-nav").waitFor();
     await focusOn(page, "tv-settings-networking/overview");
+  }
+  await close();
+});
+
+test("the sign-in provider's route is not drawn, listed or offered: the app has no sign-in", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  const diagram = page.getByTestId("flow-diagram");
+  await diagram.waitFor();
+  await page.getByTestId("flow-box-endpoint-server:8").waitFor();
+  assert.equal(await page.getByText("Sign-in provider").count(), 0);
+  assert.equal(await page.locator('[data-testid*="sign-in"]').count(), 0);
+  for (const other of ["routes", "speed"]) {
+    await page.evaluate(
+      (path) => window.androidFixture.navigate(path),
+      `/settings/networking/${other}`,
+    );
+    await page.getByText("news-8.fixture.invalid").first().waitFor();
+    assert.equal(await page.getByText("Sign-in provider").count(), 0, other);
   }
   await close();
 });

@@ -57,6 +57,7 @@ import {
   tvTorrentFiles,
   tvTorrents,
 } from "./tv-jobs";
+import { rulesAnswer } from "./rules-api";
 import { applyRss, tvNetworkFlow, tvNetworking, tvRss } from "./tv-settings";
 import "@/next/fonts.css";
 import "@/next/theme.css";
@@ -212,6 +213,11 @@ Object.assign(fixture, {
         job.id === id ? { ...job, ...fields } : job,
       ),
     );
+    for (const follower of queueFollowers) follower(queuePage);
+  },
+  // The queue with nothing left to fetch, its jobs in these states.
+  nothingLeft: (stateCounts: QueueStateCount[]) => {
+    queuePage = { ...queuePage, stateCounts, remainingBytes: 0 };
     for (const follower of queueFollowers) follower(queuePage);
   },
   torrent: (id: number) => tvTorrents.find((torrent) => torrent.id === id),
@@ -473,7 +479,37 @@ const answers: Record<string, unknown> = {
   },
   FirstRunConnections: { proxyProfiles: [] },
   Categories: { categories: [] },
-  SystemInfo: { systemInfo: { configuredStorage: [] } },
+  SystemInfo: {
+    systemInfo: {
+      version: "0.0.0",
+      uptimeSeconds: 60,
+      deployment: "fixture",
+      operatingSystem: "fixture",
+      architecture: "aarch64",
+      databaseEngine: "sqlite",
+      compute: {
+        physicalCores: 4,
+        logicalCores: 4,
+        cgroupLimit: null,
+        decoderTier: "neon",
+        simdFeatures: [],
+        kernels: [],
+      },
+      memory: {
+        totalBytes: 8 * 1024 ** 3,
+        availableAtStartupBytes: 4 * 1024 ** 3,
+        cgroupLimitBytes: null,
+        effectiveLimitBytes: 8 * 1024 ** 3,
+      },
+      primaryStorage: {
+        storageClass: "ssd",
+        filesystem: "ext4",
+        startupRandomReadIops: 90_000,
+      },
+      volumes: [],
+      configuredStorage: [],
+    },
+  },
   FirstRunScripts: {
     postProcessingSettings: scriptSetup,
     scriptRuntimes: [scriptRuntime("PYTHON"), scriptRuntime("GO")],
@@ -509,6 +545,12 @@ if (TV_SETTINGS) {
       tvNetworking.platformNetworking.maxWireguardInstances = count;
     },
   });
+  answers.WebhookEventFacts = {
+    webhookEventFacts: [{ event: "JOB_FINISHED", facts: [] }],
+  };
+  answers.WebhookRoutes = {
+    webhookRoutes: [{ kind: "DEFAULT", feedId: null, feedName: null }],
+  };
   answers.Networking = tvNetworking;
   answers.NetworkFlow = { networkFlow: tvNetworkFlow };
   answers.SpeedTest = {
@@ -653,6 +695,9 @@ const client = new Client({
               ? answers[name]
               : (deviceMutations[name]?.(operation.variables as never) ??
                 applyRss(name, operation.variables) ??
+                (TV_SETTINGS
+                  ? rulesAnswer(name, operation.variables)
+                  : undefined) ??
                 jobAnswer(
                   name,
                   operation.variables as Record<string, unknown>,

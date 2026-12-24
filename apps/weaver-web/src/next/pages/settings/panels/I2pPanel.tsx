@@ -44,6 +44,7 @@ import {
   type FieldSpec,
   type SettingsBlock,
   type SettingsCustomModel,
+  usePanelStatus,
 } from "../framework";
 import { I2pNames, I2pStarterList } from "./I2pStarterList";
 
@@ -313,6 +314,14 @@ function RouterForm({
       setFetching(false);
     }
   };
+  usePanelStatus(null, false, {
+    edited: dirty,
+    revert: () => {
+      setDraft(saved);
+      setRebind(false);
+      setError(null);
+    },
+  });
 
   const toggle = (
     id: string,

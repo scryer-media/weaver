@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Globe, Lock } from "lucide-react";
 import { Link } from "react-router";
 import { useMutation, useQuery } from "urql";
@@ -54,6 +60,7 @@ import {
   Toggle,
 } from "../../../components/controls";
 import { RecordEditor } from "../../../components/RecordEditor";
+import { RecordStatus, TouchFact } from "../../../components/cards";
 import { Cell } from "../../../components/rows";
 import { onTv } from "../../../components/tv";
 import { EM_DASH } from "../../../data/format";
@@ -62,6 +69,7 @@ import {
   routeName,
   type TorrentRouteScope,
 } from "../../../features/torrents/route-name";
+import { WV } from "../../../data/palette";
 import {
   SettingsBlocks,
   useDraft,
@@ -675,11 +683,15 @@ function mappingText(mapping: TorrentPortMapping): string {
   return `${what} ${mapping.externalPort}${gateway}`;
 }
 
-/** Each torrent route, where its session listens, and how its port is mapped. */
-function useTorrentRoutes(t: Translate): SettingsBlock {
+/**
+ * Each torrent route, where its session listens, and how its port is mapped.
+ * Read once torrents are on: read before, each says only that they are off.
+ */
+function useTorrentRoutes(t: Translate, enabled: boolean): SettingsBlock {
   const [{ data }] = useQuery<{ torrentRoutes: TorrentRoute[] }>({
     query: TORRENT_ROUTES_QUERY,
     requestPolicy: "cache-and-network",
+    pause: !enabled,
   });
   const routes = data?.torrentRoutes ?? [];
   return {
@@ -722,6 +734,40 @@ function useTorrentRoutes(t: Translate): SettingsBlock {
           : routeReasonText(t, route.reason);
       return {
         id: route.key,
+        touch: {
+          name: scopes || route.key,
+          status: (
+            <RecordStatus
+              color={
+                route.reason !== null ? WV.error : route.open ? WV.ok : WV.inert
+              }
+            >
+              {status}
+            </RecordStatus>
+          ),
+          lines: [
+            <TouchFact
+              key="listen"
+              label={t("next.torrents.routeListen")}
+              value={listen}
+            />,
+            <TouchFact
+              key="mapping"
+              label={t("next.torrents.routeMapping")}
+              value={mappings}
+            />,
+            <TouchFact
+              key="external"
+              label={t("next.torrents.routeExternal")}
+              value={external}
+            />,
+            <TouchFact
+              key="exposure"
+              label={t("next.torrents.routeExposure")}
+              value={exposure}
+            />,
+          ],
+        },
         searchText: [scopes, listen, mappings, external, exposure, status].join(
           " ",
         ),
@@ -1055,6 +1101,26 @@ function useTrackerRules(
     rows: rules.map((rule) => ({
       id: String(rule.id),
       searchText: [rule.name, ...rule.hostPatterns].join(" "),
+      touch: {
+        name: rule.name,
+        lines: [
+          <TouchFact
+            key="hosts"
+            label={t("next.torrents.trackerRuleHosts")}
+            value={hostsSummary(t, rule.hostPatterns)}
+          />,
+          <TouchFact
+            key="goals"
+            label={t("next.torrents.trackerRuleGoals")}
+            value={goalsCell(t, rule.seeding, globalSeeding)}
+          />,
+          <TouchFact
+            key="neverPause"
+            label={t("next.torrents.trackerRuleNeverPause")}
+            value={t(rule.neverPause ? "next.common.on" : "next.common.off")}
+          />,
+        ],
+      },
       cells: [
         <Cell key="name">{rule.name}</Cell>,
         <Cell key="hosts" mono className="text-wv-secondary">
@@ -1891,7 +1957,10 @@ export function TorrentsPanel() {
     savedSeeding,
     data?.settings?.uploadCap ?? null,
   );
-  const torrentRoutes = useTorrentRoutes(t);
+  const torrentRoutes = useTorrentRoutes(
+    t,
+    data?.settings?.torrent?.enabled === true,
+  );
   const crossSeedIndexers = useCrossSeedIndexers(t);
 
   const source = useMemo<TorrentForm | null>(() => {
@@ -1985,6 +2054,17 @@ export function TorrentsPanel() {
 
   // Turning torrents on or off saves at once, after a confirm.
   const [confirmEnable, setConfirmEnable] = useState(false);
+  // The button that turned torrents on is gone once they are: its switch, which
+  // shows the same, has focus after it.
+  const turnedOn = useRef(false);
+  const on = values?.torrent.enabled === true;
+  useLayoutEffect(() => {
+    if (!on || !turnedOn.current) return;
+    turnedOn.current = false;
+    document
+      .querySelector<HTMLElement>(`[data-testid="${testIds.field("enabled")}"]`)
+      ?.focus();
+  }, [on]);
   const saveEnabled = (enabled: boolean, whenDisabled?: TorrentDisableMode) => {
     setError(null);
     void updateSettings({
@@ -2001,6 +2081,7 @@ export function TorrentsPanel() {
         return;
       }
       if (values) {
+        turnedOn.current = enabled;
         draft.set({ torrent: { ...values.torrent, enabled } });
       }
       if (saving === 0) {

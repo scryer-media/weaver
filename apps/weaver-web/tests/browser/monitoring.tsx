@@ -45,6 +45,8 @@ const presence: TorrentPresence = {
 // work, two disks on long paths, a queue, 30 days of use and a speed that
 // moves every two seconds.
 const full = new URLSearchParams(location.search).has("full");
+// With `?paused` too, every one of that queue's jobs is paused.
+const paused = new URLSearchParams(location.search).has("paused");
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
 const dayKey = (date: Date) =>
@@ -154,12 +156,14 @@ const queuePage = {
   totalCount: 6,
   categoryCounts: [],
   protocolCounts: [],
-  stateCounts: [
-    { state: "DOWNLOADING", count: 2 },
-    { state: "QUEUED", count: 4 },
-  ],
-  remainingBytes: 24 * GB,
-  etaTotalBytes: 31 * GB,
+  stateCounts: paused
+    ? [{ state: "PAUSED", count: 6 }]
+    : [
+        { state: "DOWNLOADING", count: 2 },
+        { state: "QUEUED", count: 4 },
+      ],
+  remainingBytes: paused ? 0 : 24 * GB,
+  etaTotalBytes: paused ? 0 : 31 * GB,
   etaDownloadedBytes: 7 * GB,
   etaThrough: [],
   latestCursor: "0",

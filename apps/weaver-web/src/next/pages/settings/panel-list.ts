@@ -50,6 +50,8 @@ export interface PanelEntry {
   torrentOnly?: true;
   /** A screen of the TV app, which no other browser has. */
   tvOnly?: true;
+  /** The TV app leaves the panel out: it works on files chosen in the browser. */
+  notOnTv?: true;
   /** The TV app opens the panel over the whole screen. */
   tvWholeScreen?: true;
 }
@@ -117,6 +119,7 @@ export const PANEL_ENTRIES = [
     label: "next.torrentImport.title",
     icon: "restore",
     torrentOnly: true,
+    notOnTv: true,
   },
   {
     slug: "networking/overview",
@@ -259,7 +262,7 @@ export function availablePanels<T extends PanelEntry>(
 ): T[] {
   return panels.filter(
     (panel) =>
-      (tv || panel.tvOnly !== true) &&
+      (tv ? panel.notOnTv !== true : panel.tvOnly !== true) &&
       (server.torrents || panel.torrentOnly !== true) &&
       (server.scripts || panel.group !== "scripts"),
   );

@@ -108,6 +108,7 @@ import {
   queuePageInput,
   queueSelection,
   slowDiskRate,
+  queueLeft,
   tabCounts as tabCountsFrom,
   withoutIds,
   type QueueBatchTarget,
@@ -1355,17 +1356,27 @@ export function DownloadsPage() {
   const sortLabel = t(
     SORT_OPTIONS.find((option) => option.value === sort)!.label,
   );
-  const leftLine =
-    remainingBytes > 0
-      ? `${t("next.downloads.leftShort", { size: formatSize(remainingBytes) })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`
-      : page.isLoading
-        ? t("next.downloads.fetchingQueue")
-        : tabCounts.all === 0
-          ? t("next.downloads.queueClear")
-          : // With nothing left to fetch, a job may still be unpacking.
-            tabCounts.paused === tabCounts.all
-            ? t("status.paused")
-            : t("next.downloads.leftShort", { size: formatSize(0) });
+  const left = queueLeft(page.stateCounts, remainingBytes);
+  const leftText = (bytesLeft: (size: string) => string) => {
+    if (left.kind !== "bytes" && page.isLoading)
+      return t("next.downloads.fetchingQueue");
+    switch (left.kind) {
+      case "bytes":
+        return bytesLeft(formatSize(left.bytes));
+      case "clear":
+        return t("next.downloads.queueClear");
+      case "paused":
+        return t("status.paused");
+      case "stalled":
+        return t("status.stalled");
+      case "working":
+        return t("next.downloads.leftShort", { size: formatSize(0) });
+    }
+  };
+  const leftLine = leftText(
+    (size) =>
+      `${t("next.downloads.leftShort", { size })} · ${formatEtaFromRemainingBytes(remainingBytes, etaSpeed)}`,
+  );
   const phoneSpeed = splitSpeed(
     (weaverPaused ? 0 : speed) + (torrentsOn ? torrentDownSpeed : 0),
   );
@@ -1874,15 +1885,9 @@ export function DownloadsPage() {
                   ? formatEtaFromRemainingBytes(remainingBytes, etaSpeed)
                   : EM_DASH
               }
-              note={
-                remainingBytes > 0
-                  ? t("next.downloads.leftToFetch", {
-                      size: formatSize(remainingBytes),
-                    })
-                  : page.isLoading
-                    ? t("next.downloads.fetchingQueue")
-                    : t("next.downloads.queueClear")
-              }
+              note={leftText((size) =>
+                t("next.downloads.leftToFetch", { size }),
+              )}
             />
             <StorageMounts
               volumes={volumes}

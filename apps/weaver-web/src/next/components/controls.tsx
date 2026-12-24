@@ -984,7 +984,8 @@ export function NumberField({
     let next = Math.round(parsed * scale) / scale;
     if (min !== undefined) next = Math.max(min, next);
     if (max !== undefined) next = Math.min(max, next);
-    onChange(next);
+    // Leaving the field as it was is no edit.
+    if (next !== value) onChange(next);
     setDraft(null);
   };
 

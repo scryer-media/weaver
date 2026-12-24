@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useRef, type Ref } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Card } from "@/next/components/cards";
+import { useReturnToRow, useTvPageFocus } from "@/next/components/tv-page";
 import { testIds } from "@/next/testids";
-import { labelOr } from "./rule-labels";
+import { templateLabel } from "./rule-names";
 
 export type RuleTemplateGalleryProps = {
   templates: readonly { id: string }[];
@@ -17,14 +19,17 @@ function Choice({
   label,
   onClick,
   testId,
+  ref,
 }: {
   label: string;
   onClick: () => void;
   testId: string;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <Card className="mx-0 wv-touch:first:mt-0">
       <button
+        ref={ref}
         type="button"
         onClick={onClick}
         data-testid={testId}
@@ -43,9 +48,13 @@ export function RuleTemplateGallery({
   onBlank,
 }: RuleTemplateGalleryProps) {
   const t = useTranslate();
+  const first = useRef<HTMLButtonElement>(null);
+  useTvPageFocus(first);
+  useReturnToRow(true);
   return (
     <div className="grid min-w-0 gap-3 px-4 py-[14px] sm:grid-cols-2 sm:px-6">
       <Choice
+        ref={first}
         label={t("next.rules.template.blank")}
         onClick={onBlank}
         testId={testIds.field("rule-blank")}
@@ -53,7 +62,7 @@ export function RuleTemplateGallery({
       {templates.map(({ id }) => (
         <Choice
           key={id}
-          label={labelOr(t, `next.rules.template.${id}`, id)}
+          label={templateLabel(t, id)}
           onClick={() => onPick(id)}
           testId={testIds.option("rule-template", id)}
         />

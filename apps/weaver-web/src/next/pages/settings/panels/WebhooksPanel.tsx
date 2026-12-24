@@ -26,6 +26,7 @@ import type { WebhookRow } from "../../../features/webhooks/types";
 import { useCursorPages } from "../../../features/webhooks/use-cursor-pages";
 import { WebhookEditor } from "../../../features/webhooks/WebhookEditor";
 import { WebhookTestDialog } from "../../../features/webhooks/WebhookTestDialog";
+import { eventLabel } from "../../../features/webhooks/words";
 import {
   SettingsBlocks,
   usePanelStatus,
@@ -155,10 +156,11 @@ export function WebhooksPanel() {
       rows: (pages.rows ?? []).map((webhook) => {
         const last = webhook.lastDelivery;
         const actions = actionsOf(webhook);
-        const events = eventsText(webhook.events);
+        const events = webhook.events.map((event) => eventLabel(t, event));
+        const eventsShown = eventsText(events);
         return {
           id: String(webhook.id),
-          searchText: `${webhook.name} ${webhook.destination} ${webhook.events.join(" ")}`,
+          searchText: `${webhook.name} ${webhook.destination} ${events.join(" ")}`,
           touch: {
             name: webhook.name,
             status:
@@ -178,7 +180,7 @@ export function WebhooksPanel() {
                 }
               />,
               webhook.destination,
-              events,
+              eventsShown,
             ],
             end: toggle(webhook),
             actions: (
@@ -221,11 +223,10 @@ export function WebhooksPanel() {
             </Cell>,
             <Cell
               key="events"
-              mono
               className="text-wv-secondary"
-              title={webhook.events.join(", ")}
+              title={events.join(", ")}
             >
-              {events}
+              {eventsShown}
             </Cell>,
             last === null ? (
               <Cell key="last" mono className="text-wv-faint">

@@ -4,6 +4,7 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
+import { leaveFromFocus, useReturnToRow } from "@/next/components/tv-page";
 import { readAgain, withNewest, type RequestFailure } from "@/next/data/rules";
 import type { RulesClient } from "@/next/data/rules-client";
 import type { ScriptJob } from "./builder-model";
@@ -50,6 +51,7 @@ export function RuleMatches({
     names,
     rows.map((row) => row.jobId),
   );
+  useReturnToRow(rows.length > 0);
   return (
     <>
       <Failure failure={failure} />
@@ -61,7 +63,10 @@ export function RuleMatches({
           }))}
           hasMore={hasMore}
           onMore={more}
-          onOpenJob={(jobId) => void navigate(`/jobs/${jobId}`)}
+          onOpenJob={(jobId) => {
+            leaveFromFocus();
+            void navigate(`/jobs/${jobId}`);
+          }}
           loading={loading}
         />
       )}
@@ -101,6 +106,7 @@ export function RuleActivity({
     names,
     rows.map((row) => row.jobId),
   );
+  useReturnToRow(rows.length > 0);
   return (
     <>
       <Failure failure={failure} />
@@ -115,7 +121,10 @@ export function RuleActivity({
           showRule={ruleId === null}
           hasMore={hasMore}
           onMore={more}
-          onOpenJob={(jobId) => void navigate(`/jobs/${jobId}`)}
+          onOpenJob={(jobId) => {
+            leaveFromFocus();
+            void navigate(`/jobs/${jobId}`);
+          }}
           onOpenRule={onOpenRule}
           loading={loading}
         />

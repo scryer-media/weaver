@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useLocation } from "react-router";
-import { useBackDismiss } from "@/lib/android-back";
+import { leaveLayers, useBackDismiss } from "@/lib/android-back";
 import { remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
@@ -40,9 +40,10 @@ const TEXT_SMALL = "text-[length:calc(var(--spacing)*3.75)]";
 const ROUND = "rounded-[calc(var(--spacing)*3)]";
 const ROUND_BUTTON = "rounded-[calc(var(--spacing)*3.5)]";
 
-/** Puts the remote on `target` as a page opens. */
+/** Puts the remote on `target` as a page opens; focus is left alone in any other browser. */
 export function useTvPageFocus(target: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
+    if (!onTv()) return;
     target.current?.focus({ preventScroll: true });
   }, [target]);
 }
@@ -64,6 +65,13 @@ export function leaveFromRow(testId: string | null) {
   );
 }
 
+/** Notes the control that opens another page, as the line this one is left by. */
+export function leaveFromFocus() {
+  if (!onTv()) return;
+  const line = document.activeElement?.closest("[data-testid]");
+  leaveFromRow(line?.getAttribute("data-testid") ?? null);
+}
+
 function leftRow(): string | null {
   const row = (window.history.state as Record<string, unknown> | null)?.[
     LEFT_ROW
@@ -81,9 +89,14 @@ export function useReturnToRow(ready: boolean) {
     if (row === null) return;
     if (ready) {
       leaveFromRow(null);
-      document
-        .querySelector<HTMLElement>(`[data-testid="${CSS.escape(row)}"] button`)
-        ?.focus();
+      const line = document.querySelector<HTMLElement>(
+        `[data-testid="${CSS.escape(row)}"]`,
+      );
+      // The line is a control itself, or holds the one that opens it.
+      (line?.matches("button, [tabindex='0']")
+        ? line
+        : line?.querySelector<HTMLElement>("button")
+      )?.focus();
       return;
     }
     const moved = () => leaveFromRow(null);
@@ -206,6 +219,7 @@ export function TvTabs<T extends string>({
           type="button"
           aria-pressed={tab.id === active}
           data-testid={testIds.tab(testId, tab.id)}
+          disabled={tab.disabled}
           onClick={() => onSelect(tab.id)}
           className={cn(
             "flex h-11 flex-none cursor-pointer items-center gap-2 px-4 whitespace-nowrap",
@@ -213,7 +227,7 @@ export function TvTabs<T extends string>({
             ROUND,
             tab.id === active
               ? "bg-wv-button-hover font-semibold text-wv-strong"
-              : "text-wv-muted",
+              : "text-wv-muted disabled:cursor-default disabled:opacity-50",
           )}
         >
           {tab.label}
@@ -653,7 +667,9 @@ function OpenPanel({
               <PanelItem
                 icon="go"
                 testId={jobIds.contextMenuItem("open")}
-                onClick={request.onOpen}
+                // The panel's own place in the history goes first: the line is
+                // noted on the page's, which is the one Back returns to.
+                onClick={() => leaveLayers(request.onOpen)}
               >
                 {request.openLabel}
               </PanelItem>
