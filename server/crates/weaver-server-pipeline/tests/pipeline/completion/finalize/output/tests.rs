@@ -136,7 +136,10 @@ fn safe_move_does_not_copy_after_an_unrelated_rename_failure() {
     )
     .unwrap_err();
 
-    assert_eq!(error.0.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(
+        matches!(&error, EntryNotMoved::Step(step) if step.kind() == std::io::ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
     assert_eq!(copy_calls.get(), 0);
     assert_eq!(std::fs::read(&src).unwrap(), b"unmoved payload");
     assert!(!dst.exists());
@@ -567,7 +570,10 @@ fn prepublication_scan_checks_both_delivery_roots() {
     let error = validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new())
         .unwrap_err();
 
-    assert_eq!(error, "unwanted extension '.exe' in 'extras/Payload.EXE'");
+    assert_eq!(
+        error.to_string(),
+        "unwanted extension '.exe' in 'extras/Payload.EXE'"
+    );
     assert!(working.join("safe.mkv").exists());
     assert!(staging.join("extras/Payload.EXE").exists());
 }
@@ -726,7 +732,8 @@ fn prepublication_scan_refuses_symlinked_directories() {
     };
 
     let error = validate_delivery_sources(&working, None, &settings, &HashSet::new()).unwrap_err();
-    assert!(error.contains("link or reparse point"));
+    assert!(matches!(error, ScanFailure::Refused(_)), "{error:?}");
+    assert!(error.to_string().contains("link or reparse point"));
 }
 
 #[test]
@@ -1039,10 +1046,10 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
         JobId(31),
         |src: &Path, dst: &Path, bytes: u64, counters: Arc<PhaseCounters>| {
             if !moved.borrow().is_empty() {
-                return Err((
-                    std::io::Error::from(std::io::ErrorKind::CrossesDevices),
-                    std::io::Error::from(std::io::ErrorKind::StorageFull),
-                ));
+                return Err(EntryNotMoved::Copy {
+                    step: std::io::Error::from(std::io::ErrorKind::CrossesDevices),
+                    copy: std::io::Error::from(std::io::ErrorKind::StorageFull),
+                });
             }
             moved.borrow_mut().push(src.file_name().unwrap().to_owned());
             move_path_with_safe_rename_or_copy_fallback(src, dst, bytes, counters)
@@ -1571,7 +1578,10 @@ fn a_delivery_only_a_copy_can_place_never_overwrites_its_destination() {
     )
     .unwrap_err();
 
-    assert_eq!(error.0.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(
+        matches!(&error, EntryNotMoved::Step(step) if step.kind() == std::io::ErrorKind::AlreadyExists),
+        "{error:?}"
+    );
     assert_eq!(copies.get(), 0);
     assert_eq!(std::fs::read(&src).unwrap(), b"source payload");
     assert_eq!(std::fs::read(&dst).unwrap(), b"existing payload");
@@ -1684,10 +1694,146 @@ fn a_delivery_copy_that_fails_removes_only_the_file_it_created() {
     )
     .unwrap_err();
 
-    assert_eq!(error.1.kind(), std::io::ErrorKind::StorageFull);
+    assert!(matches!(error, EntryNotMoved::Copy { .. }), "{error:?}");
+    assert_eq!(error.cause().kind(), std::io::ErrorKind::StorageFull);
     assert!(!dst.exists(), "the copy's own file was removed");
     assert_eq!(std::fs::read(&neighbour).unwrap(), b"another job's file");
     assert_eq!(std::fs::read(&src).unwrap(), payload);
     drop((renames, other));
     writers.wait_ended(&volume);
+}
+
+// A job's two delivery folders, each holding two files, and its claim.
+fn two_folders(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (working, staging, dest) = (
+        root.join("working"),
+        root.join("staging"),
+        root.join("complete"),
+    );
+    for folder in [&working, &staging, &dest] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(working.join("harbor.nfo"), b"notes").unwrap();
+    std::fs::write(working.join("harbor.srt"), b"subs").unwrap();
+    std::fs::write(staging.join("harbor.mkv"), b"feature").unwrap();
+    std::fs::write(staging.join("sample.mkv"), b"sample").unwrap();
+    (working, staging, dest)
+}
+
+async fn move_two_folders(
+    working: &Path,
+    staging: &Path,
+    dest: &Path,
+) -> Result<MoveToCompleteResult, MoveToCompleteFailure> {
+    run_move_to_complete(
+        JobId(1),
+        working.to_path_buf(),
+        Some(staging.to_path_buf()),
+        dest.to_path_buf(),
+        Arc::new(PhaseCounters::default()),
+        None,
+        DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
+        HashSet::new(),
+        None,
+    )
+    .await
+}
+
+// Either delivery folder read part way, or not at all, fails the move with
+// the folder and the system's error, before anything leaves either.
+#[tokio::test]
+async fn a_delivery_folder_not_read_to_its_end_fails_the_move_with_its_error() {
+    const EIO: i32 = 5;
+    for (folder, after) in [
+        ("staging", 0),
+        ("staging", 1),
+        ("working", 0),
+        ("working", 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (working, staging, dest) = two_folders(temp.path());
+        let held = files_under(temp.path());
+        let folder = temp.path().join(folder);
+        SOURCE_LISTING_FAILS
+            .lock()
+            .unwrap()
+            .insert(folder.clone(), (after, EIO));
+
+        let error = move_two_folders(&working, &staging, &dest)
+            .await
+            .expect_err("a move that did not see every file finished");
+
+        assert!(
+            matches!(
+                &error,
+                MoveToCompleteFailure::Unread(unread)
+                    if unread.path == folder && unread.error.raw_os_error() == Some(EIO)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(files_under(temp.path()), held, "everything stays");
+        std::fs::create_dir_all(&dest).unwrap();
+        move_two_folders(&working, &staging, &dest).await.unwrap();
+        for name in ["harbor.mkv", "sample.mkv", "harbor.nfo", "harbor.srt"] {
+            assert!(dest.join(name).is_file(), "{name}");
+        }
+    }
+}
+
+// A folder inside the delivery that cannot be read as the move scans it: the
+// move fails with that folder and the system's error, and nothing moves.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_the_scan_cannot_read_fails_the_move_with_its_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging, dest) = two_folders(temp.path());
+    let shut = working.join("Extras");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("cover.jpg"), b"cover").unwrap();
+    let held = files_under(temp.path());
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = move_two_folders(&working, &staging, &dest)
+        .await
+        .unwrap_err();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            &error,
+            MoveToCompleteFailure::Unscanned(unread)
+                if unread.path == shut
+                    && unread.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && unread.error.raw_os_error().is_some()
+        ),
+        "{error:?}"
+    );
+    assert_eq!(files_under(temp.path()), held);
+}
+
+// A staged folder that may not be renamed out: what the return passes on is
+// that refusal, not that no copy was tried after it.
+#[cfg(unix)]
+#[test]
+fn a_return_that_could_not_rename_says_the_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (working, staging) = (temp.path().join("working"), temp.path().join("staging"));
+    std::fs::create_dir(&working).unwrap();
+    std::fs::create_dir_all(staging.join("Sample")).unwrap();
+    std::fs::write(staging.join("Sample/sample.mkv"), b"sample").unwrap();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let error = return_staged_delivery_using(
+        &staging,
+        &working,
+        move_path_with_safe_rename_or_copy_fallback,
+    )
+    .unwrap_err();
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.raw_os_error().is_some());
+    assert!(staging.join("Sample/sample.mkv").is_file());
 }

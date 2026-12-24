@@ -170,6 +170,58 @@ pub enum DeliveryPolicySource {
     Persisted(Box<crate::Database>),
 }
 
+// A folder or a file of a delivery that could not be read, and the system's
+// error.
+#[derive(Debug)]
+pub struct SourceUnread {
+    pub path: PathBuf,
+    pub error: std::io::Error,
+}
+
+impl SourceUnread {
+    fn at(path: &Path) -> impl Fn(std::io::Error) -> Self + '_ {
+        move |error| Self {
+            path: path.to_path_buf(),
+            error,
+        }
+    }
+}
+
+impl std::fmt::Display for SourceUnread {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "could not read {}: {}",
+            self.path.display(),
+            self.error
+        )
+    }
+}
+
+// Why a delivery did not pass the scan before its move.
+#[derive(Debug)]
+pub enum ScanFailure {
+    // Part of it could not be read, so nothing says it may be delivered.
+    Unread(SourceUnread),
+    // What it holds may not be delivered.
+    Refused(String),
+}
+
+impl From<SourceUnread> for ScanFailure {
+    fn from(unread: SourceUnread) -> Self {
+        Self::Unread(unread)
+    }
+}
+
+impl std::fmt::Display for ScanFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(unread) => unread.fmt(formatter),
+            Self::Refused(message) => formatter.write_str(message),
+        }
+    }
+}
+
 // Inspect exactly the entries the final move can publish, without following
 // links. This one iterative walk both enforces the extension policy and
 // supplies the byte totals used by move progress.
@@ -178,7 +230,7 @@ pub fn validate_delivery_sources(
     staging_dir: Option<&Path>,
     settings: &PostProcessingSettings,
     left_behind: &HashSet<PathBuf>,
-) -> Result<DeliverySourceValidation, String> {
+) -> Result<DeliverySourceValidation, ScanFailure> {
     let mut validation = DeliverySourceValidation::default();
     let mut source_exists = false;
     if let Some(staging_dir) = staging_dir {
@@ -204,9 +256,12 @@ pub fn validate_delivery_sources(
         settings,
         &mut validation,
     )?;
-    source_exists
-        .then_some(validation)
-        .ok_or_else(|| format!("no delivery source exists at {}", working_dir.display()))
+    source_exists.then_some(validation).ok_or_else(|| {
+        ScanFailure::Refused(format!(
+            "no delivery source exists at {}",
+            working_dir.display()
+        ))
+    })
 }
 
 fn scan_delivery_root(
@@ -216,33 +271,20 @@ fn scan_delivery_root(
     ignored_paths: &HashSet<PathBuf>,
     settings: &PostProcessingSettings,
     validation: &mut DeliverySourceValidation,
-) -> Result<bool, String> {
+) -> Result<bool, ScanFailure> {
     let root_metadata = match std::fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "could not inspect delivery root {}: {error}",
-                root.display()
-            ));
-        }
+        Err(error) => return Err(SourceUnread::at(root)(error).into()),
     };
     if metadata_is_link_or_reparse(&root_metadata) || !root_metadata.is_dir() {
-        return Err(format!("unsafe delivery root {}", root.display()));
-    }
-    let entries = std::fs::read_dir(root).map_err(|error| {
-        format!(
-            "could not inspect delivery root {}: {error}",
+        return Err(ScanFailure::Refused(format!(
+            "unsafe delivery root {}",
             root.display()
-        )
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!(
-                "could not inspect delivery root {}: {error}",
-                root.display()
-            )
-        })?;
+        )));
+    }
+    for entry in std::fs::read_dir(root).map_err(SourceUnread::at(root))? {
+        let entry = entry.map_err(SourceUnread::at(root))?;
         if entry
             .file_name()
             .to_str()
@@ -262,18 +304,13 @@ fn scan_delivery_root(
         let mut emptied = HashSet::new();
         let mut stack = vec![(entry_path.clone(), PathBuf::from(&entry_name))];
         while let Some((path, relative_path)) = stack.pop() {
-            let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-                format!(
-                    "could not inspect delivery entry {}: {error}",
-                    path.display()
-                )
-            })?;
+            let metadata = std::fs::symlink_metadata(&path).map_err(SourceUnread::at(&path))?;
             if metadata_is_link_or_reparse(&metadata) {
-                return Err(format!(
+                return Err(ScanFailure::Refused(format!(
                     "unsafe delivery link or reparse point at {}/{}",
                     source_name,
                     relative_path.display()
-                ));
+                )));
             }
             if metadata.is_dir() {
                 if settings.unwanted_extension_action
@@ -281,40 +318,29 @@ fn scan_delivery_root(
                 {
                     folders.push((path.clone(), relative_path.clone()));
                 }
-                let children = std::fs::read_dir(&path).map_err(|error| {
-                    format!(
-                        "could not inspect delivery directory {}: {error}",
-                        path.display()
-                    )
-                })?;
-                for child in children {
-                    let child = child.map_err(|error| {
-                        format!(
-                            "could not inspect delivery directory {}: {error}",
-                            path.display()
-                        )
-                    })?;
+                for child in std::fs::read_dir(&path).map_err(SourceUnread::at(&path))? {
+                    let child = child.map_err(SourceUnread::at(&path))?;
                     stack.push((child.path(), relative_path.join(child.file_name())));
                 }
                 continue;
             }
             if !metadata.is_file() {
-                return Err(format!(
+                return Err(ScanFailure::Refused(format!(
                     "unsupported delivery entry at {}/{}",
                     source_name,
                     relative_path.display()
-                ));
+                )));
             }
             let filename = path.file_name().unwrap_or_default().to_string_lossy();
             // The policy deletes such a file: it is left out of the delivery,
             // which the job's ruling already counts short.
             if settings.removes(&filename) {
                 std::fs::remove_file(&path).map_err(|error| {
-                    format!(
+                    ScanFailure::Refused(format!(
                         "could not remove {}/{}, which has an unwanted extension: {error}",
                         source_name,
                         relative_path.display()
-                    )
+                    ))
                 })?;
                 if let Some(parent) = path.parent() {
                     emptied.insert(parent.to_path_buf());
@@ -325,8 +351,10 @@ fn scan_delivery_root(
                 let rejection = UnacceptableExtensionMatch {
                     relative_path: relative_path.to_string_lossy().replace('\\', "/"),
                 };
-                return Err(crate::post_processing::model::unwanted_extension_reason(
-                    &rejection.relative_path,
+                return Err(ScanFailure::Refused(
+                    crate::post_processing::model::unwanted_extension_reason(
+                        &rejection.relative_path,
+                    ),
                 ));
             }
             entry_bytes = entry_bytes.saturating_add(metadata.len());
@@ -348,7 +376,7 @@ fn remove_emptied_folders(
     folders: &[(PathBuf, PathBuf)],
     emptied: &mut HashSet<PathBuf>,
     source_name: &str,
-) -> Result<(), String> {
+) -> Result<(), ScanFailure> {
     if emptied.is_empty() {
         return Ok(());
     }
@@ -356,24 +384,20 @@ fn remove_emptied_folders(
         if !emptied.contains(folder) {
             continue;
         }
-        let empty = std::fs::read_dir(folder)
-            .map_err(|error| {
-                format!(
-                    "could not inspect delivery directory {}: {error}",
-                    folder.display()
-                )
-            })?
+        let first = std::fs::read_dir(folder)
+            .map_err(SourceUnread::at(folder))?
             .next()
-            .is_none();
-        if !empty {
+            .transpose()
+            .map_err(SourceUnread::at(folder))?;
+        if first.is_some() {
             continue;
         }
         std::fs::remove_dir(folder).map_err(|error| {
-            format!(
+            ScanFailure::Refused(format!(
                 "could not remove {}/{}, which the unwanted files left empty: {error}",
                 source_name,
                 relative_path.display()
-            )
+            ))
         })?;
         if let Some(parent) = folder.parent() {
             emptied.insert(parent.to_path_buf());
@@ -517,7 +541,7 @@ pub fn move_path_with_safe_rename_or_copy_fallback(
     dst: &std::path::Path,
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
-) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, EntryNotMoved> {
     move_path_through(None, src, dst, source_bytes, phase_counters)
 }
 
@@ -791,7 +815,7 @@ fn move_path_through(
     dst: &std::path::Path,
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
-) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, EntryNotMoved> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     let place: Place = if COPY_ACROSS.load(Ordering::Acquire) {
         place_across_test_devices
@@ -829,7 +853,7 @@ pub fn move_path_through_using<C>(
     phase_counters: Arc<PhaseCounters>,
     place: Place,
     copy: C,
-) -> Result<MoveTally, (std::io::Error, std::io::Error)>
+) -> Result<MoveTally, EntryNotMoved>
 where
     C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<u32>,
 {
@@ -856,7 +880,7 @@ pub fn move_path_with_safe_rename_or_copy_fallback_using<R, C>(
     phase_counters: Arc<PhaseCounters>,
     rename: R,
     copy: C,
-) -> Result<MoveTally, (std::io::Error, std::io::Error)>
+) -> Result<MoveTally, EntryNotMoved>
 where
     R: FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<Placement>,
     C: FnOnce(&std::path::Path, &std::path::Path, &PhaseCounters) -> std::io::Result<u32>,
@@ -875,12 +899,85 @@ where
             error: rename_err,
         }) => match copy(src, dst, &phase_counters) {
             Ok(files) => Ok(MoveTally::copied(files, why)),
-            Err(copy_err) => Err((rename_err, copy_err)),
+            Err(copy_err) => Err(EntryNotMoved::Copy {
+                step: rename_err,
+                copy: copy_err,
+            }),
         },
-        Err(rename_err) => Err((
-            rename_err,
-            std::io::Error::other("copy fallback not attempted for an error a copy cannot mend"),
-        )),
+        Err(rename_err) => Err(EntryNotMoved::Step(rename_err)),
+    }
+}
+
+// Why an entry did not move.
+#[derive(Debug)]
+pub enum EntryNotMoved {
+    // The step by name failed with an error a copy cannot mend, so none was
+    // tried.
+    Step(std::io::Error),
+    // Only a copy could place it, for the error of `step`, and the copy
+    // failed.
+    Copy {
+        step: std::io::Error,
+        copy: std::io::Error,
+    },
+    // Part of it could not be read.
+    Unread(SourceUnread),
+    // The copy cut short that holds its name could not be cleared.
+    NameNotCleared(std::io::Error),
+}
+
+impl EntryNotMoved {
+    // The error that stopped it.
+    pub fn cause(&self) -> &std::io::Error {
+        match self {
+            Self::Step(error)
+            | Self::Copy { copy: error, .. }
+            | Self::Unread(SourceUnread { error, .. })
+            | Self::NameNotCleared(error) => error,
+        }
+    }
+
+    fn into_cause(self) -> std::io::Error {
+        match self {
+            Self::Step(error)
+            | Self::Copy { copy: error, .. }
+            | Self::Unread(SourceUnread { error, .. })
+            | Self::NameNotCleared(error) => error,
+        }
+    }
+
+    // The error of the copy, when one was tried.
+    fn copy_error(&self) -> Option<&std::io::Error> {
+        match self {
+            Self::Copy { copy, .. } => Some(copy),
+            Self::Step(_) | Self::Unread(_) | Self::NameNotCleared(_) => None,
+        }
+    }
+
+    // Whether any error of it, the step's or the copy's, is one `is` names.
+    fn any(&self, is: fn(&std::io::Error) -> bool) -> bool {
+        match self {
+            Self::Copy { step, copy } => is(step) || is(copy),
+            Self::Step(error)
+            | Self::Unread(SourceUnread { error, .. })
+            | Self::NameNotCleared(error) => is(error),
+        }
+    }
+}
+
+impl std::fmt::Display for EntryNotMoved {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Step(error) => write!(formatter, "rename failed: {error}"),
+            Self::Copy { step, copy } => {
+                write!(formatter, "rename failed: {step}; copy failed: {copy}")
+            }
+            Self::Unread(unread) => unread.fmt(formatter),
+            Self::NameNotCleared(error) => write!(
+                formatter,
+                "the interrupted copy at the destination was not cleared: {error}"
+            ),
+        }
     }
 }
 
@@ -936,12 +1033,7 @@ pub fn release_failed_delivery_using<M>(
     move_entry: M,
 ) -> FailedRelease
 where
-    M: Fn(
-        &Path,
-        &Path,
-        u64,
-        Arc<PhaseCounters>,
-    ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
+    M: Fn(&Path, &Path, u64, Arc<PhaseCounters>) -> Result<MoveTally, EntryNotMoved>,
 {
     let returned = staging.map_or(Ok(StagedReturn::Whole), |staging| {
         return_staged_delivery_using(staging, working_dir, move_entry)
@@ -956,12 +1048,7 @@ pub fn return_staged_delivery_using<M>(
     move_entry: M,
 ) -> std::io::Result<StagedReturn>
 where
-    M: Fn(
-        &Path,
-        &Path,
-        u64,
-        Arc<PhaseCounters>,
-    ) -> Result<MoveTally, (std::io::Error, std::io::Error)>,
+    M: Fn(&Path, &Path, u64, Arc<PhaseCounters>) -> Result<MoveTally, EntryNotMoved>,
 {
     let entries = match std::fs::read_dir(staging) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -988,7 +1075,7 @@ where
                 &mut Vec::new(),
                 NameTaken::SettleCopy,
             )
-            .map_err(|(_, fallback)| fallback)?;
+            .map_err(EntryNotMoved::into_cause)?;
             if let Some(joined) = joined {
                 left = left.saturating_add(joined.left);
                 continue;
@@ -1003,7 +1090,7 @@ where
             }
         }
         let bytes = entry.metadata().map_or(0, |metadata| metadata.len());
-        move_entry(&from, &to, bytes, Arc::clone(&counters)).map_err(|(_, fallback)| fallback)?;
+        move_entry(&from, &to, bytes, Arc::clone(&counters)).map_err(EntryNotMoved::into_cause)?;
     }
     if left == 0 {
         left = remove_emptied_staging(staging)?;
@@ -1139,21 +1226,17 @@ fn merge_delivered_dir(
     again: &HashSet<PathBuf>,
     cut_short: &mut Vec<PathBuf>,
     taken: NameTaken,
-) -> Result<Option<Joined>, (std::io::Error, std::io::Error)> {
-    let real_dir = |path: &std::path::Path| {
-        std::fs::symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.is_dir() && !metadata_is_link_or_reparse(&metadata))
+) -> Result<Option<Joined>, EntryNotMoved> {
+    let real_dir = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir() && !metadata_is_link_or_reparse(&metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(EntryNotMoved::Unread(SourceUnread::at(path)(error))),
     };
-    if !real_dir(src) || !real_dir(dst) {
+    if !real_dir(src)? || !real_dir(dst)? {
         return Ok(None);
     }
     let mut joined = Joined::default();
-    let unread = |error: std::io::Error| {
-        (
-            error,
-            std::io::Error::other("the directory to join was not read"),
-        )
-    };
+    let unread = |error| EntryNotMoved::Unread(SourceUnread::at(src)(error));
     for entry in std::fs::read_dir(src).map_err(unread)? {
         let entry = entry.map_err(unread)?;
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
@@ -1174,8 +1257,9 @@ fn merge_delivered_dir(
             }
             let settled = match taken {
                 NameTaken::Stays => CopySettled::NotACopy,
-                NameTaken::SettleCopy => settle_copy(&from, &to)
-                    .map_err(|error| (std::io::Error::from(error.kind()), error))?,
+                NameTaken::SettleCopy => {
+                    settle_copy(&from, &to).map_err(EntryNotMoved::NameNotCleared)?
+                }
             };
             match settled {
                 CopySettled::NameFree => {}
@@ -1196,26 +1280,17 @@ fn merge_delivered_dir(
         } else {
             move_path_through(renames, &from, &to, bytes, counters)
         };
-        joined.tally.add(moved.inspect_err(|(_, copy_err)| {
-            if crate::operations::is_out_of_space(copy_err) {
+        joined.tally.add(moved.inspect_err(|failure| {
+            if failure
+                .copy_error()
+                .is_some_and(crate::operations::is_out_of_space)
+            {
                 cut_short.push(to.clone());
             }
         })?);
     }
     let _ = std::fs::remove_dir(src);
     Ok(Some(joined))
-}
-
-// Whether an entry's move failed because its destination had no room, in
-// the rename or in the copy that stood in for it.
-fn entry_found_no_room(rename_err: &std::io::Error, copy_err: &std::io::Error) -> bool {
-    crate::operations::is_out_of_space(rename_err) || crate::operations::is_out_of_space(copy_err)
-}
-
-// Whether the entry's move was refused by a quota, not by the disk.
-fn entry_found_quota(rename_err: &std::io::Error, copy_err: &std::io::Error) -> bool {
-    crate::operations::is_quota_exceeded(rename_err)
-        || crate::operations::is_quota_exceeded(copy_err)
 }
 
 // What an entry whose copy found no room still has to deliver: the bytes
@@ -1260,7 +1335,7 @@ fn move_delivered_entry(
     source_bytes: u64,
     phase_counters: Arc<PhaseCounters>,
     resumed: bool,
-) -> Result<MoveTally, (std::io::Error, std::io::Error)> {
+) -> Result<MoveTally, EntryNotMoved> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     {
         let mut room = DESTINATION_ROOM.lock().unwrap();
@@ -1276,10 +1351,10 @@ fn move_delivered_entry(
                         let _ = std::fs::remove_file(dst);
                     }
                 }
-                return Err((
-                    std::io::Error::from(std::io::ErrorKind::CrossesDevices),
-                    std::io::Error::from(std::io::ErrorKind::StorageFull),
-                ));
+                return Err(EntryNotMoved::Copy {
+                    step: std::io::Error::from(std::io::ErrorKind::CrossesDevices),
+                    copy: std::io::Error::from(std::io::ErrorKind::StorageFull),
+                });
             }
             Some(left) => *left -= 1,
             None => {}
@@ -1291,22 +1366,17 @@ fn move_delivered_entry(
     if !interrupted {
         return move_path_through(renames, src, dst, source_bytes, phase_counters);
     }
-    let not_cleared = |error: std::io::Error| {
-        (
-            error,
-            std::io::Error::other("the interrupted copy at the destination was not cleared"),
-        )
-    };
-    let src_metadata = std::fs::symlink_metadata(src).map_err(not_cleared)?;
-    let dst_metadata = std::fs::symlink_metadata(dst).map_err(not_cleared)?;
+    let unread = |error| EntryNotMoved::Unread(SourceUnread::at(src)(error));
+    let src_metadata = std::fs::symlink_metadata(src).map_err(unread)?;
+    let dst_metadata = std::fs::symlink_metadata(dst).map_err(EntryNotMoved::NameNotCleared)?;
     let real_dir =
         |metadata: &std::fs::Metadata| metadata.is_dir() && !metadata_is_link_or_reparse(metadata);
     if real_dir(&src_metadata) && real_dir(&dst_metadata) {
         // A directory copied part way: what already left it stands in the
         // destination, and each entry still in it follows the same rule.
         let mut tally = MoveTally::default();
-        for entry in std::fs::read_dir(src).map_err(not_cleared)? {
-            let entry = entry.map_err(not_cleared)?;
+        for entry in std::fs::read_dir(src).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
             tally.add(move_delivered_entry(
                 renames,
                 &entry.path(),
@@ -1318,13 +1388,13 @@ fn move_delivered_entry(
         }
         return match std::fs::remove_dir(src) {
             Ok(()) => Ok(tally),
-            Err(error) => Err(not_cleared(error)),
+            Err(error) => Err(EntryNotMoved::Step(error)),
         };
     }
     if real_dir(&dst_metadata) {
-        std::fs::remove_dir_all(dst).map_err(not_cleared)?;
+        std::fs::remove_dir_all(dst).map_err(EntryNotMoved::NameNotCleared)?;
     } else {
-        std::fs::remove_file(dst).map_err(not_cleared)?;
+        std::fs::remove_file(dst).map_err(EntryNotMoved::NameNotCleared)?;
     }
     move_path_through(renames, src, dst, source_bytes, phase_counters)
 }
@@ -1423,6 +1493,13 @@ pub(crate) static PARTIAL_STAYS: std::sync::atomic::AtomicBool =
 pub(crate) static CLAIM_FULL: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+// Source folders whose listing fails at the final move: after how many
+// entries, and the system's number for the error. Each fails once.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+pub static SOURCE_LISTING_FAILS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<PathBuf, (usize, i32)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
 // Why a destination could not be claimed.
 #[derive(Debug)]
 pub enum ClaimFailure {
@@ -1458,6 +1535,96 @@ enum MoveInto {
     Resumed(PathBuf),
     // With the names whose copy found no room before the wait.
     Held(PathBuf, HashSet<PathBuf>),
+}
+
+// What a delivery folder holds for the move, listed whole before anything
+// leaves it, so a folder that cannot be read to its end moves nothing. One
+// that is not there holds nothing, unless the scan met entries in it.
+fn list_source(
+    folder: &Path,
+    validation: &DeliverySourceValidation,
+) -> Result<Vec<PathBuf>, SourceUnread> {
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    let fails = SOURCE_LISTING_FAILS.lock().unwrap().remove(folder);
+    let entries = match std::fs::read_dir(folder) {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && !validation
+                    .root_entry_bytes
+                    .keys()
+                    .any(|entry| entry.parent() == Some(folder)) =>
+        {
+            return Ok(Vec::new());
+        }
+        result => result.map_err(SourceUnread::at(folder))?,
+    };
+    let mut listed = Vec::new();
+    for entry in entries {
+        #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+        {
+            if let Some((after, errno)) = fails
+                && after == listed.len()
+            {
+                return Err(SourceUnread::at(folder)(std::io::Error::from_raw_os_error(
+                    errno,
+                )));
+            }
+        }
+        listed.push(entry.map_err(SourceUnread::at(folder))?.path());
+    }
+    Ok(listed)
+}
+
+// What kept entries of a final move from their destination.
+#[derive(Default)]
+struct Unmoved {
+    // Each entry's, for the log and the job's record.
+    failures: Vec<String>,
+    // The first that could not be read.
+    unread: Option<SourceUnread>,
+    // Whether an entry failed for want of room at the destination, and what
+    // those entries hold: what the move needs free to go on.
+    full: bool,
+    quota: bool,
+    needs: u64,
+    // The names in the destination whose copy found no room this time.
+    cut_short: Vec<PathBuf>,
+}
+
+impl Unmoved {
+    // `src` failed to move. `name` is the name its copy was writing, when
+    // that is one name.
+    async fn entry(&mut self, src: &Path, name: Option<&Path>, failure: EntryNotMoved) {
+        if failure.any(crate::operations::is_out_of_space) {
+            self.full = true;
+            self.quota |= failure.any(crate::operations::is_quota_exceeded);
+            if let Some(copy) = failure.copy_error() {
+                self.needs = self.needs.saturating_add(left_to_copy(src, copy).await);
+                if let Some(name) = name
+                    && crate::operations::is_out_of_space(copy)
+                {
+                    self.cut_short.push(name.to_path_buf());
+                }
+            }
+        }
+        self.failures
+            .push(format!("{}: {failure}", entry_name(src).to_string_lossy()));
+        if let EntryNotMoved::Unread(unread) = failure {
+            self.unread.get_or_insert(unread);
+        }
+    }
+
+    fn worker(&mut self, src: &Path, error: &tokio::task::JoinError) {
+        self.failures.push(format!(
+            "{}: move task failed: {error}",
+            entry_name(src).to_string_lossy()
+        ));
+    }
+}
+
+// The name of an entry a folder's listing gave, which always has one.
+fn entry_name(entry: &Path) -> &std::ffi::OsStr {
+    entry.file_name().unwrap_or_default()
 }
 
 // What a final move's task is given.
@@ -1586,7 +1753,10 @@ async fn run_move_to_claimed_destination(
                 "delivery security scan worker failed: {error}"
             ))
         })?
-        .map_err(MoveToCompleteFailure::Security)?
+        .map_err(|failure| match failure {
+            ScanFailure::Unread(unread) => MoveToCompleteFailure::Unscanned(unread),
+            ScanFailure::Refused(message) => MoveToCompleteFailure::Security(message),
+        })?
     };
     phase_counters
         .total_bytes
@@ -1666,209 +1836,162 @@ async fn run_move_to_claimed_destination(
     let mut moved = 0u32;
     // By which step each entry went, but those of an entry that failed.
     let mut tally = MoveTally::default();
-    let mut failures = Vec::new();
-    // Whether an entry failed for want of room at the destination, and what
-    // those entries hold: what the move needs free to go on.
-    let mut full = false;
-    let mut quota = false;
-    let mut needs = 0u64;
-    // The names in the destination whose copy found no room this time.
-    let mut cut_short: Vec<PathBuf> = Vec::new();
+    let mut unmoved = Unmoved::default();
 
-    if let Some(ref staging) = staging_dir
-        && let Ok(mut entries) = tokio::fs::read_dir(staging).await
-    {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let file_name = entry.file_name();
-            if file_name == WORKING_DIR_MARKER {
-                continue;
-            }
-            if file_name == ".weaver-chunks" {
-                let src = entry.path();
-                if let Err(error) = tokio::fs::remove_dir_all(&src).await
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    warn!(
-                        job_id = job_id.0,
-                        path = %src.display(),
-                        error = %error,
-                        "failed to remove chunk workspace during final move"
-                    );
-                }
-                continue;
-            }
-            let src = entry.path();
-            let dst = dest.join(&file_name);
-            let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
-            let src_fb = src.clone();
-            let dst_fb = dst.clone();
-            let counters = Arc::clone(&phase_counters);
-            let through = renames.clone();
-            match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-                move_delivered_entry(
-                    through.as_ref(),
-                    &src_fb,
-                    &dst_fb,
-                    source_bytes,
-                    counters,
-                    resumed,
-                )
-            })
-            .await
+    // Both folders are listed before anything leaves either.
+    let (staged, worked, validation) = {
+        let (staging, working) = (staging_dir.clone(), working_dir.clone());
+        weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+            let staged = match &staging {
+                Some(staging) => list_source(staging, &validation)?,
+                None => Vec::new(),
+            };
+            let worked = list_source(&working, &validation)?;
+            Ok((staged, worked, validation))
+        })
+        .await
+        .map_err(|error| {
+            MoveToCompleteFailure::Operational(format!("delivery listing worker failed: {error}"))
+        })?
+        .map_err(MoveToCompleteFailure::Unread)?
+    };
+
+    for src in staged {
+        let file_name = entry_name(&src);
+        if file_name == WORKING_DIR_MARKER {
+            continue;
+        }
+        if file_name == ".weaver-chunks" {
+            if let Err(error) = tokio::fs::remove_dir_all(&src).await
+                && error.kind() != std::io::ErrorKind::NotFound
             {
-                Ok(Ok(placed)) => {
-                    moved += 1;
-                    tally.add(placed);
-                }
-                Ok(Err((rename_err, copy_err))) => {
-                    if entry_found_no_room(&rename_err, &copy_err) {
-                        full = true;
-                        quota |= entry_found_quota(&rename_err, &copy_err);
-                        needs = needs.saturating_add(left_to_copy(&src, &copy_err).await);
-                        if crate::operations::is_out_of_space(&copy_err) {
-                            cut_short.push(dst.clone());
-                        }
-                    }
-                    failures.push(format!(
-                        "{}: rename failed: {}; fallback failed: {}",
-                        file_name.to_string_lossy(),
-                        rename_err,
-                        copy_err
-                    ));
-                }
-                Err(join_err) => {
-                    failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    ));
-                }
+                warn!(
+                    job_id = job_id.0,
+                    path = %src.display(),
+                    error = %error,
+                    "failed to remove chunk workspace during final move"
+                );
             }
+            continue;
+        }
+        let dst = dest.join(file_name);
+        let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
+        let src_fb = src.clone();
+        let dst_fb = dst.clone();
+        let counters = Arc::clone(&phase_counters);
+        let through = renames.clone();
+        match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+            move_delivered_entry(
+                through.as_ref(),
+                &src_fb,
+                &dst_fb,
+                source_bytes,
+                counters,
+                resumed,
+            )
+        })
+        .await
+        {
+            Ok(Ok(placed)) => {
+                moved += 1;
+                tally.add(placed);
+            }
+            Ok(Err(failure)) => unmoved.entry(&src, Some(&dst), failure).await,
+            Err(join_err) => unmoved.worker(&src, &join_err),
         }
     }
 
-    if let Ok(mut entries) = tokio::fs::read_dir(&working_dir).await {
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let file_name = entry.file_name();
-            if file_name == ".weaver-chunks"
-                || file_name == weaver_graph::names::CACHE_DIR
-                || file_name == ".weaver-staging"
-                || file_name == WORKING_DIR_MARKER
-            {
-                continue;
-            }
-            let src = entry.path();
-            if left_behind.contains(&src) {
-                continue;
-            }
-            let dst = dest.join(&file_name);
-            if !replaces
-                && !again.contains(&dst)
-                && dst.exists()
-                && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
-            {
-                // A directory the staging directory delivered first, which
-                // the working directory also holds delivered files of: they
-                // join it, and a name the staging directory already filled
-                // keeps what it holds.
-                let counters = Arc::clone(&phase_counters);
-                let (src_fb, dst_fb) = (src.clone(), dst.clone());
-                let through = renames.clone();
-                let again = Arc::clone(&again);
-                let joined = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-                    let mut cut_short = Vec::new();
-                    let joined = merge_delivered_dir(
-                        through.as_ref(),
-                        &src_fb,
-                        &dst_fb,
-                        counters,
-                        &again,
-                        &mut cut_short,
-                        NameTaken::Stays,
-                    );
-                    (joined, cut_short)
-                })
-                .await
-                .map(|(joined, names)| {
-                    cut_short.extend(names);
-                    joined
-                });
-                match joined {
-                    Ok(Ok(Some(joined))) => {
-                        moved += 1;
-                        tally.add(joined.tally);
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err((rename_err, copy_err))) => {
-                        if entry_found_no_room(&rename_err, &copy_err) {
-                            full = true;
-                            quota |= entry_found_quota(&rename_err, &copy_err);
-                            needs = needs.saturating_add(left_to_copy(&src, &copy_err).await);
-                        }
-                        failures.push(format!(
-                            "{}: rename failed: {}; fallback failed: {}",
-                            file_name.to_string_lossy(),
-                            rename_err,
-                            copy_err
-                        ));
-                    }
-                    Err(join_err) => failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    )),
-                }
-                continue;
-            }
-            let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
-            let src_fb = src.clone();
-            let dst_fb = dst.clone();
+    for src in worked {
+        let file_name = entry_name(&src);
+        if file_name == ".weaver-chunks"
+            || file_name == weaver_graph::names::CACHE_DIR
+            || file_name == ".weaver-staging"
+            || file_name == WORKING_DIR_MARKER
+        {
+            continue;
+        }
+        if left_behind.contains(&src) {
+            continue;
+        }
+        let dst = dest.join(file_name);
+        if !replaces
+            && !again.contains(&dst)
+            && dst.exists()
+            && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
+        {
+            // A directory the staging directory delivered first, which
+            // the working directory also holds delivered files of: they
+            // join it, and a name the staging directory already filled
+            // keeps what it holds.
             let counters = Arc::clone(&phase_counters);
+            let (src_fb, dst_fb) = (src.clone(), dst.clone());
             let through = renames.clone();
-            match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-                move_delivered_entry(
+            let again = Arc::clone(&again);
+            let joined = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                let mut cut_short = Vec::new();
+                let joined = merge_delivered_dir(
                     through.as_ref(),
                     &src_fb,
                     &dst_fb,
-                    source_bytes,
                     counters,
-                    resumed,
-                )
+                    &again,
+                    &mut cut_short,
+                    NameTaken::Stays,
+                );
+                (joined, cut_short)
             })
-            .await
-            {
-                Ok(Ok(placed)) => {
-                    moved += 1;
-                    tally.add(placed);
-                }
-                Ok(Err((rename_err, copy_err))) => {
-                    if entry_found_no_room(&rename_err, &copy_err) {
-                        full = true;
-                        quota |= entry_found_quota(&rename_err, &copy_err);
-                        needs = needs.saturating_add(left_to_copy(&src, &copy_err).await);
-                        if crate::operations::is_out_of_space(&copy_err) {
-                            cut_short.push(dst.clone());
+            .await;
+            match joined {
+                Ok((joined, names)) => {
+                    unmoved.cut_short.extend(names);
+                    match joined {
+                        Ok(Some(joined)) => {
+                            moved += 1;
+                            tally.add(joined.tally);
                         }
+                        Ok(None) => {}
+                        Err(failure) => unmoved.entry(&src, None, failure).await,
                     }
-                    failures.push(format!(
-                        "{}: rename failed: {}; fallback failed: {}",
-                        file_name.to_string_lossy(),
-                        rename_err,
-                        copy_err
-                    ));
                 }
-                Err(join_err) => {
-                    failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    ));
-                }
+                Err(join_err) => unmoved.worker(&src, &join_err),
             }
+            continue;
+        }
+        let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
+        let src_fb = src.clone();
+        let dst_fb = dst.clone();
+        let counters = Arc::clone(&phase_counters);
+        let through = renames.clone();
+        match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+            move_delivered_entry(
+                through.as_ref(),
+                &src_fb,
+                &dst_fb,
+                source_bytes,
+                counters,
+                resumed,
+            )
+        })
+        .await
+        {
+            Ok(Ok(placed)) => {
+                moved += 1;
+                tally.add(placed);
+            }
+            Ok(Err(failure)) => unmoved.entry(&src, Some(&dst), failure).await,
+            Err(join_err) => unmoved.worker(&src, &join_err),
         }
     }
 
-    if !failures.is_empty() {
+    let Unmoved {
+        failures,
+        unread,
+        full,
+        quota,
+        needs,
+        mut cut_short,
+    } = unmoved;
+    if let Some(first) = failures.first() {
         for failure in &failures {
             warn!(job_id = job_id.0, error = %failure, "failed to move entry to complete directory");
         }
@@ -1879,10 +2002,9 @@ async fn run_move_to_claimed_destination(
             "final move stopped with entries left to move"
         );
         let message = format!(
-            "failed to move {} entr{} to complete directory: {}",
+            "failed to move {} entr{} to complete directory: {first}",
             failures.len(),
             if failures.len() == 1 { "y" } else { "ies" },
-            failures[0]
         );
         // An entry the destination had no room for: the job waits for room
         // on the destination's disk, and the move goes on from what it left.
@@ -1897,6 +2019,8 @@ async fn run_move_to_claimed_destination(
                 again: cut_short,
                 quota,
             }
+        } else if let Some(unread) = unread {
+            MoveToCompleteFailure::Unread(unread)
         } else {
             MoveToCompleteFailure::Operational(message)
         });
@@ -2952,6 +3076,14 @@ impl Pipeline {
             }
             Err(MoveToCompleteFailure::Security(error)) => {
                 self.fail_delivery_security_check(job_id, error);
+            }
+            // What was not scanned is no more fit for the job's scripts than
+            // what the scan refused.
+            Err(MoveToCompleteFailure::Unscanned(unread)) => {
+                self.fail_delivery_security_check(job_id, unread.to_string());
+            }
+            Err(MoveToCompleteFailure::Unread(unread)) => {
+                self.fail_job(job_id, unread.to_string());
             }
             Err(MoveToCompleteFailure::Operational(error)) => self.fail_job(job_id, error),
             Err(MoveToCompleteFailure::RowFull(message)) => {
