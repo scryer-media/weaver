@@ -8,6 +8,7 @@ import {
   type FailedRequest,
 } from "../../lib/refusal.ts";
 import { toBase64 } from "../../lib/utils.ts";
+import type { Interests } from "./first-run-steps.ts";
 import { formatRate } from "./format.ts";
 
 /** Another client's config file, as the daemon reads it and as the setup keeps it. */
@@ -297,14 +298,69 @@ export function sectionSelectable(
   }
 }
 
+/** Whether the interests that are on take this client's config file. */
+export function clientOffered(
+  client: ImportClient,
+  interests: Interests,
+): boolean {
+  switch (client) {
+    case "SABNZBD":
+    case "NZBGET":
+      return interests.usenet;
+    case "QBITTORRENT":
+      return interests.torrents;
+  }
+}
+
+/** Whether a section belongs to an interest that is on; most belong to both. */
+export function sectionOffered(
+  section: ImportSection,
+  interests: Interests,
+): boolean {
+  switch (section) {
+    case "SERVERS":
+      return interests.usenet;
+    case "TORRENT_SETTINGS":
+      return interests.torrents;
+    case "FOLDERS":
+    case "CATEGORIES":
+    case "LIMITS":
+    case "SCHEDULES":
+    case "SCRIPTS":
+      return true;
+  }
+}
+
+const CLIENT_FILES: readonly { client: ImportClient; name: string }[] = [
+  { client: "SABNZBD", name: "sabnzbd.ini" },
+  { client: "NZBGET", name: "nzbget.conf" },
+  { client: "QBITTORRENT", name: "qBittorrent.conf" },
+];
+
+/** The config files the interests take: their names, and what the file picker lets through. */
+export function offeredFiles(interests: Interests): {
+  names: string[];
+  accept: string;
+} {
+  const names = CLIENT_FILES.filter(({ client }) =>
+    clientOffered(client, interests),
+  ).map(({ name }) => name);
+  const extensions = new Set(
+    names.map((name) => name.slice(name.lastIndexOf("."))),
+  );
+  return { names, accept: [...extensions, "text/plain"].join(",") };
+}
+
 /** The `sections` the import step sends. */
-export function selectedSections({
-  preview,
-  unchecked,
-}: Pick<HeldImport, "preview" | "unchecked">): ImportSection[] {
+export function selectedSections(
+  { preview, unchecked }: Pick<HeldImport, "preview" | "unchecked">,
+  interests: Interests,
+): ImportSection[] {
   return IMPORT_SECTIONS.filter(
     (section) =>
-      sectionSelectable(preview, section) && !unchecked.includes(section),
+      sectionOffered(section, interests) &&
+      sectionSelectable(preview, section) &&
+      !unchecked.includes(section),
   );
 }
 

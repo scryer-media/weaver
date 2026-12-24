@@ -2273,6 +2273,13 @@ export const nextIt: LocaleDictionary = {
     "The server is not saved in Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "The file has too many schedules.",
+  "next.firstRun.interests.title": "What are you interested in?",
+  "next.firstRun.network.title": "Proxies, VPN and routes",
+  "next.firstRun.trackers.title": "Private trackers",
+  "next.firstRun.gate.body": "Set these up now or later in Settings.",
+  "next.firstRun.gate.now": "Set up now",
+  "next.firstRun.addAnother": "Add another",
+  "next.firstRun.torrentImport.title": "Import torrents",
   "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Tutto pronto",
   "next.firstRun.done.body":

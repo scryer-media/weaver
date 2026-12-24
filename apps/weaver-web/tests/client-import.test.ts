@@ -10,8 +10,10 @@ import {
   CONFIG_INVALID_REASONS,
   IMPORT_REFUSAL_CODES,
   clientConfigInput,
+  clientOffered,
   configRefusal,
   importRefusalText,
+  offeredFiles,
   readConfigFile,
   scheduleActionLabelKey,
   scheduleDetail,
@@ -19,6 +21,7 @@ import {
   scheduleStateMark,
   selectedSections,
   sectionHasItems,
+  sectionOffered,
   sectionSelectable,
   torrentSettingValue,
   withOutcomes,
@@ -28,6 +31,7 @@ import {
   type ImportScheduleAction,
   type ImportScheduleState,
 } from "../src/next/data/client-import.ts";
+import type { Interests } from "../src/next/data/first-run-steps.ts";
 import { formatRate } from "../src/next/data/format.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -75,8 +79,54 @@ const HELD: HeldImport = {
   outcomes: [],
 };
 
+const BOTH = { usenet: true, torrents: true };
+const USENET = { usenet: true, torrents: false };
+const TORRENTS = { usenet: false, torrents: true };
+
+test("each interest takes its own clients' files", () => {
+  const offered = (interests: Interests) =>
+    (["SABNZBD", "NZBGET", "QBITTORRENT"] as const).filter((client) =>
+      clientOffered(client, interests),
+    );
+  assert.deepEqual(offered(BOTH), ["SABNZBD", "NZBGET", "QBITTORRENT"]);
+  assert.deepEqual(offered(USENET), ["SABNZBD", "NZBGET"]);
+  assert.deepEqual(offered(TORRENTS), ["QBITTORRENT"]);
+  assert.deepEqual(offeredFiles(BOTH), {
+    names: ["sabnzbd.ini", "nzbget.conf", "qBittorrent.conf"],
+    accept: ".ini,.conf,text/plain",
+  });
+  assert.deepEqual(offeredFiles(USENET), {
+    names: ["sabnzbd.ini", "nzbget.conf"],
+    accept: ".ini,.conf,text/plain",
+  });
+  assert.deepEqual(offeredFiles(TORRENTS), {
+    names: ["qBittorrent.conf"],
+    accept: ".conf,text/plain",
+  });
+});
+
+test("a section of an interest that is off is neither shown nor sent", () => {
+  assert.equal(sectionOffered("SERVERS", TORRENTS), false);
+  assert.equal(sectionOffered("TORRENT_SETTINGS", USENET), false);
+  assert.equal(sectionOffered("SCRIPTS", TORRENTS), true);
+  assert.deepEqual(selectedSections(HELD, TORRENTS), [
+    "FOLDERS",
+    "CATEGORIES",
+    "LIMITS",
+    "SCHEDULES",
+    "TORRENT_SETTINGS",
+  ]);
+  assert.deepEqual(selectedSections(HELD, USENET), [
+    "SERVERS",
+    "FOLDERS",
+    "CATEGORIES",
+    "LIMITS",
+    "SCHEDULES",
+  ]);
+});
+
 test("every section found is sent, but never the scripts", () => {
-  assert.deepEqual(selectedSections(HELD), [
+  assert.deepEqual(selectedSections(HELD, BOTH), [
     "SERVERS",
     "FOLDERS",
     "CATEGORIES",
@@ -84,15 +134,18 @@ test("every section found is sent, but never the scripts", () => {
     "SCHEDULES",
     "TORRENT_SETTINGS",
   ]);
-  assert.deepEqual(selectedSections({ preview: EMPTY, unchecked: [] }), []);
+  assert.deepEqual(
+    selectedSections({ preview: EMPTY, unchecked: [] }, BOTH),
+    [],
+  );
 });
 
 test("an unchecked section is left out", () => {
   assert.deepEqual(
-    selectedSections({
-      preview: FULL,
-      unchecked: ["FOLDERS", "TORRENT_SETTINGS"],
-    }),
+    selectedSections(
+      { preview: FULL, unchecked: ["FOLDERS", "TORRENT_SETTINGS"] },
+      BOTH,
+    ),
     ["SERVERS", "CATEGORIES", "LIMITS", "SCHEDULES"],
   );
 });
@@ -106,7 +159,7 @@ test("folders that cannot be used show but are not sent", () => {
     ],
   };
   assert.equal(sectionHasItems(preview, "FOLDERS"), true);
-  assert.deepEqual(selectedSections({ preview, unchecked: [] }), []);
+  assert.deepEqual(selectedSections({ preview, unchecked: [] }, BOTH), []);
 });
 
 test("schedules show, and are sent only when one of them can be added", () => {
@@ -123,10 +176,13 @@ test("schedules show, and are sent only when one of them can be added", () => {
   assert.equal(sectionHasItems(EMPTY, "SCHEDULES"), false);
   assert.equal(sectionHasItems(none, "SCHEDULES"), true);
   assert.equal(sectionSelectable(none, "SCHEDULES"), false);
-  assert.deepEqual(selectedSections({ preview: none, unchecked: [] }), []);
+  assert.deepEqual(
+    selectedSections({ preview: none, unchecked: [] }, BOTH),
+    [],
+  );
   const one = holding("SCRIPT_MISSING", "CAN_ADD");
   assert.equal(sectionSelectable(one, "SCHEDULES"), true);
-  assert.deepEqual(selectedSections({ preview: one, unchecked: [] }), [
+  assert.deepEqual(selectedSections({ preview: one, unchecked: [] }, BOTH), [
     "SCHEDULES",
   ]);
 });
@@ -213,8 +269,8 @@ test("an applied section is unchecked, and its newest outcome is the one kept", 
   };
   const second = { ...first, applied: 1, refused: [] };
   const once = withOutcomes(HELD, [first]);
-  assert.equal(selectedSections(once).includes("SERVERS"), false);
-  assert.equal(selectedSections(once).includes("FOLDERS"), true);
+  assert.equal(selectedSections(once, BOTH).includes("SERVERS"), false);
+  assert.equal(selectedSections(once, BOTH).includes("FOLDERS"), true);
   assert.deepEqual(withOutcomes(once, [second]).outcomes, [second]);
 });
 

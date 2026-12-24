@@ -29,6 +29,7 @@ import {
   TEST_CONNECTION_MUTATION,
   UPDATE_SETTINGS_MUTATION,
 } from "@/graphql/queries";
+import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
@@ -50,7 +51,14 @@ import { LanguagePicker } from "../components/LanguagePicker";
 import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
-import type { HeldImport } from "../data/client-import";
+import { clientOffered, type HeldImport } from "../data/client-import";
+import {
+  defaultProviderConnection,
+  providerConnections,
+  providerRoute,
+  type ChosenConnection,
+  type ConnectionChoice,
+} from "../data/first-run-routes";
 import {
   scriptSetupForm,
   scriptStepSaves,
@@ -59,7 +67,14 @@ import {
   type ScriptStepExit,
   type ScriptStepSaves,
 } from "../data/first-run-scripts";
-import { stepFrom, stepsFor, type FirstRunStep } from "../data/first-run-steps";
+import {
+  stepFrom,
+  stepsFor,
+  type FirstRunPlan,
+  type FirstRunStep,
+  type GateChoice,
+  type Interests,
+} from "../data/first-run-steps";
 import { formatHostnames, formatLatency } from "../data/format";
 import {
   initialProfile,
@@ -69,6 +84,13 @@ import {
 } from "../data/hardware-profiles";
 import { WV } from "../data/palette";
 import type { ScriptRuntime } from "../data/script-runtimes";
+import { ConnectionSelect } from "./first-run/ConnectionSelect";
+import { GateStep } from "./first-run/GateStep";
+import { InterestsStep } from "./first-run/InterestsStep";
+import { NetworkConnectionStep } from "./first-run/NetworkConnectionStep";
+import { NetworkRoutesStep } from "./first-run/NetworkRoutesStep";
+import { TorrentImportStep } from "./first-run/TorrentImportStep";
+import { TrackerSetupStep } from "./first-run/TrackerSetupStep";
 import { PathField } from "./DirectoryBrowserDialog";
 import { ImportedScripts, ImportStep, useClientImport } from "./FirstRunImport";
 import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
@@ -215,7 +237,15 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
 
 function FirstRunWizard({ onDone }: { onDone: () => void }) {
   const t = useTranslate();
-  const [step, setStep] = useState<FirstRunStep>("import");
+  const [step, setStep] = useState<FirstRunStep>("interests");
+  const [interests, setInterests] = useState<Interests>({
+    usenet: true,
+    torrents: true,
+  });
+  const [networking, setNetworking] = useState<GateChoice>("undecided");
+  const [trackers, setTrackers] = useState<GateChoice>("undecided");
+  // A torrent import on its way, which ending the setup would stop.
+  const [importing, setImporting] = useState(false);
   // Another client's config file. It can hold passwords, so it lives here only
   // and goes when the setup ends.
   const [held, setHeld] = useState<HeldImport | null>(null);
@@ -231,6 +261,8 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
     query: HARDWARE_PROFILE_QUERY,
     requestPolicy: "network-only",
   });
+  // The proxies saved in the connection step, which it forgets when it is left.
+  const [savedConnections, setSavedConnections] = useState<number[]>([]);
   const began = useRef(false);
 
   // Adding the provider would otherwise end the owed walk on the next reload.
@@ -258,33 +290,138 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
     onDone();
   };
 
-  const steps = stepsFor(offersProfileChoice(profileData?.hardwareProfile));
+  const plan: FirstRunPlan = {
+    ...interests,
+    offersProfile: offersProfileChoice(profileData?.hardwareProfile),
+    networking,
+    trackers,
+  };
+  const steps = stepsFor(plan);
   const index = Math.max(steps.indexOf(step), 0);
   const labels: Record<FirstRunStep, string> = {
+    interests: t("next.firstRun.interests.title"),
     import: t("next.firstRun.import.title"),
+    network: t("next.firstRun.network.title"),
+    networkConnection: t("next.monitoring.connections"),
+    networkRoutes: t("next.torrents.routes"),
     provider: t("next.firstRun.stepProvider"),
+    trackers: t("next.firstRun.trackers.title"),
+    trackerSetup: t("next.firstRun.trackers.title"),
     folders: t("next.firstRun.stepFolders"),
+    torrentImport: t("next.firstRun.torrentImport.title"),
     performance: t("next.firstRun.stepPerformance"),
     scripts: t("next.settings.panel.scripts"),
     done: t("next.firstRun.stepDone"),
   };
   const back = () => setStep(stepFrom(steps, step, -1));
-  const forward = () => setStep(stepFrom(steps, step, 1));
+  // A step whose answer changes the walk moves on along the walk as changed.
+  const forward = (next: FirstRunPlan = plan) =>
+    setStep(stepFrom(stepsFor(next), step, 1));
+  const onward = () => forward();
+  const answerNetworking = (choice: GateChoice) => {
+    setNetworking(choice);
+    forward({ ...plan, networking: choice });
+  };
+  const answerTrackers = (choice: GateChoice) => {
+    setTrackers(choice);
+    forward({ ...plan, trackers: choice });
+  };
+  const chooseInterests = (next: Interests) => {
+    setInterests(next);
+    // A file held for a client no longer of interest goes with it.
+    if (held !== null && !clientOffered(held.preview.client, next)) {
+      setHeld(null);
+    }
+  };
 
   const screen = (): ReactElement => {
     switch (step) {
+      case "interests":
+        return (
+          <InterestsStep
+            interests={interests}
+            onInterests={chooseInterests}
+            onContinue={onward}
+          />
+        );
       case "import":
-        return <ImportStep held={held} onHeld={setHeld} onContinue={forward} />;
+        return (
+          <ImportStep
+            held={held}
+            onHeld={setHeld}
+            interests={interests}
+            onBack={back}
+            onContinue={onward}
+          />
+        );
+      case "network":
+        return (
+          <GateStep
+            key="network"
+            gate="network"
+            title={labels.network}
+            onBack={back}
+            onNow={() => answerNetworking("now")}
+            onSkip={() => answerNetworking("later")}
+          />
+        );
+      case "networkConnection":
+        return (
+          <NetworkConnectionStep
+            onSaved={(ids) =>
+              setSavedConnections((current) => [
+                ...new Set([...current, ...ids]),
+              ])
+            }
+            onBack={back}
+            onContinue={onward}
+          />
+        );
+      case "networkRoutes":
+        return (
+          <NetworkRoutesStep
+            interests={interests}
+            onBack={back}
+            onContinue={onward}
+          />
+        );
       case "provider":
-        return <ProviderStep onBack={back} onContinue={forward} />;
+        return (
+          <ProviderStep
+            savedConnections={savedConnections}
+            onBack={back}
+            onContinue={onward}
+          />
+        );
+      case "trackers":
+        return (
+          <GateStep
+            key="trackers"
+            gate="trackers"
+            title={labels.trackers}
+            onBack={back}
+            onNow={() => answerTrackers("now")}
+            onSkip={() => answerTrackers("later")}
+          />
+        );
+      case "trackerSetup":
+        return <TrackerSetupStep onBack={back} onContinue={onward} />;
+      case "torrentImport":
+        return (
+          <TorrentImportStep
+            onBack={back}
+            onContinue={onward}
+            onBusy={setImporting}
+          />
+        );
       case "folders":
-        return <FoldersStep onBack={back} onContinue={forward} />;
+        return <FoldersStep onBack={back} onContinue={onward} />;
       case "performance":
         return (
           <PerformanceStep
             settings={profileData?.hardwareProfile ?? null}
             onBack={back}
-            onContinue={forward}
+            onContinue={onward}
           />
         );
       case "scripts":
@@ -292,13 +429,15 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
           <ScriptsStep
             held={held}
             onHeld={setHeld}
+            interests={interests}
             onBack={back}
-            onContinue={forward}
+            onContinue={onward}
           />
         );
       case "done":
         return (
           <DoneStep
+            usenet={interests.usenet}
             onBack={back}
             onOpen={() => void finish()}
             finishing={finishing}
@@ -310,7 +449,13 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
   return (
     // The Next interface locks page scrolling, so the walk scrolls itself.
     <div className="relative h-dvh overflow-y-auto bg-wv-app text-wv-fg">
-      <div className="mx-auto flex w-full max-w-[600px] flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16">
+      <div
+        className={cn(
+          "mx-auto flex w-full flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16",
+          // The torrents are a table of seven columns.
+          step === "torrentImport" ? "max-w-[960px]" : "max-w-[600px]",
+        )}
+      >
         {/* Above the lockup on a phone; in the page's corner once there is room. */}
         <div className="-mt-6 -mb-4 self-end sm:absolute sm:top-4 sm:right-6 sm:m-0">
           <LanguagePicker />
@@ -323,7 +468,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
               <Eyebrow className="min-w-0 truncate">
                 {t("next.firstRun.title")}
               </Eyebrow>
-              <span className="hidden flex-none font-wv-mono text-[11px] whitespace-nowrap text-wv-note sm:inline">
+              <span className="flex-none font-wv-mono text-[11px] whitespace-nowrap text-wv-note">
                 {t("next.firstRun.step", {
                   step: index + 1,
                   total: steps.length,
@@ -333,7 +478,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 <button
                   type="button"
                   onClick={() => void finish()}
-                  disabled={finishing}
+                  disabled={finishing || importing}
                   className="ml-auto flex-none cursor-pointer text-[12px] whitespace-nowrap text-wv-muted hover:text-wv-fg disabled:cursor-default wv-touch:-my-3 wv-touch:min-h-11 wv-touch:text-[14px]"
                 >
                   {t("next.firstRun.skipSetup")}
@@ -346,24 +491,12 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
                 <li
                   key={entry}
                   aria-current={entry === step ? "step" : undefined}
-                  className="flex min-w-0 flex-col gap-1.5"
-                >
-                  <span
-                    className={cn(
-                      "h-[3px]",
-                      position <= index ? "bg-wv-accent" : "bg-wv-control",
-                    )}
-                  />
-                  {/* A narrow segment cuts its label short rather than letting it run into the next. */}
-                  <span
-                    className={cn(
-                      "truncate font-wv-title text-[10.5px] font-semibold uppercase tracking-[0.04em] sm:tracking-[0.12em]",
-                      entry === step ? "text-wv-fg" : "text-wv-faint",
-                    )}
-                  >
-                    {labels[entry]}
-                  </span>
-                </li>
+                  aria-label={labels[entry]}
+                  className={cn(
+                    "h-[3px]",
+                    position <= index ? "bg-wv-accent" : "bg-wv-control",
+                  )}
+                />
               ))}
             </ol>
           </div>
@@ -387,9 +520,12 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
 /* ------------------------------------------------------------ provider step */
 
 function ProviderStep({
+  savedConnections,
   onBack,
   onContinue,
 }: {
+  /** The proxies saved earlier in this setup, by their ids. */
+  savedConnections: readonly number[];
   onBack: () => void;
   onContinue: () => void;
 }) {
@@ -398,9 +534,17 @@ function ProviderStep({
     query: SERVERS_QUERY,
     requestPolicy: "network-only",
   });
+  const [{ data: connectionData, error: connectionError }] = useQuery<{
+    proxyProfiles: ConnectionChoice[];
+  }>({
+    query: FIRST_RUN_CONNECTIONS_QUERY,
+    requestPolicy: "network-only",
+  });
   const [, addServer] = useMutation(ADD_SERVER_MUTATION);
   const [, testConnection] = useMutation(TEST_CONNECTION_MUTATION);
   const [form, setForm] = useState<ProviderForm>(NEW_PROVIDER);
+  // Null until one is chosen: the default stands.
+  const [chosen, setChosen] = useState<ChosenConnection | null>(null);
   const [addingAnother, setAddingAnother] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
@@ -412,6 +556,11 @@ function ProviderStep({
   const servers = data?.servers ?? [];
   const loaded = data !== undefined || !fetching;
   const editing = loaded && (servers.length === 0 || addingAnother);
+  const offered = providerConnections(connectionData?.proxyProfiles ?? []);
+  const connection =
+    chosen ?? defaultProviderConnection(savedConnections, offered);
+  // Until the saved proxies are read, nothing may dial: it could go direct unasked.
+  const routeKnown = connectionData !== undefined;
 
   const patch = (next: Partial<ProviderForm>) => {
     setForm((current) => ({ ...current, ...next }));
@@ -432,6 +581,7 @@ function ProviderStep({
     retentionDays: 0,
     tlsNameMismatchCertificateDerBase64:
       provider.certificate?.derBase64 ?? null,
+    ...providerRoute(connection, offered),
   });
 
   const runTest = async (provider: ProviderForm = form) => {
@@ -481,6 +631,7 @@ function ProviderStep({
       return;
     }
     setForm(NEW_PROVIDER);
+    setChosen(null);
     setTestResult(null);
     setAddingAnother(false);
     reexecute({ requestPolicy: "network-only" });
@@ -521,7 +672,7 @@ function ProviderStep({
               <SecondaryButton
                 icon="test"
                 onClick={() => void runTest()}
-                disabled={testing || saving}
+                disabled={testing || saving || !routeKnown}
               >
                 {testing
                   ? t("next.providers.testing")
@@ -532,6 +683,7 @@ function ProviderStep({
                   onClick={() => {
                     setAddingAnother(false);
                     setForm(NEW_PROVIDER);
+                    setChosen(null);
                     setTestResult(null);
                     setError(null);
                   }}
@@ -546,7 +698,7 @@ function ProviderStep({
               <PrimaryButton
                 icon="add"
                 onClick={() => void save()}
-                disabled={saving || !normalizeHost(form.host)}
+                disabled={saving || !routeKnown || !normalizeHost(form.host)}
                 className="ml-auto"
               >
                 {saving
@@ -698,6 +850,24 @@ function ProviderStep({
               />
             </FormField>
 
+            {offered.length > 0 ? (
+              <FormField label={t("next.providers.connection")}>
+                <ConnectionSelect
+                  label={t("next.providers.connection")}
+                  none={t("next.networking.route.direct")}
+                  value={connection}
+                  proxies={offered}
+                  torrent={false}
+                  disabled={testing || saving}
+                  onChange={(next) => {
+                    setChosen(next);
+                    patch({});
+                  }}
+                  testId={firstRunIds.providerConnection}
+                />
+              </FormField>
+            ) : null}
+
             {testResult ? (
               <TestOutcome
                 t={t}
@@ -730,6 +900,9 @@ function ProviderStep({
                   {t("next.providers.forgetCertificate")}
                 </button>
               </div>
+            ) : null}
+            {connectionError ? (
+              <ErrorLine>{errorMessage(connectionError)}</ErrorLine>
             ) : null}
             {error ? <ErrorLine>{error}</ErrorLine> : null}
           </div>
@@ -1322,11 +1495,13 @@ type DirectoryAsk = "change" | "continue";
 function ScriptsStep({
   held,
   onHeld,
+  interests,
   onBack,
   onContinue,
 }: {
   held: HeldImport | null;
   onHeld: (held: HeldImport | null) => void;
+  interests: Interests;
   onBack: () => void;
   onContinue: () => void;
 }) {
@@ -1343,7 +1518,7 @@ function ScriptsStep({
     setPostProcessingScriptDirectory: ScriptSetup;
   }>(SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION);
   const runtimes = useScriptRuntimes({ runtimes: data?.scriptRuntimes });
-  const imported = useClientImport(held, onHeld);
+  const imported = useClientImport(held, onHeld, interests);
   const importing = imported.working !== null;
   const passwordCheck = usePasswordCheck();
 
@@ -1560,10 +1735,13 @@ function ScriptsStep({
 /* ---------------------------------------------------------------- done step */
 
 function DoneStep({
+  usenet,
   onBack,
   onOpen,
   finishing,
 }: {
+  /** Whether usenet is of interest: without it no provider is missed. */
+  usenet: boolean;
   onBack: () => void;
   onOpen: () => void;
   finishing: boolean;
@@ -1572,6 +1750,7 @@ function DoneStep({
   const [{ data: serverData }] = useQuery<{ servers: SavedServer[] }>({
     query: SERVERS_QUERY,
     requestPolicy: "network-only",
+    pause: !usenet,
   });
   const [{ data: settingsData }] = useQuery<FolderSettings>({
     query: SETTINGS_QUERY,
@@ -1611,19 +1790,21 @@ function DoneStep({
       }
     >
       <dl className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
-        <SummaryRow label={t("next.firstRun.done.providers")}>
-          {serverData === undefined ? null : servers.length === 0 ? (
-            <span className="text-wv-warn">
-              {t("next.firstRun.done.noProvider")}
-            </span>
-          ) : (
-            <span className="font-wv-mono text-[12px]">
-              {servers
-                .map((server) => `${server.host}:${server.port}`)
-                .join(", ")}
-            </span>
-          )}
-        </SummaryRow>
+        {usenet ? (
+          <SummaryRow label={t("next.firstRun.done.providers")}>
+            {serverData === undefined ? null : servers.length === 0 ? (
+              <span className="text-wv-warn">
+                {t("next.firstRun.done.noProvider")}
+              </span>
+            ) : (
+              <span className="font-wv-mono text-[12px]">
+                {servers
+                  .map((server) => `${server.host}:${server.port}`)
+                  .join(", ")}
+              </span>
+            )}
+          </SummaryRow>
+        ) : null}
         <SummaryRow label={t("next.general.workingDir")}>
           <span className="font-wv-mono text-[12px] break-all">
             {settings

@@ -2673,6 +2673,36 @@ export const FINISH_FIRST_RUN_SETUP_MUTATION = gql`
   }
 `;
 
+/** Turns torrents on or off as the setup's interests say. */
+export const SAVE_FIRST_RUN_TORRENTS_MUTATION = gql`
+  mutation SaveFirstRunTorrents($enabled: Boolean!) {
+    updateSettings(input: { torrent: { enabled: $enabled } }) {
+      torrent {
+        enabled
+      }
+    }
+  }
+`;
+
+/** The tracker rules there are, and what the setup offers for a new one. */
+export const FIRST_RUN_TRACKERS_QUERY = gql`
+  query FirstRunTrackers {
+    trackerRules {
+      id
+      name
+      hostPatterns
+    }
+    trackerHosts
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
+
 // --- Access-model notice ---
 
 export const SECURITY_UPGRADE_NOTICE_QUERY = gql`

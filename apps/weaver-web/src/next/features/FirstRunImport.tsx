@@ -20,11 +20,13 @@ import {
 } from "../components/controls";
 import {
   clientConfigInput,
+  clientOffered,
   configRefusal,
   folderKindLabelKey,
   folderStateLabelKey,
   IMPORT_SECTIONS,
   importRefusalText,
+  offeredFiles,
   readConfigFile,
   scheduleActionLabelKey,
   scheduleDetail,
@@ -33,6 +35,7 @@ import {
   scriptStateLabelKey,
   sectionHasItems,
   sectionLabelKey,
+  sectionOffered,
   sectionSelectable,
   selectedSections,
   skipReasonLabelKey,
@@ -48,6 +51,7 @@ import {
   type ScheduleLine,
   type SectionOutcome,
 } from "../data/client-import";
+import type { Interests } from "../data/first-run-steps";
 import { formatCount, formatRate } from "../data/format";
 import { scheduleDaysLabel } from "../data/schedule-options";
 import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
@@ -77,6 +81,7 @@ interface ClientImportControl {
 export function useClientImport(
   held: HeldImport | null,
   onHeld: (held: HeldImport | null) => void,
+  interests: Interests,
 ): ClientImportControl {
   const t = useTranslate();
   const [, previewConfig] = useMutation<
@@ -155,8 +160,12 @@ export function useClientImport(
       const config = await read(picked);
       const found =
         config === null ? null : await preview(clientConfigInput(config, null));
+      const offered = found !== null && clientOffered(found.client, interests);
+      if (found !== null && !offered) {
+        setError(t(refusalKey("CLIENT_CONFIG_WRONG_CLIENT")));
+      }
       onHeld(
-        config === null || found === null
+        config === null || found === null || !offered
           ? null
           : {
               config,
@@ -215,22 +224,34 @@ export function useClientImport(
 export function ImportStep({
   held,
   onHeld,
+  interests,
+  onBack,
   onContinue,
 }: {
   held: HeldImport | null;
   onHeld: (held: HeldImport | null) => void;
+  interests: Interests;
+  onBack: () => void;
   onContinue: () => void;
 }) {
   const t = useTranslate();
-  const control = useClientImport(held, onHeld);
+  const control = useClientImport(held, onHeld, interests);
+  const files = offeredFiles(interests);
   const busy = control.working !== null;
-  const sections = held === null ? [] : selectedSections(held);
+  const sections = held === null ? [] : selectedSections(held, interests);
 
   return (
     <StepBody
       title={t("next.firstRun.import.title")}
       footer={
         <>
+          <SecondaryButton
+            onClick={onBack}
+            disabled={busy}
+            testId={firstRunIds.importBack}
+          >
+            {t("next.firstRun.back")}
+          </SecondaryButton>
           <SecondaryButton
             onClick={() => {
               onHeld(null);
@@ -253,8 +274,8 @@ export function ImportStep({
       }
     >
       <ConfigDrop
-        label="sabnzbd.ini, nzbget.conf, qBittorrent.conf"
-        accept=".ini,.conf,text/plain"
+        label={files.names.join(", ")}
+        accept={files.accept}
         picked={held?.config.name ?? null}
         disabled={busy}
         onPick={(file) => void control.pickConfig(file)}
@@ -280,8 +301,10 @@ export function ImportStep({
       {held === null ? null : (
         <>
           <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
-            {IMPORT_SECTIONS.filter((section) =>
-              sectionHasItems(held.preview, section),
+            {IMPORT_SECTIONS.filter(
+              (section) =>
+                sectionOffered(section, interests) &&
+                sectionHasItems(held.preview, section),
             ).map((section) => (
               <SectionRow
                 key={section}

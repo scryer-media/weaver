@@ -1197,9 +1197,16 @@ test("a phone held sideways keeps two whole rows of Downloads in view", async ()
   await context.close();
 });
 
+/** Walks the first-run setup to its provider step, skipping what comes before. */
+async function toProvider(page) {
+  await page.getByTestId("first-run-interests-continue").click();
+  await page.getByTestId("first-run-import-skip").click();
+  await page.getByTestId("first-run-network-skip").click();
+}
+
 test("on a TV a field reached with the arrows calls up the keyboard only on OK", async () => {
   const { page, context, errors } = await open({ query: "screen=first-run" });
-  await page.getByTestId("first-run-import-skip").click();
+  await toProvider(page);
   const host = page.getByLabel("Host");
   await host.waitFor();
   await page.keyboard.press("ArrowRight");
@@ -1234,7 +1241,7 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
     form: null,
     query: "screen=first-run",
   });
-  await page.getByTestId("first-run-import-skip").click();
+  await toProvider(page);
   const port = page.getByLabel("Port");
   const tls = page.getByRole("switch", { name: "Encrypted connection (TLS)" });
   await port.waitFor();
@@ -1266,10 +1273,12 @@ test("the setup's scripts step saves on Continue, every interpreter at once, and
         .filter((entry) => entry.name === "SetPostProcessingSettings")
         .map((entry) => entry.variables),
     );
-  await page.getByTestId("first-run-import-skip").click();
+  await toProvider(page);
   await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByTestId("first-run-trackers-skip").click();
   await page.getByRole("heading", { name: "Setup folders" }).waitFor();
   await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByTestId("first-run-torrent-import-skip").click();
   await page.getByRole("heading", { name: "Performance" }).waitFor();
   await page.getByRole("button", { name: "Continue" }).click();
 

@@ -251,7 +251,9 @@ const answers: Record<string, unknown> = {
     },
   },
   FirstRunSetup: { firstRunSetup: { pending: true } },
+  SaveFirstRunTorrents: { updateSettings: { torrent: { enabled: true } } },
   Servers: { servers: [] },
+  FirstRunConnections: { proxyProfiles: [] },
   Categories: { categories: [] },
   SystemInfo: { systemInfo: { configuredStorage: [] } },
   FirstRunScripts: {
