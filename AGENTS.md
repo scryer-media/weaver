@@ -35,7 +35,9 @@ Stringly typed code forbidden. Every change + review.
 - Decide on variant/`code`, never message text.
 - Third-party type with text only: convert to enum once at the boundary; typed from there in.
 - New variant: compiler finds every use. Design for that.
-- Violation = defect. Touched + in scope: fix same change. Else report; blocking in review.
+- Typed end to end: DB column, store, domain, GraphQL enum, web type. One conversion per edge (stored value, wire value), unknown handled. No `String` carrying an enum between.
+- Violation in code you write = defect. Touched + in scope: fix same change. Blocking in review.
+- **Legacy is a finding.** Stringly code already in the tree is debt paid down over time. Report every site you meet, touched or not, in scope or not: `file:line`, what is stringly, the typed form it should take. Report at handoff and in review as non-blocking findings. Do not judge size or worth. Do not fix out of scope unasked.
 
 ## Security (summary; `SECURITY.md` is the rule)
 
@@ -75,14 +77,15 @@ Violation found: blocking finding, even outside task.
 
 ## Performance
 
-Scale: 10,000+ queued jobs; thousands of files, hundreds of thousands of articles per job; history + events unbounded. "Low cardinality" never a reason. Every change + review.
+Scale target: 10,000 active torrents at once (BitTorrent, WebTorrent, I2P together) and 10,000 queued NZBs; thousands of files, hundreds of thousands of articles per job; history + events unbounded. Design and test for that. "Low cardinality" never a reason. Every change + review.
 
 - Growing data (queue size, job size, activity, time): jobs, queue rows, files, article + segment state, checkpoints, history, job events, server statistics, run logs, torrents, peers, trackers.
-- Reads bounded: every list has limit (default + max), pages in SQL. Never load table/queue to filter, count, sort, page in Rust. Count/existence = `COUNT`, `GROUP BY`, `EXISTS`, not decoded rows.
+- Reads bounded: every list has limit (default + max), pages in SQL. Every resolver whose result can grow is paginated, same way as rest of schema, whatever size expected today. Never load table/queue to filter, count, sort, page in Rust. Count/existence = `COUNT`, `GROUP BY`, `EXISTS`, not decoded rows.
 - Read only what is used: needed columns. No full-row/JSON/whole-job decode for one field. No unused read. Narrow read keeps fallbacks + defaults of decode it replaces.
 - Id lists bind-safe: past SQLite 32,766 binds, chunk via existing helpers. Fits -> one statement.
 - No query in loop (N+1): no per-item read, existence check, write. Batch or join.
 - No quadratic work: no scan nested in loop over second growing collection, no large clone per item, no linear queue search in loop. Use position + id indexes or build map once. Cost = product of two growing sizes -> defect.
+- Data structures match the use: map/set for lookup, sorted structure for range + order, bitset for small closed set, queue for queue. No list scanned for membership. State growth of each collection added.
 - Per-job memory bounded: job outside queue window = lean row. No per-job engine state at add or start-up.
 - Per-article work constant: never walks queue, job's files, other articles; never publishes full job report.
 - HTTP not coupled to pipeline: handler (API, facade, web) never waits on pipeline actor; pipeline does no inline work for request. Reads: queue's shared rows or DB. Changes: post to existing queue, applied on pipeline's turn. No new channel, lock, call path between them.
@@ -92,6 +95,7 @@ Scale: 10,000+ queued jobs; thousands of files, hundreds of thousands of article
 - Idle loops: no write, no event. Wake signal over short poll; every path creating work rings it. SQLite = one writer.
 - Writes batched: one transaction per unit of work, not per row/file/article. Progress + telemetry in memory, persisted at bounded rate.
 - Async runtime never blocked: filesystem, large decode, hashing, CPU-heavy work off it.
+- No blocking that can deadlock: nothing blocks main thread or async worker; no lock held across await; no sync wait on work needing same runtime or lock.
 - Background tabs: polling pauses hidden, one refresh on return. Prefer event stream.
 - Remote calls not repeated per page open/pass for rarely changing data. Reuse caches. Never cache failure as result.
 - Optimisation keeps behaviour: same rows, order, counts, statuses, events unless operator approved. Prove: test comparing new vs old path on seeded data. Perf claim -> measurements.
@@ -110,10 +114,55 @@ Violation touched + in scope: fix same change. Else report.
   - Size bounded at write, reject past bound. Megabyte-capable payload: own keyed table or file (row holds path, length, hash); no list/scan reads it. Bulk data (piece data, article bodies, logs) never DB blob. Existing exception, not pattern: `active_jobs.nzb_zstd`, `job_history.nzb_zstd` in job row, read by job id at activation only; no list selects them; no new blob in list-read row.
   - No large-blob rewrite for small change. Frequent progress = rows or compact bitmap at bounded rate.
   - Version/format tag. Decode failure handled, no panic.
-  - JSON columns: same rules. No hidden queryable fields, no unbounded lists.
+  - JSON columns: same rules, and must earn keep: demonstrable value over columns/rows, stated in the change. No hidden queryable fields, no enums, no unbounded lists.
 - Writes take writer gate (`StoreDatastore::write_exec()`; reads `read_exec()`); enforced by `clippy.toml` + `write_guard_tests.rs`.
+- No read inside write transaction, except freshness check on value being updated. Gather inputs first.
 - Schema change = migration: forward-only, safe on 10,000-job DB without long write lock, batched backfill, never loads table into memory. SQLite + Postgres both supported.
+- Online migration shows status: one that runs while the instance waits (start-up or blocking, not background backfill) reports what it is doing + how far, where the user sees it. No silent wait.
 - Secrets at rest: encrypted with instance key, never logged. Delete owner -> delete its rows + files.
+
+## Architecture
+
+- Clean architecture: engines + domain logic independent of transport, storage, UI. Dependencies point inward.
+- Seams earn keep: trait where two implementations exist or are coming, where boundary needs test double, where dependency must stay swappable. Trait-based, object-oriented where it adds value. No interface with one caller and no second use in sight.
+- DRY, one canonical path: reuse existing helper. New functionality -> one canonical path. New requirement extends existing canonical path, never a parallel one. Two paths for one job -> report.
+- GraphQL additions match schema conventions: naming, nullability, input + payload shapes, enums, coded errors, pagination. Read neighbouring types first.
+
+## Reliability
+
+- No panics in product code: no `unwrap`, `expect`, `panic!`, unchecked index, unchecked arithmetic on external values outside tests. Error returned typed; never swallowed, never logged-and-dropped.
+- Every remote call has timeout. Retries bounded, backoff + jitter, idempotent operations only.
+- Concurrency owned + bounded: every channel/queue has bound + backpressure answer. Every spawned task has owner that cancels it on shutdown; no detached task. State cancel-safety for anything raced in `select!`.
+- Crash safe: multi-step operation survives kill at any point; resumes or rolls back on restart. File = temp name, sync, rename.
+- Memory follows use: never pre-allocate because a limit allows it. No table, buffer, pool, arena or channel sized to a cap, a setting or a budget up front. A structure starts small, grows as the feature is used, and gives memory back to the host when use falls. A limit is a ceiling, not a reservation. An idle or unused feature costs near nothing at any configured size. State what does not shrink and why.
+- Memory bounded: stream, not buffer. Every cache has size bound + eviction. No collection sized by external input.
+- Untrusted input bounded before parse: NZB, article headers, archives, PAR2, indexer + provider responses (torrent input: see Security).
+- Time: store UTC; durations by monotonic clock; clock injected.
+- Bug fix carries regression test that fails before the fix.
+
+## Paths
+
+- Handle non-UTF-8 names, case-insensitive filesystems, Unicode normalization, symlinks, long paths, cross-device moves.
+- Never follow a path out of its managed root. Resolve + check before acting.
+- Compare paths as the filesystem does, not as strings.
+
+## Compatibility and dependencies
+
+- Released API kept: GraphQL fields, enum values, codes, facade answers + their meanings. Deprecate, never remove or repurpose. Never break what Scryer's client uses.
+- New dependency earns place: stated reason, licence checked, maintained.
+- `unsafe`: written safety argument at the block.
+
+## Web
+
+- Every view: loading, empty, error states.
+- Accessible: keyboard reachable, labelled, sufficient contrast.
+- Design-system components only.
+- No explanatory helper text on screens: data, labels, actions.
+
+## Logging
+
+- No PII in logs, errors, events, metrics, diagnostics: no names, emails, addresses, account ids, tokens, credentials, bodies carrying them. Identities and tracker URLs: see Security + Private trackers.
+- Log volume bounded: no line per item in hot loop (article, piece, packet, peer); repeated lines throttled. New background work ships with metrics.
 
 ## Job status: Partial
 
