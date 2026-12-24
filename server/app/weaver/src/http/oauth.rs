@@ -32,12 +32,23 @@ const REGISTRATION_BODY_LIMIT_BYTES: usize = 16 * 1024;
 const DECISION_BODY_LIMIT_BYTES: usize = 16 * 1024;
 const TOKEN_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
-pub(super) fn routes() -> Router {
+// Where an app asks what this server supports.
+pub(super) const METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
+
+// The metadata of a server under `base_url`. RFC 8414 puts the base URL after
+// the well-known path, so this route belongs outside the base URL's own.
+pub(super) fn metadata_routes(base_url: &BaseUrl, request_auth: RequestAuthContext) -> Router {
     Router::new()
         .route(
-            "/.well-known/oauth-authorization-server",
+            &format!("{METADATA_PATH}{}", base_url.0),
             get(metadata_handler),
         )
+        .layer(Extension(request_auth))
+        .layer(Extension(base_url.clone()))
+}
+
+pub(super) fn routes() -> Router {
+    Router::new()
         .route(
             "/oauth/register",
             post(register_handler).layer(DefaultBodyLimit::max(REGISTRATION_BODY_LIMIT_BYTES)),

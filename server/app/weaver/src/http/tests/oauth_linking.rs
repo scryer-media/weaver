@@ -116,6 +116,15 @@ impl Server {
         .data(oauth_server.clone())
         .finish();
         let session_token = SessionToken(Arc::new(PROCESS_SESSION.to_owned()));
+        let base_url = assets::BaseUrl(Arc::new(BASE.to_owned()));
+        let request_auth = RequestAuthContext {
+            db: db.clone(),
+            auth_cache: auth_cache.clone(),
+            api_key_cache: ApiKeyCache::default(),
+            session_token: session_token.clone(),
+            security: Arc::new(security.clone()),
+            oauth: oauth_server,
+        };
         let peer: SocketAddr = "127.0.0.1:49152".parse().unwrap();
         let inner = Router::new()
             .merge(oauth::routes())
@@ -124,19 +133,12 @@ impl Server {
             .route("/api/auth/csrf", get(auth::csrf_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
             .layer(Extension(schema))
-            .layer(Extension(RequestAuthContext {
-                db: db.clone(),
-                auth_cache: auth_cache.clone(),
-                api_key_cache: ApiKeyCache::default(),
-                session_token: session_token.clone(),
-                security: Arc::new(security.clone()),
-                oauth: oauth_server,
-            }))
+            .layer(Extension(request_auth.clone()))
             .layer(Extension(db.clone()))
             .layer(Extension(security))
             .layer(Extension(auth::LoginRateLimiter::default()))
             .layer(Extension(ApiKeyCache::default()))
-            .layer(Extension(assets::BaseUrl(Arc::new(BASE.to_owned()))))
+            .layer(Extension(base_url.clone()))
             .layer(Extension(session_token))
             .layer(Extension(auth_cache));
         Self {
@@ -144,6 +146,7 @@ impl Server {
             now,
             app: Router::new()
                 .nest(BASE, inner)
+                .merge(oauth::metadata_routes(&base_url, request_auth))
                 .layer(axum::extract::connect_info::MockConnectInfo(peer)),
         }
     }
@@ -159,9 +162,21 @@ impl Server {
         headers: &[(&str, &str)],
         body: String,
     ) -> Answer {
+        self.send_to(method, &format!("{BASE}{path}"), headers, body)
+            .await
+    }
+
+    // `path` from the root of the host, outside the base path.
+    async fn send_to(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Answer {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("{BASE}{path}"))
+            .uri(path)
             .header(header::HOST, HOST);
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -417,12 +432,12 @@ pub(in crate::http) async fn linked_app(db: &Database) -> (i64, String) {
 }
 
 #[tokio::test]
-async fn the_metadata_names_every_endpoint_under_the_base_path() {
+async fn the_metadata_is_at_the_well_known_path_and_names_every_endpoint() {
     let server = Server::start();
     let answer = server
-        .send(
+        .send_to(
             "GET",
-            "/.well-known/oauth-authorization-server",
+            &format!("/.well-known/oauth-authorization-server{BASE}"),
             &[("referer", &format!("{ORIGIN}{BASE}/settings"))],
             String::new(),
         )

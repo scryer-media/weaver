@@ -93,7 +93,7 @@ impl RouteLabel {
             Self::OidcStart => "/auth/oidc/start",
             Self::OidcCallback => "/auth/oidc/callback",
             Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
-            Self::OauthMetadata => "/.well-known/oauth-authorization-server",
+            Self::OauthMetadata => super::oauth::METADATA_PATH,
             Self::OauthRegister => "/oauth/register",
             Self::OauthDecision => "/oauth/authorize/decision",
             Self::OauthToken => "/oauth/token",
@@ -136,6 +136,10 @@ impl RouteLabel {
     // produces the same labels as one served at the root. Job-scoped paths are
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
+        // The one path that names the base URL last.
+        if path.strip_prefix(super::oauth::METADATA_PATH) == Some(base_url) {
+            return Self::OauthMetadata;
+        }
         let path = if !base_url.is_empty() {
             path.trim_prefix(base_url)
         } else {
@@ -156,7 +160,6 @@ impl RouteLabel {
             "/auth/oidc/start" => return Self::OidcStart,
             "/auth/oidc/callback" => return Self::OidcCallback,
             "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
-            "/.well-known/oauth-authorization-server" => return Self::OauthMetadata,
             "/oauth/register" => return Self::OauthRegister,
             "/oauth/authorize/decision" => return Self::OauthDecision,
             "/oauth/token" => return Self::OauthToken,
@@ -491,6 +494,15 @@ mod tests {
             RouteLabel::classify("/weaver", "/weaver"),
             RouteLabel::Static
         );
+        for base_url in ["", "/weaver"] {
+            assert_eq!(
+                RouteLabel::classify(
+                    &format!("/.well-known/oauth-authorization-server{base_url}"),
+                    base_url
+                ),
+                RouteLabel::OauthMetadata
+            );
+        }
     }
 
     #[test]
