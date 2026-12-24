@@ -438,6 +438,67 @@ async fn a_refused_sign_in_fails_the_job_as_a_failed_move() {
     assert!(local.join("payload.bin").exists());
 }
 
+// The category's folder is "done", so a path on the share starts there.
+#[tokio::test]
+async fn a_refused_write_names_the_file_it_was_for() {
+    for (id, error, code) in [
+        (
+            JobId(18031),
+            ShareError::AccessDenied,
+            ShareSendFailureCode::AccessDenied,
+        ),
+        (
+            JobId(18032),
+            ShareError::Malformed,
+            ShareSendFailureCode::MalformedReply,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+        let shares = Arc::new(MemoryShares::default());
+        let nas = save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+        shares.get(nas).fail_next_write(error);
+        let local = deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+        hear_send_end(&mut pipeline, id).await;
+
+        let done = finished(&mut pipeline, id).await.expect("the job ends");
+        assert_eq!(
+            done.failure,
+            Some(ShareSendFailure {
+                code,
+                file: Some("done/Slate Harbour/payload.bin".to_string()),
+            })
+        );
+        assert!(local.join("payload.bin").exists());
+    }
+}
+
+// A file is where the category's folder goes.
+#[tokio::test]
+async fn a_refused_folder_is_named() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let shares = Arc::new(MemoryShares::default());
+    let nas = save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+    let taken = shares.get(nas).share();
+    taken
+        .write_small(&share_path("done"), b"a file")
+        .await
+        .unwrap();
+    let id = JobId(18033);
+    deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+    hear_send_end(&mut pipeline, id).await;
+
+    let done = finished(&mut pipeline, id).await.expect("the job ends");
+    assert_eq!(
+        done.failure,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::NotADirectory,
+            file: Some("done".to_string()),
+        })
+    );
+}
+
 #[tokio::test]
 async fn a_file_that_differs_twice_fails_the_job_and_keeps_the_local_copy() {
     let temp = tempfile::tempdir().unwrap();

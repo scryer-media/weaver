@@ -411,6 +411,8 @@ impl From<weaver_server_core::jobs::share_send::ShareSendFailureCode> for ShareS
 pub struct ShareSendFailureGql {
     pub code: ShareSendFailureCodeGql,
     /// The file or folder it was about; null for a cause that is about none.
+    /// Relative to the share for an answer of the server's, and to the job's
+    /// folder for NAME_INVALID, VERIFY_FAILED and LOCAL_READ.
     pub file: Option<String>,
 }
 

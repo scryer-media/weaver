@@ -8,9 +8,9 @@ use weaver_server_core::categories::category_writes;
 use weaver_server_core::jobs::share_send::SendWait;
 use weaver_server_core::persistence::error::{Refusal, StateError};
 use weaver_server_core::shares::{
-    DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, SavedShare, SendFailure, SendOutcome,
-    ShareConfig, ShareError, ShareInvalid, SharePath, ShareStoreError, SharesPersistenceQueries,
-    Space, connect_share,
+    About, DEFAULT_SMB_PORT, DialRefused, NamePolicy, NameRefused, SavedShare, SendFailure,
+    SendOutcome, ShareConfig, ShareError, ShareInvalid, SharePath, ShareStoreError,
+    SharesPersistenceQueries, Space, connect_share,
 };
 use weaver_server_core::{Database, SchedulerHandle};
 
@@ -248,7 +248,7 @@ impl From<SendOutcome> for SmbShareTestOutcome {
             SendOutcome::Wait(SendWait::ShareBusy) => Self::ShareBusy,
             SendOutcome::Fail(SendFailure::SignInRefused) => Self::SignInRefused,
             SendOutcome::Fail(SendFailure::SessionRefused) => Self::SessionRefused,
-            SendOutcome::Fail(SendFailure::AccessDenied) => Self::AccessDenied,
+            SendOutcome::Fail(SendFailure::AccessDenied { .. }) => Self::AccessDenied,
             SendOutcome::Fail(SendFailure::EncryptionUnavailable) => Self::EncryptionUnavailable,
             SendOutcome::Fail(SendFailure::EncryptionRequired) => Self::EncryptionRequired,
             SendOutcome::Fail(SendFailure::ShareNotFound | SendFailure::ShareGone) => {
@@ -257,7 +257,7 @@ impl From<SendOutcome> for SmbShareTestOutcome {
             SendOutcome::Fail(SendFailure::Tampered) => Self::Tampered,
             // A test names no file, so none of these comes of one.
             SendOutcome::Fail(
-                SendFailure::Protocol(_)
+                SendFailure::Protocol { .. }
                 | SendFailure::NameInvalid { .. }
                 | SendFailure::VerifyFailed { .. }
                 | SendFailure::LocalRead { .. },
@@ -407,7 +407,7 @@ impl SmbSharesMutation {
                     total_bytes: Some(space.total_bytes),
                 },
                 Err(error) => SmbShareTestResult {
-                    outcome: SendOutcome::of(error, &share.name).into(),
+                    outcome: SendOutcome::of(error, About::Whole(&share.name)).into(),
                     free_bytes: None,
                     total_bytes: None,
                 },
