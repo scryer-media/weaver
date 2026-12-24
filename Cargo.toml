@@ -123,7 +123,7 @@ async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
-scryer-media-auth = { path = "../../../scryer-media-auth", features = ["passkey", "otp"] }
+scryer-media-auth = { git = "https://github.com/scryer-media/scryer-media-auth.git", tag = "v0.1.0", features = ["passkey", "otp"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"

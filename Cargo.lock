@@ -5209,6 +5209,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scryer-media-auth"
 version = "0.1.0"
+source = "git+https://github.com/scryer-media/scryer-media-auth.git?tag=v0.1.0#23a0bcd0d44fbc05ae58c6e4ea2e321b2c168459"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
