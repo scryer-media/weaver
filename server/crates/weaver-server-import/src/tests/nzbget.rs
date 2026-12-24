@@ -59,6 +59,7 @@ fn a_whole_config_is_read() {
     assert_eq!(
         plan.folders,
         ImportedFolders {
+            main: Some("/srv/nzbget".to_owned()),
             complete: Some("/srv/nzbget/completed".to_owned()),
             incomplete: Some("/srv/nzbget/intermediate".to_owned()),
             scripts: Some("/srv/nzbget/scripts;/opt/more-scripts".to_owned()),
@@ -278,6 +279,22 @@ fn variables_are_filled_in_as_the_lines_are_read() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn the_main_folder_is_kept_for_the_relative_ones() {
+    for (text, main, complete) in [
+        ("MainDir=/x\nDestDir=dst\n", "/x", "dst"),
+        ("DestDir=dst\nMainDir= ~/x \nMainDir=/y\n", "/y", "dst"),
+        // The starting value.
+        ("DestDir=dst\n", "~/downloads", "dst"),
+    ] {
+        let plan = plan(text);
+        assert_eq!(plan.folders.main.as_deref(), Some(main), "{text}");
+        assert_eq!(plan.folders.complete.as_deref(), Some(complete), "{text}");
+        assert!(skipped(&plan, "MainDir").is_empty(), "{text}");
+    }
+    assert_eq!(plan("MainDir=\nDestDir=dst\n").folders.main, None);
 }
 
 #[test]

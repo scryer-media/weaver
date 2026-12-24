@@ -59,6 +59,8 @@ pub enum ImportFolderState {
     /// Not on this server, or not a full path.
     Missing,
     NotAFolder,
+    /// Weaver's setting holds another folder, which is kept.
+    AlreadySet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -66,6 +68,10 @@ pub enum ImportScriptState {
     /// In the scripts folder.
     Found,
     Missing,
+    /// In the scripts folder, and not a script Weaver can use.
+    NotValid,
+    /// More than one script has the name.
+    Ambiguous,
     /// A script job has the script's name already.
     AlreadyAdded,
 }
@@ -187,10 +193,15 @@ pub enum ImportScheduleState {
     /// The server it is for is neither saved nor in the config.
     ServerNotSaved,
     ScriptMissing,
+    ScriptNotValid,
+    /// More than one script has the name.
+    ScriptAmbiguous,
 }
 
 #[derive(Debug, SimpleObject)]
 pub struct ImportScriptPreview {
+    /// The script's name in the scripts folder; as the config writes it when
+    /// it leads to no one script.
     pub file_name: String,
     /// What the config runs the script on, in Weaver's terms.
     pub triggers: Vec<ScriptKindGql>,
@@ -320,6 +331,16 @@ impl ImportSectionResult {
         self.refused.push(ImportRefusal {
             name: name.into(),
             code,
+            candidates: None,
+        });
+    }
+
+    /// Refuses a script whose name `candidates` scripts have.
+    pub(super) fn refuse_ambiguous(&mut self, name: impl Into<String>, candidates: u32) {
+        self.refused.push(ImportRefusal {
+            name: name.into(),
+            code: ImportRefusalCode::ScriptAmbiguous,
+            candidates: Some(candidates),
         });
     }
 }
@@ -330,6 +351,8 @@ pub struct ImportRefusal {
     /// the port, or what a schedule does or is for.
     pub name: String,
     pub code: ImportRefusalCode,
+    /// How many scripts have the name, under `SCRIPT_AMBIGUOUS`.
+    pub candidates: Option<u32>,
 }
 
 /// Why something of the config was not saved.
@@ -344,9 +367,14 @@ pub enum ImportRefusalCode {
     /// Weaver takes scripts from one folder; another of the config's was
     /// saved.
     OneScriptsFolder,
+    /// Weaver's setting holds another folder, which is kept.
+    FolderAlreadySet,
     CategoryNameInvalid,
     ScriptMissing,
     ScriptNotValid,
+    /// More than one script has the name, and NZBGet takes them in no fixed
+    /// order.
+    ScriptAmbiguous,
     /// The config does not say which queue event starts the script.
     QueueEventNotNamed,
     /// A script job has one trigger; the script's job was made with another.
@@ -366,6 +394,7 @@ impl ImportFolderState {
             Self::Usable => None,
             Self::Missing => Some(ImportRefusalCode::FolderMissing),
             Self::NotAFolder => Some(ImportRefusalCode::NotAFolder),
+            Self::AlreadySet => Some(ImportRefusalCode::FolderAlreadySet),
         }
     }
 }

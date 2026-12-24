@@ -16,7 +16,8 @@ use weaver_server_import::{
 };
 
 use super::errors::ClientConfigError;
-use super::home::HomeFolder;
+use super::home::{FolderRoots, HomeFolder};
+use super::script_names::ScriptNames;
 use super::types::{
     ClientConfigInput, ImportFolderKind, ImportFolderState, ImportSkipReason, ImportTorrentSetting,
     InvalidReason,
@@ -39,6 +40,8 @@ pub(super) struct ReadConfig {
     pub limits: ImportedLimits,
     pub schedules: Vec<ImportedSchedule>,
     pub scripts: Vec<ImportedScript>,
+    /// Set once the scripts and schedules have the names of the scripts folder.
+    pub script_names: Option<ScriptNames>,
     pub torrent: Vec<TorrentChange>,
     pub skipped: BTreeMap<ImportSkipReason, u32>,
 }
@@ -205,8 +208,9 @@ impl ReadConfig {
                 ) => false,
             });
         }
-        let folders = folders(home, client, plan.folders, &mut skipped);
-        let categories = categories(home, client, &folders, &plan.categories, &mut skipped);
+        let roots = home.roots(client, plan.folders.main.as_deref());
+        let folders = folders(&roots, plan.folders, &mut skipped);
+        let categories = categories(&roots, client, &folders, &plan.categories, &mut skipped);
         Self {
             client,
             folders,
@@ -223,6 +227,7 @@ impl ReadConfig {
             server_identities: plan.servers.iter().map(identity).collect(),
             servers: plan.servers,
             scripts: plan.scripts,
+            script_names: None,
             skipped: skipped.0,
         }
     }
@@ -276,8 +281,7 @@ fn look_up(path: String) -> FolderAt {
 }
 
 fn folders(
-    home: &HomeFolder,
-    client: SourceClient,
+    roots: &FolderRoots<'_>,
     folders: ImportedFolders,
     skipped: &mut Skipped,
 ) -> Vec<ConfigFolder> {
@@ -290,7 +294,7 @@ fn folders(
     .filter_map(|(kind, path)| {
         Some(ConfigFolder {
             kind,
-            at: look_up(home.complete(client, path?)),
+            at: look_up(roots.complete(path?)),
         })
     })
     .collect();
@@ -300,7 +304,7 @@ fn folders(
         .split([',', ';'])
         .map(str::trim)
         .filter(|path| !path.is_empty())
-        .map(|path| home.complete(client, path.to_owned()))
+        .map(|path| roots.complete(path.to_owned()))
         .filter(|path| seen.insert(path.clone()))
     {
         let known = found
@@ -320,7 +324,7 @@ fn folders(
 }
 
 fn categories(
-    home: &HomeFolder,
+    roots: &FolderRoots<'_>,
     client: SourceClient,
     folders: &[ConfigFolder],
     categories: &[ImportedCategory],
@@ -348,7 +352,7 @@ fn categories(
                 name: category.name.clone(),
                 folder: folder
                     .clone()
-                    .map(|folder| look_up(home.complete_category(client, complete, folder))),
+                    .map(|folder| look_up(roots.complete_category(complete, folder))),
             })
         })
         .collect()

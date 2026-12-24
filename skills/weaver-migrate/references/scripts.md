@@ -14,8 +14,12 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
   **Settings → Scripts → Configuration**, **Scripts directory**.
 - A script file directly in the directory is named by its file name
   (`notify.py`). An NZBGet package folder with `manifest.json` is named by its
-  manifest `name`. `DiscoveredScripts` lists the names, and `problems` lists
-  files it could not read.
+  folder name, not its manifest `name`. `DiscoveredScripts` lists the names, and
+  `problems` lists files it could not read.
+- Importing `nzbget.conf` takes NZBGet's names and saves Weaver's: a package's
+  manifest `name` becomes its folder name, and `Notify` becomes `Notify.sh`. A
+  name that several scripts have is refused as `SCRIPT_AMBIGUOUS`, with their
+  number in `candidates`.
 
 ## Execution switch
 

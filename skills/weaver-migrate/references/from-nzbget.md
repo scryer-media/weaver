@@ -13,10 +13,12 @@
 | Everything else (RSS, dupe settings) | not covered here; the Weaver web UI |
 
 First-run setup reads `nzbget.conf`, which the operator uploads in the web UI. A
-folder under `~/` is read under the home folder of the user Weaver runs as, and
-a category's relative folder under `DestDir`. A folder is saved only when it
-exists on the Weaver host under that path; a category whose folder does not is
-saved without one. Weaver takes scripts from one folder: the first of NZBGet's
+folder under `~/` is read under the home folder of the user Weaver runs as, a
+relative one under `MainDir`, and a category's relative folder under `DestDir`.
+A folder is saved only when it exists on the Weaver host under that path and
+Weaver's setting for it is empty: a folder that is set is kept, except Weaver's
+own first scripts folder. A category whose folder does not exist is saved
+without one. Weaver takes scripts from one folder: the first of NZBGet's
 that exists. NZBGet's queue and history are not imported.
 
 A task becomes a schedule that is on. A server task is saved only when that
@@ -35,7 +37,7 @@ and `[NZB]` commands. Most scripts run unchanged. A script with a header:
 
 Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) become
 inputs on the job. A script that is already in Weaver's scripts directory can be
-imported with the config: one **disabled** job under the script's file name, with
+imported with the config: one **disabled** job under the script's file name (a package's folder name), with
 its options as inputs, passwords sealed. It has one trigger, post-processing
 when the config names none: set it to what the script's header says. A script
 that a task runs also gets a schedule job, with the task's run times when the

@@ -212,14 +212,15 @@ fn is_bare_script_candidate(path: &Path, metadata: &fs::Metadata) -> bool {
 fn read_utf8_limited(path: &Path, limit: u64) -> Result<String, ListingError> {
     let metadata = fs::metadata(path)?;
     if metadata.len() > limit {
-        return Err(ListingError::Io(io::Error::other(
-            "script manifest exceeds the 1 MiB limit",
-        )));
+        return Err(ManifestError::TooLarge.into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
-    String::from_utf8(bytes)
-        .map_err(|_| ListingError::Io(io::Error::other("script manifest is not valid UTF-8")))
+    // It may have grown since its size was asked for.
+    if bytes.len() as u64 > limit {
+        return Err(ManifestError::TooLarge.into());
+    }
+    String::from_utf8(bytes).map_err(|_| ManifestError::NotUtf8.into())
 }
 
 fn read_utf8_prefix(path: &Path, limit: u64) -> Result<String, ListingError> {

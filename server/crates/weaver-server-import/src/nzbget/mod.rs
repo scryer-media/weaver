@@ -28,12 +28,14 @@ pub(crate) fn parse(text: &str) -> Result<ImportPlan, ImportError> {
     let mut scripts = ScriptSet::new(true);
 
     // Options.cpp L274 names the folders; NzbDir is the watched one.
+    // L583: the relative ones are under MainDir.
+    plan.folders.main = options
+        .take_or_start("maindir", &mut plan)
+        .and_then(|path| filled(&path));
     plan.folders.complete = folder(&mut options, "destdir", &mut plan);
     plan.folders.incomplete = folder(&mut options, "interdir", &mut plan);
     plan.folders.scripts = folder(&mut options, "scriptdir", &mut plan);
     plan.folders.watch = folder(&mut options, "nzbdir", &mut plan);
-    // Its value is in every path that refers to it.
-    options.mark("maindir");
 
     // Options.cpp L643: KiB per second, 0 for no cap. There is no upload cap.
     if let Some(rate) = options.take("downloadrate", &mut plan) {

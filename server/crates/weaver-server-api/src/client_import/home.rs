@@ -26,41 +26,60 @@ impl HomeFolder {
             .unwrap_or_else(|| Self::new(std::env::home_dir()))
     }
 
+    /// Where the folders of one config are: `main` is NZBGet's `MainDir`, as
+    /// the config writes it.
+    pub(super) fn roots(&self, client: SourceClient, main: Option<&str>) -> FolderRoots<'_> {
+        let mut roots = FolderRoots {
+            client,
+            home: self.0.as_deref(),
+            main: None,
+        };
+        // One that is still relative is under a folder only NZBGet knows.
+        roots.main = main
+            .map(|main| PathBuf::from(roots.complete(main.to_owned())))
+            .filter(|main| main.is_absolute());
+        roots
+    }
+}
+
+/// What the folders of one config that are no full paths are under.
+pub(super) struct FolderRoots<'a> {
+    client: SourceClient,
+    home: Option<&'a Path>,
+    main: Option<PathBuf>,
+}
+
+impl FolderRoots<'_> {
     /// One of a config's own folders where its client would look for it.
-    pub(super) fn complete(&self, client: SourceClient, folder: String) -> String {
-        let Some(home) = &self.0 else {
-            return folder;
-        };
-        let under_home = match client {
+    pub(super) fn complete(&self, folder: String) -> String {
+        let (root, rest) = match self.client {
             // qBittorrent takes a folder as it is written.
-            SourceClient::Qbittorrent => None,
-            SourceClient::Sabnzbd => after_tilde(&folder).or_else(|| {
+            SourceClient::Qbittorrent => (None, None),
+            SourceClient::Sabnzbd => (
+                self.home,
                 // SABnzbd declares each folder read here under home.
-                is_relative(&folder).then_some(folder.as_str())
-            }),
-            // A relative one is under NZBGet's `MainDir`, not under home.
-            SourceClient::Nzbget => after_tilde(&folder),
+                after_tilde(&folder).or_else(|| relative(&folder)),
+            ),
+            SourceClient::Nzbget => match after_tilde(&folder) {
+                Some(rest) => (self.home, Some(rest)),
+                None => (self.main.as_deref(), relative(&folder)),
+            },
         };
-        match under_home {
-            Some(rest) => join(home, rest),
-            None => folder,
+        match (root, rest) {
+            (Some(root), Some(rest)) => join(root, rest),
+            (None, _) | (_, None) => folder,
         }
     }
 
     /// A category's folder: a relative one is under the folder for complete
     /// jobs, already completed.
-    pub(super) fn complete_category(
-        &self,
-        client: SourceClient,
-        complete: Option<&str>,
-        folder: String,
-    ) -> String {
+    pub(super) fn complete_category(&self, complete: Option<&str>, folder: String) -> String {
         if after_tilde(&folder).is_some() {
-            return self.complete(client, folder);
+            return self.complete(folder);
         }
-        match complete {
-            Some(complete) if is_relative(&folder) => join(Path::new(complete), &folder),
-            _ => folder,
+        match (complete, relative(&folder)) {
+            (Some(complete), Some(rest)) => join(Path::new(complete), rest),
+            (None, _) | (_, None) => folder,
         }
     }
 }
@@ -75,11 +94,14 @@ fn after_tilde(folder: &str) -> Option<&str> {
     }
 }
 
-// A folder of a Windows config is not one of this server's to complete, unless
-// this server is on Windows too.
-fn is_relative(folder: &str) -> bool {
+// The folder, when it is relative. One of a Windows config is not this
+// server's to complete, unless this server is on Windows too.
+fn relative(folder: &str) -> Option<&str> {
     let of_windows = folder.contains('\\') || folder.as_bytes().get(1) == Some(&b':');
-    !folder.starts_with('/') && Path::new(folder).is_relative() && (cfg!(windows) || !of_windows)
+    let relative = !folder.starts_with('/')
+        && Path::new(folder).is_relative()
+        && (cfg!(windows) || !of_windows);
+    relative.then_some(folder)
 }
 
 fn join(base: &Path, rest: &str) -> String {

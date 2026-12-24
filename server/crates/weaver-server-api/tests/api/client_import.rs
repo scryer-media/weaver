@@ -12,6 +12,7 @@ use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarge
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries,
 };
+use weaver_server_core::post_processing::listing::resolve_script;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 
@@ -828,7 +829,8 @@ async fn client_import_saves_a_scheduled_script_with_its_times() {
     std::fs::write(data_dir.join("scripts/Nightly.sh"), "#!/bin/sh\n").unwrap();
     std::fs::write(data_dir.join("scripts/Notify.py"), "print('done')\n").unwrap();
     let sections = applied(&harness, &config, &["SCRIPTS", "SCHEDULES"]).await;
-    assert_eq!(sections[0]["applied"], 2);
+    // One script every hour, and the other at one time.
+    assert_eq!(sections[0]["applied"], 25);
     // The other script's job is for after a download.
     assert_eq!(sections[1]["applied"], 1);
     assert_eq!(sections[1]["alreadySaved"], 1);
@@ -885,6 +887,391 @@ async fn client_import_saves_a_scheduled_script_with_its_times() {
     assert_eq!(harness.db.script_instances().unwrap(), jobs);
     let answer = previewed(&harness, json!({ "configBase64": encode(&config) }), &[]).await;
     assert_eq!(states(&answer)[1], "ALREADY_SAVED");
+}
+
+#[tokio::test]
+async fn client_import_saves_and_counts_every_time_of_an_hourly_schedule() {
+    let harness = TestHarness::new().await;
+    let config = "MainDir=/example
+Task1.Time=*:15
+Task1.WeekDays=6,7
+Task1.Command=PauseScan
+Task2.Time=*:20
+Task2.WeekDays=1-7
+Task2.Command=FetchFeed
+Task2.Param=0
+Task3.Time=*:30
+Task3.WeekDays=1-7
+Task3.Command=Script
+Task3.Param=Nightly.sh
+";
+    let input = json!({ "client": "NZBGET", "configBase64": encode(config) });
+    let listed = |answer: &Value, action: &str, state: &str| {
+        answer["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["action"] == action && row["state"] == state)
+            .count()
+    };
+    let data_dir = std::path::PathBuf::from(harness.config.read().await.data_dir.clone());
+    std::fs::create_dir_all(data_dir.join("scripts")).unwrap();
+    std::fs::write(data_dir.join("scripts/Nightly.sh"), "#!/bin/sh\n").unwrap();
+
+    let before = previewed(&harness, input.clone(), &[]).await;
+    assert_eq!(listed(&before, "PAUSE_WATCH_FOLDER", "CAN_ADD"), 24);
+    assert_eq!(listed(&before, "FETCH_FEEDS", "NO_WEAVER_ACTION"), 24);
+    assert_eq!(listed(&before, "RUN_SCRIPT", "CAN_ADD"), 24);
+
+    let refused = Value::from(vec![
+        json!({ "name": "fetch feeds", "code": "NO_WEAVER_ACTION" });
+        24
+    ]);
+    let first = applied(&harness, config, &["SCHEDULES"]).await;
+    assert_eq!(first, [section("SCHEDULES", 48, 0, refused.clone())]);
+    let saved = harness.db.list_schedules().unwrap();
+    let [entry] = saved.as_slice() else {
+        panic!("one schedule, not {saved:?}");
+    };
+    assert_eq!(entry.days, [Weekday::Sat, Weekday::Sun]);
+    assert_eq!(entry.action, ScheduleAction::PauseWatchFolderScanning);
+    let every_hour: Vec<String> = (0..24).map(|hour| format!("{hour:02}:15")).collect();
+    assert_eq!(entry.times, every_hour);
+
+    let second = applied(&harness, config, &["SCHEDULES"]).await;
+    assert_eq!(second, [section("SCHEDULES", 0, 48, refused)]);
+    assert_eq!(harness.db.list_schedules().unwrap(), saved);
+    let after = previewed(&harness, input, &[]).await;
+    assert_eq!(listed(&after, "PAUSE_WATCH_FOLDER", "ALREADY_SAVED"), 24);
+    assert_eq!(listed(&after, "RUN_SCRIPT", "ALREADY_SAVED"), 24);
+}
+
+#[tokio::test]
+async fn client_import_lists_or_counts_each_sabnzbd_schedule_line() {
+    let harness = TestHarness::new().await;
+    let config = r#"[misc]
+schedlines = "1 0 3 1234567 pause ", "1 15 4 7 restart ", 1 0 22 1234567 pause_cat tv, 1 0 23 1234567 resume_cat tv, "1 20 4 1234567 prio_sort ", "0 0 4 1234567 shutdown "
+"#;
+    let input = json!({ "client": "SABNZBD", "configBase64": encode(config) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(states(&answer), ["CAN_ADD"]);
+    assert_eq!(skipped(&answer, "SCHEDULE"), [4]);
+    // SABnzbd has no `prio_sort`.
+    assert_eq!(skipped(&answer, "IGNORED_BY_CLIENT"), [1]);
+}
+
+#[tokio::test]
+async fn client_import_keeps_the_folders_that_are_set() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let paths = |client: &str| {
+        ["complete", "incomplete", "watch", "scripts"]
+            .map(|name| folder(&root, &format!("{client}/{name}")))
+    };
+    let first = paths("one");
+    let other = paths("two");
+    let sabnzbd = format!(
+        "[misc]\ncomplete_dir = {}\ndownload_dir = {}\ndirscan_dir = {}\nscript_dir = {}\n",
+        first[0], first[1], first[2], first[3],
+    );
+    let nzbget = format!(
+        "DestDir={}\nInterDir={}\nNzbDir={}\nScriptDir={}\n",
+        other[0], other[1], other[2], other[3],
+    );
+
+    let sections = applied(&harness, &sabnzbd, &["FOLDERS"]).await;
+    assert_eq!(sections, [section("FOLDERS", 4, 0, json!([]))]);
+
+    let input = json!({ "configBase64": encode(&nzbget) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(
+        folder_rows(&answer),
+        other.each_ref().map(|path| (path.as_str(), "ALREADY_SET"))
+    );
+    let sections = applied(&harness, &nzbget, &["FOLDERS"]).await;
+    let refused = other
+        .each_ref()
+        .map(|path| json!({ "name": path, "code": "FOLDER_ALREADY_SET" }));
+    assert_eq!(sections, [section("FOLDERS", 0, 0, json!(refused))]);
+    {
+        let config = harness.config.read().await;
+        assert_eq!(config.complete_dir.as_deref(), Some(first[0].as_str()));
+        assert_eq!(config.intermediate_dir.as_deref(), Some(first[1].as_str()));
+        assert_eq!(config.watch_folder.path.as_deref(), Some(first[2].as_str()));
+    }
+    assert_eq!(
+        harness.db.post_processing_script_directory().unwrap(),
+        Path::new(&first[3])
+    );
+
+    let input = json!({ "configBase64": encode(&sabnzbd) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(
+        folder_rows(&answer),
+        first.each_ref().map(|path| (path.as_str(), "USABLE"))
+    );
+    let sections = applied(&harness, &sabnzbd, &["FOLDERS"]).await;
+    assert_eq!(sections, [section("FOLDERS", 0, 4, json!([]))]);
+}
+
+#[tokio::test]
+async fn client_import_keeps_the_torrent_folder_that_is_set() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let kept = folder(&root, "one");
+    let other = folder(&root, "two");
+    let config = |temp: &str| QBITTORRENT.replace("/downloads/incomplete", temp);
+
+    let first = applied(&harness, &config(&kept), &["TORRENT_SETTINGS"]).await;
+    assert_eq!(first[0]["refused"], json!([]));
+    let second = applied(&harness, &config(&other), &["TORRENT_SETTINGS"]).await;
+    let refused = json!([{ "name": other, "code": "FOLDER_ALREADY_SET" }]);
+    assert_eq!(second, [section("TORRENT_SETTINGS", 0, 12, refused)]);
+    assert_eq!(
+        harness
+            .config
+            .read()
+            .await
+            .torrent
+            .incomplete_dir
+            .as_deref(),
+        Some(Path::new(&kept))
+    );
+}
+
+// Weaver runs a package under its folder's name, by the file its manifest
+// names.
+#[tokio::test]
+async fn client_import_runs_a_package_by_its_main_file() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let scripts = folder(&root, "scripts");
+    for name in ["Cleaner", "Bare", "Broken", "Large"] {
+        folder(&root, &format!("scripts/{name}"));
+    }
+    let write = |name: &str, text: &str| {
+        std::fs::write(Path::new(&scripts).join(name), text).unwrap();
+    };
+    write("Cleaner/main.py", "print('done')\n");
+    write(
+        "Cleaner/manifest.json",
+        &json!({
+            "main": "main.py", "name": "Cleaner", "homepage": "", "kind": "POST-PROCESSING",
+            "displayName": "Cleaner", "version": "1", "author": "", "license": "",
+            "about": "", "queueEvents": "", "taskTime": "", "requirements": [],
+            "description": [], "options": [], "commands": [],
+        })
+        .to_string(),
+    );
+    write("Bare/main.py", "print('done')\n");
+    write("Broken/manifest.json", "{");
+    write("Large/manifest.json", &" ".repeat(1024 * 1024 + 1));
+    let config = format!(
+        "ScriptDir={scripts}\nCategory1.Name=Films\nCategory1.Extensions=Cleaner,Bare,Broken,Large,Absent\nTask1.Time=02:00\nTask1.Command=Script\nTask1.Param=Broken\n"
+    );
+
+    let input = json!({ "configBase64": encode(&config) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(
+        script_rows(&answer),
+        [
+            ("Absent", "MISSING"),
+            ("Bare", "MISSING"),
+            ("Broken", "NOT_VALID"),
+            ("Cleaner", "FOUND"),
+            ("Large", "NOT_VALID"),
+        ]
+    );
+    assert_eq!(states(&answer), ["SCRIPT_NOT_VALID"]);
+
+    let sections = applied(&harness, &config, &["FOLDERS", "SCRIPTS"]).await;
+    assert_eq!(
+        sections[1],
+        section(
+            "SCRIPTS",
+            1,
+            0,
+            json!([
+                { "name": "Absent", "code": "SCRIPT_MISSING" },
+                { "name": "Bare", "code": "SCRIPT_MISSING" },
+                { "name": "Broken", "code": "SCRIPT_NOT_VALID" },
+                { "name": "Large", "code": "SCRIPT_NOT_VALID" },
+            ])
+        )
+    );
+    let jobs = harness.db.script_instances().unwrap();
+    let [job] = jobs.as_slice() else {
+        panic!("one job, not {jobs:?}");
+    };
+    let script = resolve_script(Path::new(&scripts), &job.script).unwrap();
+    assert!(script.root.join(script.manifest.entrypoint()).is_file());
+    assert_eq!(script.manifest.entrypoint(), "main.py");
+}
+
+// The name and the state of each script of a preview.
+fn script_rows(preview: &Value) -> Vec<(&str, &str)> {
+    preview["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|script| {
+            (
+                script["fileName"].as_str().unwrap(),
+                script["state"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+const NZBGET_HEADER: &str = "#!/bin/sh
+### NZBGET POST-PROCESSING/SCHEDULER SCRIPT ###
+# Says that a download is done.
+### NZBGET POST-PROCESSING/SCHEDULER SCRIPT ###
+";
+
+#[tokio::test]
+async fn client_import_finds_a_nzbget_script_named_without_its_extension() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let scripts = folder(&root, "scripts");
+    let write = |name: &str, text: &str| {
+        std::fs::write(Path::new(&scripts).join(name), text).unwrap();
+    };
+    write("Notify.sh", NZBGET_HEADER);
+    // Beside a script of NZBGet's, one it does not read.
+    write("Notify.py", "print('done')\n");
+    write("Plain.sh", "#!/bin/sh\n");
+    let config = format!(
+        "ScriptDir={scripts}\nExtensions=Notify,Plain,Absent\nCategory1.Name=Films\nCategory1.Extensions=Notify.sh\nNotify:Level=2\nTask1.Time=02:00\nTask1.Command=Script\nTask1.Param=Notify\n"
+    );
+
+    let input = json!({ "configBase64": encode(&config) });
+    let answer = previewed(&harness, input.clone(), &[]).await;
+    let mut rows = script_rows(&answer);
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            ("Absent", "MISSING"),
+            ("Notify.sh", "FOUND"),
+            ("Plain.sh", "FOUND"),
+        ]
+    );
+    assert_eq!(states(&answer), ["CAN_ADD"]);
+    assert_eq!(answer["schedules"][0]["detail"], "Notify.sh");
+
+    let sections = applied(&harness, &config, &["FOLDERS", "SCHEDULES", "SCRIPTS"]).await;
+    assert_eq!(sections[1], section("SCHEDULES", 1, 0, json!([])));
+    assert_eq!(
+        sections[2],
+        section(
+            "SCRIPTS",
+            2,
+            0,
+            json!([{ "name": "Absent", "code": "SCRIPT_MISSING" }])
+        )
+    );
+    let mut made: Vec<_> = harness
+        .db
+        .script_instances()
+        .unwrap()
+        .into_iter()
+        .map(|job| (job.name, job.script.to_string(), job.inputs.len()))
+        .collect();
+    made.sort_unstable();
+    let job = |name: &str, inputs: usize| (name.to_owned(), name.to_owned(), inputs);
+    assert_eq!(
+        made,
+        [job("Notify.sh", 1), job("Notify.sh", 1), job("Plain.sh", 0)]
+    );
+
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(states(&answer), ["ALREADY_SAVED"]);
+    assert!(script_rows(&answer).contains(&("Notify.sh", "ALREADY_ADDED")));
+}
+
+#[tokio::test]
+async fn client_import_refuses_a_nzbget_name_two_scripts_have() {
+    const REFUSED: &str = "mutation($input: ClientConfigInput!) {
+        applyClientConfig(input: $input, sections: [FOLDERS, SCHEDULES, SCRIPTS]) {
+            sections { section applied refused { name code candidates } }
+        }
+    }";
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let scripts = folder(&root, "scripts");
+    for name in ["Notify.sh", "Notify.py"] {
+        std::fs::write(Path::new(&scripts).join(name), NZBGET_HEADER).unwrap();
+    }
+    let config = format!(
+        "ScriptDir={scripts}\nExtensions=Notify\nTask1.Time=02:00\nTask1.Command=Script\nTask1.Param=Notify\n"
+    );
+    let input = json!({ "configBase64": encode(&config) });
+    let answer = previewed(&harness, input.clone(), &[]).await;
+    assert_eq!(script_rows(&answer), [("Notify", "AMBIGUOUS")]);
+    assert_eq!(states(&answer), ["SCRIPT_AMBIGUOUS"]);
+
+    let response = execute(&harness, None, REFUSED, json!({ "input": input })).await;
+    assert_no_errors(&response);
+    let answer = response_data(&response)["applyClientConfig"]["sections"].clone();
+    for (place, name) in [(1, "SCHEDULES"), (2, "SCRIPTS")] {
+        assert_eq!(
+            answer[place],
+            json!({
+                "section": name,
+                "applied": 0,
+                "refused": [{ "name": "Notify", "code": "SCRIPT_AMBIGUOUS", "candidates": 2 }],
+            })
+        );
+    }
+    assert!(harness.db.script_instances().unwrap().is_empty());
+
+    // The whole file name is one script's.
+    let config = config.replace("Notify", "Notify.py");
+    let sections = applied(&harness, &config, &["SCRIPTS"]).await;
+    assert_eq!(sections[0], section("SCRIPTS", 1, 0, json!([])));
+}
+
+#[tokio::test]
+async fn client_import_finds_a_nzbget_package_by_its_manifest_name() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let scripts = folder(&root, "scripts");
+    let package = folder(&root, "scripts/cleaner-main");
+    std::fs::write(Path::new(&package).join("main.py"), "print('done')\n").unwrap();
+    std::fs::write(
+        Path::new(&package).join("manifest.json"),
+        json!({
+            "main": "main.py", "name": "Cleaner", "homepage": "", "kind": "POST-PROCESSING",
+            "displayName": "Cleaner", "version": "1", "author": "", "license": "",
+            "about": "", "queueEvents": "", "taskTime": "", "requirements": [],
+            "description": [], "options": [], "commands": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = format!("ScriptDir={scripts}\nExtensions=Cleaner\n");
+
+    let input = json!({ "configBase64": encode(&config) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(script_rows(&answer), [("cleaner-main", "FOUND")]);
+
+    let sections = applied(&harness, &config, &["FOLDERS", "SCRIPTS"]).await;
+    assert_eq!(sections[1], section("SCRIPTS", 1, 0, json!([])));
+    let jobs = harness.db.script_instances().unwrap();
+    let [job] = jobs.as_slice() else {
+        panic!("one job, not {jobs:?}");
+    };
+    assert_eq!(job.name, "cleaner-main");
+    assert_eq!(job.script.as_str(), "cleaner-main");
+
+    // SABnzbd names a script by its file.
+    let sabnzbd = format!(
+        "__version__ = 19\n[misc]\nscript_dir = {scripts}\n[categories]\n[[films]]\nscript = Cleaner\n"
+    );
+    let input = json!({ "configBase64": encode(&sabnzbd) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(script_rows(&answer), [("Cleaner", "MISSING")]);
 }
 
 // The path and the state of each folder of a preview.
@@ -997,6 +1384,48 @@ async fn client_import_completes_nzbget_folders_under_the_home_folder() {
         harness.db.post_processing_script_directory().unwrap(),
         Path::new(&scripts)
     );
+}
+
+#[tokio::test]
+async fn client_import_completes_nzbget_folders_under_the_main_folder() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let home = root.path().canonicalize().unwrap();
+    let complete = folder(&root, "nzbget/dst");
+    let films = folder(&root, "nzbget/dst/films");
+    let watch = folder(&root, "nzb");
+    let scripts = folder(&root, "nzbget/scripts");
+    let more = folder(&root, "nzbget/more");
+    let rest = "DestDir=dst
+NzbDir=~/nzb
+ScriptDir=scripts;more
+Category1.Name=Films
+Category1.DestDir=films
+";
+    let main = folder(&root, "nzbget");
+    for (home, main) in [
+        (Some(home.as_path()), "~/nzbget"),
+        (Some(&home), main.as_str()),
+    ] {
+        let config = format!("MainDir={main}\n{rest}");
+        let input = json!({ "configBase64": encode(&config) });
+        let answer = previewed_at(&harness, home, input, &[]).await;
+        assert_eq!(
+            folder_rows(&answer),
+            [
+                (complete.as_str(), "USABLE"),
+                (&watch, "USABLE"),
+                (&scripts, "USABLE"),
+                (&more, "USABLE"),
+            ]
+        );
+        assert_eq!(category_rows(&answer), [(films.as_str(), "USABLE")]);
+    }
+
+    // A main folder that is not known leaves them as written.
+    let input = json!({ "configBase64": encode(&format!("MainDir=~/nzbget\n{rest}")) });
+    let answer = previewed(&harness, input, &[]).await;
+    assert_eq!(folder_rows(&answer)[0], ("dst", "MISSING"));
 }
 
 #[tokio::test]

@@ -158,6 +158,15 @@ impl Options {
         }
     }
 
+    /// As `take`, with the value the client starts from when the file has none.
+    pub(super) fn take_or_start(&mut self, key: &str, plan: &mut ImportPlan) -> Option<String> {
+        if self.is_set(key) {
+            return self.take(key, plan);
+        }
+        let position = *self.index.get(key)?;
+        Some(self.entries[position].value.clone())
+    }
+
     /// Reports the option under its own spelling.
     pub(super) fn unsupported(&self, key: &str, plan: &mut ImportPlan) {
         self.skip(key, SkipReason::UnsupportedValue, plan);

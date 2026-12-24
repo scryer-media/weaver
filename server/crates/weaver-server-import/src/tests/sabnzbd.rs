@@ -71,6 +71,7 @@ fn a_whole_config_is_read() {
     assert_eq!(
         plan.folders,
         ImportedFolders {
+            main: None,
             complete: Some("/srv/media/complete".to_owned()),
             incomplete: Some("Downloads/incomplete".to_owned()),
             scripts: Some("scripts".to_owned()),

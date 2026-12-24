@@ -20,8 +20,9 @@ qBittorrent API at all. Both are the operator's.
 
 First-run setup reads `qBittorrent.conf`, and `categories.json` beside it, which
 the operator uploads in the web UI. A folder is saved only when it exists on the
-Weaver host under the same path; a category whose folder does not is saved
-without one. The "run external program" commands are not made script jobs, and
+Weaver host under the same path and Weaver's setting for it is empty: a folder
+that is set is kept. A category whose folder does not exist is saved without
+one. The "run external program" commands are not made script jobs, and
 qBittorrent's torrents and resume data are not imported.
 
 The alternative speed limits become two schedules: the alternative limits when

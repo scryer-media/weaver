@@ -27,7 +27,9 @@ use weaver_server_import::{
 
 use super::home::HomeFolder;
 use super::read::{ConfigCategory, ConfigFolder, ReadConfig, TorrentChange, read_config};
+use super::saved_folders::SavedFolders;
 use super::schedules::{Covered, NamedJobs, ServerIds, new_entries, run_scripts, save_jobs};
+use super::script_names::ScriptNames;
 use super::types::{
     ClientConfigApplied, ClientConfigInput, ImportFolderKind, ImportRefusalCode, ImportSection,
     ImportSectionResult,
@@ -71,7 +73,7 @@ pub(super) async fn apply(
             ImportSection::Categories => save_categories(ctx, take(&mut read.categories)).await?,
             ImportSection::Limits => save_limits(ctx, read.limits).await?,
             ImportSection::Schedules => save_schedules(ctx, &mut read).await?,
-            ImportSection::Scripts => save_scripts(ctx, take(&mut read.scripts)).await?,
+            ImportSection::Scripts => save_scripts(ctx, &mut read).await?,
             ImportSection::TorrentSettings => {
                 save_torrent_settings(ctx, take(&mut read.torrent)).await?
             }
@@ -143,23 +145,26 @@ fn server_input(server: ImportedServer) -> Option<ServerInput> {
 
 async fn save_folders(
     ctx: &Context<'_>,
-    folders: Vec<ConfigFolder>,
+    mut folders: Vec<ConfigFolder>,
 ) -> Result<ImportSectionResult> {
     let mut result = ImportSectionResult::new(ImportSection::Folders);
     let mut scripts = None;
     let held = SETTINGS_MUTATION_GUARD.lock().await;
-    let (complete_dir, intermediate_dir, watch) = with_timed_config_read(
+    let saved = with_timed_config_read(
         ctx.data::<SharedConfig>()?,
         "client_import.folders.saved",
-        |config| {
-            (
-                config.complete_dir.clone(),
-                config.intermediate_dir.clone(),
-                config.watch_folder.path.clone(),
-            )
-        },
+        SavedFolders::of,
     )
     .await;
+    let db = ctx.data::<Database>()?.clone();
+    let (saved, folders) = spawn_blocking_with(
+        move || {
+            saved.mark(&db, &mut folders)?;
+            Ok::<_, async_graphql::Error>((saved, folders))
+        },
+        |error| error,
+    )
+    .await?;
     let mut input = GeneralSettingsInput::default();
     let mut watch_path = MaybeUndefined::Undefined;
     for ConfigFolder { kind, at } in folders {
@@ -168,9 +173,9 @@ async fn save_folders(
             continue;
         }
         let (saved, update) = match kind {
-            ImportFolderKind::Complete => (&complete_dir, &mut input.complete_dir),
-            ImportFolderKind::Incomplete => (&intermediate_dir, &mut input.intermediate_dir),
-            ImportFolderKind::Watch => (&watch, &mut watch_path),
+            ImportFolderKind::Complete => (&saved.complete, &mut input.complete_dir),
+            ImportFolderKind::Incomplete => (&saved.incomplete, &mut input.intermediate_dir),
+            ImportFolderKind::Watch => (&saved.watch, &mut watch_path),
             ImportFolderKind::Scripts => {
                 if scripts.is_none() {
                     scripts = Some(at.path);
@@ -180,7 +185,8 @@ async fn save_folders(
                 continue;
             }
         };
-        if saved.as_deref() == Some(at.path.as_str()) {
+        // One that holds another folder is refused above.
+        if saved.is_some() {
             result.already_saved += 1;
         } else {
             *update = MaybeUndefined::Value(at.path);
@@ -302,7 +308,7 @@ async fn save_limits(ctx: &Context<'_>, limits: ImportedLimits) -> Result<Import
 
 async fn save_schedules(ctx: &Context<'_>, read: &mut ReadConfig) -> Result<ImportSectionResult> {
     let mut result = ImportSectionResult::new(ImportSection::Schedules);
-    let schedules = take(&mut read.schedules);
+    let mut schedules = take(&mut read.schedules);
     if schedules.is_empty() {
         return Ok(result);
     }
@@ -333,32 +339,46 @@ async fn save_schedules(ctx: &Context<'_>, read: &mut ReadConfig) -> Result<Impo
         return Ok(result);
     }
     let db = ctx.data::<Database>()?.clone();
-    let scripts = take(&mut read.scripts);
-    let (scripts, result) = spawn_blocking_with(
+    let client = read.client;
+    let mut scripts = take(&mut read.scripts);
+    let (scripts, names, result) = spawn_blocking_with(
         move || {
             let directory = db.post_processing_script_directory().map_err(state_error)?;
             let saved = db.script_instances().map_err(state_error)?;
-            save_jobs(&db, &directory, &schedules, &scripts, &saved, &mut result)?;
-            Ok::<_, async_graphql::Error>((scripts, result))
+            let names = ScriptNames::resolve(client, &directory, &mut scripts, &mut schedules);
+            save_jobs(
+                &db,
+                &directory,
+                &schedules,
+                &scripts,
+                &names,
+                &saved,
+                &mut result,
+            )?;
+            Ok::<_, async_graphql::Error>((scripts, names, result))
         },
         |error| error,
     )
     .await?;
     read.scripts = scripts;
+    read.script_names = Some(names);
     Ok(result)
 }
 
-async fn save_scripts(
-    ctx: &Context<'_>,
-    scripts: Vec<ImportedScript>,
-) -> Result<ImportSectionResult> {
+async fn save_scripts(ctx: &Context<'_>, read: &mut ReadConfig) -> Result<ImportSectionResult> {
+    let mut scripts = take(&mut read.scripts);
     if scripts.is_empty() {
         return Ok(ImportSectionResult::new(ImportSection::Scripts));
     }
+    let client = read.client;
+    let names = read.script_names.take();
     let db = ctx.data::<Database>()?.clone();
     spawn_blocking_with(
         move || {
             let directory = db.post_processing_script_directory().map_err(state_error)?;
+            // Saving the schedules has named them already.
+            let names = names
+                .unwrap_or_else(|| ScriptNames::resolve(client, &directory, &mut scripts, &mut []));
             let jobs = NamedJobs::of(&db.script_instances().map_err(state_error)?);
             let mut result = ImportSectionResult::new(ImportSection::Scripts);
             for mut script in scripts {
@@ -372,7 +392,10 @@ async fn save_scripts(
                         .retain(|trigger| *trigger != ScriptTrigger::Scheduler),
                     Covered::No => {}
                 }
-                save_script(&db, &directory, script, &mut result)?;
+                match names.candidates(&script.file_name) {
+                    Some(candidates) => result.refuse_ambiguous(script.file_name, candidates),
+                    None => save_script(&db, &directory, script, &mut result)?,
+                }
             }
             Ok(result)
         },
@@ -598,14 +621,24 @@ fn put(
             });
             Taken::when_new(seeding.mode, mode, |mode| seeding.mode = mode)
         }
-        TorrentChange::TempPath(folder) => match folder.state.refusal() {
-            Some(code) => Taken::Refused(folder.path, code),
-            None => Taken::when_new(
-                saved.incomplete_dir.clone(),
-                Some(PathBuf::from(&folder.path)),
-                |_| torrent.incomplete_dir = MaybeUndefined::Value(folder.path),
-            ),
-        },
+        TorrentChange::TempPath(folder) => {
+            let kept = saved
+                .incomplete_dir
+                .as_deref()
+                .is_some_and(|saved| saved != Path::new(&folder.path));
+            let refusal = folder
+                .state
+                .refusal()
+                .or(kept.then_some(ImportRefusalCode::FolderAlreadySet));
+            match refusal {
+                Some(code) => Taken::Refused(folder.path, code),
+                None => Taken::when_new(
+                    saved.incomplete_dir.clone(),
+                    Some(PathBuf::from(&folder.path)),
+                    |_| torrent.incomplete_dir = MaybeUndefined::Value(folder.path),
+                ),
+            }
+        }
         TorrentChange::MaxConnections(limit) => {
             Taken::when_new(saved.connections_limit, limit, |limit| {
                 torrent.connections_limit = session_limit(limit);

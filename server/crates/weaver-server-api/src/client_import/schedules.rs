@@ -21,6 +21,7 @@ use weaver_server_import::{
 };
 
 use super::apply::{script_job, store_refusal};
+use super::script_names::{ScriptAt, ScriptNames};
 use super::types::{
     ImportRefusalCode, ImportScheduleAction, ImportSchedulePreview, ImportScheduleState,
     ImportSectionResult,
@@ -69,6 +70,18 @@ struct Planned<'a> {
     label: &'a str,
     /// The places in the config's schedules.
     from: Vec<usize>,
+}
+
+impl Planned<'_> {
+    /// The rows of the preview it has at each of its times. What is saved is
+    /// counted in these.
+    fn rows_per_time(&self) -> u32 {
+        self.from.len() as u32
+    }
+
+    fn row_count(&self) -> u32 {
+        clocks(self.time).len() as u32 * self.rows_per_time()
+    }
 }
 
 fn planned(schedules: &[ImportedSchedule]) -> Vec<Planned<'_>> {
@@ -378,7 +391,7 @@ pub(super) fn rows(
     schedules: &[ImportedSchedule],
     identities: &[ServerIdentity],
     saved: &SavedParts<'_>,
-    script_found: impl Fn(&str) -> bool,
+    script_at: impl Fn(&str) -> ScriptAt,
 ) -> Vec<ImportSchedulePreview> {
     let rules = ByMoment::of(saved.schedules);
     let jobs = ScheduledJobs::of(saved.jobs);
@@ -396,10 +409,8 @@ pub(super) fn rows(
                 Resolved::Script(script) => {
                     if jobs.has(script, &item.days, &job_time(item.time)) {
                         ImportScheduleState::AlreadySaved
-                    } else if script_found(script) {
-                        ImportScheduleState::CanAdd
                     } else {
-                        ImportScheduleState::ScriptMissing
+                        script_at(script).into()
                     }
                 }
             };
@@ -527,9 +538,8 @@ pub(super) fn new_entries(
     let (mut on, mut off) = (ByMoment::default(), ByMoment::default());
     let mut rules: Vec<NewRule> = Vec::new();
     for item in planned(schedules) {
-        let count = item.from.len() as u32;
         let mut refuse = |code| {
-            for _ in 0..count {
+            for _ in 0..item.row_count() {
                 result.refuse(item.label, code);
             }
         };
@@ -550,11 +560,12 @@ pub(super) fn new_entries(
         clocks.retain(|clock| {
             !saved.has(&item.days, *clock, &action) && !taken.has(&item.days, *clock, &action)
         });
+        let new = clocks.len() as u32 * item.rows_per_time();
+        result.applied += new;
+        result.already_saved += item.row_count() - new;
         if clocks.is_empty() {
-            result.already_saved += count;
             continue;
         }
-        result.applied += count;
         for clock in &clocks {
             taken.add(&item.days, *clock, &action);
         }
@@ -613,7 +624,8 @@ struct NewJob<'a> {
     script: &'a str,
     days: Days,
     times: BTreeSet<String>,
-    count: u32,
+    /// The rows of the preview it stands for.
+    rows: u32,
 }
 
 /// Saves a disabled job for each script the schedules run, and the days it
@@ -623,6 +635,7 @@ pub(super) fn save_jobs(
     directory: &Path,
     schedules: &[ImportedSchedule],
     scripts: &[ImportedScript],
+    names: &ScriptNames,
     saved: &[ScriptInstance],
     result: &mut ImportSectionResult,
 ) -> Result<()> {
@@ -634,8 +647,9 @@ pub(super) fn save_jobs(
             continue;
         };
         let time = job_time(item.time);
+        let rows = item.row_count();
         if saved.has(script, &item.days, &time) {
-            result.already_saved += 1;
+            result.already_saved += rows;
             continue;
         }
         let place = *places
@@ -645,23 +659,29 @@ pub(super) fn save_jobs(
                     script,
                     days: item.days,
                     times: BTreeSet::new(),
-                    count: 0,
+                    rows: 0,
                 });
                 jobs.len() - 1
             });
         let job = &mut jobs[place];
         job.times.insert(time);
-        job.count += 1;
+        job.rows += rows;
     }
     let scripts: HashMap<&str, &ImportedScript> = scripts
         .iter()
         .map(|script| (script.file_name.as_str(), script))
         .collect();
     for job in jobs {
+        if let Some(candidates) = names.candidates(job.script) {
+            for _ in 0..job.rows {
+                result.refuse_ambiguous(job.script, candidates);
+            }
+            continue;
+        }
         match save_job(db, directory, &job, scripts.get(job.script).copied())? {
-            None => result.applied += job.count,
+            None => result.applied += job.rows,
             Some(code) => {
-                for _ in 0..job.count {
+                for _ in 0..job.rows {
                     result.refuse(job.script, code);
                 }
             }

@@ -79,6 +79,9 @@ pub enum CertificateCheck {
 /// disk. `None`: not in the file, or set to nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedFolders {
+    /// NZBGet's `MainDir`, or what it is when the file has none: its relative
+    /// folders are under it.
+    pub main: Option<String>,
     pub complete: Option<String>,
     pub incomplete: Option<String>,
     /// NZBGet accepts several, separated by `,` or `;`.

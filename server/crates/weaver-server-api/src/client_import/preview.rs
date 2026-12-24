@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use async_graphql::{Context, Result};
@@ -10,14 +10,15 @@ use weaver_server_core::bandwidth::ScheduleEntry;
 use weaver_server_core::post_processing::instances::{
     PostProcessingInstancesQueries, ScriptInstance,
 };
-use weaver_server_core::post_processing::listing::list_scripts;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::{SettingsSchedulesQueries, SharedConfig};
 use weaver_server_import::{ImportedScript, ScriptTrigger, TlsMode};
 
 use super::home::HomeFolder;
 use super::read::{ReadConfig, identity, read_config};
+use super::saved_folders::SavedFolders;
 use super::schedules::{self, Covered, NamedJobs, SavedParts, ServerIds};
+use super::script_names::{ScriptAt, ScriptNames};
 use super::types::{
     ClientConfigInput, ClientConfigPreview, ImportCategoryPreview, ImportFolderPreview,
     ImportLimitsPreview, ImportSchedulePreview, ImportScriptPreview, ImportScriptState,
@@ -31,7 +32,7 @@ pub(super) async fn preview(
     ctx: &Context<'_>,
     input: ClientConfigInput,
 ) -> Result<ClientConfigPreview> {
-    let (servers, categories) = with_timed_config_read(
+    let (servers, categories, folders) = with_timed_config_read(
         ctx.data::<SharedConfig>()?,
         "client_import.preview.saved",
         |config| {
@@ -46,13 +47,15 @@ pub(super) async fn preview(
                     .iter()
                     .map(|category| category.name.to_ascii_lowercase())
                     .collect::<HashSet<_>>(),
+                SavedFolders::of(config),
             )
         },
     )
     .await;
     let db = ctx.data::<Database>()?.clone();
-    read_config(HomeFolder::of_request(ctx), input, move |read| {
-        let jobs = Jobs::read(&db, &read)?;
+    read_config(HomeFolder::of_request(ctx), input, move |mut read| {
+        folders.mark(&db, &mut read.folders)?;
+        let jobs = Jobs::read(&db, &mut read)?;
         let entries: Vec<ScheduleEntry> = if read.schedules.is_empty() {
             Vec::new()
         } else {
@@ -66,7 +69,7 @@ pub(super) async fn preview(
                 schedules: &entries,
                 jobs: &jobs.saved,
             },
-            |script| jobs.there.contains(script),
+            |script| jobs.at(script),
         );
         let scripts = jobs.rows(&read.scripts);
         Ok(rows(read, schedules, scripts, &servers, &categories))
@@ -148,18 +151,18 @@ fn rows(
     }
 }
 
-// The script jobs there are, and what is in the scripts folder: the config's
-// own when it is here, as saving the folders makes it Weaver's, and Weaver's
-// otherwise.
+// The script jobs there are, and what each script is in the scripts folder: the config's
+// own when it is one to save, as saving the folders makes it Weaver's, and
+// Weaver's otherwise.
 #[derive(Default)]
 struct Jobs {
     saved: Vec<ScriptInstance>,
-    there: HashSet<String>,
+    scripts: HashMap<String, ScriptAt>,
 }
 
 impl Jobs {
     // Every script a schedule runs is one of the config's scripts.
-    fn read(db: &Database, read: &ReadConfig) -> Result<Self> {
+    fn read(db: &Database, read: &mut ReadConfig) -> Result<Self> {
         if read.scripts.is_empty() {
             return Ok(Self::default());
         }
@@ -167,19 +170,26 @@ impl Jobs {
             Some(folder) => PathBuf::from(folder),
             None => db.post_processing_script_directory().map_err(state_error)?,
         };
+        let names =
+            ScriptNames::resolve(read.client, &folder, &mut read.scripts, &mut read.schedules);
         Ok(Self {
             saved: db.script_instances().map_err(state_error)?,
-            // A folder that cannot be read has no script to offer.
-            there: list_scripts(&folder)
-                .map(|listing| {
-                    listing
-                        .scripts
-                        .into_iter()
-                        .map(|script| script.name.to_string())
-                        .collect()
+            scripts: read
+                .scripts
+                .iter()
+                .map(|script| {
+                    let at = names.look(&folder, &script.file_name);
+                    (script.file_name.clone(), at)
                 })
-                .unwrap_or_default(),
+                .collect(),
         })
+    }
+
+    fn at(&self, script: &str) -> ScriptAt {
+        self.scripts
+            .get(script)
+            .copied()
+            .unwrap_or(ScriptAt::Missing)
     }
 
     fn rows(&self, scripts: &[ImportedScript]) -> Vec<ImportScriptPreview> {
@@ -196,13 +206,7 @@ impl Jobs {
                 option_count: script.options.len() as u32,
                 state: match named.cover(script) {
                     Covered::Whole => ImportScriptState::AlreadyAdded,
-                    Covered::No | Covered::Schedule => {
-                        if self.there.contains(&script.file_name) {
-                            ImportScriptState::Found
-                        } else {
-                            ImportScriptState::Missing
-                        }
-                    }
+                    Covered::No | Covered::Schedule => self.at(&script.file_name).into(),
                 },
             })
             .collect()
