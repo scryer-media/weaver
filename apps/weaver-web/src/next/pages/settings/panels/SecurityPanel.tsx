@@ -56,6 +56,8 @@ import {
   type SettingsBlock,
 } from "../framework";
 import { useConnectedApps } from "./useConnectedApps";
+import { useOneTimeCodes } from "./useOneTimeCodes";
+import { usePasskeys } from "./usePasskeys";
 import { useSingleSignOn } from "./useSingleSignOn";
 
 /**
@@ -226,6 +228,8 @@ function SecurityPanelBody({
   const passwordCheck = usePasswordCheck();
   const singleSignOn = useSingleSignOn(passwordCheck.run);
   const connectedApps = useConnectedApps(passwordCheck.run);
+  const oneTimeCodes = useOneTimeCodes(passwordCheck.run);
+  const passkeys = usePasskeys(passwordCheck.run);
 
   const [{ data: loginData, fetching: loginFetching }, refetchLogin] =
     useQuery<{ adminLoginStatus: LoginStatus }>({
@@ -1109,6 +1113,8 @@ function SecurityPanelBody({
           },
         ]
       : []),
+    login?.enabled ? oneTimeCodes.block : null,
+    login?.enabled ? passkeys.block : null,
     singleSignOn.block,
     {
       kind: "section",
@@ -1219,6 +1225,12 @@ function SecurityPanelBody({
 
   return (
     <>
+      {oneTimeCodes.problem
+        ? banner(oneTimeCodes.problem, WV.error, "text-wv-error-text")
+        : null}
+      {passkeys.problem
+        ? banner(passkeys.problem, WV.error, "text-wv-error-text")
+        : null}
       {singleSignOn.problem
         ? banner(singleSignOn.problem, WV.error, "text-wv-error-text")
         : null}
@@ -1546,6 +1558,8 @@ function SecurityPanelBody({
         onDismiss={() => setRemoveKey(null)}
       />
 
+      {oneTimeCodes.dialogs}
+      {passkeys.dialogs}
       {singleSignOn.dialogs}
       {connectedApps.dialogs}
       {passwordCheck.dialog}

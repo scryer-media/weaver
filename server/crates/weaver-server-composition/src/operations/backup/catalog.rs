@@ -87,6 +87,11 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("auth_credentials", Export, Replace),
     // The sign-in provider is configuration; its secret travels sealed.
     table!("oidc_provider", Export, Replace),
+    // How the operator signs in is configuration: the one-time code secret
+    // travels sealed, the recovery codes as hashes.
+    table!("one_time_code", Export, Replace),
+    table!("one_time_recovery_codes", Export, Replace),
+    table!("passkeys", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),

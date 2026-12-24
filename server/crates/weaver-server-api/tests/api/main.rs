@@ -30,6 +30,7 @@ mod script_runtimes;
 mod security_policy;
 mod server_management;
 mod settings;
+mod sign_in_methods;
 mod smb_discovery;
 mod smb_shares;
 mod speed_test;

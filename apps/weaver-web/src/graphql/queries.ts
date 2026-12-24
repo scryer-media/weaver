@@ -2964,6 +2964,94 @@ export const START_OIDC_SUBJECT_LINK_MUTATION = gql`
   }
 `;
 
+export const ONE_TIME_CODE_STATUS_QUERY = gql`
+  query OneTimeCodeStatus {
+    oneTimeCodeStatus {
+      enabledAt
+      recoveryCodesLeft
+    }
+  }
+`;
+
+export const START_ONE_TIME_CODES_MUTATION = gql`
+  mutation StartOneTimeCodes {
+    startOneTimeCodes {
+      authenticatorUrl
+      secret
+    }
+  }
+`;
+
+export const CONFIRM_ONE_TIME_CODES_MUTATION = gql`
+  mutation ConfirmOneTimeCodes($code: String!) {
+    confirmOneTimeCodes(code: $code)
+  }
+`;
+
+export const REGENERATE_RECOVERY_CODES_MUTATION = gql`
+  mutation RegenerateRecoveryCodes {
+    regenerateRecoveryCodes
+  }
+`;
+
+export const TURN_OFF_ONE_TIME_CODES_MUTATION = gql`
+  mutation TurnOffOneTimeCodes {
+    turnOffOneTimeCodes
+  }
+`;
+
+export const PASSKEYS_QUERY = gql`
+  query Passkeys($limit: Int!, $offset: Int!) {
+    passkeysAvailable
+    passkeys(limit: $limit, offset: $offset) {
+      id
+      name
+      host
+      addedAt
+      lastUsedAt
+    }
+  }
+`;
+
+export const START_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation StartPasskeyRegistration {
+    startPasskeyRegistration {
+      ceremony
+      options
+    }
+  }
+`;
+
+export const FINISH_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation FinishPasskeyRegistration(
+    $ceremony: String!
+    $credential: JSON!
+    $name: String!
+  ) {
+    finishPasskeyRegistration(
+      ceremony: $ceremony
+      credential: $credential
+      name: $name
+    ) {
+      id
+    }
+  }
+`;
+
+export const RENAME_PASSKEY_MUTATION = gql`
+  mutation RenamePasskey($id: Int!, $name: String!) {
+    renamePasskey(id: $id, name: $name) {
+      id
+    }
+  }
+`;
+
+export const REMOVE_PASSKEY_MUTATION = gql`
+  mutation RemovePasskey($id: Int!) {
+    removePasskey(id: $id)
+  }
+`;
+
 export const OAUTH_CONNECTED_APPS_QUERY = gql`
   query OauthConnectedApps($limit: Int!, $offset: Int!) {
     oauthConnectedApps(limit: $limit, offset: $offset) {

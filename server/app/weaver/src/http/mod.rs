@@ -16,6 +16,7 @@ mod nzbget;
 mod oauth;
 mod oidc;
 mod pairing;
+mod passkey;
 mod request_metrics;
 mod routes;
 mod sabnzbd;

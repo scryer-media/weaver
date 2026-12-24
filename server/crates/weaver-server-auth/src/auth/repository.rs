@@ -45,6 +45,7 @@ pub enum SignInMethod {
     // A device paired with that app, by the token it was handed then. Its row
     // is a paired device's, never a stored session's.
     Paired,
+    Passkey,
 }
 
 impl SignInMethod {
@@ -55,13 +56,14 @@ impl SignInMethod {
             Self::Oidc { .. } => OIDC_SIGN_IN,
             Self::Device => DEVICE_SIGN_IN,
             Self::Paired => PAIRED_SIGN_IN,
+            Self::Passkey => PASSKEY_SIGN_IN,
         }
     }
 
     // What `browser_sessions.sign_in_subject` holds.
     pub fn subject(&self) -> Option<&str> {
         match self {
-            Self::Password | Self::Device | Self::Paired => None,
+            Self::Password | Self::Passkey | Self::Device | Self::Paired => None,
             Self::Oidc { subject } => Some(subject),
         }
     }
@@ -73,6 +75,7 @@ impl SignInMethod {
         match sign_in {
             PASSWORD_SIGN_IN => Some(Self::Password),
             OIDC_SIGN_IN => subject.map(|subject| Self::Oidc { subject }),
+            PASSKEY_SIGN_IN => Some(Self::Passkey),
             DEVICE_SIGN_IN | PAIRED_SIGN_IN => None,
             _ => None,
         }
@@ -83,6 +86,7 @@ const PASSWORD_SIGN_IN: &str = "password";
 pub(super) const OIDC_SIGN_IN: &str = "oidc";
 const DEVICE_SIGN_IN: &str = "device";
 const PAIRED_SIGN_IN: &str = "paired";
+const PASSKEY_SIGN_IN: &str = "passkey";
 
 // Server-side record for one browser credential. Raw credentials and CSRF
 // values never enter this type: callers pass their one-way verifiers only.
@@ -158,7 +162,9 @@ impl AuthRepositoryQueries for Database {
                             &[SqlArg::Text(key.to_string()), SqlArg::Text(value.to_string())],
                         ).await?;
                     }
-                    super::oidc::restore_password_login(tx).await
+                    super::oidc::restore_password_login(tx).await?;
+                    super::one_time_codes::delete_all(tx).await?;
+                    Ok(())
                 })
             }).await
         })
@@ -342,7 +348,9 @@ impl AuthRepositoryQueries for Database {
                         &[SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string())],
                     )
                     .await?;
-                    super::oidc::restore_password_login(tx).await
+                    super::oidc::restore_password_login(tx).await?;
+                    super::one_time_codes::delete_all(tx).await?;
+                    Ok(())
                 })
             })
             .await

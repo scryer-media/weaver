@@ -123,6 +123,7 @@ async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+scryer-media-auth = { path = "../../../scryer-media-auth", features = ["passkey", "otp"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"
@@ -143,6 +144,7 @@ percent-encoding = "2"
 serde_derive = "1"
 tokio-stream = "0.1"
 url = { version = "2", default-features = false }
+uuid = { version = "1.29", default-features = false, features = ["std"] }
 walkdir = "3"
 windows = "0.62"
 rmp-serde = { version = "1.3", default-features = false }
