@@ -4556,6 +4556,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "伺服器上沒有此共用",
   "next.shares.outcome.TAMPERED": "伺服器的回應未通過簽章檢查",
   "next.shares.outcome.PROTOCOL_ERROR": "伺服器違反了 SMB 通訊協定",
+  "next.shares.failure.ACCESS_DENIED_PATH": "伺服器拒絕存取 {{path}}",
   "next.shares.failure.SHARE_GONE": "此分類已不再傳送到此共用",
   "next.shares.failure.NAME_INVALID": "共用無法使用此名稱",
   "next.shares.failure.VERIFY_FAILED": "共用上的檔案與工作的檔案不同",

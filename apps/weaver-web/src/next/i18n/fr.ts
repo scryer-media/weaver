@@ -5049,6 +5049,8 @@ export const nextFr: LocaleDictionary = {
     "Les réponses du serveur échouent au contrôle de signature",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Le serveur a enfreint le protocole SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Le serveur a refusé l'accès à {{path}}",
   "next.shares.failure.SHARE_GONE":
     "La catégorie n'envoie plus vers ce partage",
   "next.shares.failure.NAME_INVALID": "Le partage n'accepte pas le nom",

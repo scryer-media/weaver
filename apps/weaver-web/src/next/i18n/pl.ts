@@ -5098,6 +5098,8 @@ export const nextPl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Odpowiedzi serwera nie przechodzą kontroli podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Serwer naruszył protokół SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serwer odmówił dostępu do {{path}}",
   "next.shares.failure.SHARE_GONE": "Kategoria nie wysyła już do tego udziału",
   "next.shares.failure.NAME_INVALID": "Udział nie może przechować tej nazwy",
   "next.shares.failure.VERIFY_FAILED":

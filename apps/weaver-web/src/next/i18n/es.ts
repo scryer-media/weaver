@@ -5019,6 +5019,8 @@ export const nextEs: LocaleDictionary = {
     "Las respuestas del servidor no superan la comprobación de firma",
   "next.shares.outcome.PROTOCOL_ERROR":
     "El servidor incumplió el protocolo SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "El servidor denegó el acceso a {{path}}",
   "next.shares.failure.SHARE_GONE":
     "La categoría ya no envía a este recurso compartido",
   "next.shares.failure.NAME_INVALID":

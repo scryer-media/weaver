@@ -5006,6 +5006,8 @@ export const nextPt: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "As respostas do servidor não passam na verificação de assinatura",
   "next.shares.outcome.PROTOCOL_ERROR": "O servidor violou o protocolo SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "O servidor negou o acesso a {{path}}",
   "next.shares.failure.SHARE_GONE":
     "A categoria não envia mais para este compartilhamento",
   "next.shares.failure.NAME_INVALID": "O compartilhamento não aceita o nome",

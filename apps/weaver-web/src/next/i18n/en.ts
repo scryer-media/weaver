@@ -4852,6 +4852,8 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
   "next.shares.outcome.PROTOCOL_ERROR": "The server broke the SMB protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "The server refused access to {{path}}",
   "next.shares.failure.SHARE_GONE":
     "The category no longer sends to this share",
   "next.shares.failure.NAME_INVALID": "The share cannot hold the name",

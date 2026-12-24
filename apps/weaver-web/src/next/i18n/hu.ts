@@ -4980,6 +4980,8 @@ export const nextHu: LocaleDictionary = {
     "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
   "next.shares.outcome.PROTOCOL_ERROR":
     "A szerver megsértette az SMB protokollt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "A szerver megtagadta a hozzáférést ehhez: {{path}}",
   "next.shares.failure.SHARE_GONE":
     "A kategória már nem küld erre a megosztásra",
   "next.shares.failure.NAME_INVALID": "A megosztás nem tudja tárolni a nevet",

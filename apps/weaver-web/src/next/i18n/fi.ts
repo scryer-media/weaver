@@ -4970,6 +4970,8 @@ export const nextFi: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Palvelimen vastaukset eivät läpäise allekirjoituksen tarkistusta",
   "next.shares.outcome.PROTOCOL_ERROR": "Palvelin rikkoi SMB-protokollaa",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Palvelin esti pääsyn kohteeseen {{path}}",
   "next.shares.failure.SHARE_GONE": "Luokka ei enää lähetä tähän jakoon",
   "next.shares.failure.NAME_INVALID": "Jako ei hyväksy nimeä",
   "next.shares.failure.VERIFY_FAILED":

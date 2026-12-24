@@ -4957,6 +4957,8 @@ export const nextJa: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "サーバーにその共有はありません",
   "next.shares.outcome.TAMPERED": "サーバーの応答が署名の検証に失敗しました",
   "next.shares.outcome.PROTOCOL_ERROR": "サーバーがSMBプロトコルに違反しました",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "サーバーが {{path}} へのアクセスを拒否しました",
   "next.shares.failure.SHARE_GONE":
     "カテゴリの送信先がこの共有ではなくなりました",
   "next.shares.failure.NAME_INVALID": "共有ではこの名前を使用できません",

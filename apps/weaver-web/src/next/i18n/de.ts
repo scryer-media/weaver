@@ -5062,6 +5062,8 @@ export const nextDe: LocaleDictionary = {
     "Die Antworten des Servers bestehen die Signaturprüfung nicht",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Der Server hat das SMB-Protokoll verletzt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Der Server hat den Zugriff auf {{path}} verweigert",
   "next.shares.failure.SHARE_GONE":
     "Die Kategorie sendet nicht mehr an diese Freigabe",
   "next.shares.failure.NAME_INVALID":

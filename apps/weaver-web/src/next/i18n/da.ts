@@ -4887,6 +4887,8 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Serveren brød SMB-protokollen",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serveren nægtede adgang til {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Kategorien sender ikke længere til denne deling",
   "next.shares.failure.NAME_INVALID": "Delingen kan ikke rumme navnet",

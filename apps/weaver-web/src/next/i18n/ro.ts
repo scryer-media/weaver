@@ -5068,6 +5068,8 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Răspunsurile serverului nu trec verificarea semnăturii",
   "next.shares.outcome.PROTOCOL_ERROR": "Serverul a încălcat protocolul SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serverul a refuzat accesul la {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Categoria nu mai trimite către această partajare",
   "next.shares.failure.NAME_INVALID": "Partajarea nu acceptă numele",

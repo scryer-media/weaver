@@ -4952,6 +4952,7 @@ export const nextCs: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "Server takovou sdílenou složku nemá",
   "next.shares.outcome.TAMPERED": "Odpovědi serveru neprošly kontrolou podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Server porušil protokol SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH": "Server odepřel přístup k {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Kategorie už do této sdílené složky neodesílá",
   "next.shares.failure.NAME_INVALID":

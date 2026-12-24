@@ -4998,6 +4998,8 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "De antwoorden van de server doorstaan de handtekeningcontrole niet",
   "next.shares.outcome.PROTOCOL_ERROR": "De server schond het SMB-protocol",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "De server weigerde toegang tot {{path}}",
   "next.shares.failure.SHARE_GONE":
     "De categorie verstuurt niet meer naar deze share",
   "next.shares.failure.NAME_INVALID": "De share kan de naam niet opslaan",

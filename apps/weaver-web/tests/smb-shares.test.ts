@@ -208,6 +208,13 @@ test("a failed job says its cause, and the server's text when it has none", () =
   assert.equal(
     jobFailureText(englishTranslate, {
       error,
+      failure: { code: "ACCESS_DENIED", file: "done/Show/one.mkv" },
+    }),
+    "The server refused access to done/Show/one.mkv",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
       failure: { code: "VERIFY_FAILED", file: "season/one.mkv" },
     }),
     "The file on the share differs from the job's: season/one.mkv",

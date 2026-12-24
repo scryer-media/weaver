@@ -4956,6 +4956,8 @@ export const nextSr: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "Сервер нема такав дељени ресурс",
   "next.shares.outcome.TAMPERED": "Одговори сервера не пролазе проверу потписа",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер је прекршио SMB протокол",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер је одбио приступ путањи {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Категорија више не шаље на овај дељени ресурс",
   "next.shares.failure.NAME_INVALID": "Дељени ресурс не прихвата назив",

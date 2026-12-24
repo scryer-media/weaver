@@ -253,6 +253,12 @@ export function jobFailureText(
 ): string | null {
   const { failure } = job;
   if (failure && failure.code in FAILURE_KEYS) {
+    // A refusal of one path says nothing about the rest of the share.
+    if (failure.code === "ACCESS_DENIED" && failure.file) {
+      return t("next.shares.failure.ACCESS_DENIED_PATH", {
+        path: failure.file,
+      });
+    }
     const sentence = t(sendFailureKey(failure.code));
     return failure.file ? `${sentence}: ${failure.file}` : sentence;
   }

@@ -5086,6 +5086,8 @@ export const nextEl: LocaleDictionary = {
     "Οι απαντήσεις του διακομιστή δεν περνούν τον έλεγχο υπογραφής",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Ο διακομιστής παραβίασε το πρωτόκολλο SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Ο διακομιστής αρνήθηκε την πρόσβαση στο {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Η κατηγορία δεν στέλνει πλέον σε αυτόν τον κοινόχρηστο φάκελο",
   "next.shares.failure.NAME_INVALID":

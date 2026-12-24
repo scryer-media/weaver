@@ -5062,6 +5062,8 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Відповіді сервера не проходять перевірку підпису",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер порушив протокол SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер відмовив у доступі до {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Категорія більше не надсилає на цей ресурс",
   "next.shares.failure.NAME_INVALID": "Ресурс не підтримує цю назву",

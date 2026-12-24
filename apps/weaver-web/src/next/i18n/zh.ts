@@ -4499,6 +4499,7 @@ export const nextZh: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "服务器上没有此共享",
   "next.shares.outcome.TAMPERED": "服务器的响应未通过签名检查",
   "next.shares.outcome.PROTOCOL_ERROR": "服务器违反了 SMB 协议",
+  "next.shares.failure.ACCESS_DENIED_PATH": "服务器拒绝访问 {{path}}",
   "next.shares.failure.SHARE_GONE": "该分类已不再发送到此共享",
   "next.shares.failure.NAME_INVALID": "共享无法使用此名称",
   "next.shares.failure.VERIFY_FAILED": "共享上的文件与任务的文件不同",

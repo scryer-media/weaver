@@ -5014,6 +5014,8 @@ export const nextIt: LocaleDictionary = {
     "Le risposte del server non superano il controllo della firma",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Il server ha violato il protocollo SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Il server ha negato l'accesso a {{path}}",
   "next.shares.failure.SHARE_GONE":
     "La categoria non invia più a questa condivisione",
   "next.shares.failure.NAME_INVALID": "La condivisione non accetta il nome",

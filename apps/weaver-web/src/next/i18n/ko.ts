@@ -4826,6 +4826,8 @@ export const nextKo: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "서버에 해당 공유가 없음",
   "next.shares.outcome.TAMPERED": "서버 응답이 서명 검사에 실패함",
   "next.shares.outcome.PROTOCOL_ERROR": "서버가 SMB 프로토콜을 위반함",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "서버가 {{path}}에 대한 접근을 거부함",
   "next.shares.failure.SHARE_GONE": "카테고리가 더 이상 이 공유로 보내지 않음",
   "next.shares.failure.NAME_INVALID": "공유에서 이 이름을 사용할 수 없음",
   "next.shares.failure.VERIFY_FAILED": "공유의 파일이 작업의 파일과 다름",

@@ -4894,6 +4894,8 @@ export const nextTr: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Sunucunun yanıtları imza denetiminden geçmiyor",
   "next.shares.outcome.PROTOCOL_ERROR": "Sunucu SMB protokolünü ihlal etti",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Sunucu {{path}} erişimini reddetti",
   "next.shares.failure.SHARE_GONE": "Kategori artık bu paylaşıma göndermiyor",
   "next.shares.failure.NAME_INVALID": "Paylaşım bu adı kabul etmiyor",
   "next.shares.failure.VERIFY_FAILED":
