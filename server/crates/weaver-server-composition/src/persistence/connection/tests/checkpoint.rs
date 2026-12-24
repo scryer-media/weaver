@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::history::queries::HistoryQueries;
-use crate::jobs::feed_verdict::FeedVerdict;
+use crate::jobs::feed_verdict::{FeedStop, FeedVerdict};
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::graph_checkpoint::{Delta, NodeRow};
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -12,8 +12,12 @@ use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use weaver_server_base::jobs::ids::JobId;
 
 fn checkpoint() -> Delta {
-    let mut verdict = FeedVerdict::new("post cannot complete".into());
-    verdict.abandoned_files.insert(2);
+    let mut verdict = FeedVerdict::new(FeedStop::FirstArticles {
+        missing: 10,
+        total: 12,
+    });
+    verdict.abandon_file(2);
+    verdict.abandon_article(2, 1);
     Delta {
         feed_verdict: Some(verdict),
         whole: true,

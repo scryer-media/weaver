@@ -731,6 +731,23 @@ pub struct JobInfo {
     pub created_at_epoch_ms: f64,
 }
 
+// How far a finished job's download got, from 0 to 1: what it brought of
+// the bytes it was out to bring, which are the post's less the optional
+// recovery it never had to fetch.
+pub fn ended_progress(
+    total_bytes: u64,
+    downloaded_bytes: u64,
+    optional_recovery_bytes: u64,
+    optional_recovery_downloaded_bytes: u64,
+) -> f64 {
+    let left = optional_recovery_bytes.saturating_sub(optional_recovery_downloaded_bytes);
+    let wanted = total_bytes.saturating_sub(left);
+    if wanted == 0 {
+        return 0.0;
+    }
+    (downloaded_bytes as f64 / wanted as f64).clamp(0.0, 1.0)
+}
+
 impl std::fmt::Debug for JobInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Destructured whole, so a new field is a compile error here rather

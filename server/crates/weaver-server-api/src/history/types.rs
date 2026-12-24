@@ -799,11 +799,12 @@ fn history_item_from_display(
     original_title: String,
     display_title: String,
 ) -> HistoryItem {
-    let progress_percent = if row.total_bytes == 0 {
-        0.0
-    } else {
-        (row.downloaded_bytes as f64 / row.total_bytes as f64 * 100.0).clamp(0.0, 100.0)
-    };
+    let progress_percent = weaver_server_core::jobs::handle::ended_progress(
+        row.total_bytes,
+        row.downloaded_bytes,
+        row.optional_recovery_bytes,
+        row.optional_recovery_downloaded_bytes,
+    ) * 100.0;
     HistoryItem {
         id: row.job_id,
         protocol: row.protocol.into(),

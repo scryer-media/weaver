@@ -230,7 +230,15 @@ impl Pipeline {
             fetching_repair_data: false,
             post_state,
             run_state,
-            progress: Self::effective_progress(state),
+            progress: state
+                .assembly_progress()
+                .max(crate::jobs::handle::ended_progress(
+                    total,
+                    Self::effective_downloaded_bytes(state),
+                    optional_recovery_bytes,
+                    optional_recovery_downloaded_bytes,
+                ))
+                .clamp(0.0, 1.0),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,

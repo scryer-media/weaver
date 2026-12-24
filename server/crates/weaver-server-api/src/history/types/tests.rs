@@ -49,6 +49,42 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
     assert_eq!(item.completed_at.timestamp(), 1_700_000_100);
 }
 
+// An ended job's progress is of the bytes it was out to bring: recovery it
+// never had to fetch is not a part it fell short by.
+#[test]
+fn an_ended_jobs_progress_leaves_out_recovery_it_did_not_fetch() {
+    let row = |downloaded, recovery, fetched| JobHistoryRow {
+        output_share: None,
+        protocol: weaver_server_core::Protocol::Nzb,
+        job_id: 79,
+        job_hash: None,
+        name: "History Test".to_string(),
+        status: "failed".to_string(),
+        error_message: Some("extract failed".to_string()),
+        total_bytes: 2_000,
+        downloaded_bytes: downloaded,
+        optional_recovery_bytes: recovery,
+        optional_recovery_downloaded_bytes: fetched,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: None,
+        nzb_path: None,
+        created_at: 1_700_000_000,
+        completed_at: 1_700_000_100,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+    };
+    let percent = |downloaded, recovery, fetched| {
+        history_item_from_row(&row(downloaded, recovery, fetched), None).progress_percent
+    };
+    assert_eq!(percent(1_500, 500, 0), 100.0);
+    assert_eq!(percent(1_200, 500, 100), 75.0);
+    assert_eq!(percent(1_500, 0, 0), 75.0);
+    assert_eq!(percent(0, 2_000, 0), 0.0);
+}
+
 #[test]
 fn history_item_builds_for_a_name_that_is_not_media() {
     let row = JobHistoryRow {
