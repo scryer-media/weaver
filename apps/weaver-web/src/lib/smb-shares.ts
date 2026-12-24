@@ -120,6 +120,7 @@ export const smbShareInput = (
   domain: form.domain.trim(),
   ...(password === "" ? {} : { password }),
 });
+export type SmbShareInput = ReturnType<typeof smbShareInput>;
 
 /** What a test of a share, or a listing of a server's shares, came to. */
 export type SmbShareOutcome =

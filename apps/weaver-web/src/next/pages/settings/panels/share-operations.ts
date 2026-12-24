@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useClient, useMutation } from "urql";
+import { useClient, useMutation, type Client, type CombinedError } from "urql";
 import {
   ADD_SMB_SHARE_MUTATION,
   DELETE_SMB_SHARE_MUTATION,
@@ -35,6 +35,7 @@ import {
   type SmbServerSearch,
   type SmbShare,
   type SmbShareForm,
+  type SmbShareInput,
   type SmbShareTestResult,
 } from "@/lib/smb-shares";
 
@@ -148,6 +149,50 @@ export function useHostShares() {
   return { answer, failure, listing, list, clear };
 }
 
+/** What a test came to: the server's answer, or the error that kept it from one. */
+interface ShareTest {
+  result: SmbShareTestResult | null;
+  error?: CombinedError;
+}
+
+/**
+ * Tests a share as it is typed, without keeping it. The server tests only a
+ * share it has, so it is given one for the length of the test; one it would not
+ * let go of goes before the next.
+ */
+function shareInputTester(client: Client) {
+  let given: number | null = null;
+  const drop = async (): Promise<CombinedError | undefined> => {
+    if (given === null) return undefined;
+    const { error } = await client
+      .mutation(DELETE_SMB_SHARE_MUTATION, { id: given })
+      .toPromise();
+    if (!error) given = null;
+    return error;
+  };
+  return async (input: SmbShareInput): Promise<ShareTest> => {
+    const held = await drop();
+    if (held) return { result: null, error: held };
+    const added = await client
+      .mutation<{ addSmbShare: { id: number } }>(ADD_SMB_SHARE_MUTATION, {
+        input,
+      })
+      .toPromise();
+    if (!added.data) return { result: null, error: added.error };
+    given = added.data.addSmbShare.id;
+    const tested = await client
+      .mutation<{ testSmbShare: SmbShareTestResult }>(TEST_SMB_SHARE_MUTATION, {
+        id: given,
+      })
+      .toPromise();
+    const left = await drop();
+    return {
+      result: tested.data?.testSmbShare ?? null,
+      error: tested.error ?? left,
+    };
+  };
+}
+
 /** One share being added or edited: its form, and what can be done with it. */
 export function useShareEditor({
   saved,
@@ -162,6 +207,8 @@ export function useShareEditor({
   onRemoved?: () => void;
 }) {
   const t = useTranslate();
+  const client = useClient();
+  const [testInput] = useState(() => shareInputTester(client));
   const [, addShare] = useMutation<{ addSmbShare: { id: number } }>(
     ADD_SMB_SHARE_MUTATION,
   );
@@ -182,8 +229,6 @@ export function useShareEditor({
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<SmbShareTestResult | null>(null);
   const [removing, setRemoving] = useState(false);
-  /** The share's id on the server, null while it is not there. */
-  const kept = useRef(saved?.id ?? null);
   /** Whether the form as it stands has been tested, and what came of it told. */
   const told = useRef(false);
   // A new share whose form is left during its test is not saved after it.
@@ -210,46 +255,27 @@ export function useShareEditor({
     return parsed.ok ? parsed.address : null;
   };
 
-  /** Keeps the form as the share's settings on the server; true once it has. */
-  const keep = async (
-    next: SmbShareForm,
-    address: SmbAddress,
-  ): Promise<boolean> => {
-    const input = smbShareInput(next, address);
-    let failed;
-    if (kept.current !== null) {
-      failed = (await updateShare({ id: kept.current, input })).error;
-    } else {
-      const answer = await addShare({ input });
-      failed = answer.error;
-      kept.current = answer.data?.addSmbShare.id ?? null;
-    }
-    if (failed) setError(refusalMessage(t, failed));
-    return failed === undefined;
-  };
-  /** Takes a share kept only for its test away again. */
-  const drop = async () => {
-    if (kept.current === null) return;
-    const { error: failed } = await deleteShare({ id: kept.current });
-    if (failed) setError(refusalMessage(t, failed));
-    else kept.current = null;
-  };
-  /** What a test of the share kept on the server came to; null when it was refused. */
-  const ask = async (): Promise<SmbShareTestResult | null> => {
+  /** Runs a test and shows what it came to; null when it had no answer. */
+  const ask = async (
+    asking: Promise<ShareTest>,
+  ): Promise<SmbShareTestResult | null> => {
     setTesting(true);
-    const answer = await testShare({ id: kept.current });
+    const { result, error: failed } = await asking;
     setTesting(false);
-    told.current = true;
-    if (answer.error) setError(refusalMessage(t, answer.error));
-    const result = answer.data?.testSmbShare ?? null;
+    told.current = !failed && result !== null;
+    if (failed) setError(refusalMessage(t, failed));
     setResult(result);
-    return result;
+    return failed ? null : result;
+  };
+  const askSaved = async (id: number): Promise<ShareTest> => {
+    const answer = await testShare({ id });
+    return { result: answer.data?.testSmbShare ?? null, error: answer.error };
   };
 
   /**
    * Saves the form, with `chosen` over what it holds. A share not saved yet is
-   * tested first, and one that does not pass is kept only when it is saved
-   * again with that answer on the screen. True while the answer waits there.
+   * tested first, and one that does not pass is saved only when that is asked
+   * for again with the answer on the screen. True while the answer waits there.
    */
   const save = async (chosen?: Partial<SmbShareForm>): Promise<boolean> => {
     setError(null);
@@ -257,38 +283,36 @@ export function useShareEditor({
     if (address === null) return false;
     const next = { ...form, ...chosen };
     setForm(next);
-    const untested = saved === null && (chosen !== undefined || !told.current);
-    if (untested) setResult(null);
+    const input = smbShareInput(next, address);
     setBusy(true);
-    let waits = false;
-    let done = await keep(next, address);
-    if (done && untested) {
-      waits = (await ask())?.outcome !== "OK";
-      if (waits || left.current) {
-        await drop();
-        done = false;
+    if (saved === null && (chosen !== undefined || !told.current)) {
+      setResult(null);
+      const result = await ask(testInput(input));
+      if (result?.outcome !== "OK" || left.current) {
+        setBusy(false);
+        return result !== null && !left.current;
       }
     }
+    const answer = saved
+      ? await updateShare({ id: saved.id, input })
+      : await addShare({ input });
     setBusy(false);
-    if (done) onSaved(kept.current);
-    return waits && !left.current;
+    if (answer.error) setError(refusalMessage(t, answer.error));
+    else onSaved(saved?.id ?? answer.data?.addSmbShare.id ?? null);
+    return false;
   };
 
   const test = async () => {
     setError(null);
     setResult(null);
     if (saved !== null) {
-      await ask();
+      await ask(askSaved(saved.id));
       return;
     }
-    // The server tests a share it has, so one not saved yet is there only for that long.
     const address = readAddress();
     if (address === null) return;
     setBusy(true);
-    if (await keep(form, address)) {
-      await ask();
-      await drop();
-    }
+    await ask(testInput(smbShareInput(form, address)));
     setBusy(false);
   };
 

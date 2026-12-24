@@ -260,24 +260,21 @@ test("a share picked after a sign-in is saved at once and has focus in the list"
   ]);
   await page.keyboard.press("Enter");
   await focusOn(page, "row-shares-9");
-  assert.deepEqual(await sent(page, "AddSmbShare"), [
-    {
-      input: {
-        name: "NAS downloads",
-        host: "192.0.2.20",
-        port: 445,
-        share: "downloads",
-        username: "media",
-        domain: "",
-        password: "typed",
-        requireEncryption: true,
-        verifyUploads: true,
-      },
-    },
-  ]);
-  // It was tested before it was let stay.
+  const input = {
+    name: "NAS downloads",
+    host: "192.0.2.20",
+    port: 445,
+    share: "downloads",
+    username: "media",
+    domain: "",
+    password: "typed",
+    requireEncryption: true,
+    verifyUploads: true,
+  };
+  // It was tested as it was picked, and then saved the same.
+  assert.deepEqual(await sent(page, "AddSmbShare"), [{ input }, { input }]);
   assert.deepEqual(await sent(page, "TestSmbShare"), [{ id: 9 }]);
-  assert.deepEqual(await sent(page, "DeleteSmbShare"), []);
+  assert.deepEqual(await sent(page, "DeleteSmbShare"), [{ id: 9 }]);
   assert.equal(await page.getByTestId("dialog-share").count(), 0);
   assert.deepEqual(errors, []);
   await context.close();
@@ -320,9 +317,9 @@ test("a picked share that fails its test is not saved until its answer has been 
   const added = await sent(page, "AddSmbShare");
   assert.deepEqual(
     added.map(({ input }) => input.requireEncryption),
-    [true, true, false],
+    [true, true, false, false],
   );
-  assert.equal((await sent(page, "DeleteSmbShare")).length, 2);
+  assert.equal((await sent(page, "DeleteSmbShare")).length, 3);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -800,7 +797,7 @@ test("a share being added in any other browser can be tested before it is saved"
   await editor.waitFor({ state: "detached" });
   await page.getByTestId("row-shares-9").waitFor();
   assert.equal((await sent(page, "TestSmbShare")).length, 2);
-  assert.equal((await sent(page, "DeleteSmbShare")).length, 1);
+  assert.equal((await sent(page, "DeleteSmbShare")).length, 2);
   assert.deepEqual(errors, []);
   await context.close();
 });
