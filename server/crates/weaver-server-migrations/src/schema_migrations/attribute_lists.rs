@@ -5,22 +5,24 @@
 // kept, in order, and any other element is passed over. Text that is not a
 // JSON list at all gives None.
 pub fn readable_pairs(text: &str) -> Option<Vec<(String, String)>> {
-    let serde_json::Value::Array(elements) = serde_json::from_str(text).ok()? else {
+    let weaver_json::Value::Array(elements) = weaver_json::from_str(text).ok()? else {
         return None;
     };
     Some(
         elements
             .into_iter()
             .filter_map(|element| match element {
-                serde_json::Value::Array(pair) => match <[serde_json::Value; 2]>::try_from(pair) {
-                    Ok(
-                        [
-                            serde_json::Value::String(key),
-                            serde_json::Value::String(value),
-                        ],
-                    ) => Some((key, value)),
-                    _ => None,
-                },
+                weaver_json::Value::Array(pair) => {
+                    match <[weaver_json::Value; 2]>::try_from(pair) {
+                        Ok(
+                            [
+                                weaver_json::Value::String(key),
+                                weaver_json::Value::String(value),
+                            ],
+                        ) => Some((key, value)),
+                        _ => None,
+                    }
+                }
                 _ => None,
             })
             .collect(),

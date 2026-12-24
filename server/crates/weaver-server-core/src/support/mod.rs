@@ -284,7 +284,7 @@ fn render(
         job,
         environment,
     };
-    let json = serde_json::to_string_pretty(&combined).expect("report types always serialize");
+    let json = weaver_json::to_string_pretty(&combined).expect("report types always serialize");
     let mut text = nzb.to_text();
     if let Some(job) = job {
         job.render(&mut text);

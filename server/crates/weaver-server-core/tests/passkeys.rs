@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use weaver_json::Value;
 use weaver_server_composition::operations::backup::logical::OperationsBackupLogicalInternalQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::passkeys::{
@@ -49,7 +49,7 @@ impl Fixture {
         let started = self.passkeys.start_registration(&self.db, origin).unwrap();
         Asked {
             ceremony: started.ceremony.expose().to_string(),
-            options: serde_json::to_value(&started.options).unwrap(),
+            options: weaver_json::to_value(&started.options).unwrap(),
         }
     }
 
@@ -57,7 +57,7 @@ impl Fixture {
         let started = self.passkeys.start_sign_in(origin).unwrap();
         Asked {
             ceremony: started.ceremony.expose().to_string(),
-            options: serde_json::to_value(&started.options).unwrap(),
+            options: weaver_json::to_value(&started.options).unwrap(),
         }
     }
 
@@ -71,7 +71,7 @@ impl Fixture {
             &self.db,
             origin,
             &asked.ceremony,
-            &serde_json::from_value(answer).unwrap(),
+            &weaver_json::from_value(answer).unwrap(),
             "Laptop",
         )
     }
@@ -90,7 +90,7 @@ impl Fixture {
             &self.db,
             origin,
             &asked.ceremony,
-            &serde_json::from_value(answer.clone()).unwrap(),
+            &weaver_json::from_value(answer.clone()).unwrap(),
         )
     }
 

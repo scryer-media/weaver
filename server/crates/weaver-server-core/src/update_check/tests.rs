@@ -387,7 +387,7 @@ async fn a_release_no_longer_newer_than_the_build_clears_update_available() {
     let db = Database::open_in_memory().expect("in-memory database");
     // Persist a state whose recorded release is older than the running build,
     // as it would be after the user upgrades into that release.
-    let stale = serde_json::json!({
+    let stale = weaver_json::json!({
         "latest_version": ANCIENT_VERSION,
         "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v0.0.1",
         "published_at_epoch_ms": 1_700_000_000_000i64,
@@ -775,7 +775,7 @@ fn each_reason_has_its_own_notice() {
 async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows() {
     let db = Database::open_in_memory().expect("in-memory database");
     // A release an earlier version's check recorded.
-    let recorded = serde_json::json!({
+    let recorded = weaver_json::json!({
         "latest_version": FUTURE_VERSION,
         "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
         "published_at_epoch_ms": 1_700_000_000_000i64,
@@ -819,7 +819,7 @@ async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows(
 #[tokio::test(start_paused = true)]
 async fn turned_off_by_the_environment_still_shows_the_stored_release() {
     let db = Database::open_in_memory().expect("in-memory database");
-    let recorded = serde_json::json!({
+    let recorded = weaver_json::json!({
         "latest_version": FUTURE_VERSION,
         "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
     });

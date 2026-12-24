@@ -481,7 +481,7 @@ impl<D: PostprocDatabase> EventHandler for ScriptHandler<D> {
     }
 
     fn payload(&self, raised: &RaisedEvent) -> Result<CallPayload, StateError> {
-        serde_json::to_string(&raised.context)
+        weaver_json::to_string(&raised.context)
             .map(CallPayload::Context)
             .map_err(|error| StateError::Database(error.to_string()))
     }

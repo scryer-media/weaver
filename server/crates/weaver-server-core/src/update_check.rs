@@ -518,7 +518,7 @@ impl UpdateCheckService {
                 .expect("update-check etag poisoned")
                 .clone(),
         };
-        let Ok(encoded) = serde_json::to_string(&state) else {
+        let Ok(encoded) = weaver_json::to_string(&state) else {
             return;
         };
         // Best-effort: a settings-write failure must not take down the loop or
@@ -535,7 +535,7 @@ impl UpdateCheckService {
 
 fn load_persisted_state(db: &Database) -> Option<PersistedUpdateState> {
     match db.get_setting(UPDATE_CHECK_SETTING_KEY) {
-        Ok(Some(raw)) => match serde_json::from_str(&raw) {
+        Ok(Some(raw)) => match weaver_json::from_str(&raw) {
             Ok(state) => Some(state),
             Err(error) => {
                 warn!(error = %error, "ignoring unreadable persisted release-check state");
@@ -724,22 +724,22 @@ pub(crate) fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> 
 // `Ok(None)` means "the payload is valid but describes nothing we would offer"
 // — a draft, a prerelease, or a tag that is not stable semver.
 pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, String> {
-    let payload: serde_json::Value = serde_json::from_slice(body)
+    let payload: weaver_json::Value = weaver_json::from_slice(body)
         .map_err(|error| format!("invalid release API response: {error}"))?;
 
     if payload
         .get("draft")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(weaver_json::Value::as_bool)
         .unwrap_or(false)
         || payload
             .get("prerelease")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(weaver_json::Value::as_bool)
             .unwrap_or(false)
     {
         return Ok(None);
     }
 
-    let Some(tag) = payload.get("tag_name").and_then(serde_json::Value::as_str) else {
+    let Some(tag) = payload.get("tag_name").and_then(weaver_json::Value::as_str) else {
         return Ok(None);
     };
     let Some(version) = parse_stable_version(tag) else {
@@ -748,11 +748,11 @@ pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, 
 
     let url = payload
         .get("html_url")
-        .and_then(serde_json::Value::as_str)
+        .and_then(weaver_json::Value::as_str)
         .map(str::to_string);
     let published_at_epoch_ms = payload
         .get("published_at")
-        .and_then(serde_json::Value::as_str)
+        .and_then(weaver_json::Value::as_str)
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .map(|value| value.timestamp_millis());
 

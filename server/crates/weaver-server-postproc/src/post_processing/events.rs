@@ -1355,6 +1355,20 @@ pub trait PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries {
     fn script_event_error(&self, run_id: &str) -> Result<Option<String>, StateError>;
 }
 
+// What an event's row holds in place of its context once the run is over
+// and went wrong.
+#[derive(Serialize)]
+struct EventErrorPayload<'a> {
+    script_event_error: &'a str,
+}
+
+fn event_error_payload(error: &str) -> Result<String, StateError> {
+    weaver_json::to_string(&EventErrorPayload {
+        script_event_error: error,
+    })
+    .map_err(|error| StateError::Database(error.to_string()))
+}
+
 impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries for D {
     fn invalidate_queue_script_admission(&self) {
         let mut cache = self
@@ -1595,7 +1609,7 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
         })
         .unwrap()
         .iter()
-        .map(|payload| serde_json::from_str(payload).unwrap())
+        .map(|payload| weaver_json::from_str(payload).unwrap())
         .collect()
     }
 
@@ -1748,11 +1762,11 @@ impl<D: PostprocDatabase> PostProcessingEventsInvalidateQueueScriptAdmissionInte
             Ok(row
                 .map(|row| row.text("payload"))
                 .transpose()?
-                .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+                .and_then(|payload| weaver_json::from_str::<weaver_json::Value>(&payload).ok())
                 .and_then(|value| {
                     value
                         .get("script_event_error")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(weaver_json::Value::as_str)
                         .map(str::to_string)
                 }))
         })
@@ -1941,10 +1955,10 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
                 // for it to end, as its events run one at a time.
                 let Some(row) = tx.fetch_optional(NEXT_SCRIPT_EVENT, &[]).await? else { return Ok(None); };
                 let run_id = row.text("run_id")?;
-                let context: EventContext = match serde_json::from_str(&row.text("payload")?) {
+                let context: EventContext = match weaver_json::from_str(&row.text("payload")?) {
                     Ok(context) => context,
                     Err(error) => {
-                        let payload = serde_json::json!({"script_event_error": format!("queue event payload is invalid: {error}")}).to_string();
+                        let payload = event_error_payload(&format!("queue event payload is invalid: {error}"))?;
                         tx.execute("UPDATE script_event_queue SET state = 'done', payload = {} WHERE run_id = {}", &[SqlArg::Text(payload), SqlArg::Text(run_id)]).await?;
                         continue;
                     }
@@ -2013,7 +2027,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
                 let error = error.clone();
                 Box::pin(async move {
                     if let Some(error) = error {
-                        tx.execute("UPDATE script_event_queue SET payload = {} WHERE run_id = {}", &[SqlArg::Text(serde_json::json!({"script_event_error": error}).to_string()), SqlArg::Text(run_id.clone())]).await?;
+                        tx.execute("UPDATE script_event_queue SET payload = {} WHERE run_id = {}", &[SqlArg::Text(event_error_payload(&error)?), SqlArg::Text(run_id.clone())]).await?;
                     }
                     tx.execute("UPDATE script_event_queue SET state = 'done' WHERE run_id = {}", &[SqlArg::Text(run_id.clone())]).await?;
                     tx.execute("DELETE FROM script_event_queue WHERE run_id IN (SELECT older.run_id FROM script_event_queue older JOIN script_event_queue latest ON older.job_id IS NOT DISTINCT FROM latest.job_id AND older.event = latest.event AND older.handler = latest.handler WHERE latest.run_id = {} AND older.seq < latest.seq AND older.state IN ('done', 'interrupted') LIMIT 128)", &[SqlArg::Text(run_id)]).await?;

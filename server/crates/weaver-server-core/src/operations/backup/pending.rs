@@ -149,11 +149,11 @@ pub(crate) fn pending_restore_status(data_dir: &Path) -> Option<PendingRestoreSt
     }
     let restore_id = std::fs::read(root.join(PENDING_METADATA))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<PendingRestoreMetadata>(&bytes).ok())
+        .and_then(|bytes| weaver_json::from_slice::<PendingRestoreMetadata>(&bytes).ok())
         .map(|metadata| metadata.restore_id)?;
     let error = std::fs::read(root.join(FAILURE_REPORT))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<RestoreFailure>(&bytes).ok())
+        .and_then(|bytes| weaver_json::from_slice::<RestoreFailure>(&bytes).ok())
         .map(|failure| failure.error);
     Some(PendingRestoreStatus { restore_id, error })
 }
@@ -426,9 +426,9 @@ fn apply_pending_restore_inner(
         (None, key)
     } else {
         let manifest: BackupManifest =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(io_err)?)
+            weaver_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(io_err)?)
                 .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
-        let secrets: BackupInstanceSecrets = serde_json::from_slice(
+        let secrets: BackupInstanceSecrets = weaver_json::from_slice(
             &std::fs::read(root.join("instance-secrets.json")).map_err(io_err)?,
         )
         .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
@@ -826,7 +826,7 @@ fn journal_phase(journal: &Option<PromotionJournal>) -> PromotionPhase {
 }
 
 fn read_pending_metadata(root: &Path) -> Result<PendingRestoreMetadata, BackupServiceError> {
-    serde_json::from_slice(&std::fs::read(root.join(PENDING_METADATA)).map_err(io_err)?)
+    weaver_json::from_slice(&std::fs::read(root.join(PENDING_METADATA)).map_err(io_err)?)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))
 }
 
@@ -835,7 +835,7 @@ fn read_promotion_journal(root: &Path) -> Result<Option<PromotionJournal>, Backu
     if !path.exists() {
         return Ok(None);
     }
-    serde_json::from_slice(&std::fs::read(path).map_err(io_err)?)
+    weaver_json::from_slice(&std::fs::read(path).map_err(io_err)?)
         .map(Some)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))
 }
@@ -1000,7 +1000,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupServiceError
 }
 
 fn write_owner_only_json(path: &Path, value: &impl Serialize) -> Result<(), BackupServiceError> {
-    let bytes = serde_json::to_vec_pretty(value)
+    let bytes = weaver_json::to_vec_pretty(value)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
     write_owner_only(path, &bytes)
 }
@@ -1009,7 +1009,7 @@ fn write_atomic_owner_only_json(
     path: &Path,
     value: &impl Serialize,
 ) -> Result<(), BackupServiceError> {
-    let bytes = serde_json::to_vec_pretty(value)
+    let bytes = weaver_json::to_vec_pretty(value)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
     write_atomic_owner_only(path, &bytes)
 }

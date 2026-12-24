@@ -38,6 +38,7 @@ rmp-serde = { workspace = true, default-features = false }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
 tar = { workspace = true }

@@ -25,7 +25,7 @@ pub(crate) fn write_plain_archive(
     let encoder = zstd::stream::write::Encoder::new(file, 19)?;
     let mut tar = tar::Builder::new(encoder);
 
-    let manifest_bytes = serde_json::to_vec_pretty(manifest)?;
+    let manifest_bytes = weaver_json::to_vec_pretty(manifest)?;
     let mut header = tar::Header::new_gnu();
     header.set_size(manifest_bytes.len() as u64);
     header.set_mode(0o644);
@@ -375,7 +375,7 @@ type BundleWriteEntry = (PathBuf, PathBuf, bool);
 
 fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, std::io::Error> {
     let manifest_path = staging_root.join("manifest.json");
-    let manifest: BackupManifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)
+    let manifest: BackupManifest = weaver_json::from_slice(&std::fs::read(&manifest_path)?)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     validate_manifest_structure(&manifest)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -748,7 +748,7 @@ fn unpack_bundle_entries<R: Read>(
             entry
                 .read_to_end(&mut bytes)
                 .map_err(map_bundle_stream_error)?;
-            let parsed = serde_json::from_slice::<BackupManifest>(&bytes)
+            let parsed = weaver_json::from_slice::<BackupManifest>(&bytes)
                 .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
             if !parsed.format_version.is_bundle_v2() {
                 return Err(BackupServiceError::UnsupportedFormat(
@@ -1103,7 +1103,7 @@ pub(crate) fn unpack_plain_archive(
                 }
                 let mut bytes = Vec::with_capacity(size as usize);
                 entry.read_to_end(&mut bytes).map_err(io_err)?;
-                let parsed: BackupManifest = serde_json::from_slice(&bytes)
+                let parsed: BackupManifest = weaver_json::from_slice(&bytes)
                     .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
                 if !parsed.format_version.is_legacy() {
                     return Err(BackupServiceError::UnsupportedFormat(
@@ -1347,7 +1347,8 @@ mod bundle_envelope_tests {
         let table_checksum = blake3::hash(rows).to_hex().to_string();
         let secrets_checksum = blake3::hash(secrets).to_hex().to_string();
         let digest = "a".repeat(64);
-        let manifest = serde_json::json!({
+        let table_part = format!("tables/{table}.ndjson");
+        let manifest = weaver_json::json!({
             "format_version": BACKUP_FORMAT_VERSION,
             "scope": BACKUP_SCOPE,
             "created_at_epoch_ms": 0,
@@ -1359,7 +1360,7 @@ mod bundle_envelope_tests {
                 table: { "rows": 1, "columns": ["key", "value"], "checksum": table_checksum }
             },
             "part_checksums": {
-                format!("tables/{table}.ndjson"): table_checksum,
+                table_part: table_checksum,
                 "instance-secrets.json": secrets_checksum,
             },
             "source_paths": {
@@ -1376,7 +1377,7 @@ mod bundle_envelope_tests {
             }],
             "notes": []
         });
-        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let manifest_bytes = weaver_json::to_vec(&manifest).unwrap();
 
         let mut bytes = Vec::new();
         {

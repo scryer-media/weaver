@@ -445,7 +445,7 @@ pub(crate) async fn pruned_scripts(
         );
         let args = chunk.iter().cloned().map(SqlArg::Text).collect::<Vec<_>>();
         for row in tx.fetch_all(&sql, &args).await? {
-            if let Ok(result) = serde_json::from_str::<ScriptResult>(&row.text("result_json")?) {
+            if let Ok(result) = weaver_json::from_str::<ScriptResult>(&row.text("result_json")?) {
                 scripts.push(result.label().to_string());
             }
         }

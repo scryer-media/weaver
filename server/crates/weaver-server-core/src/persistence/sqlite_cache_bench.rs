@@ -742,7 +742,7 @@ fn sqlite_cache_one() {
     let (cache, mmap) = one.split_once(',').unwrap();
     let copy = PathBuf::from(std::env::var_os(COPY).unwrap());
     let report = measure(&copy, cache.parse().unwrap(), mmap.parse().unwrap());
-    println!("\n{REPORT}{}", serde_json::to_string(&report).unwrap());
+    println!("\n{REPORT}{}", weaver_json::to_string(&report).unwrap());
 }
 
 fn quantile(sorted: &[f64], share: f64) -> f64 {
@@ -823,7 +823,7 @@ fn sqlite_cache_table() {
                     .lines()
                     .find_map(|line| line.strip_prefix(REPORT))
                     .unwrap_or_else(|| panic!("{text}\n{}", String::from_utf8_lossy(&out.stderr)));
-                let report: Report = serde_json::from_str(report).unwrap();
+                let report: Report = weaver_json::from_str(report).unwrap();
                 println!(
                     "{cache} {mmap} {} {} {} {}",
                     report.connections,

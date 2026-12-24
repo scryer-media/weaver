@@ -583,7 +583,7 @@ fn migration_checksum(
         description: migration.description.clone(),
         steps,
     };
-    let canonical_bytes = serde_json::to_vec(&canonical).map_err(|error| {
+    let canonical_bytes = weaver_json::to_vec(&canonical).map_err(|error| {
         format!(
             "failed to serialize canonical migration {:04}: {error}",
             migration.version
@@ -612,12 +612,12 @@ fn push_payload(bytes: &[u8], payload_bytes: &mut Vec<u8>) -> PayloadSlice {
 }
 
 pub fn encode_catalog(catalog: &CompiledMigrationCatalog) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(catalog)
+    weaver_json::to_vec(catalog)
         .map_err(|error| format!("failed to serialize migration catalog: {error}"))
 }
 
 pub fn decode_catalog(bytes: &[u8]) -> Result<CompiledMigrationCatalog, String> {
-    serde_json::from_slice(bytes)
+    weaver_json::from_slice(bytes)
         .map_err(|error| format!("failed to decode migration catalog: {error}"))
 }
 
@@ -784,6 +784,30 @@ file = "0021.sql"
 
         assert_eq!(baseline.through_version, 25);
         assert_eq!(baseline.file, "postgres/baselines/0025_baseline.sql");
+    }
+
+    // A database refuses to start when a migration it recorded no longer has
+    // the checksum it was recorded with.
+    #[test]
+    fn the_checksums_of_released_migrations_never_change() {
+        let db_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/db");
+        let catalog = compile_source_bundle(&db_root).unwrap().catalog;
+        let checksums = catalog
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= 165)
+            .flat_map(|migration| migration.checksum.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(checksums.len(), 145 * 32);
+        assert_eq!(
+            checksum_hex(&ChecksumAlgorithm::Blake3.digest(&checksums)),
+            "1bfa8aa3348beed2a5c0a262df1bb906143e994479287a4f2cfee00172018f15"
+        );
+        let read_back = decode_catalog(&encode_catalog(&catalog).unwrap()).unwrap();
+        assert_eq!(
+            encode_catalog(&read_back).unwrap(),
+            encode_catalog(&catalog).unwrap()
+        );
     }
 
     const LINE_ENDING_MANIFEST: &str = r#"

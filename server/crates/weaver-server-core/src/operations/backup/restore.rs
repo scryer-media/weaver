@@ -676,7 +676,7 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
     manifest.source_paths.complete_dir = resolved.complete.display().to_string();
     std::fs::write(
         root.join("manifest.json"),
-        serde_json::to_vec_pretty(manifest)
+        weaver_json::to_vec_pretty(manifest)
             .map_err(|error| BackupServiceError::Validation(error.to_string()))?,
     )
     .map_err(super::manifest::io_err)?;

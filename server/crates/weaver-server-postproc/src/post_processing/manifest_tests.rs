@@ -531,7 +531,7 @@ fn script_task_times_reject_out_of_range_and_malformed_values() {
 #[test]
 fn stored_results_default_to_terminal_event_and_event_labels_round_trip() {
     use super::model::{QueueEvent, ScriptEventLabel, ScriptResult};
-    let result: ScriptResult = serde_json::from_value(serde_json::json!({
+    let result: ScriptResult = weaver_json::from_value(weaver_json::json!({
         "script": "notify.sh", "adapter": "nzbget", "status": "succeeded",
         "exitCode": 93, "durationMs": 1, "finishedAtEpochMs": 1
     }))
@@ -545,10 +545,10 @@ fn stored_results_default_to_terminal_event_and_event_labels_round_trip() {
         ScriptEventLabel::Feed(7),
         ScriptEventLabel::Rule,
     ] {
-        let value = serde_json::to_value(&event).unwrap();
+        let value = weaver_json::to_value(&event).unwrap();
         assert_eq!(value.as_str(), Some(event.to_string().as_str()));
         assert_eq!(
-            serde_json::from_value::<ScriptEventLabel>(value).unwrap(),
+            weaver_json::from_value::<ScriptEventLabel>(value).unwrap(),
             event
         );
     }

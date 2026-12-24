@@ -97,7 +97,7 @@ pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), Backup
         .tempfile_in(dir)
         .map_err(io_err)?;
     super::permissions::set_file_owner_only(temp.path()).map_err(io_err)?;
-    serde_json::to_writer_pretty(&mut temp, info).map_err(io_err)?;
+    weaver_json::to_writer_pretty(&mut temp, info).map_err(io_err)?;
     temp.flush().map_err(io_err)?;
     temp.as_file().sync_all().map_err(io_err)?;
     temp.persist(dir.join(format!("{}.metadata.json", info.filename)))
@@ -198,7 +198,7 @@ pub(super) fn list_backups(
                 continue;
             }
         };
-        let Ok(mut info) = serde_json::from_slice::<BackupInfo>(&bytes) else {
+        let Ok(mut info) = weaver_json::from_slice::<BackupInfo>(&bytes) else {
             continue;
         };
         if info.filename != filename {
@@ -682,7 +682,7 @@ mod tests {
             row(&current.filename).status,
             BackupArtifactStatus::Creating
         );
-        let saved: BackupInfo = serde_json::from_slice(
+        let saved: BackupInfo = weaver_json::from_slice(
             &std::fs::read(dir.path().join(format!("{}.metadata.json", stale.filename))).unwrap(),
         )
         .unwrap();
@@ -821,7 +821,7 @@ mod tests {
             notes: Vec::new(),
         };
         assert!(complete_backup(dir.path(), info.clone(), Ok(manifest)).is_err());
-        let saved: BackupInfo = serde_json::from_slice(
+        let saved: BackupInfo = weaver_json::from_slice(
             &std::fs::read(dir.path().join(format!("{}.metadata.json", info.filename))).unwrap(),
         )
         .unwrap();

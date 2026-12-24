@@ -517,7 +517,7 @@ impl BackupService {
                     &validation_manifest,
                     "instance-secrets.json",
                 )?;
-                let secrets: BackupInstanceSecrets = serde_json::from_slice(
+                let secrets: BackupInstanceSecrets = weaver_json::from_slice(
                     &std::fs::read(validation_root.join("instance-secrets.json"))
                         .map_err(io_err)?,
                 )
@@ -749,7 +749,7 @@ pub(super) fn write_json(
 ) -> Result<(), BackupServiceError> {
     std::fs::write(
         path,
-        serde_json::to_vec_pretty(value)
+        weaver_json::to_vec_pretty(value)
             .map_err(|error| BackupServiceError::Validation(error.to_string()))?,
     )
     .map_err(io_err)

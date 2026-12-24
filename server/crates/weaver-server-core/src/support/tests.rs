@@ -153,7 +153,7 @@ fn history_report_carries_the_outcome_and_no_names() {
     let report = build_job_support_report(&db, None, None, 7, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
 
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["status"], "failed");
@@ -244,7 +244,7 @@ fn live_report_reads_queue_state() {
 
     let report = build_job_support_report(&db, Some(info), None, 3, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "queue");
     assert_eq!(job["status"], "extracting");
@@ -270,7 +270,7 @@ fn missing_job_and_missing_nzb_are_distinct_errors() {
 fn standalone_analysis_has_no_job_section() {
     let report = analyze_nzb_bytes(&sentinel_nzb(), &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert!(json["job"].is_null());
     assert!(!report.text.contains("job ("));
     assert!(matches!(
@@ -361,7 +361,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
         .unwrap();
     let report = build_job_support_report(&db, None, None, 11, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["demotion"]["reason"], "member_checksum_mismatch");
@@ -399,7 +399,7 @@ fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     db.archive_job(JobId(12), &history_row(12, "complete"))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert!(json["job"]["demotion"].is_null());
     assert!(json["job"]["gaps"].is_null());
     assert!(!report.text.contains("demoted"));
@@ -434,7 +434,7 @@ fn a_cached_finished_job_reports_from_history() {
     let report =
         build_job_support_report(&db, Some(live_info(14)), None, 14, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert_eq!(json["job"]["source"], "history");
     assert_eq!(json["job"]["status"], "failed");
 }
@@ -510,7 +510,7 @@ fn webtorrent_support_reports_omit_signalling_credentials() {
         );
         let report = analyze_magnet(&magnet, &ENVIRONMENT, NOW).unwrap();
         assert_torrent_redacted(&report, hash);
-        let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+        let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
         let row = &json["torrent"]["trackers"]["trackers"][0];
         assert_eq!(row["scheme"], scheme);
         assert_eq!(row["host"], "tracker.example");
@@ -523,7 +523,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
     let (metainfo, hash) = sentinel_torrent();
     let file = analyze_torrent_bytes(&metainfo, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&file, hash);
-    let json: serde_json::Value = serde_json::from_str(&file.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&file.json).unwrap();
     assert!(json["job"].is_null());
     assert_eq!(json["torrent"]["identity"]["weaver_version"], "9.9.9");
     assert_eq!(json["torrent"]["trackers"]["private"], true);
@@ -537,7 +537,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
 
     let magnet = analyze_magnet(&sentinel_magnet(hash), &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&magnet, hash);
-    let magnet_json: serde_json::Value = serde_json::from_str(&magnet.json).unwrap();
+    let magnet_json: weaver_json::Value = weaver_json::from_str(&magnet.json).unwrap();
     assert_eq!(
         magnet_json["torrent"]["identity"]["fingerprint"],
         json["torrent"]["identity"]["fingerprint"],
@@ -590,7 +590,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
 
     let report = build_job_support_report(&db, None, None, 21, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["status"], "failed");
@@ -602,7 +602,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
     assert_eq!(json["torrent"]["identity"]["source"], "magnet");
     // The hash it went by is what ties the report to the file's.
     let file = analyze_torrent_bytes(&metainfo, &ENVIRONMENT, NOW).unwrap();
-    let file_json: serde_json::Value = serde_json::from_str(&file.json).unwrap();
+    let file_json: weaver_json::Value = weaver_json::from_str(&file.json).unwrap();
     assert_eq!(
         json["torrent"]["identity"]["fingerprint"],
         file_json["torrent"]["identity"]["fingerprint"],
@@ -952,7 +952,7 @@ fn a_failed_copy_is_a_disk_failure_whatever_its_words() {
     assert_eq!(live.error.as_deref(), Some(words));
     let report =
         build_job_support_report(&db, Some(live), Some(held), 31, &ENVIRONMENT, NOW).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert_eq!(json["job"]["failure"], "disk");
     assert_eq!(json["job"]["why"], "copy_failed");
 }
@@ -966,7 +966,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
 
     let report = build_job_support_report(&db, None, Some(held), 31, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(json["torrent"]["identity"]["source"], "metainfo");
     assert_eq!(job["source"], "queue");
@@ -1013,7 +1013,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(metrics["session"]["connects"][0][2][1], 3);
     assert_eq!(
         metrics["session"]["webrtc"][0],
-        serde_json::json!(["offers_sent", 3])
+        weaver_json::json!(["offers_sent", 3])
     );
     assert!(report.text.contains("webrtc offers_sent 3"));
     assert_eq!(metrics["events"][0][0], "added");
@@ -1043,7 +1043,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
     )
     .unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert_eq!(json["torrent"]["identity"]["source"], "magnet");
     assert!(json["job"]["private"].is_null());
 }

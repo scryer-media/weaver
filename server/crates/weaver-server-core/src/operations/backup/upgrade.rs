@@ -76,7 +76,7 @@ async fn reset_automatic_backup_settings_for_target(
     target: &DatabaseTarget,
 ) -> Result<(), BackupServiceError> {
     if read_settings(target).await?.is_some() {
-        let defaults = serde_json::to_string(&super::automatic::StoredAutoSettings::default())
+        let defaults = weaver_json::to_string(&super::automatic::StoredAutoSettings::default())
             .map_err(io_err)?;
         write_marker(target, AUTO_SETTINGS_KEY, &defaults).await?;
     }
@@ -346,7 +346,7 @@ mod tests {
         db.set_setting(PENDING_VERSION, "0.14.2").unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
                 encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
@@ -384,7 +384,7 @@ mod tests {
         let mut db = crate::Database::open(&path).unwrap();
         let key = EncryptionKey::generate();
         db.set_encryption_key(key.clone());
-        let server = serde_json::from_value::<crate::servers::ServerConfig>(serde_json::json!({
+        let server = weaver_json::from_value::<crate::servers::ServerConfig>(weaver_json::json!({
             "id": 1, "host": "provider.invalid", "port": 563, "tls": true,
             "username": "fixture", "password": "provider password", "connections": 1
         }))
@@ -474,7 +474,7 @@ mod tests {
         db.set_setting(LAST_VERSION, "0.14.1").unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
                 encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
@@ -579,7 +579,7 @@ mod tests {
             .unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
                 encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),

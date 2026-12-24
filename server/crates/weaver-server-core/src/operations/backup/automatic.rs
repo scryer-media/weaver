@@ -142,7 +142,7 @@ impl BackupService {
         }
         settings.enabled = input.enabled;
         settings.daily_time_local = input.daily_time_local;
-        let json = serde_json::to_string(&settings).map_err(io_err)?;
+        let json = weaver_json::to_string(&settings).map_err(io_err)?;
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || db.set_setting(AUTO_SETTINGS_KEY, &json))
             .await
@@ -278,7 +278,7 @@ mod tests {
         let db = crate::Database::open_in_memory().unwrap();
         let key = crate::persistence::encryption::EncryptionKey::generate();
         let ciphertext = encrypt_value(&key, "automatic password").unwrap();
-        let json = serde_json::json!({
+        let json = weaver_json::json!({
             "enabled": "invalid",
             "daily_time_local": 300,
             "encrypted_key": ciphertext,

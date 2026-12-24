@@ -1766,7 +1766,7 @@ async fn supervise(
         "pp.runner.spawn_supervisor",
         spawn_started.elapsed(),
     );
-    let request_json = serde_json::to_vec(&prepared.supervisor)
+    let request_json = weaver_json::to_vec(&prepared.supervisor)
         .map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))?;
     let request_length = u64::try_from(request_json.len())
         .map_err(|_| RunnerError::SupervisorProtocol("supervisor request is too large".into()))?;
@@ -2481,7 +2481,7 @@ fn read_supervisor_request<R: Read>(reader: &mut R) -> Result<SupervisorRequest,
         .map_err(|_| RunnerError::SupervisorProtocol("supervisor request is too large".into()))?;
     let mut bytes = vec![0_u8; length];
     reader.read_exact(&mut bytes)?;
-    serde_json::from_slice(&bytes)
+    weaver_json::from_slice(&bytes)
         .map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))
 }
 
