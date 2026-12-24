@@ -132,7 +132,7 @@ fn a_second_rule_under_one_id_is_refused() {
     let codes: Vec<_> = refused[0]
         .diagnostics
         .iter()
-        .map(|found| found.code)
+        .map(|found| found.code())
         .collect();
     assert_eq!(codes, [DiagnosticCode::DuplicateRule]);
     assert_eq!(decided(&judge_all(&engine, &a_thing())[0].outcome), &keep());

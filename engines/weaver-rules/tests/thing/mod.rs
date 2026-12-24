@@ -283,7 +283,7 @@ pub fn refusals(rego: &str) -> Vec<Diagnostic> {
 pub fn places(rego: &str) -> Vec<(DiagnosticCode, Option<u32>, Option<u32>)> {
     refusals(rego)
         .into_iter()
-        .map(|refusal| (refusal.code, refusal.line, refusal.column))
+        .map(|refusal| (refusal.code(), refusal.line, refusal.column))
         .collect()
 }
 

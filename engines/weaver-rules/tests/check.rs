@@ -141,7 +141,7 @@ fn every_problem_of_a_rule_is_listed_in_order() {
 fn what_analysis_finds_is_refused_as_syntax() {
     for rego in ["keep if x > 1", "keep if { x := 1; x := 2 }"] {
         for refusal in refusals(rego) {
-            assert_eq!(refusal.code, DiagnosticCode::Syntax, "{rego}");
+            assert_eq!(refusal.code(), DiagnosticCode::Syntax, "{rego}");
         }
     }
 }
@@ -288,7 +288,10 @@ fn a_rule_that_reads_another_never_gets_past_its_unknown_facts() {
     assert_eq!(engine.rules()[0].id, RuleId(2));
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].id, RuleId(1));
-    assert_eq!(refused[0].diagnostics[0].code, DiagnosticCode::OutsideData);
+    assert_eq!(
+        refused[0].diagnostics[0].code(),
+        DiagnosticCode::OutsideData
+    );
 }
 
 #[test]

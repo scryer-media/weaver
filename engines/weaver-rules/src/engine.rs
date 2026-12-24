@@ -8,7 +8,7 @@ use regorus::utils::limits::ExecutionTimerConfig;
 use regorus::{LimitError, Value};
 
 use crate::compile;
-use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::diagnostic::{Diagnostic, DiagnosticCause};
 use crate::family::{Family, Name};
 use crate::input::Input;
 use crate::limits::Limits;
@@ -118,10 +118,9 @@ impl<F: Family> Engine<F> {
         for rule in rules {
             let checked = if taken.contains(&rule.id) {
                 Err(vec![Diagnostic {
-                    code: DiagnosticCode::DuplicateRule,
+                    cause: DiagnosticCause::DuplicateRule,
                     line: None,
                     column: None,
-                    text: "Another rule has the same id.".to_owned(),
                 }])
             } else {
                 check_with::<F>(rule.id, rule.rego, &limits)

@@ -3,6 +3,7 @@
 
 //! Loads checked sources into Regorus.
 
+use crate::diagnostic::DiagnosticCause;
 use crate::family::{Family, HeadKind, Name};
 use crate::rule::{PACKAGE_ROOT, RuleId, package_leaf, rule_package};
 use crate::source::LOADED_LENGTHS;
@@ -23,9 +24,17 @@ pub(crate) enum CompileError {
 }
 
 impl CompileError {
-    fn regorus(error: impl ToString) -> Self {
+    pub(crate) fn regorus(error: impl ToString) -> Self {
         Self::Regorus {
             detail: error.to_string(),
+        }
+    }
+}
+
+impl From<CompileError> for DiagnosticCause {
+    fn from(error: CompileError) -> Self {
+        match error {
+            CompileError::Regorus { detail } => Self::Regorus { detail },
         }
     }
 }

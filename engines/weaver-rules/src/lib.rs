@@ -27,7 +27,8 @@ mod source;
 mod validate;
 mod value;
 
-pub use diagnostic::{Diagnostic, DiagnosticCode};
+pub use depth::TooDeep;
+pub use diagnostic::{Diagnostic, DiagnosticCause, DiagnosticCode};
 pub use engine::{Engine, Evaluator, Failure, Judged, Loaded, Outcome, Refused};
 pub use family::{Family, FieldSpec, HeadKind, HeadSpec, Name};
 pub use input::{Input, Observation};

@@ -608,10 +608,10 @@ impl RuleDiagnosticGql {
 impl From<Diagnostic> for RuleDiagnosticGql {
     fn from(diagnostic: Diagnostic) -> Self {
         Self {
-            code: diagnostic.code.into(),
+            code: diagnostic.code().into(),
             line: diagnostic.line,
             column: diagnostic.column,
-            text: diagnostic.text,
+            text: diagnostic.cause.to_string(),
         }
     }
 }

@@ -45,7 +45,7 @@ fn rego(text: &str) -> NewSource {
 
 fn codes(error: RulesError) -> Vec<DiagnosticCode> {
     match error {
-        RulesError::Refused(diagnostics) => diagnostics.iter().map(|found| found.code).collect(),
+        RulesError::Refused(diagnostics) => diagnostics.iter().map(|found| found.code()).collect(),
         error => panic!("not refused: {error:?}"),
     }
 }
@@ -330,7 +330,7 @@ async fn a_text_is_checked_without_being_stored() {
     let checked = bench.service.check_rego(BIG.to_owned()).await.unwrap();
     assert!(checked.unwrap().reads.fields.contains(&JobField::SizeBytes));
     let refused = bench.service.check_rego(REFUSED.to_owned()).await.unwrap();
-    assert_eq!(refused.unwrap_err()[0].code, DiagnosticCode::UnknownField);
+    assert_eq!(refused.unwrap_err()[0].code(), DiagnosticCode::UnknownField);
     assert_eq!(bench.store.writes(), 0);
     assert!(!bench.service.templates().is_empty());
     let entries = Job::FIELDS.len() + Job::FACTS.len();
@@ -363,7 +363,7 @@ async fn a_stored_rule_that_no_longer_passes_is_listed_as_refused() {
     let Health::Refused(diagnostics) = &views[0].health else {
         panic!("not refused: {:?}", views[0].health);
     };
-    assert_eq!(diagnostics[0].code, DiagnosticCode::UnknownField);
+    assert_eq!(diagnostics[0].code(), DiagnosticCode::UnknownField);
     assert_eq!(views[1].health, Health::Healthy);
     assert_eq!(bench.pairs(good).await.len(), 1);
 }

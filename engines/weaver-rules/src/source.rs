@@ -9,7 +9,7 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use regorus::PolicyLengthConfig;
 use regorus::unstable::{Lexer, Source, Token, TokenKind};
 
-use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::diagnostic::{Diagnostic, DiagnosticCause};
 use crate::family::Family;
 use crate::limits::Limits;
 use crate::rule::{RuleId, rule_package};
@@ -226,34 +226,32 @@ pub(crate) fn skip_blank(text: &str, mut offset: usize) -> usize {
 
 /// Refuses a stored source that is over a limit, at the first place it is.
 pub(crate) fn measure(stored: &str, limits: &Limits) -> Result<(), Diagnostic> {
-    let over = |line, column, text| Diagnostic {
-        code: DiagnosticCode::TooLarge,
-        line,
-        column,
-        text,
-    };
     if stored.len() > limits.source_bytes.get() {
-        return Err(over(
-            None,
-            None,
-            format!("The rule is longer than {} bytes.", limits.source_bytes),
-        ));
+        return Err(Diagnostic {
+            cause: DiagnosticCause::SourceTooLong {
+                limit: limits.source_bytes.get(),
+            },
+            line: None,
+            column: None,
+        });
     }
     for (index, line) in stored.lines().enumerate() {
         if index >= limits.source_lines.get() {
-            return Err(over(
-                Some(count(index)),
-                Some(1),
-                format!("The rule has more than {} lines.", limits.source_lines),
-            ));
+            return Err(Diagnostic {
+                cause: DiagnosticCause::TooManyLines {
+                    limit: limits.source_lines.get(),
+                },
+                line: Some(count(index)),
+                column: Some(1),
+            });
         }
         let columns = limits.source_columns.get() as usize;
         if line.chars().nth(columns).is_some() {
-            return Err(over(
-                Some(count(index)),
-                Some(count(columns)),
-                format!("The line is longer than {columns} characters."),
-            ));
+            return Err(Diagnostic {
+                cause: DiagnosticCause::LineTooLong { limit: columns },
+                line: Some(count(index)),
+                column: Some(count(columns)),
+            });
         }
     }
     Ok(())
