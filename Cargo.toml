@@ -115,7 +115,7 @@ weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 # SMB shares. An unpublished crate, on a development branch only: a pinned
 # published version replaces the path before any release.
-smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.0", default-features = false }
+smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.1", default-features = false }
 anyhow = "1"
 arc-swap = "1.9"
 arrayvec = "0.7"

@@ -4819,9 +4819,12 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Kontoens kvote er opbrugt",
   "next.shares.outcome.SHARE_BUSY": "Delingen er optaget",
   "next.shares.outcome.SIGN_IN_REFUSED": "Serveren afviste login",
+  "next.shares.outcome.SESSION_REFUSED": "Serveren afviste sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontoen må ikke bruge delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyder ikke kryptering",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serveren kræver kryptering, og det kræver en konto",
   "next.shares.outcome.SHARE_NOT_FOUND": "Serveren har ingen sådan deling",
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",

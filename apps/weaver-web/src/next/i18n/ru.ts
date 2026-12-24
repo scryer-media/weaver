@@ -4954,10 +4954,13 @@ export const nextRu: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Квота учётной записи исчерпана",
   "next.shares.outcome.SHARE_BUSY": "Ресурс занят",
   "next.shares.outcome.SIGN_IN_REFUSED": "Сервер отклонил вход",
+  "next.shares.outcome.SESSION_REFUSED": "Сервер отклонил сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Учётной записи нельзя использовать этот ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Сервер не предлагает шифрование",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Сервер требует шифрование, а для него нужна учётная запись",
   "next.shares.outcome.SHARE_NOT_FOUND": "На сервере нет такого ресурса",
   "next.shares.outcome.TAMPERED": "Ответы сервера не проходят проверку подписи",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер нарушил протокол SMB",

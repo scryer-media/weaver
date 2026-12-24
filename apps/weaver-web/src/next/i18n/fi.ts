@@ -4902,8 +4902,11 @@ export const nextFi: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Tilin kiintiö on täynnä",
   "next.shares.outcome.SHARE_BUSY": "Jako on varattu",
   "next.shares.outcome.SIGN_IN_REFUSED": "Palvelin hylkäsi kirjautumisen",
+  "next.shares.outcome.SESSION_REFUSED": "Palvelin hylkäsi istunnon",
   "next.shares.outcome.ACCESS_DENIED": "Tili ei saa käyttää jakoa",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Palvelin ei tarjoa salausta",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Palvelin vaatii salauksen, ja siihen tarvitaan tili",
   "next.shares.outcome.SHARE_NOT_FOUND": "Palvelimella ei ole tällaista jakoa",
   "next.shares.outcome.TAMPERED":
     "Palvelimen vastaukset eivät läpäise allekirjoituksen tarkistusta",

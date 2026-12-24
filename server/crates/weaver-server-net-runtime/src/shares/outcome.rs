@@ -18,8 +18,12 @@ pub enum SendOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendFailure {
     SignInRefused,
+    // The server accepted the account, or does not say, and refused the session.
+    SessionRefused,
     AccessDenied,
     EncryptionUnavailable,
+    // The server encrypts, and a session without an account has no key.
+    EncryptionRequired,
     ShareNotFound,
     NameInvalid { file: String, why: NameRefused },
     Tampered,
@@ -74,7 +78,9 @@ impl SendOutcome {
             ShareError::SignInRefused | ShareError::GuestRefused => {
                 Self::Fail(SendFailure::SignInRefused)
             }
+            ShareError::SessionRefused => Self::Fail(SendFailure::SessionRefused),
             ShareError::EncryptionUnavailable => Self::Fail(SendFailure::EncryptionUnavailable),
+            ShareError::EncryptionRequired => Self::Fail(SendFailure::EncryptionRequired),
             ShareError::Tampered => Self::Fail(SendFailure::Tampered),
             ShareError::AccessDenied | ShareError::ReadOnly => {
                 Self::Fail(SendFailure::AccessDenied)
@@ -126,10 +132,14 @@ impl std::fmt::Display for SendFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignInRefused => f.write_str("the server refused the user name or password"),
+            Self::SessionRefused => f.write_str("the server refused the session"),
             Self::AccessDenied => f.write_str("the server denied access"),
             Self::EncryptionUnavailable => {
                 f.write_str("encryption is required but the server does not offer it")
             }
+            Self::EncryptionRequired => f.write_str(
+                "the server requires encryption, which a session without an account cannot have",
+            ),
             Self::ShareNotFound => f.write_str("the share does not exist on the server"),
             Self::NameInvalid { file, why } => {
                 write!(f, "the share cannot hold the name of {file}: {why}")
@@ -224,6 +234,14 @@ mod tests {
             (ShareError::InUse, wait(SendWait::ShareBusy)),
             (ShareError::SignInRefused, fail(SendFailure::SignInRefused)),
             (ShareError::GuestRefused, fail(SendFailure::SignInRefused)),
+            (
+                ShareError::SessionRefused,
+                fail(SendFailure::SessionRefused),
+            ),
+            (
+                ShareError::EncryptionRequired,
+                fail(SendFailure::EncryptionRequired),
+            ),
             (
                 ShareError::EncryptionUnavailable,
                 fail(SendFailure::EncryptionUnavailable),

@@ -9309,11 +9309,20 @@ enum SmbShareTestOutcome {
 	The user name or password was refused, or none is saved.
 	"""
 	SIGN_IN_REFUSED
+	"""
+	The server refused the session: it accepted the account, or does not say.
+	"""
+	SESSION_REFUSED
 	ACCESS_DENIED
 	"""
 	Encryption is required and the server does not offer it.
 	"""
 	ENCRYPTION_UNAVAILABLE
+	"""
+	The server requires encryption, which a session without an account cannot
+	have.
+	"""
+	ENCRYPTION_REQUIRED
 	"""
 	The server has no share of that name.
 	"""

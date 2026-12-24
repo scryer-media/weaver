@@ -4977,10 +4977,13 @@ export const nextFr: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Le quota du compte est épuisé",
   "next.shares.outcome.SHARE_BUSY": "Le partage est occupé",
   "next.shares.outcome.SIGN_IN_REFUSED": "Le serveur a refusé la connexion",
+  "next.shares.outcome.SESSION_REFUSED": "Le serveur a refusé la session",
   "next.shares.outcome.ACCESS_DENIED":
     "Le compte ne peut pas utiliser le partage",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Le serveur ne propose pas de chiffrement",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Le serveur exige le chiffrement, qui nécessite un compte",
   "next.shares.outcome.SHARE_NOT_FOUND": "Le serveur n'a pas ce partage",
   "next.shares.outcome.TAMPERED":
     "Les réponses du serveur échouent au contrôle de signature",

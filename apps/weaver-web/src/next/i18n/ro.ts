@@ -5001,8 +5001,11 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Cota contului este epuizată",
   "next.shares.outcome.SHARE_BUSY": "Partajarea este ocupată",
   "next.shares.outcome.SIGN_IN_REFUSED": "Serverul a refuzat autentificarea",
+  "next.shares.outcome.SESSION_REFUSED": "Serverul a refuzat sesiunea",
   "next.shares.outcome.ACCESS_DENIED": "Contul nu poate folosi partajarea",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Serverul nu oferă criptare",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serverul cere criptare, pentru care este nevoie de un cont",
   "next.shares.outcome.SHARE_NOT_FOUND": "Serverul nu are această partajare",
   "next.shares.outcome.TAMPERED":
     "Răspunsurile serverului nu trec verificarea semnăturii",

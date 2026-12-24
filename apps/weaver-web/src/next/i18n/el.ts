@@ -5013,10 +5013,13 @@ export const nextEl: LocaleDictionary = {
   "next.shares.outcome.SHARE_BUSY":
     "Ο κοινόχρηστος φάκελος είναι απασχολημένος",
   "next.shares.outcome.SIGN_IN_REFUSED": "Ο διακομιστής απέρριψε τη σύνδεση",
+  "next.shares.outcome.SESSION_REFUSED": "Ο διακομιστής απέρριψε τη συνεδρία",
   "next.shares.outcome.ACCESS_DENIED":
     "Ο λογαριασμός δεν επιτρέπεται να χρησιμοποιήσει τον κοινόχρηστο φάκελο",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Ο διακομιστής δεν προσφέρει κρυπτογράφηση",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Ο διακομιστής απαιτεί κρυπτογράφηση, για την οποία χρειάζεται λογαριασμός",
   "next.shares.outcome.SHARE_NOT_FOUND":
     "Ο διακομιστής δεν έχει τέτοιον κοινόχρηστο φάκελο",
   "next.shares.outcome.TAMPERED":

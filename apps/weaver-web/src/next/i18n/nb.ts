@@ -4832,10 +4832,13 @@ export const nextNb: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "Kontoens kvote er brukt opp",
   "next.shares.outcome.SHARE_BUSY": "Delingen er opptatt",
   "next.shares.outcome.SIGN_IN_REFUSED": "Serveren avviste påloggingen",
+  "next.shares.outcome.SESSION_REFUSED": "Serveren avviste økten",
   "next.shares.outcome.ACCESS_DENIED":
     "Kontoen har ikke lov til å bruke delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyr ikke kryptering",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "Serveren krever kryptering, og det krever en konto",
   "next.shares.outcome.SHARE_NOT_FOUND": "Serveren har ingen slik deling",
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",

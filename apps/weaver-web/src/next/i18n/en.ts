@@ -4784,9 +4784,12 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.QUOTA_FULL": "The account's quota is full",
   "next.shares.outcome.SHARE_BUSY": "The share is busy",
   "next.shares.outcome.SIGN_IN_REFUSED": "The server refused the sign-in",
+  "next.shares.outcome.SESSION_REFUSED": "The server refused the session",
   "next.shares.outcome.ACCESS_DENIED": "The account may not use the share",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "The server does not offer encryption",
+  "next.shares.outcome.ENCRYPTION_REQUIRED":
+    "The server requires encryption, which needs an account",
   "next.shares.outcome.SHARE_NOT_FOUND": "The server has no such share",
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
