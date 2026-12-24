@@ -4892,6 +4892,7 @@ export const nextSv: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Servern nekade inloggningen",
   "next.shares.outcome.SESSION_REFUSED": "Servern nekade sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontot får inte använda resursen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontot får inte skriva till resursen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Servern erbjuder ingen kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4900,6 +4901,8 @@ export const nextSv: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverns svar klarar inte signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Servern bröt mot SMB-protokollet",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Servern nekade åtkomst till {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Kategorin skickar inte längre till den här resursen",
   "next.shares.failure.NAME_INVALID": "Resursen kan inte använda namnet",

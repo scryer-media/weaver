@@ -6,20 +6,24 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use weaver_server_composition::jobs::JobsShareSendPersistenceQueries;
 use weaver_server_composition::jobs::share_send::{
-    OutputShare, SendWait, ShareSendFailure, ShareSendFailureCode,
+    OutputShare, SendWait, SentFile, ShareSendFailure, ShareSendFailureCode, ShareSendRow,
 };
 use weaver_server_composition::shares::{ShareError, VerifyFailure};
 use weaver_server_composition::{JobId, JobInfo, JobStatus};
 use weaver_server_pipeline::Pipeline;
 use weaver_server_pipeline::history::HistoryFailureKind;
 use weaver_server_pipeline::history::nzbget_state::HistoryNzbgetStateQueries;
-use weaver_server_pipeline::history::queries::HistoryQueries;
+use weaver_server_pipeline::history::queries::{HistoryQueries, SentFiles};
 use weaver_server_pipeline::jobs::handle::CancellationOrigin;
 use weaver_server_pipeline::pipeline::tests::{
     cancel_one_job,
     delivery_fixture::{finish_delivery, install_delivery_job},
-    history_fixture::{complete_after_post_processing, database, finished_jobs, published_job},
+    history_fixture::{
+        archive_entries, archived_rows, complete_after_post_processing, database, finished_jobs,
+        published_job,
+    },
     insert_active_job, new_direct_pipeline,
     queue_fixture::{apply_intents, handle, installed_status, report_all},
     retire_pipeline_database, segmented_job_spec, settle_failed_releases,
@@ -56,6 +60,16 @@ fn on_share(shares: &MemoryShares, share: u32, path: &str) -> Option<Vec<u8>> {
     shares.get(share).file_bytes(&share_path(path))
 }
 
+// The files on record as sent, by path and size.
+fn sent_files(pipeline: &Pipeline, id: JobId) -> Vec<(String, u64)> {
+    database(pipeline)
+        .list_sent_files(id.0, SentFiles::All, 0, 100)
+        .unwrap()
+        .into_iter()
+        .map(|sent| (sent.file.rel_path, sent.file.size_bytes))
+        .collect()
+}
+
 fn waits_for(pipeline: &Pipeline, id: JobId) -> Option<SendWait> {
     published_job(pipeline, id).and_then(|job| job.send_wait)
 }
@@ -83,6 +97,7 @@ async fn a_finished_job_ends_on_its_share_and_leaves_no_local_copy() {
     let place = OutputShare {
         share_id: nas,
         host: "nas.example".to_string(),
+        port: Some(1445),
         share: "media".to_string(),
         path: "done/Slate Harbour".to_string(),
     };
@@ -109,6 +124,21 @@ async fn a_finished_job_ends_on_its_share_and_leaves_no_local_copy() {
     let row = database(&pipeline).get_job_history(id.0).unwrap().unwrap();
     assert_eq!(row.output_share, Some(place));
     assert_eq!(row.output_dir.as_deref(), local.to_str());
+
+    // What was put there is on record, and an archive keeps that record: its
+    // folder here is gone, and the share keeps the files.
+    let sent = [
+        ("extras/notes.txt".to_string(), 5),
+        ("payload.bin".to_string(), 200_000),
+        ("sidecar.nfo".to_string(), 7),
+    ];
+    assert_eq!(sent_files(&pipeline, id), sent);
+    archive_entries(&mut pipeline, &[id], 1_800_000_000).await;
+    assert_eq!(archived_rows(&pipeline, id), sent);
+    assert_eq!(
+        names(&shares, nas, "done/Slate Harbour"),
+        ["extras", "payload.bin", "sidecar.nfo"]
+    );
 }
 
 #[tokio::test]
@@ -322,6 +352,52 @@ async fn a_restart_while_sending_goes_on_where_it_stood() {
     assert_eq!(send_row(&restored, id).await, None);
 }
 
+// The restart comes after the job was marked sent and before its copy here
+// went: it is finished without a connection, and its list stays.
+#[tokio::test]
+async fn a_restart_after_the_last_file_keeps_what_was_listed() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate, _) = new_direct_pipeline(&temp).await;
+    let shares = Arc::new(MemoryShares::default());
+    let nas = save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+    let id = JobId(18009);
+    shares.refuse_next();
+    let local = deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+    hear_send_end(&mut pipeline, id).await;
+    let sent = SentFile {
+        rel_path: "payload.bin".to_string(),
+        size_bytes: 7,
+    };
+    let send = ShareSendRow {
+        share_id: nas,
+        dest_dir: "done/Slate Harbour".to_string(),
+        file: None,
+        sent: true,
+    };
+    database(&pipeline)
+        .save_share_sent(id, &send, Arc::from([sent]))
+        .unwrap();
+    retire_pipeline_database(pipeline).await;
+
+    shares.refuse_next();
+    let mut restored = restart_mid_send(
+        &temp,
+        &intermediate,
+        id,
+        JobStatus::Sending,
+        &shares,
+        &[("tv", Some(nas))],
+    )
+    .await;
+    hear_send_end(&mut restored, id).await;
+
+    let done = finished(&mut restored, id).await.expect("the job finishes");
+    assert_eq!(done.status, JobStatus::Complete);
+    assert_eq!(done.output_share.unwrap().path, "done/Slate Harbour");
+    assert!(!local.exists());
+    assert_eq!(sent_files(&restored, id), [("payload.bin".to_string(), 7)]);
+}
+
 #[tokio::test]
 async fn a_full_share_is_written_nothing_until_it_has_room() {
     let temp = tempfile::tempdir().unwrap();
@@ -435,6 +511,68 @@ async fn a_refused_sign_in_fails_the_job_as_a_failed_move() {
     let kept = db.nzbget_history_states(&[id.0]).unwrap();
     assert_eq!(kept[&id.0].failure_kind, Some(HistoryFailureKind::Move));
     assert!(local.join("payload.bin").exists());
+}
+
+// The category's folder is "done", so a path on the share starts there.
+#[tokio::test]
+async fn a_refused_write_names_the_file_it_was_for() {
+    for (id, error, code) in [
+        (
+            JobId(18031),
+            ShareError::AccessDenied,
+            ShareSendFailureCode::AccessDenied,
+        ),
+        (
+            JobId(18032),
+            ShareError::Malformed,
+            ShareSendFailureCode::MalformedReply,
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+        let shares = Arc::new(MemoryShares::default());
+        let nas = save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+        shares.get(nas).fail_next_write(error);
+        let local = deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+        hear_send_end(&mut pipeline, id).await;
+
+        let done = finished(&mut pipeline, id).await.expect("the job ends");
+        assert_eq!(
+            done.failure,
+            Some(ShareSendFailure {
+                code,
+                file: Some("done/Slate Harbour/payload.bin".to_string()),
+            })
+        );
+        assert!(local.join("payload.bin").exists());
+        assert_eq!(sent_files(&pipeline, id), []);
+    }
+}
+
+// A file is where the category's folder goes.
+#[tokio::test]
+async fn a_refused_folder_is_named() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let shares = Arc::new(MemoryShares::default());
+    let nas = save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+    let taken = shares.get(nas).share();
+    taken
+        .write_small(&share_path("done"), b"a file")
+        .await
+        .unwrap();
+    let id = JobId(18033);
+    deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+    hear_send_end(&mut pipeline, id).await;
+
+    let done = finished(&mut pipeline, id).await.expect("the job ends");
+    assert_eq!(
+        done.failure,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::NotADirectory,
+            file: Some("done".to_string()),
+        })
+    );
 }
 
 #[tokio::test]

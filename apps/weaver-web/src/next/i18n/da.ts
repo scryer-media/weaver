@@ -4878,6 +4878,7 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.SIGN_IN_REFUSED": "Serveren afviste login",
   "next.shares.outcome.SESSION_REFUSED": "Serveren afviste sessionen",
   "next.shares.outcome.ACCESS_DENIED": "Kontoen må ikke bruge delingen",
+  "next.shares.outcome.WRITE_REFUSED": "Kontoen må ikke skrive til delingen",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Serveren tilbyder ikke kryptering",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4886,6 +4887,8 @@ export const nextDa: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Serveren brød SMB-protokollen",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Serveren nægtede adgang til {{path}}",
   "next.shares.failure.SHARE_GONE":
     "Kategorien sender ikke længere til denne deling",
   "next.shares.failure.NAME_INVALID": "Delingen kan ikke rumme navnet",
