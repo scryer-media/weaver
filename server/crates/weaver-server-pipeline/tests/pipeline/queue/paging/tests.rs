@@ -11,6 +11,7 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
     let mut job = state_only(&JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: JobId(id),
         protocol: Default::default(),
         job_hash: None,
@@ -29,6 +30,8 @@ fn job(id: u64, status: JobStatus, download: DownloadState, post: PostState) -> 
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 3,
         completed_files: 1,

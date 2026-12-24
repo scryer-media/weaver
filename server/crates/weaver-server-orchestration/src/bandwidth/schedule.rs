@@ -34,6 +34,7 @@ use crate::bandwidth::{
 
 use crate::jobs::handle::SchedulerHandle;
 use crate::watch_folder::WatchFolderService;
+use weaver_server_base::security::StoredSwitch;
 
 // State shared between the evaluator and the API layer for reloading schedules.
 pub type SharedSchedules = Arc<RwLock<Vec<ScheduleEntry>>>;
@@ -201,14 +202,15 @@ pub fn spawn_evaluator_with_services(
                     .any(|entry| entry.enabled && matches!(entry.action, ScheduleAction::PauseAll));
                 match tokio::task::spawn_blocking(move || {
                     if pause_all_configured {
-                        db.set_setting("schedule_pause_all_used", "true")?;
+                        db.set_setting("schedule_pause_all_used", StoredSwitch::stored(true))?;
                     }
                     db.get_setting("schedule_pause_all_used")
                 })
                 .await
                 {
                     Ok(Ok(value)) => {
-                        evaluator.pause_all_seen |= value.as_deref() == Some("true");
+                        evaluator.pause_all_seen |=
+                            value.as_deref().map(StoredSwitch::parse) == Some(StoredSwitch::On);
                         intake_state_loaded = true;
                     }
                     result => {

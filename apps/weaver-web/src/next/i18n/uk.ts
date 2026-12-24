@@ -1535,19 +1535,21 @@ export const nextUk: LocaleDictionary = {
     "Завантажений архів не можна використати.",
   "next.scriptRuntime.error.disk":
     "Не вдалося прочитати або записати папку даних.",
-  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Файл більший за 4 МіБ.",
   "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
-    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+    "Це не файл конфігурації SABnzbd, NZBGet або qBittorrent.",
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
-    "The config file belongs to another client.",
-  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
-  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
-    "The path mapping is not valid.",
-  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
-  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
-  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
-  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
-  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
+    "Файл конфігурації належить іншому клієнту.",
+  "next.refusal.CLIENT_CONFIG_INVALID":
+    "Не вдається прочитати файл конфігурації.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID": "Зіставлення шляхів недійсне.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Файл завеликий.",
+  "next.refusal.TORRENT_IMPORT_INVALID":
+    "Не вдається прочитати файли торрента.",
+  "next.refusal.TORRENT_IMPORT_FAILED": "Імпорт не вдався. Дивіться журнал.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "Запит на імпорт недійсний.",
+  "next.refusal.REAUTH_REQUIRED":
+    "Щоб зробити це, ще раз підтвердьте свій пароль.",
   "next.refusal.SCRIPT_RUNTIME_BUSY": "Триває встановлення або вилучення.",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Уже встановлено.",
   "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Не встановлено.",
@@ -1928,7 +1930,7 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Продуктивність",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустити налаштування",
-  "next.firstRun.skip": "Skip",
+  "next.firstRun.skip": "Пропустити",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продовжити",
   "next.firstRun.saving": "Збереження…",
@@ -1957,182 +1959,180 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.categories.remove": "Вилучити {{name}}",
   "next.firstRun.categories.saveFailed":
     "Не вдалося зберегти категорію: {{message}}",
-  "next.firstRun.import.title": "Import",
-  "next.firstRun.import.limits": "Speed limits",
-  "next.firstRun.import.torrentSettings": "Torrent settings",
-  "next.firstRun.import.alreadyAdded": "Already added",
-  "next.firstRun.import.added": "Added",
-  "next.firstRun.import.notAFolder": "Not a folder",
-  "next.firstRun.import.scriptNotValid": "Not valid",
-  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.title": "Імпорт",
+  "next.firstRun.import.limits": "Обмеження швидкості",
+  "next.firstRun.import.torrentSettings": "Налаштування торрентів",
+  "next.firstRun.import.alreadyAdded": "Уже додано",
+  "next.firstRun.import.added": "Додано",
+  "next.firstRun.import.notAFolder": "Не папка",
+  "next.firstRun.import.scriptNotValid": "Недійсне",
+  "next.firstRun.import.scriptAmbiguous": "Кілька скриптів",
   "next.firstRun.import.pathMapFrom":
-    'Enter the client\'s folder as a full path without "..".',
-  "next.firstRun.import.alreadySet": "Already set",
-  "next.firstRun.import.addScripts": "Add imported scripts",
-  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
-  "next.firstRun.import.skip.ownInterface": "Web interface and API",
-  "next.firstRun.import.skip.notification": "Notifications",
-  "next.firstRun.import.skip.noPlanField": "No matching setting",
-  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
-  "next.firstRun.import.skip.incomplete": "Incomplete entries",
-  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
-  "next.firstRun.import.skip.notASetting": "Not a setting",
-  "next.firstRun.import.skip.unknownKey": "Unknown settings",
-  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
-  "next.firstRun.import.setting.listenPort": "Listen port",
-  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
-  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+    "Введіть папку клієнта як повний шлях без «..».",
+  "next.firstRun.import.alreadySet": "Уже задано",
+  "next.firstRun.import.addScripts": "Додати імпортовані скрипти",
+  "next.firstRun.import.skip.queueOrHistory": "Черга та історія",
+  "next.firstRun.import.skip.ownInterface": "Вебінтерфейс і API",
+  "next.firstRun.import.skip.notification": "Сповіщення",
+  "next.firstRun.import.skip.noPlanField": "Немає відповідного налаштування",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Немає відповідного тригера скрипта",
+  "next.firstRun.import.skip.incomplete": "Неповні записи",
+  "next.firstRun.import.skip.ignoredByClient": "Не використовується клієнтом",
+  "next.firstRun.import.skip.notASetting": "Не налаштування",
+  "next.firstRun.import.skip.unknownKey": "Невідомі налаштування",
+  "next.firstRun.import.skip.unsupportedValue": "Непідтримувані значення",
+  "next.firstRun.import.setting.listenPort": "Порт прослуховування",
+  "next.firstRun.import.setting.ratioLimit": "Ліміт коефіцієнта",
+  "next.firstRun.import.setting.seedingLimit": "Ліміт часу роздачі (хвилини)",
   "next.firstRun.import.setting.inactiveSeedingLimit":
-    "Inactive seeding time limit (minutes)",
-  "next.firstRun.import.setting.limitAction": "Action at limit",
-  "next.firstRun.import.setting.limitMatch": "Limits to reach",
-  "next.firstRun.import.skip.externalCommand": "External commands",
-  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+    "Ліміт часу неактивної роздачі (хвилини)",
+  "next.firstRun.import.setting.limitAction": "Дія після досягнення ліміту",
+  "next.firstRun.import.setting.limitMatch": "Яких лімітів досягти",
+  "next.firstRun.import.skip.externalCommand": "Зовнішні команди",
+  "next.firstRun.import.skip.noWeaverSetting": "Немає налаштування у Weaver",
   "next.firstRun.import.refused.SERVER_NOT_VALID":
-    "Weaver cannot use this server's settings.",
+    "Weaver не може використати налаштування цього сервера.",
   "next.firstRun.import.refused.FOLDER_MISSING":
-    "The folder is not on this server.",
-  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
+    "Цієї папки немає на цьому сервері.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Шлях не є папкою.",
   "next.firstRun.import.refused.FOLDER_UNREADABLE":
-    "The folder cannot be read.",
+    "Не вдається прочитати папку.",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
-    "Weaver uses one scripts folder, and another was saved.",
+    "Weaver використовує одну папку скриптів, а збережено іншу.",
   "next.firstRun.import.refused.FOLDER_ALREADY_SET":
-    "Weaver has another folder set, and kept it.",
+    "У Weaver задано іншу папку, і її залишено.",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
-    "Weaver cannot use this category name.",
+    "Weaver не може використати цю назву категорії.",
   "next.firstRun.import.refused.SCRIPT_MISSING":
-    "The script is not in the scripts folder.",
+    "Скрипта немає в папці скриптів.",
   "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
-    "{{candidates}} scripts in the scripts folder have this name.",
+    "Скриптів із такою назвою в папці скриптів: {{candidates}}.",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
-    "Weaver cannot use this script.",
+    "Weaver не може використати цей скрипт.",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
-    "The config does not say which queue event runs the script.",
+    "У конфігурації не вказано, яка подія черги запускає скрипт.",
   "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
-    "A script job has one trigger, and this one was added with another.",
+    "Завдання скрипта має один тригер, а це додано з іншим.",
   "next.firstRun.import.refused.LISTEN_PORT_PINNED":
-    "The environment sets the listen port.",
-  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
-  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
-  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+    "Порт прослуховування задає середовище.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Файл надійшов пошкодженим.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Файл не є текстом UTF-8.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Рядок задовгий.",
   "next.firstRun.import.invalid.NEWER_VERSION":
-    "The file is from a newer version of the client.",
+    "Файл створено новішою версією клієнта.",
   "next.firstRun.import.invalid.MALFORMED":
-    "The file is not a valid config file.",
+    "Файл не є дійсним файлом конфігурації.",
   "next.firstRun.import.invalid.SECTION_TOO_DEEP":
-    "Sections are nested too deeply.",
-  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
-  "next.firstRun.import.invalid.TOO_MANY_KEYS":
-    "The file has too many settings.",
+    "Розділи вкладено надто глибоко.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Назва задовга.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS": "У файлі забагато налаштувань.",
   "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
-    "A value that refers to others grows too long.",
+    "Значення, що посилається на інші, стає задовгим.",
   "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
-    "The categories file is not valid JSON.",
-  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
-    "The file has too many servers.",
+    "Файл категорій не є дійсним JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS": "У файлі забагато серверів.",
   "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
-    "The file has too many categories.",
-  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
-    "The file has too many scripts.",
+    "У файлі забагато категорій.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS": "У файлі забагато скриптів.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
-    "The file has too many script options.",
-  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
-  "next.torrentImport.title": "Import",
-  "next.torrentImport.pathMap": "Path mapping",
-  "next.torrentImport.usable": "Usable",
-  "next.torrentImport.notMapped": "Not mapped",
-  "next.torrentImport.finalNotKnown": "Final folder not known",
-  "next.torrentImport.categoryUnknown": "Not in Weaver",
-  "next.torrentImport.noMetadata": "No metadata",
-  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
-  "next.torrentImport.goalMet": "Goal met: {{action}}",
-  "next.torrentImport.selected": "Selected",
-  "next.torrentImport.selectNone": "Select none",
-  "next.torrentImport.progress": "{{done}} of {{total}}",
-  "next.torrentImport.none": "No .fastresume files in this folder",
+    "У файлі забагато параметрів скриптів.",
+  "next.firstRun.import.atLine": "Рядок {{line}}: {{reason}}",
+  "next.torrentImport.title": "Імпорт",
+  "next.torrentImport.pathMap": "Зіставлення шляхів",
+  "next.torrentImport.usable": "Придатно",
+  "next.torrentImport.notMapped": "Не зіставлено",
+  "next.torrentImport.finalNotKnown": "Кінцева папка невідома",
+  "next.torrentImport.categoryUnknown": "Немає у Weaver",
+  "next.torrentImport.noMetadata": "Немає метаданих",
+  "next.torrentImport.unfinishedNames": "Файлів для перейменування: {{count}}",
+  "next.torrentImport.goalMet": "Мету досягнуто: {{action}}",
+  "next.torrentImport.selected": "Вибрано",
+  "next.torrentImport.selectNone": "Скасувати вибір",
+  "next.torrentImport.progress": "{{done}} з {{total}}",
+  "next.torrentImport.none": "У цій папці немає файлів .fastresume",
   "next.torrentImport.fileUnreadable":
-    "The file cannot be read. Choose the folder again.",
+    "Не вдається прочитати файл. Виберіть папку ще раз.",
   "next.torrentImport.pathMapFrom":
-    'Enter qBittorrent\'s folder as a full path without "..".',
+    "Введіть папку qBittorrent як повний шлях без «..».",
   "next.torrentImport.pathMapTo":
-    'Enter the folder on this server as a full path without "..".',
-  "next.torrentImport.invalid.NOT_BENCODE":
-    "The file is not a qBittorrent file.",
+    "Введіть папку на цьому сервері як повний шлях без «..».",
+  "next.torrentImport.invalid.NOT_BENCODE": "Це не файл qBittorrent.",
   "next.torrentImport.invalid.NOT_A_DICTIONARY":
-    "The file does not hold a torrent's data.",
-  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+    "Файл не містить даних торрента.",
+  "next.torrentImport.invalid.TOO_DEEP": "Файл має надто глибоку вкладеність.",
   "next.torrentImport.invalid.TOO_MANY":
-    "The file has more entries than Weaver reads.",
-  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
+    "У файлі більше записів, ніж читає Weaver.",
+  "next.torrentImport.invalid.MISSING_KEY": "У файлі бракує значення.",
   "next.torrentImport.invalid.WRONG_TYPE":
-    "The file has a value of the wrong type.",
-  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
-  "next.torrentImport.invalid.INVALID_VALUE":
-    "The file has a value that is not valid.",
+    "У файлі є значення неправильного типу.",
+  "next.torrentImport.invalid.NOT_UTF8": "У файлі є текст не в UTF-8.",
+  "next.torrentImport.invalid.INVALID_VALUE": "У файлі є недійсне значення.",
   "next.torrentImport.invalid.INFO_HASH_MISMATCH":
-    "The .fastresume and .torrent files are of different torrents.",
-  "next.torrentImport.refused.STILL_REMOVING":
-    "Weaver is still removing this torrent.",
-  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+    "Файли .fastresume і .torrent належать різним торрентам.",
+  "next.torrentImport.refused.STILL_REMOVING": "Weaver ще видаляє цей торрент.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Жодне зіставлення шляхів не охоплює його папку.",
   "next.torrentImport.refused.FINAL_NOT_MAPPED":
-    "No path mapping covers its final folder.",
+    "Жодне зіставлення шляхів не охоплює його кінцеву папку.",
   "next.torrentImport.refused.FOLDER_MISSING":
-    "Its folder is not on this server.",
-  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+    "Його папки немає на цьому сервері.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Його шлях не є папкою.",
   "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
-    "A file has a priority Weaver does not know.",
+    "Файл має пріоритет, невідомий Weaver.",
   "next.torrentImport.refused.INVALID_NAME":
-    "A file has a name Weaver cannot use.",
+    "Файл має назву, яку Weaver не може використати.",
   "next.torrentImport.refused.NAME_TAKEN":
-    "A file cannot be renamed: the name is taken.",
+    "Не вдається перейменувати файл: назва вже зайнята.",
   "next.torrentImport.refused.LINKED_PATH":
-    "A file to rename is in a linked folder.",
+    "Файл для перейменування міститься в папці за посиланням.",
   "next.torrentImport.refused.SHARED_FILE":
-    "Another torrent uses a file to rename.",
-  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+    "Файл для перейменування використовує інший торрент.",
+  "next.torrentImport.refused.RENAME_FAILED": "Не вдалося перейменувати файл.",
   "next.torrentImport.refused.EXECUTABLE_FILE":
-    "It has an executable file, which the settings refuse.",
-  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+    "Він містить виконуваний файл, а налаштування такі відхиляють.",
+  "next.torrentImport.refused.UNNAMED": "Торрент не має назви.",
   "next.torrentImport.refused.FILES_LEAVING":
-    "Its files are being removed with another torrent.",
-  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
-  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
-  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
-  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
-  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
-  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+    "Його файли видаляються разом з іншим торрентом.",
+  "next.torrentImport.refused.TORRENTS_DISABLED": "Торренти вимкнено.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Торрент недійсний.",
+  "next.torrentImport.refused.STOPPING": "Weaver зупиняється.",
+  "next.torrentImport.refused.FAILED": "Імпорт не вдався. Дивіться журнал.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Увійдіть знову.",
+  "next.torrentImport.access.INVALID_API_KEY": "Ключ API недійсний.",
   "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
-    "The browser session could not be verified. Reload the page.",
-  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
-  "next.firstRun.import.schedule.serverOn": "Turn on server",
-  "next.firstRun.import.schedule.serverOff": "Turn off server",
-  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
-  "next.firstRun.import.schedule.resumeAll": "Resume all",
-  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+    "Не вдалося перевірити сеанс браузера. Оновіть сторінку.",
+  "next.torrentImport.access.FORBIDDEN": "Потрібен доступ адміністратора.",
+  "next.firstRun.import.schedule.serverOn": "Увімкнути сервер",
+  "next.firstRun.import.schedule.serverOff": "Вимкнути сервер",
+  "next.firstRun.import.schedule.everyHour": "Щогодини о :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Продовжити все",
+  "next.firstRun.import.schedule.scanWatchFolder":
+    "Сканувати папку спостереження",
   "next.firstRun.import.schedule.removeFailed":
-    "Remove failed downloads and their files",
+    "Вилучити невдалі завантаження та їхні файли",
   "next.firstRun.import.schedule.removeCompleted":
-    "Remove completed downloads from history",
-  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
-  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
-  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
-  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
-  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
-  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+    "Вилучити завершені завантаження з історії",
+  "next.firstRun.import.schedule.fetchFeeds": "Отримати RSS-стрічки",
+  "next.firstRun.import.schedule.noWeaverAction": "Немає дії у Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Сервер не додано",
+  "next.firstRun.import.schedule.scriptNotValid": "Скрипт недійсний",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Кілька скриптів",
+  "next.firstRun.import.schedule.scriptMissing": "Скрипт відсутній",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
-    "Weaver has no action that does this.",
+    "Weaver не має дії, яка це робить.",
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
-    "The server is not saved in Weaver.",
+    "Сервер не збережено у Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
-    "The file has too many schedules.",
-  "next.firstRun.interests.title": "What are you interested in?",
-  "next.firstRun.network.title": "Proxies, VPN and routes",
-  "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.now": "Set up now",
-  "next.firstRun.addAnother": "Add another",
-  "next.firstRun.torrentImport.title": "Import torrents",
-  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
+    "У файлі забагато розкладів.",
+  "next.firstRun.interests.title": "Що вас цікавить?",
+  "next.firstRun.network.title": "Проксі, VPN і маршрути",
+  "next.firstRun.trackers.title": "Приватні трекери",
+  "next.firstRun.gate.now": "Налаштувати зараз",
+  "next.firstRun.addAnother": "Додати ще",
+  "next.firstRun.torrentImport.title": "Імпорт торрентів",
+  "next.firstRun.scripts.saveFailed":
+    "Не вдалося зберегти скрипти: {{message}}",
   "next.firstRun.done.title": "Усе готово",
   "next.firstRun.done.providers": "Постачальники",
   "next.firstRun.done.noProvider":
@@ -2740,12 +2740,12 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "Початкові вузли DHT",
   "next.torrents.unpack": "Розпакування",
   "next.torrents.unpackInherit": "Успадкувати",
-  "next.torrents.contentLayout": "Content layout",
-  "next.torrents.layoutWeaver": "Weaver folder",
-  "next.torrents.layoutOriginal": "Original",
-  "next.torrents.layoutSubfolder": "Create subfolder",
-  "next.torrents.layoutNoSubfolder": "Don't create subfolder",
-  "next.torrents.incompleteDir": "Incomplete folder",
+  "next.torrents.contentLayout": "Структура вмісту",
+  "next.torrents.layoutWeaver": "Папка Weaver",
+  "next.torrents.layoutOriginal": "Початкова",
+  "next.torrents.layoutSubfolder": "Створювати підпапку",
+  "next.torrents.layoutNoSubfolder": "Не створювати підпапку",
+  "next.torrents.incompleteDir": "Папка незавершених",
   "next.torrents.portInvalid": "Порт — це число від 1 до 65535.",
   "next.torrents.saveFailed": "Не вдалося зберегти налаштування торрентів.",
   "next.torrents.trackerRules": "Правила трекерів",
@@ -3915,7 +3915,7 @@ export const nextUk: LocaleDictionary = {
   "next.posting.start": "Почати",
   "next.posting.profileName": "Назва профілю",
   "next.posting.field.groups": "Групи новин",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Відправник (From)",
   "next.posting.field.domain": "Домен Message-ID",
   "next.posting.field.obfuscation": "Обфускація",
   "next.posting.field.articleBytes": "Розмір статті",
@@ -4256,8 +4256,6 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "Текст правила завеликий.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Правило читає поле, якого немає на цьому сервері.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Правило задає дію, якої немає на цьому сервері.",
   "next.refusal.RULE_NAME_TAKEN": "Цю назву вже має інше правило.",
   "next.refusal.RULE_NAME_INVALID": "Цю назву не можна використати.",
   "next.refusal.RULE_LIMIT_REACHED": "Більше правил додати не можна.",
@@ -4390,30 +4388,30 @@ export const nextUk: LocaleDictionary = {
     "Вебхук може мати щонайбільше {{limit}} заголовків.",
   "next.webhooks.header.VALUE_MISSING": "Введіть значення заголовка.",
   "next.refusal.FEED_ROUTE_IN_USE":
-    "The webhook {{webhook}} uses this feed's route.",
-  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
+    "Вебхук {{webhook}} використовує маршрут цієї стрічки.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Цього вебхука більше не існує.",
   "next.refusal.WEBHOOK_LIMIT_REACHED":
-    "There can be at most {{limit}} webhooks.",
-  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
-  "next.refusal.WEBHOOK_NAME_LENGTH":
-    "The name is longer than {{limit}} characters.",
-  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
-  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
-  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
-  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+    "Вебхуків може бути щонайбільше {{limit}}.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Введіть назву.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "Назва довша за {{limit}} символів.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Виберіть принаймні одну подію.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Weaver ніколи не створює подію {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Цього маршруту більше не існує.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Шаблон недійсний.",
   "next.refusal.WEBHOOK_ADDRESS_INVALID":
-    "Enter a valid HTTP or HTTPS address.",
-  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+    "Введіть дійсну адресу HTTP або HTTPS.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Заголовок недійсний.",
   "next.refusal.WEBHOOK_USERNAME_INVALID":
-    "The user name cannot hold a colon or a control character.",
+    "Ім'я користувача не може містити двокрапку або керівний символ.",
   "next.refusal.WEBHOOK_BASIC_LENGTH":
-    "The user name or password is longer than {{limit}} bytes.",
+    "Ім'я користувача або пароль довші за {{limit}} байтів.",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+    "Після декодування з base64 секрет підпису має містити від {{minimum}} до {{maximum}} байтів.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
-    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+    "Запишіть секрет підпису в base64, з префіксом whsec_ або без нього.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
-    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+    "Вебхуки не зберігаються, поки ключ шифрування є лише в пам'яті. Налаштуйте сховище ключів або задайте WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Не вдалося ввійти.",
   "next.oauth.apps": "Під'єднані застосунки",
   "next.oauth.empty": "Немає під'єднаних застосунків.",
@@ -4670,6 +4668,8 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Сервер відхилив сеанс",
   "next.shares.outcome.ACCESS_DENIED":
     "Обліковому запису не можна використовувати цей ресурс",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Обліковому запису не можна записувати на цей ресурс",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "Сервер не пропонує шифрування",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
     "Сервер вимагає шифрування, а для нього потрібен обліковий запис",
@@ -4677,4 +4677,56 @@ export const nextUk: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Відповіді сервера не проходять перевірку підпису",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер порушив протокол SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Сервер відмовив у доступі до {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "Категорія більше не надсилає на цей ресурс",
+  "next.shares.failure.NAME_INVALID": "Ресурс не підтримує цю назву",
+  "next.shares.failure.VERIFY_FAILED":
+    "Файл на ресурсі відрізняється від файлу завдання",
+  "next.shares.failure.LOCAL_READ":
+    "Не вдалося прочитати файл на комп'ютері Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS": "Сервер дав неочікувану відповідь",
+  "next.shares.failure.MISSING_ON_SHARE": "На ресурсі бракує файлу або теки",
+  "next.shares.failure.ALREADY_EXISTS": "Цю назву на ресурсі має інший файл",
+  "next.shares.failure.NOT_A_DIRECTORY": "На ресурсі на місці теки є файл",
+  "next.shares.failure.IS_A_DIRECTORY": "На ресурсі на місці файлу є тека",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Тека на ресурсі не порожня",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Сервер не підтримує жорсткі посилання",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Сервер не підтримує копіювання файлів",
+  "next.shares.failure.DIFFERENT_SHARE": "Шляхи розташовані на різних томах",
+  "next.shares.failure.TOO_LARGE": "Файл завеликий для сервера",
+  "next.shares.failure.RESUME_REFUSED": "Надсилання не можна відновити",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Не вдається прочитати збережену позицію надсилання",
+  "next.shares.failure.IS_A_LINK": "На ресурсі на місці файлу є посилання",
+  "next.shares.failure.SHORT_WRITE": "Сервер записав менше, ніж отримав",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Сервер не підтримує примусовий запис файлів на диск",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Ресурс не підтримує розріджені файли",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Сервер не підтримує резервування місця",
+  "next.refusal.NAME_TAKEN": "Ця назва вже зайнята.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Введіть назву.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Введіть сервер.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Введіть лише назву або адресу сервера.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Порт має бути від 1 до 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Введіть спільний ресурс.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Назва ресурсу не може містити скісної риски.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Введіть ім'я користувача.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Цього ресурсу більше немає.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Категорія {{category}} надсилає свої завдання на цей ресурс.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Не вдалося зберегти пароль.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Не вдалося прочитати збережений пароль.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Теку на ресурсі вказано неправильно.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Виберіть збережений ресурс або сервер, але не обидва.",
 };

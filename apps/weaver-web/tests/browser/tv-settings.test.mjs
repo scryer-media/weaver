@@ -1236,17 +1236,17 @@ test("a rule as it was offered is left without a question, and an edited one ask
   await panel(page, "rules");
   await enter("add-rules");
   await focusOn(page, "field-rule-blank");
-  await enter("rule-template-option-tag-private");
+  await enter("rule-template-option-TAG_PRIVATE");
   await focusOn(page, "field-rule-name");
   // BACK is the way back, and no button says so.
   assert.equal(await page.getByTestId("field-rules-back").count(), 0);
   // It can be saved as it stands, and nothing typed is lost by leaving it.
   assert.equal(await page.getByTestId("settings-save").isEnabled(), true);
   await page.goBack();
-  await page.getByTestId("rule-template-option-tag-private").waitFor();
+  await page.getByTestId("rule-template-option-TAG_PRIVATE").waitFor();
   assert.equal(await question(page).count(), 0);
 
-  await enter("rule-template-option-tag-private");
+  await enter("rule-template-option-TAG_PRIVATE");
   await page.getByTestId("field-rule-name").focus();
   await type(page, " too");
   await page.goBack();
@@ -1257,13 +1257,13 @@ test("a rule as it was offered is left without a question, and an edited one ask
   await page.goBack();
   await asked(page);
   await discard(page);
-  await page.getByTestId("rule-template-option-tag-private").waitFor();
+  await page.getByTestId("rule-template-option-TAG_PRIVATE").waitFor();
   await page.goBack();
   await page.getByTestId("rules-tab-actions").waitFor();
 
   // Saved, the new rule opens as a rule: that is no way out.
   await enter("add-rules");
-  await enter("rule-template-option-tag-private");
+  await enter("rule-template-option-TAG_PRIVATE");
   await page.getByTestId("field-rule-name").focus();
   await type(page, " kept");
   await enter("settings-save");
@@ -1582,7 +1582,7 @@ test("a webhook's events and a rule's facts and outputs are told in words", asyn
   await page.goBack();
 
   await page.evaluate(() => window.androidFixture.navigate("/settings/rules"));
-  for (const testId of ["add-rules", "rule-template-option-tag-private"]) {
+  for (const testId of ["add-rules", "rule-template-option-TAG_PRIVATE"]) {
     await page.getByTestId(testId).focus();
     await page.keyboard.press("Enter");
   }
@@ -1718,7 +1718,7 @@ test("the arrows go past a rule's code until OK opens it, and out of it again", 
   await settings(page);
   await panel(page, "rules");
   await enter("add-rules");
-  await enter("rule-template-option-tag-private");
+  await enter("rule-template-option-TAG_PRIVATE");
   await enter("rule-editor-tab-REGO");
   const code = page.getByRole("textbox", { name: "Rego", exact: true });
   await code.waitFor();

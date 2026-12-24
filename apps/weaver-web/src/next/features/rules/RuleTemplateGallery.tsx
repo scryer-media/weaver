@@ -6,11 +6,12 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { Card } from "@/next/components/cards";
 import { useReturnToRow, useTvPageFocus } from "@/next/components/tv-page";
 import { testIds } from "@/next/testids";
+import type { RuleTemplateId, UnknownName } from "./builder-model";
 import { templateLabel } from "./rule-names";
 
 export type RuleTemplateGalleryProps = {
-  templates: readonly { id: string }[];
-  onPick: (id: string) => void;
+  templates: readonly { id: RuleTemplateId | UnknownName }[];
+  onPick: (id: RuleTemplateId | UnknownName) => void;
   /** Starts from nothing. */
   onBlank: () => void;
 };

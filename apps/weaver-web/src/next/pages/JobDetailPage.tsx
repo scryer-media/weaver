@@ -59,7 +59,7 @@ import {
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
-import { shareLocation } from "@/lib/smb-shares";
+import { jobFailureText, sentFile, shareLocation } from "@/lib/smb-shares";
 import { statusToken } from "@/lib/status-tokens";
 import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
@@ -239,6 +239,8 @@ interface OutputFilesPage {
   totalCount: number;
   /** The entry was archived; the list is the record kept of its files. */
   archived: boolean;
+  /** The files are the ones the job sent to an SMB share, listed under `outputDir` there. */
+  onShare: boolean;
   nextCursor: string | null;
 }
 
@@ -776,15 +778,21 @@ export function JobDetail({
   // totals. Pages read past the first belong to the first they continue.
   const firstFiles = filesData?.jobOutputFiles ?? null;
   const more = moreFiles && moreFiles.first === firstFiles ? moreFiles : null;
-  const files = useMemo(
-    () => [...(firstFiles?.files ?? []), ...(more?.files ?? [])],
-    [firstFiles, more],
-  );
+  const filesShare = firstFiles?.onShare ? (job?.outputShare ?? null) : null;
+  const files = useMemo(() => {
+    const listed = [...(firstFiles?.files ?? []), ...(more?.files ?? [])];
+    const folder = firstFiles?.outputDir;
+    return filesShare && folder
+      ? listed.map((file) => sentFile(filesShare, folder, file))
+      : listed;
+  }, [firstFiles, more, filesShare]);
   const nextFilesCursor = more
     ? more.nextCursor
     : (firstFiles?.nextCursor ?? null);
   const fileTotal = Math.max(firstFiles?.totalCount ?? 0, files.length);
   const entryArchived = firstFiles?.archived ?? false;
+  // An archive removes nothing from a share.
+  const filesRemoved = entryArchived && !firstFiles?.onShare;
   const outputDir = job?.outputShare
     ? shareLocation(job.outputShare)
     : firstFiles?.outputDir || job?.outputDir || null;
@@ -959,8 +967,12 @@ export function JobDetail({
       : null);
   const color = statusColor(progress.status);
   const percent = job.progress * 100;
-  // While queued, the payload is what the download is out to bring, so a
-  // clean post fills it whatever recovery stayed held back.
+  const savedBytes = Math.max(
+    0,
+    job.optionalRecoveryBytes - job.optionalRecoveryDownloadedBytes,
+  );
+  // The payload is what the download is out to bring, so a clean post fills
+  // it whatever recovery stayed held back, while queued and once ended.
   const payload =
     job.wantedBytes && job.wantedBytes > 0
       ? {
@@ -969,7 +981,10 @@ export function JobDetail({
             Math.min(job.remainingBytes ?? 0, job.wantedBytes),
           total: job.wantedBytes,
         }
-      : { done: job.downloadedBytes, total: job.totalBytes };
+      : {
+          done: job.downloadedBytes,
+          total: Math.max(0, job.totalBytes - savedBytes),
+        };
   const phase = ratePhase(job.phaseProgress);
   const stageIds = new Set(timeline?.stages.map((stage) => stage.id) ?? []);
   const verified = stageIds.has("VERIFYING");
@@ -979,10 +994,6 @@ export function JobDetail({
       ? completedAt - job.createdAt
       : null;
   const downloadMs = downloadingMs(snapshot?.jobTimeline);
-  const savedBytes = Math.max(
-    0,
-    job.optionalRecoveryBytes - job.optionalRecoveryDownloadedBytes,
-  );
 
   const outcome = partial
     ? t("next.job.outcomePartial")
@@ -1002,12 +1013,12 @@ export function JobDetail({
   const statusSentence = partial
     ? t("next.job.deliveredInPart", {
         time: formatClockSeconds(completedAt),
-        reason: job.error || t("next.job.partialReason"),
+        reason: jobFailureText(t, job) || t("next.job.partialReason"),
       })
     : failed
       ? t("next.job.stopped", {
           time: formatClockSeconds(completedAt),
-          reason: job.error || t("next.job.stoppedReason"),
+          reason: jobFailureText(t, job) || t("next.job.stoppedReason"),
         })
       : done && isTorrent
         ? // A torrent finishes when its last piece checks out and then seeds
@@ -1742,7 +1753,8 @@ export function JobDetail({
       fileTotal={fileTotal}
       totalBytes={firstFiles?.totalBytes ?? 0}
       outputDir={outputDir}
-      archived={entryArchived}
+      archived={filesRemoved}
+      onShare={firstFiles?.onShare ?? false}
       touch={touch}
       more={
         showsMore(fileTotal, files.length, nextFilesCursor !== null) ? (
@@ -2146,7 +2158,7 @@ export function JobDetail({
       },
       cause:
         failed || partial
-          ? job.error ||
+          ? jobFailureText(t, job) ||
             t(partial ? "next.job.partialReason" : "next.job.stoppedReason")
           : null,
       bars: progress.bars,
@@ -2252,7 +2264,7 @@ export function JobDetail({
           !job.outputShare &&
           (!running || (torrent !== null && torrent.progress >= 1))
         }
-        archived={entryArchived}
+        archived={filesRemoved}
         onMoreFiles={
           showsMore(fileTotal, files.length, nextFilesCursor !== null) &&
           loadingMore === null

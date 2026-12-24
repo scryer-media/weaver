@@ -7,7 +7,7 @@ use weaver_server_core::auth::pairing::{Pairing, PairingErrorCode, PairingServic
 use weaver_server_core::auth::{
     DevicePlatform, PairedDevice as StoredDevice, PairedDeviceQueries, RandomUnavailable,
 };
-use weaver_server_core::security::{RuntimeSecurityConfig, SETTING_OTHER_DEVICES};
+use weaver_server_core::security::{RuntimeSecurityConfig, SETTING_OTHER_DEVICES, StoredSwitch};
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
 use crate::auth::{graphql_error, internal_error};
@@ -143,10 +143,7 @@ pub(crate) async fn set(ctx: &Context<'_>, enabled: bool) -> Result<OtherDevices
     spawn_blocking_with(
         move || {
             saving.save_stored_other_devices(enabled, || {
-                db.set_setting(
-                    SETTING_OTHER_DEVICES,
-                    if enabled { "true" } else { "false" },
-                )
+                db.set_setting(SETTING_OTHER_DEVICES, StoredSwitch::stored(enabled))
             })
         },
         state_error,

@@ -78,6 +78,7 @@ export function JobOutputFiles({
   totalBytes,
   outputDir,
   archived,
+  onShare,
   touch,
   more,
   onDownload,
@@ -89,6 +90,8 @@ export function JobOutputFiles({
   totalBytes: number;
   outputDir: string | null;
   archived: boolean;
+  /** The files are on an SMB share: their paths can be copied, and nothing fetched or opened. */
+  onShare: boolean;
   touch: boolean;
   /** What loads the next page, when there is one. */
   more: ReactNode;
@@ -146,7 +149,7 @@ export function JobOutputFiles({
               >
                 {t("next.job.fileRemoved")}
               </span>
-            ) : inApp ? (
+            ) : inApp && !onShare ? (
               <FileButton
                 icon="resume"
                 accent
@@ -155,11 +158,13 @@ export function JobOutputFiles({
               />
             ) : (
               <span className="flex flex-none">
-                <FileButton
-                  icon="downloadFile"
-                  label={t("next.job.downloadFileTitle", { name: file.name })}
-                  onClick={() => onDownload(file)}
-                />
+                {onShare ? null : (
+                  <FileButton
+                    icon="downloadFile"
+                    label={t("next.job.downloadFileTitle", { name: file.name })}
+                    onClick={() => onDownload(file)}
+                  />
+                )}
                 <FileButton
                   icon="copy"
                   label={t("next.job.copyPathTitle")}
@@ -209,6 +214,8 @@ export function JobOutputFiles({
                 >
                   {t("next.job.fileRemoved")}
                 </span>
+              ) : onShare ? (
+                <span aria-hidden="true" />
               ) : (
                 <SecondaryButton
                   icon="downloadFile"

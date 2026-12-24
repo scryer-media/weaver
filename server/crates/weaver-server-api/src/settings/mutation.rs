@@ -17,6 +17,7 @@ use crate::observability::{
     persist_then_update_config, spawn_blocking_db, spawn_blocking_with, state_error,
     watch_folder_error,
 };
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::{
     DuplicatePolicySettingsInput, GeneralSettings, GeneralSettingsInput, WatchFolderScanReport,
     WatchFolderSettingsInput,
@@ -180,7 +181,7 @@ pub(crate) async fn save_general_settings(
                     .base_port
                     .is_some_and(|port| port != torrent.base_port)
             {
-                return Err(graphql_error("ENV_PINNED", TORRENT_PORT_PINNED));
+                return Err(graphql_error(RefusalCode::EnvPinned, TORRENT_PORT_PINNED));
             }
             if update.enabled == Some(false) && (torrent.enabled || update.when_disabled.is_some())
             {

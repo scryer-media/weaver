@@ -25,11 +25,14 @@ const QUEUE: &str = "/api/import/qbittorrent/queue";
 
 fn router(db: Database, torrents: Option<TorrentService>) -> Router {
     let api_key_cache = ApiKeyCache::default();
-    for (id, key, scope) in [(9_981, CONTROL_KEY, "control"), (9_982, ADMIN_KEY, "admin")] {
+    for (id, key, scope) in [
+        (9_981, CONTROL_KEY, CallerScope::Control),
+        (9_982, ADMIN_KEY, CallerScope::Admin),
+    ] {
         api_key_cache.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_string(),
+            scope,
         });
     }
     routes::build_torrent_import_routes(torrent_import::TorrentImports::new(torrents)).layer(

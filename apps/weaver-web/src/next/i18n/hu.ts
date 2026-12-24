@@ -1455,19 +1455,21 @@ export const nextHu: LocaleDictionary = {
   "next.scriptRuntime.error.archive": "A letöltött archívum nem használható.",
   "next.scriptRuntime.error.disk":
     "Az adatkönyvtár nem olvasható vagy nem írható.",
-  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "A fájl nagyobb 4 MiB-nál.",
   "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
-    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+    "Nem SABnzbd-, NZBGet- vagy qBittorrent-konfigurációs fájl.",
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
-    "The config file belongs to another client.",
-  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+    "A konfigurációs fájl egy másik klienshez tartozik.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "A konfigurációs fájl nem olvasható.",
   "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
-    "The path mapping is not valid.",
-  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
-  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
-  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
-  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
-  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
+    "Az útvonal-leképezés nem érvényes.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "A fájl túl nagy.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "A torrent fájljai nem olvashatók.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Az importálás nem sikerült. Lásd a naplót.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Az importálási kérés nem érvényes.",
+  "next.refusal.REAUTH_REQUIRED": "Ehhez erősítse meg újra a jelszavát.",
   "next.refusal.SCRIPT_RUNTIME_BUSY": "Telepítés vagy eltávolítás folyamatban.",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Már telepítve van.",
   "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nincs telepítve.",
@@ -1827,7 +1829,7 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Teljesítmény",
   "next.firstRun.stepDone": "Kész",
   "next.firstRun.skipSetup": "Beállítás kihagyása",
-  "next.firstRun.skip": "Skip",
+  "next.firstRun.skip": "Kihagyás",
   "next.firstRun.back": "Vissza",
   "next.firstRun.continue": "Tovább",
   "next.firstRun.saving": "Mentés…",
@@ -1857,182 +1859,188 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.categories.remove": "Eltávolítás: {{name}}",
   "next.firstRun.categories.saveFailed":
     "Nem sikerült menteni a kategóriát: {{message}}",
-  "next.firstRun.import.title": "Import",
-  "next.firstRun.import.limits": "Speed limits",
-  "next.firstRun.import.torrentSettings": "Torrent settings",
-  "next.firstRun.import.alreadyAdded": "Already added",
-  "next.firstRun.import.added": "Added",
-  "next.firstRun.import.notAFolder": "Not a folder",
-  "next.firstRun.import.scriptNotValid": "Not valid",
-  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.title": "Importálás",
+  "next.firstRun.import.limits": "Sebességkorlátok",
+  "next.firstRun.import.torrentSettings": "Torrentbeállítások",
+  "next.firstRun.import.alreadyAdded": "Már hozzáadva",
+  "next.firstRun.import.added": "Hozzáadva",
+  "next.firstRun.import.notAFolder": "Nem mappa",
+  "next.firstRun.import.scriptNotValid": "Nem érvényes",
+  "next.firstRun.import.scriptAmbiguous": "Több szkript",
   "next.firstRun.import.pathMapFrom":
-    'Enter the client\'s folder as a full path without "..".',
-  "next.firstRun.import.alreadySet": "Already set",
-  "next.firstRun.import.addScripts": "Add imported scripts",
-  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
-  "next.firstRun.import.skip.ownInterface": "Web interface and API",
-  "next.firstRun.import.skip.notification": "Notifications",
-  "next.firstRun.import.skip.noPlanField": "No matching setting",
-  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
-  "next.firstRun.import.skip.incomplete": "Incomplete entries",
-  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
-  "next.firstRun.import.skip.notASetting": "Not a setting",
-  "next.firstRun.import.skip.unknownKey": "Unknown settings",
-  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
-  "next.firstRun.import.setting.listenPort": "Listen port",
-  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
-  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+    "Adja meg a kliens mappáját teljes elérési úttal, „..” nélkül.",
+  "next.firstRun.import.alreadySet": "Már be van állítva",
+  "next.firstRun.import.addScripts": "Importált szkriptek hozzáadása",
+  "next.firstRun.import.skip.queueOrHistory": "Várólista és előzmények",
+  "next.firstRun.import.skip.ownInterface": "Webes felület és API",
+  "next.firstRun.import.skip.notification": "Értesítések",
+  "next.firstRun.import.skip.noPlanField": "Nincs megfelelő beállítás",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Nincs megfelelő szkriptindító",
+  "next.firstRun.import.skip.incomplete": "Hiányos bejegyzések",
+  "next.firstRun.import.skip.ignoredByClient": "A kliens nem használja",
+  "next.firstRun.import.skip.notASetting": "Nem beállítás",
+  "next.firstRun.import.skip.unknownKey": "Ismeretlen beállítások",
+  "next.firstRun.import.skip.unsupportedValue": "Nem támogatott értékek",
+  "next.firstRun.import.setting.listenPort": "Figyelési port",
+  "next.firstRun.import.setting.ratioLimit": "Aránykorlát",
+  "next.firstRun.import.setting.seedingLimit": "Seedelési idő korlátja (perc)",
   "next.firstRun.import.setting.inactiveSeedingLimit":
-    "Inactive seeding time limit (minutes)",
-  "next.firstRun.import.setting.limitAction": "Action at limit",
-  "next.firstRun.import.setting.limitMatch": "Limits to reach",
-  "next.firstRun.import.skip.externalCommand": "External commands",
-  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+    "Inaktív seedelési idő korlátja (perc)",
+  "next.firstRun.import.setting.limitAction": "Művelet a korlátnál",
+  "next.firstRun.import.setting.limitMatch": "Elérendő korlátok",
+  "next.firstRun.import.skip.externalCommand": "Külső parancsok",
+  "next.firstRun.import.skip.noWeaverSetting":
+    "Nincs ilyen beállítás a Weaverben",
   "next.firstRun.import.refused.SERVER_NOT_VALID":
-    "Weaver cannot use this server's settings.",
+    "A Weaver nem tudja használni ennek a szervernek a beállításait.",
   "next.firstRun.import.refused.FOLDER_MISSING":
-    "The folder is not on this server.",
-  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
-  "next.firstRun.import.refused.FOLDER_UNREADABLE":
-    "The folder cannot be read.",
+    "A mappa nincs ezen a szerveren.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Az elérési út nem mappa.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE": "A mappa nem olvasható.",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
-    "Weaver uses one scripts folder, and another was saved.",
+    "A Weaver egyetlen szkriptmappát használ, és egy másik lett mentve.",
   "next.firstRun.import.refused.FOLDER_ALREADY_SET":
-    "Weaver has another folder set, and kept it.",
+    "A Weaverben másik mappa van beállítva, és az megmaradt.",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
-    "Weaver cannot use this category name.",
+    "A Weaver nem tudja használni ezt a kategórianevet.",
   "next.firstRun.import.refused.SCRIPT_MISSING":
-    "The script is not in the scripts folder.",
+    "A szkript nincs a szkriptmappában.",
   "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
-    "{{candidates}} scripts in the scripts folder have this name.",
+    "A szkriptmappában {{candidates}} szkriptnek van ilyen neve.",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
-    "Weaver cannot use this script.",
+    "A Weaver nem tudja használni ezt a szkriptet.",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
-    "The config does not say which queue event runs the script.",
+    "A konfiguráció nem adja meg, melyik várólista-esemény futtatja a szkriptet.",
   "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
-    "A script job has one trigger, and this one was added with another.",
+    "Egy szkriptfeladatnak egy eseményindítója van, és ez egy másikkal lett hozzáadva.",
   "next.firstRun.import.refused.LISTEN_PORT_PINNED":
-    "The environment sets the listen port.",
-  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
-  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
-  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+    "A figyelési portot a környezet állítja be.",
+  "next.firstRun.import.invalid.NOT_BASE64": "A fájl nem érkezett meg épen.",
+  "next.firstRun.import.invalid.NOT_UTF8": "A fájl nem UTF-8 szöveg.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Egy sor túl hosszú.",
   "next.firstRun.import.invalid.NEWER_VERSION":
-    "The file is from a newer version of the client.",
+    "A fájl a kliens újabb verziójából származik.",
   "next.firstRun.import.invalid.MALFORMED":
-    "The file is not a valid config file.",
+    "A fájl nem érvényes konfigurációs fájl.",
   "next.firstRun.import.invalid.SECTION_TOO_DEEP":
-    "Sections are nested too deeply.",
-  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
+    "A szakaszok túl mélyen vannak egymásba ágyazva.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Egy név túl hosszú.",
   "next.firstRun.import.invalid.TOO_MANY_KEYS":
-    "The file has too many settings.",
+    "A fájlban túl sok beállítás van.",
   "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
-    "A value that refers to others grows too long.",
+    "Egy másokra hivatkozó érték túl hosszúra nő.",
   "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
-    "The categories file is not valid JSON.",
+    "A kategóriafájl nem érvényes JSON.",
   "next.firstRun.import.invalid.TOO_MANY_SERVERS":
-    "The file has too many servers.",
+    "A fájlban túl sok szerver van.",
   "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
-    "The file has too many categories.",
+    "A fájlban túl sok kategória van.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
-    "The file has too many scripts.",
+    "A fájlban túl sok szkript van.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
-    "The file has too many script options.",
-  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
-  "next.torrentImport.title": "Import",
-  "next.torrentImport.pathMap": "Path mapping",
-  "next.torrentImport.usable": "Usable",
-  "next.torrentImport.notMapped": "Not mapped",
-  "next.torrentImport.finalNotKnown": "Final folder not known",
-  "next.torrentImport.categoryUnknown": "Not in Weaver",
-  "next.torrentImport.noMetadata": "No metadata",
-  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
-  "next.torrentImport.goalMet": "Goal met: {{action}}",
-  "next.torrentImport.selected": "Selected",
-  "next.torrentImport.selectNone": "Select none",
-  "next.torrentImport.progress": "{{done}} of {{total}}",
-  "next.torrentImport.none": "No .fastresume files in this folder",
+    "A fájlban túl sok szkriptopció van.",
+  "next.firstRun.import.atLine": "{{line}}. sor: {{reason}}",
+  "next.torrentImport.title": "Importálás",
+  "next.torrentImport.pathMap": "Útvonal-leképezés",
+  "next.torrentImport.usable": "Használható",
+  "next.torrentImport.notMapped": "Nincs leképezve",
+  "next.torrentImport.finalNotKnown": "A végleges mappa nem ismert",
+  "next.torrentImport.categoryUnknown": "Nincs a Weaverben",
+  "next.torrentImport.noMetadata": "Nincsenek metaadatok",
+  "next.torrentImport.unfinishedNames": "Átnevezendő fájlok: {{count}}",
+  "next.torrentImport.goalMet": "Cél teljesítve: {{action}}",
+  "next.torrentImport.selected": "Kijelölve",
+  "next.torrentImport.selectNone": "Kijelölés törlése",
+  "next.torrentImport.progress": "{{done}} / {{total}}",
+  "next.torrentImport.none": "Nincs .fastresume fájl ebben a mappában",
   "next.torrentImport.fileUnreadable":
-    "The file cannot be read. Choose the folder again.",
+    "A fájl nem olvasható. Válassza ki újra a mappát.",
   "next.torrentImport.pathMapFrom":
-    'Enter qBittorrent\'s folder as a full path without "..".',
+    "Adja meg a qBittorrent mappáját teljes elérési úttal, „..” nélkül.",
   "next.torrentImport.pathMapTo":
-    'Enter the folder on this server as a full path without "..".',
-  "next.torrentImport.invalid.NOT_BENCODE":
-    "The file is not a qBittorrent file.",
+    "Adja meg az ezen a szerveren lévő mappát teljes elérési úttal, „..” nélkül.",
+  "next.torrentImport.invalid.NOT_BENCODE": "A fájl nem qBittorrent-fájl.",
   "next.torrentImport.invalid.NOT_A_DICTIONARY":
-    "The file does not hold a torrent's data.",
-  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+    "A fájl nem tartalmazza egy torrent adatait.",
+  "next.torrentImport.invalid.TOO_DEEP":
+    "A fájl túl mélyen van egymásba ágyazva.",
   "next.torrentImport.invalid.TOO_MANY":
-    "The file has more entries than Weaver reads.",
-  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
-  "next.torrentImport.invalid.WRONG_TYPE":
-    "The file has a value of the wrong type.",
-  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
+    "A fájlban több bejegyzés van, mint amennyit a Weaver beolvas.",
+  "next.torrentImport.invalid.MISSING_KEY": "A fájlból hiányzik egy érték.",
+  "next.torrentImport.invalid.WRONG_TYPE": "A fájlban egy érték típusa hibás.",
+  "next.torrentImport.invalid.NOT_UTF8": "A fájlban nem UTF-8 szöveg van.",
   "next.torrentImport.invalid.INVALID_VALUE":
-    "The file has a value that is not valid.",
+    "A fájlban egy érték nem érvényes.",
   "next.torrentImport.invalid.INFO_HASH_MISMATCH":
-    "The .fastresume and .torrent files are of different torrents.",
+    "A .fastresume és a .torrent fájl különböző torrentekhez tartozik.",
   "next.torrentImport.refused.STILL_REMOVING":
-    "Weaver is still removing this torrent.",
-  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+    "A Weaver még eltávolítja ezt a torrentet.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Egyetlen útvonal-leképezés sem fedi le a mappáját.",
   "next.torrentImport.refused.FINAL_NOT_MAPPED":
-    "No path mapping covers its final folder.",
+    "Egyetlen útvonal-leképezés sem fedi le a végleges mappáját.",
   "next.torrentImport.refused.FOLDER_MISSING":
-    "Its folder is not on this server.",
-  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+    "A mappája nincs ezen a szerveren.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Az elérési útja nem mappa.",
   "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
-    "A file has a priority Weaver does not know.",
+    "Egy fájl prioritását a Weaver nem ismeri.",
   "next.torrentImport.refused.INVALID_NAME":
-    "A file has a name Weaver cannot use.",
+    "Egy fájl nevét a Weaver nem tudja használni.",
   "next.torrentImport.refused.NAME_TAKEN":
-    "A file cannot be renamed: the name is taken.",
+    "Egy fájl nem nevezhető át: a név foglalt.",
   "next.torrentImport.refused.LINKED_PATH":
-    "A file to rename is in a linked folder.",
+    "Egy átnevezendő fájl hivatkozott mappában van.",
   "next.torrentImport.refused.SHARED_FILE":
-    "Another torrent uses a file to rename.",
-  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+    "Egy másik torrent használ egy átnevezendő fájlt.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Egy fájlt nem sikerült átnevezni.",
   "next.torrentImport.refused.EXECUTABLE_FILE":
-    "It has an executable file, which the settings refuse.",
-  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+    "Futtatható fájlt tartalmaz, amelyet a beállítások elutasítanak.",
+  "next.torrentImport.refused.UNNAMED": "A torrentnek nincs neve.",
   "next.torrentImport.refused.FILES_LEAVING":
-    "Its files are being removed with another torrent.",
-  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
-  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
-  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
-  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
-  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
-  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+    "A fájljai eltávolítása egy másik torrenttel együtt folyamatban van.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "A torrentek ki vannak kapcsolva.",
+  "next.torrentImport.refused.INVALID_TORRENT": "A torrent nem érvényes.",
+  "next.torrentImport.refused.STOPPING": "A Weaver leáll.",
+  "next.torrentImport.refused.FAILED":
+    "Az importálás nem sikerült. Lásd a naplót.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Jelentkezzen be újra.",
+  "next.torrentImport.access.INVALID_API_KEY": "Az API-kulcs nem érvényes.",
   "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
-    "The browser session could not be verified. Reload the page.",
-  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
-  "next.firstRun.import.schedule.serverOn": "Turn on server",
-  "next.firstRun.import.schedule.serverOff": "Turn off server",
-  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
-  "next.firstRun.import.schedule.resumeAll": "Resume all",
-  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+    "A böngésző-munkamenetet nem sikerült ellenőrizni. Töltse be újra az oldalt.",
+  "next.torrentImport.access.FORBIDDEN": "Rendszergazdai hozzáférés szükséges.",
+  "next.firstRun.import.schedule.serverOn": "Szerver bekapcsolása",
+  "next.firstRun.import.schedule.serverOff": "Szerver kikapcsolása",
+  "next.firstRun.import.schedule.everyHour": "Minden órában :{{minute}}-kor",
+  "next.firstRun.import.schedule.resumeAll": "Összes folytatása",
+  "next.firstRun.import.schedule.scanWatchFolder": "Figyelt mappa átvizsgálása",
   "next.firstRun.import.schedule.removeFailed":
-    "Remove failed downloads and their files",
+    "Sikertelen letöltések és fájljaik eltávolítása",
   "next.firstRun.import.schedule.removeCompleted":
-    "Remove completed downloads from history",
-  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
-  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
-  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
-  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
-  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
-  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+    "Befejezett letöltések eltávolítása az előzményekből",
+  "next.firstRun.import.schedule.fetchFeeds": "RSS-hírcsatornák lekérése",
+  "next.firstRun.import.schedule.noWeaverAction":
+    "Nincs ilyen művelet a Weaverben",
+  "next.firstRun.import.schedule.serverNotSaved": "Szerver nincs hozzáadva",
+  "next.firstRun.import.schedule.scriptNotValid": "A szkript nem érvényes",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Több szkript",
+  "next.firstRun.import.schedule.scriptMissing": "Hiányzó szkript",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
-    "Weaver has no action that does this.",
+    "A Weavernek nincs olyan művelete, amely ezt végzi.",
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
-    "The server is not saved in Weaver.",
+    "A szerver nincs mentve a Weaverben.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
-    "The file has too many schedules.",
-  "next.firstRun.interests.title": "What are you interested in?",
-  "next.firstRun.network.title": "Proxies, VPN and routes",
-  "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.now": "Set up now",
-  "next.firstRun.addAnother": "Add another",
-  "next.firstRun.torrentImport.title": "Import torrents",
-  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
+    "A fájlban túl sok ütemezés van.",
+  "next.firstRun.interests.title": "Mi érdekli?",
+  "next.firstRun.network.title": "Proxyk, VPN és útvonalak",
+  "next.firstRun.trackers.title": "Privát trackerek",
+  "next.firstRun.gate.now": "Beállítás most",
+  "next.firstRun.addAnother": "Még egy hozzáadása",
+  "next.firstRun.torrentImport.title": "Torrentek importálása",
+  "next.firstRun.scripts.saveFailed":
+    "Nem sikerült menteni a szkripteket: {{message}}",
   "next.firstRun.done.title": "Minden kész",
   "next.firstRun.done.providers": "Szolgáltatók",
   "next.firstRun.done.noProvider":
@@ -2633,12 +2641,12 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "DHT-indítócsomópontok",
   "next.torrents.unpack": "Kicsomagolás",
   "next.torrents.unpackInherit": "Öröklés",
-  "next.torrents.contentLayout": "Content layout",
-  "next.torrents.layoutWeaver": "Weaver folder",
-  "next.torrents.layoutOriginal": "Original",
-  "next.torrents.layoutSubfolder": "Create subfolder",
-  "next.torrents.layoutNoSubfolder": "Don't create subfolder",
-  "next.torrents.incompleteDir": "Incomplete folder",
+  "next.torrents.contentLayout": "Tartalom elrendezése",
+  "next.torrents.layoutWeaver": "Weaver-mappa",
+  "next.torrents.layoutOriginal": "Eredeti",
+  "next.torrents.layoutSubfolder": "Almappa létrehozása",
+  "next.torrents.layoutNoSubfolder": "Ne hozzon létre almappát",
+  "next.torrents.incompleteDir": "Befejezetlenek mappája",
   "next.torrents.portInvalid": "A port 1 és 65535 között lehet.",
   "next.torrents.saveFailed": "Nem sikerült menteni a torrentbeállításokat.",
   "next.torrents.trackerRules": "Trackerszabályok",
@@ -4151,8 +4159,6 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.RULE_TEXT_TOO_LARGE": "A szabály szövege túl nagy.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "A szabály olyan mezőt olvas, amely ezen a kiszolgálón nincs.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "A szabály olyan műveletet állít be, amely ezen a kiszolgálón nincs.",
   "next.refusal.RULE_NAME_TAKEN": "Egy másik szabálynak már ez a neve.",
   "next.refusal.RULE_NAME_INVALID": "A név nem használható.",
   "next.refusal.RULE_LIMIT_REACHED": "Nem adható hozzá több szabály.",
@@ -4286,30 +4292,29 @@ export const nextHu: LocaleDictionary = {
     "Egy webhooknak legfeljebb {{limit}} fejléce lehet.",
   "next.webhooks.header.VALUE_MISSING": "Adjon meg fejlécértéket.",
   "next.refusal.FEED_ROUTE_IN_USE":
-    "The webhook {{webhook}} uses this feed's route.",
-  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
-  "next.refusal.WEBHOOK_LIMIT_REACHED":
-    "There can be at most {{limit}} webhooks.",
-  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
-  "next.refusal.WEBHOOK_NAME_LENGTH":
-    "The name is longer than {{limit}} characters.",
-  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
-  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
-  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
-  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+    "A(z) {{webhook}} webhook ennek a hírcsatornának az útvonalát használja.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Ez a webhook már nem létezik.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED": "Legfeljebb {{limit}} webhook lehet.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Adjon meg egy nevet.",
+  "next.refusal.WEBHOOK_NAME_LENGTH": "A név hosszabb {{limit}} karakternél.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Válasszon legalább egy eseményt.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "A Weaver soha nem vált ki ilyen eseményt: {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Ez az útvonal már nem létezik.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "A sablon nem érvényes.",
   "next.refusal.WEBHOOK_ADDRESS_INVALID":
-    "Enter a valid HTTP or HTTPS address.",
-  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+    "Adjon meg érvényes HTTP- vagy HTTPS-címet.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Egy fejléc nem érvényes.",
   "next.refusal.WEBHOOK_USERNAME_INVALID":
-    "The user name cannot hold a colon or a control character.",
+    "A felhasználónév nem tartalmazhat kettőspontot vagy vezérlőkaraktert.",
   "next.refusal.WEBHOOK_BASIC_LENGTH":
-    "The user name or password is longer than {{limit}} bytes.",
+    "A felhasználónév vagy a jelszó hosszabb {{limit}} bájtnál.",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+    "Az aláírási titoknak a base64 dekódolása után {{minimum}}–{{maximum}} bájtosnak kell lennie.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
-    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+    "Írja az aláírási titkot base64 formában, előtte whsec_ előtaggal vagy anélkül.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
-    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+    "A webhookok nem tárolódnak, amíg a titkosítási kulcs csak a memóriában van. Állítson be kulcstárat, vagy adja meg a WEAVER_ENCRYPTION_KEY értékét.",
   "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",
   "next.oauth.apps": "Csatlakoztatott alkalmazások",
   "next.oauth.empty": "Nincs csatlakoztatott alkalmazás.",
@@ -4575,6 +4580,7 @@ export const nextHu: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED":
     "A szerver elutasította a munkamenetet",
   "next.shares.outcome.ACCESS_DENIED": "A fiók nem használhatja a megosztást",
+  "next.shares.outcome.WRITE_REFUSED": "A fiók nem írhat a megosztásra",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "A szerver nem kínál titkosítást",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4584,4 +4590,65 @@ export const nextHu: LocaleDictionary = {
     "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
   "next.shares.outcome.PROTOCOL_ERROR":
     "A szerver megsértette az SMB protokollt",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "A szerver megtagadta a hozzáférést ehhez: {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "A kategória már nem küld erre a megosztásra",
+  "next.shares.failure.NAME_INVALID": "A megosztás nem tudja tárolni a nevet",
+  "next.shares.failure.VERIFY_FAILED":
+    "A megosztáson lévő fájl eltér a feladatétól",
+  "next.shares.failure.LOCAL_READ": "Egy fájl nem olvasható a Weaver gépén",
+  "next.shares.failure.UNEXPECTED_STATUS": "A szerver váratlan választ adott",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Egy fájl vagy mappa hiányzik a megosztásról",
+  "next.shares.failure.ALREADY_EXISTS":
+    "A megosztáson egy másik fájlé ez a név",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "A megosztáson fájl van egy mappa helyén",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "A megosztáson mappa van egy fájl helyén",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "A megosztás egyik mappája nem üres",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "A szerver nem támogatja a merev hivatkozásokat",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok másolását",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Az útvonalak különböző köteteken vannak",
+  "next.shares.failure.TOO_LARGE": "A fájl túl nagy a szervernek",
+  "next.shares.failure.RESUME_REFUSED": "A feltöltés nem folytatható",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "A feltöltés mentett pozíciója nem olvasható",
+  "next.shares.failure.IS_A_LINK":
+    "A megosztáson hivatkozás van egy fájl helyén",
+  "next.shares.failure.SHORT_WRITE":
+    "A szerver kevesebbet írt ki, mint amennyit kapott",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok azonnali lemezre írását",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "A megosztás nem támogatja a ritka fájlokat",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "A szerver nem támogatja a helyfoglalást",
+  "next.refusal.NAME_TAKEN": "A név már foglalt.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Adjon meg egy nevet.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Adjon meg egy szervert.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Csak a szerver nevét vagy címét adja meg.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "A portnak 1 és 65535 között kell lennie.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Adjon meg egy megosztást.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "A megosztás nevében nem lehet perjel.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Adjon meg egy felhasználónevet.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "A megosztás már nem létezik.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "A(z) {{category}} kategória erre a megosztásra küldi a feladatait.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "A jelszót nem sikerült menteni.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "A mentett jelszót nem sikerült beolvasni.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "A megosztáson megadott mappa érvénytelen.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Mentett megosztást vagy szervert válasszon, ne mindkettőt.",
 };

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{Semaphore, watch};
-use weaver_rules::job::{Job, Unmeasured};
+use weaver_rules::job::{Job, JobFact, JobField, Unmeasured};
 use weaver_rules::{Family, Limits, Observation, Scalar};
 use weaver_server_composition::Database;
 use weaver_server_rules_store::{
@@ -76,13 +76,14 @@ type Value = Observation<Scalar, Unmeasured>;
 
 #[derive(Clone)]
 enum Entry {
-    Field(Scalar),
-    Fact(Value),
+    Field(JobField, Scalar),
+    Fact(JobFact, Value),
 }
 
 struct FakeJob {
     changed: u64,
-    entries: BTreeMap<&'static str, Entry>,
+    // The last of an entry stands.
+    entries: Vec<Entry>,
 }
 
 #[derive(Default)]
@@ -133,13 +134,13 @@ impl FakeSource {
     }
 
     // Changes a job, or makes it, without ringing.
-    fn put(&self, job: u64, entries: &[(&'static str, Entry)]) {
+    fn put(&self, job: u64, entries: &[Entry]) {
         let mut jobs = self.jobs.lock().unwrap();
         jobs.revision += 1;
         let (revision, id) = (jobs.revision, JobId(job));
         let known = jobs.jobs.entry(id).or_insert_with(|| FakeJob {
             changed: 0,
-            entries: BTreeMap::new(),
+            entries: Vec::new(),
         });
         let before = std::mem::replace(&mut known.changed, revision);
         known.entries.extend(entries.iter().cloned());
@@ -147,7 +148,7 @@ impl FakeSource {
         jobs.order.insert(revision, id);
     }
 
-    fn set(&self, job: u64, entries: &[(&'static str, Entry)]) {
+    fn set(&self, job: u64, entries: &[Entry]) {
         self.put(job, entries);
         self.ring();
     }
@@ -170,11 +171,13 @@ impl FakeSource {
 
 fn gather(id: JobId, job: &FakeJob, wanted: FactMask) -> JobFacts {
     let mut facts = JobFacts::new(id);
-    for (name, entry) in &job.entries {
+    for entry in &job.entries {
         match entry {
-            Entry::Field(value) if wanted.has_field(name) => facts.field(name, value.clone()),
-            Entry::Fact(value) if wanted.has_fact(name) => facts.fact(name, value.clone()),
-            Entry::Field(_) | Entry::Fact(_) => {}
+            Entry::Field(field, value) if wanted.has_field(*field) => {
+                facts.field(*field, value.clone());
+            }
+            Entry::Fact(fact, value) if wanted.has_fact(*fact) => facts.fact(*fact, value.clone()),
+            Entry::Field(..) | Entry::Fact(..) => {}
         }
     }
     facts
@@ -496,14 +499,14 @@ fn planned(rule: RuleId, job: u64, action: Action) -> Planned {
     }
 }
 
-fn size(bytes: u64) -> (&'static str, Entry) {
-    ("size_bytes", Entry::Field(Scalar::Uint(bytes)))
+fn size(bytes: u64) -> Entry {
+    Entry::Field(JobField::SizeBytes, Scalar::Uint(bytes))
 }
 
-fn text(name: &'static str, value: &str) -> (&'static str, Entry) {
-    (name, Entry::Field(Scalar::Text(value.into())))
+fn text(field: JobField, value: &str) -> Entry {
+    Entry::Field(field, Scalar::Text(value.into()))
 }
 
-fn fact(name: &'static str, value: Scalar) -> (&'static str, Entry) {
-    (name, Entry::Fact(Observation::Known(value)))
+fn fact(fact: JobFact, value: Scalar) -> Entry {
+    Entry::Fact(fact, Observation::Known(value))
 }

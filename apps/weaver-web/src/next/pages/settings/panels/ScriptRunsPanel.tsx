@@ -40,7 +40,11 @@ import {
   SCRIPT_KIND_LABELS,
   type ScriptKind,
 } from "../../../data/script-instances";
-import { formatRunDuration, triggerLabel } from "../../../data/script-runs";
+import {
+  formatRunDuration,
+  readTrigger,
+  triggerLabel,
+} from "../../../data/script-runs";
 import {
   PanelControls,
   SettingsBlocks,
@@ -447,7 +451,7 @@ export function ScriptRunsPanel() {
       onRowClick: toggle,
       rows: runs.map((run) => {
         const finished = formatDate(run.finishedAtEpochMs);
-        const trigger = triggerLabel(t, run.event);
+        const trigger = triggerLabel(t, readTrigger(run));
         const expanded = open.has(run.id);
         return {
           id: run.id,

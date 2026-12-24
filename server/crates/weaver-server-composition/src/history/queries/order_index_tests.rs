@@ -9,8 +9,8 @@ use crate::history::record::JobHistoryRow;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlEngine, SqlRuntime};
 use weaver_server_history::history::queries::{
-    append_history_row_filter_predicates, archived_history_files_sql, history_completed_by_sql,
-    history_order_sql, history_status_ids_sql,
+    SentFiles, append_history_row_filter_predicates, archived_history_files_sql,
+    history_completed_by_sql, history_order_sql, history_status_ids_sql, sent_files_sql,
 };
 
 fn pair(key: &str, value: &str) -> (String, String) {
@@ -105,6 +105,33 @@ fn the_archived_files_page_is_served_by_the_primary_key() {
     }
 }
 
+// So is a page of what a job put on its share, whichever files it is of.
+#[test]
+fn the_sent_files_page_is_served_by_the_primary_key() {
+    let db = Database::open_in_memory().unwrap();
+    for which in [SentFiles::All, SentFiles::Whole] {
+        let (sql, args) = sent_files_sql(7, which, 4_000, 100);
+        let sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let datastore = db.datastore();
+        let detail = db
+            .run_sql_blocking_read(async move {
+                let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
+                rows.iter()
+                    .map(|row| row.text("detail"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .join("; ");
+        println!("sent files page plan, {which:?}: {detail}");
+        assert!(
+            detail.contains("SEARCH job_sent_files USING PRIMARY KEY (job_id=? AND ordinal>?)"),
+            "{detail}"
+        );
+        assert!(!detail.contains("SCAN"), "{detail}");
+        assert!(!detail.contains("TEMP B-TREE"), "{detail}");
+    }
+}
+
 // The id-only status read returns the ids, in the order, that decoding
 // whole rows did.
 #[test]
@@ -120,6 +147,7 @@ fn the_status_id_read_matches_the_full_row_read() {
     ] {
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("status-{job_id}"),
@@ -250,6 +278,7 @@ fn sort_history_rows_matches_the_database_order() {
         // As stored: no writer uses most of these words.
         db.insert_stored_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: names[(job_id % 8) as usize].to_string(),

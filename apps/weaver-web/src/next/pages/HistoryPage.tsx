@@ -26,6 +26,7 @@ import {
 } from "@/lib/job-types";
 import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
+import { jobFailureText, type ShareSendFailure } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
 import { statusToken } from "@/lib/status-tokens";
 import {
@@ -223,6 +224,7 @@ interface HistoryRow {
   originalTitle: string;
   status: string;
   error: string | null;
+  failure: ShareSendFailure | null;
   totalBytes: number;
   downloadedBytes: number;
   health: number;
@@ -1406,7 +1408,7 @@ export function HistoryPage() {
                       onMenu={(at) => openRowMenu(row.id, at)}
                       title={[
                         formatJobReleaseName(row),
-                        row.error,
+                        jobFailureText(t, row),
                         archiveFailed,
                       ]
                         .filter(Boolean)
@@ -1723,6 +1725,7 @@ const HistoryCard = memo(function HistoryCard({
     operation === "archiveFailed" && row.deleteOperation
       ? describeFailedArchive(t, row.deleteOperation)
       : null;
+  const failure = failed ? jobFailureText(t, row) : null;
   const elapsed = elapsedMs(row);
   return (
     <div
@@ -1791,9 +1794,9 @@ const HistoryCard = memo(function HistoryCard({
             {archiveFailed}
           </span>
         ) : null}
-        {failed && row.error ? (
+        {failure ? (
           <span className="line-clamp-2 text-[12.5px] leading-[18px] [overflow-wrap:anywhere] text-wv-error-text">
-            {row.error}
+            {failure}
           </span>
         ) : null}
       </div>

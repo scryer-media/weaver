@@ -22,6 +22,8 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
 
+use weaver_server_api::refusal_code::RefusalCode;
+
 struct BackupDownload {
     file: tokio::fs::File,
     _temporary_directory: Option<tempfile::TempDir>,
@@ -146,14 +148,11 @@ pub(super) async fn backup_status_handler(
 // administrator's password check is due.
 fn backup_auth_error(refused: super::Refused, headers: &HeaderMap) -> Response {
     if refused == super::Refused::Caller(StatusCode::PRECONDITION_REQUIRED) {
-        return (
+        return super::coded_error_response(
             StatusCode::PRECONDITION_REQUIRED,
-            Json(serde_json::json!({
-                "error": "recent password verification required",
-                "code": "REAUTH_REQUIRED",
-            })),
-        )
-            .into_response();
+            RefusalCode::ReauthRequired,
+            "recent password verification required",
+        );
     }
     super::refusal_response(refused, headers)
 }
@@ -257,7 +256,7 @@ pub(super) async fn backup_download_handler(
     } {
         return super::coded_error_response(
             StatusCode::FORBIDDEN,
-            super::graphql::refusal::FORBIDDEN,
+            RefusalCode::Forbidden,
             "a valid backup download token is required",
         );
     }

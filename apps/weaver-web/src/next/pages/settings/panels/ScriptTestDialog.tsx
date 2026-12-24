@@ -30,7 +30,11 @@ import {
   type ScriptInstance,
   type ScriptKind,
 } from "../../../data/script-instances";
-import { formatRunDuration, triggerLabel } from "../../../data/script-runs";
+import {
+  formatRunDuration,
+  readTrigger,
+  triggerLabel,
+} from "../../../data/script-runs";
 import { FieldRows, type FieldSpec } from "../framework";
 
 /**
@@ -233,7 +237,7 @@ export function ScriptTestDialog({
         {
           id: "trigger",
           label: t("next.scriptRuns.trigger"),
-          control: { kind: "static", value: triggerLabel(t, run.event) },
+          control: { kind: "static", value: triggerLabel(t, readTrigger(run)) },
         },
         {
           id: "timeout",

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use regorus::Value;
 use regorus::value::Object;
 
-use crate::family::{Family, Field};
+use crate::family::{Family, FieldSpec, Name};
 use crate::references::FACTS;
 use crate::value::Scalar;
 
@@ -25,8 +25,8 @@ pub enum Observation<T, R> {
 /// The host supplies every fact of the family's catalog. A fact it leaves out
 /// reads as absent.
 pub struct Input<F: Family> {
-    fields: BTreeMap<&'static str, Scalar>,
-    facts: BTreeMap<&'static str, Observation<Scalar, F::Reason>>,
+    fields: BTreeMap<F::Field, Scalar>,
+    facts: BTreeMap<F::Fact, Observation<Scalar, F::Reason>>,
 }
 
 impl<F: Family> Default for Input<F> {
@@ -43,26 +43,36 @@ impl<F: Family> Input<F> {
         }
     }
 
-    /// Sets `input.<SUBJECT>.<name>`. A name or kind outside the family's
-    /// catalog is a programmer error; a release build drops the value.
-    pub fn field(&mut self, name: &'static str, value: Scalar) {
-        let listed = lists(F::FIELDS, name, Some(&value));
-        debug_assert!(listed, "{name} is not a field of {} in that kind", F::NAME);
+    /// Sets `input.<SUBJECT>.<name>`. A kind other than the catalog's is a
+    /// programmer error; a release build drops the value.
+    pub fn field(&mut self, field: F::Field, value: Scalar) {
+        let listed = lists(F::FIELDS, field, Some(&value));
+        debug_assert!(
+            listed,
+            "{} is not a field of {} in that kind",
+            field.name(),
+            F::NAME
+        );
         if listed {
-            self.fields.insert(name, value);
+            self.fields.insert(field, value);
         }
     }
 
     /// Sets `input.facts.<name>`, under the same rule as [`Self::field`].
-    pub fn fact(&mut self, name: &'static str, value: Observation<Scalar, F::Reason>) {
+    pub fn fact(&mut self, fact: F::Fact, value: Observation<Scalar, F::Reason>) {
         let known = match &value {
             Observation::Known(scalar) => Some(scalar),
             Observation::Absent | Observation::Unknown(_) => None,
         };
-        let listed = lists(F::FACTS, name, known);
-        debug_assert!(listed, "{name} is not a fact of {} in that kind", F::NAME);
+        let listed = lists(F::FACTS, fact, known);
+        debug_assert!(
+            listed,
+            "{} is not a fact of {} in that kind",
+            fact.name(),
+            F::NAME
+        );
         if listed {
-            self.facts.insert(name, value);
+            self.facts.insert(fact, value);
         }
     }
 
@@ -73,23 +83,23 @@ impl<F: Family> Input<F> {
         fields + facts
     }
 
-    fn known_facts(&self) -> impl Iterator<Item = (&'static str, &Scalar)> {
-        self.facts.iter().filter_map(|(name, value)| match value {
-            Observation::Known(scalar) => Some((*name, scalar)),
+    fn known_facts(&self) -> impl Iterator<Item = (F::Fact, &Scalar)> {
+        self.facts.iter().filter_map(|(fact, value)| match value {
+            Observation::Known(scalar) => Some((*fact, scalar)),
             Observation::Absent | Observation::Unknown(_) => None,
         })
     }
 
     /// Why a fact is unknown, when it is.
-    pub(crate) fn unknown(&self, name: &str) -> Option<F::Reason> {
-        match self.facts.get(name)? {
+    pub(crate) fn unknown(&self, fact: F::Fact) -> Option<F::Reason> {
+        match self.facts.get(&fact)? {
             Observation::Unknown(reason) => Some(*reason),
             Observation::Known(_) | Observation::Absent => None,
         }
     }
 
     pub(crate) fn to_rego(&self) -> Value {
-        let fields = section(self.fields.iter().map(|(name, value)| (*name, value)));
+        let fields = section(self.fields.iter().map(|(field, value)| (*field, value)));
         let facts = section(self.known_facts());
         Value::from(Object::from_iter([
             (Value::from(F::SUBJECT), fields),
@@ -98,14 +108,14 @@ impl<F: Family> Input<F> {
     }
 }
 
-fn lists(catalog: &[Field], name: &str, value: Option<&Scalar>) -> bool {
+fn lists<N: Name>(catalog: &[FieldSpec<N>], field: N, value: Option<&Scalar>) -> bool {
     catalog
         .iter()
-        .any(|field| field.name == name && value.is_none_or(|value| value.kind() == field.kind))
+        .any(|spec| spec.field == field && value.is_none_or(|value| value.kind() == spec.kind))
 }
 
-fn section<'a>(entries: impl Iterator<Item = (&'static str, &'a Scalar)>) -> Value {
+fn section<'a, N: Name>(entries: impl Iterator<Item = (N, &'a Scalar)>) -> Value {
     Value::from(Object::from_iter(
-        entries.map(|(name, value)| (Value::from(name), value.to_rego())),
+        entries.map(|(entry, value)| (Value::from(entry.name()), value.to_rego())),
     ))
 }

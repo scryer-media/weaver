@@ -5,7 +5,7 @@ use super::disk_room::OwedLanding;
 use super::file_work::Working;
 use super::intake::OUTSIDE_SAVE_FOLDERS;
 use super::retire::{Shown, held_of, held_tops};
-use super::{ActionError, TorrentService, files_dir, give_back, locked, state_error};
+use super::{ActionError, StateFault, TorrentService, files_dir, give_back, locked, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::pipeline::claim_complete_destination_path;
@@ -136,9 +136,7 @@ impl TorrentService {
                 .map(|job_id| {
                     (
                         *job_id,
-                        Err(ActionError::State(format!(
-                            "the move did not finish: {error}"
-                        ))),
+                        Err(ActionError::State(StateFault::MoveEnded(error.into()))),
                     )
                 })
                 .into_iter()
@@ -217,7 +215,7 @@ impl TorrentService {
                 .await
         })
         .await
-        .map_err(|error| ActionError::State(format!("the move did not finish: {error}")))?
+        .map_err(|error| ActionError::State(StateFault::MoveEnded(error.into())))?
     }
 
     // `move_storage`, on a task of its own, with what it leaves owed to the
@@ -397,7 +395,7 @@ impl TorrentService {
         let current = from
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| ActionError::State("the torrent's directory has no name".to_owned()))?;
+            .ok_or_else(|| ActionError::State(StateFault::DirUnnamed))?;
         let (name, renames) = match &made_for {
             MoveFor::Name(name) => (name.as_str(), true),
             MoveFor::Location | MoveFor::Landing => (current, false),
@@ -412,7 +410,7 @@ impl TorrentService {
                 anothers_at(&db, job_id, &names_of(&files), &at)
             })
             .await
-            .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?;
+            .map_err(|error| ActionError::State(StateFault::RenameEnded(error.into())))?;
             if theirs {
                 return self.take_up(job_id, store, &from, to, owed).await;
             }
@@ -456,9 +454,7 @@ impl TorrentService {
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
             give_back(&to.to_string_lossy(), job_id).await;
-            return Err(ActionError::State(format!(
-                "the torrent was not moved: what it holds there could not be recorded ({error})"
-            )));
+            return Err(ActionError::State(StateFault::MoveUnheld(Box::new(error))));
         }
         #[cfg(any(test, feature = "test-support"))]
         let seams = Arc::clone(&self.inner.holds.seams);
@@ -566,9 +562,9 @@ impl TorrentService {
         let destination = (Some(to.to_string_lossy().into_owned()), None);
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
-            return Err(ActionError::State(format!(
-                "the torrent was not renamed: what it holds there could not be recorded ({error})"
-            )));
+            return Err(ActionError::State(StateFault::RenameUnheld(Box::new(
+                error,
+            ))));
         }
         let db = self.inner.db.clone();
         let taken = tokio::task::spawn_blocking(move || {
@@ -601,11 +597,7 @@ impl TorrentService {
             )
         })
         .await
-        .unwrap_or_else(|error| {
-            Err(ActionError::State(format!(
-                "the rename did not finish: {error}"
-            )))
-        });
+        .unwrap_or_else(|error| Err(ActionError::State(StateFault::RenameEnded(error.into()))));
         let taken = match taken {
             Ok(moved) => {
                 let moved = self
@@ -747,9 +739,7 @@ impl TorrentService {
         let destination = (storage, Some(to.to_string_lossy().into_owned()));
         if let Err(error) = self.hold_destination(job_id, destination).await {
             self.move_refused(job_id, owed).await;
-            return Err(ActionError::State(format!(
-                "the torrent was not moved: what it holds there could not be recorded ({error})"
-            )));
+            return Err(ActionError::State(StateFault::MoveUnheld(Box::new(error))));
         }
         // A file already there under one of the torrent's names is kept,
         // and the torrent's pieces of it are then not what its files hold.
@@ -776,9 +766,7 @@ impl TorrentService {
             self.move_refused(job_id, owed).await;
             // The new place, held for the move, is let go.
             self.sync_held(job_id).await;
-            return Err(ActionError::State(format!(
-                "the torrent was not moved: its pieces could not be set to check again ({error:#})"
-            )));
+            return Err(ActionError::State(StateFault::PiecesKept(error.into())));
         }
         #[cfg(any(test, feature = "test-support"))]
         if forgot {
@@ -1001,7 +989,7 @@ impl TorrentService {
             self.with_torrent(job_id, |torrent| {
                 if let Some(store) = &torrent.store {
                     Pieces::checking(&**store)
-                        .map_err(|error| ActionError::State(format!("{error:#}")))?;
+                        .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
                 }
@@ -1026,7 +1014,7 @@ impl TorrentService {
                 }
                 if let Some(store) = &torrent.store {
                     Pieces::checking(&**store)
-                        .map_err(|error| ActionError::State(format!("{error:#}")))?;
+                        .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
                 }
@@ -1052,7 +1040,7 @@ impl TorrentService {
                 .session
                 .force_recheck(&attached.handle)
                 .await
-                .map_err(|error| ActionError::State(format!("{error:#}")))?;
+                .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
             let (session, handle) = (Arc::clone(&attached.session), Arc::clone(&attached.handle));
             // The check runs its pieces again: a wait for room from before
             // it ends, and a write it refuses holds it anew. What it finds
@@ -1243,9 +1231,7 @@ impl TorrentService {
                     self.check_kept(job_id, store).await;
                 }
                 self.move_over(job_id, owed).await;
-                Err(ActionError::State(format!(
-                    "the torrent's move failed, and it stays where it was: {error}"
-                )))
+                Err(ActionError::State(StateFault::MoveFailed(error.into())))
             }
         }
     }

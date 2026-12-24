@@ -5,7 +5,42 @@ use crate::observability::{spawn_blocking_with, state_error};
 
 use super::*;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
+use weaver_server_core::security::AccessMode;
 use weaver_server_core::settings::queries::SettingsQueries;
+
+// What the settings table holds of the access mode.
+enum StoredAccessMode {
+    Known(AccessMode),
+    // Not a mode Weaver writes. Shown as it is stored, and never counted as
+    // a choice the operator made.
+    Unknown(String),
+}
+
+impl StoredAccessMode {
+    fn parse(stored: String) -> Self {
+        match AccessMode::parse_setting_value(&stored) {
+            Some(mode) => Self::Known(mode),
+            None => Self::Unknown(stored),
+        }
+    }
+}
+
+// The browser policy `accessPolicy.mode` names.
+enum ShownAccessMode {
+    Stored(StoredAccessMode),
+    // The environment sets the trusted networks, so no stored mode applies.
+    Environment,
+}
+
+impl ShownAccessMode {
+    fn into_wire(self) -> String {
+        match self {
+            Self::Stored(StoredAccessMode::Known(mode)) => mode.as_setting_value().to_string(),
+            Self::Stored(StoredAccessMode::Unknown(stored)) => stored,
+            Self::Environment => "env".to_string(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct AuthQuery;
@@ -17,15 +52,7 @@ impl AuthQuery {
     /// trusted network) is `ADMIN`. Read from the request, never the database.
     #[graphql(guard = "ReadGuard")]
     async fn caller_scope(&self, ctx: &Context<'_>) -> Result<crate::auth::types::ApiKeyScope> {
-        use crate::auth::types::ApiKeyScope;
-        use weaver_server_core::auth::CallerScope;
-        Ok(match ctx.data::<CallerScope>()? {
-            CallerScope::Local | CallerScope::Admin => ApiKeyScope::Admin,
-            CallerScope::Control => ApiKeyScope::Control,
-            // A script run reaches only its allowlist, which leaves this field
-            // out; it is named here so the match stays whole.
-            CallerScope::Read | CallerScope::ScriptRun => ApiKeyScope::Read,
-        })
+        Ok((*ctx.data::<weaver_server_core::auth::CallerScope>()?).into())
     }
 
     /// The sign-in provider's settings.
@@ -132,7 +159,7 @@ impl AuthQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<crate::auth::types::AccessPolicyStatus> {
-        use weaver_server_core::security::{AccessMode, SETTING_ACCESS_MODE};
+        use weaver_server_core::security::SETTING_ACCESS_MODE;
 
         let security = ctx.data::<weaver_server_core::security::RuntimeSecurityConfig>()?;
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
@@ -142,21 +169,21 @@ impl AuthQuery {
         // version without this setting must be distinguishable from one whose
         // operator chose login-required, or the wizard could never know it has
         // something to ask.
+        let stored_mode = stored_mode.map(StoredAccessMode::parse);
         let configured = security.authenticated_access_mode()
-            || stored_mode
-                .as_deref()
-                .and_then(AccessMode::parse_setting_value)
-                .is_some();
-        let mode = stored_mode.unwrap_or_else(|| "login_required".to_string());
+            || matches!(stored_mode, Some(StoredAccessMode::Known(_)));
+        let mode = if security.authenticated_access_mode() {
+            ShownAccessMode::Stored(StoredAccessMode::Known(AccessMode::LoginRequired))
+        } else if security.trust_env_pinned {
+            ShownAccessMode::Environment
+        } else {
+            ShownAccessMode::Stored(
+                stored_mode.unwrap_or(StoredAccessMode::Known(AccessMode::LoginRequired)),
+            )
+        };
 
         Ok(crate::auth::types::AccessPolicyStatus {
-            mode: if security.authenticated_access_mode() {
-                "login_required".to_string()
-            } else if security.trust_env_pinned {
-                "env".to_string()
-            } else {
-                mode
-            },
+            mode: mode.into_wire(),
             trusted_networks: security
                 .trusted_cidrs()
                 .iter()
@@ -206,21 +233,7 @@ impl AuthQuery {
         let db = ctx.data::<weaver_server_core::Database>()?;
         let db = db.clone();
         let rows = spawn_blocking_with(move || db.list_api_keys(), state_error).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| ApiKey {
-                id: r.id,
-                name: r.name,
-                scope: match r.scope.as_str() {
-                    "read" => ApiKeyScope::Read,
-                    "control" | "integration" => ApiKeyScope::Control,
-                    "admin" => ApiKeyScope::Admin,
-                    _ => ApiKeyScope::Control,
-                },
-                created_at: r.created_at as f64,
-                last_used_at: r.last_used_at.map(|t| t as f64),
-            })
-            .collect())
+        Ok(rows.into_iter().map(ApiKey::from).collect())
     }
 }
 

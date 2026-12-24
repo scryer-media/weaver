@@ -616,8 +616,18 @@ function wordsOf(signature: string): string[] {
 }
 
 test("each refusal of a torrent the daemon names has a sentence", () => {
+  // Torrents turned off answer with the code of their protocol.
+  const model = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-jobs/src/jobs/model.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const off = model.match(/Self::Torrents => "([A-Z_]+)"/)?.[1];
+  assert.ok(off, "the code of torrents turned off was not found");
   assert.deepEqual(
-    wordsOf("const fn as_str(self)").sort(),
+    [...wordsOf("const fn as_str(self)"), off].sort(),
     [...IMPORT_REFUSALS].sort(),
   );
   for (const refusal of IMPORT_REFUSALS) {

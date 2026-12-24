@@ -131,6 +131,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // The record of the files a history entry's archive took travels with
     // the entry.
     table!("job_history_archived_files", Export, RequireEmpty),
+    // What a sent job put on its share travels with the entry.
+    table!("job_sent_files", Export, RequireEmpty),
     // The files a torrent's history entry lists for its archive travel with
     // the entry.
     table!("job_history_files", Export, RequireEmpty),
@@ -273,6 +275,7 @@ pub(crate) fn export_query(table: &str, columns: &[String]) -> String {
         | "job_tags"
         | "job_nzbs"
         | "job_history_archived_files"
+        | "job_sent_files"
         | "job_history_files"
         | "job_history_incomplete_files"
         | "job_history_completed_files" => "job_id IN (SELECT job_id FROM job_history)",

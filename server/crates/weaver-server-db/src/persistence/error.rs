@@ -19,6 +19,10 @@ pub enum StateError {
     #[error("database error: {0}")]
     Database(String),
 
+    // The task that ran the call did not finish.
+    #[error("database error: {0}")]
+    TaskEnded(tokio::task::JoinError),
+
     // The database's disk, or the quota on it, had no room for the write:
     // nothing is wrong with the statement or the rows.
     #[error("database error: {0}")]
@@ -45,6 +49,10 @@ pub enum StateError {
     #[error("{0}")]
     Torrent(TorrentStoreFault),
 
+    // An API key's row that cannot be read or written.
+    #[error("{0}")]
+    ApiKey(ApiKeyStoreFault),
+
     // The system's random source gave nothing, so what was to be drawn from
     // it was not made.
     #[error("the system's random source failed: {0}")]
@@ -61,6 +69,27 @@ pub enum TorrentStoreFault {
 impl From<TorrentStoreFault> for StateError {
     fn from(fault: TorrentStoreFault) -> Self {
         Self::Torrent(fault)
+    }
+}
+
+// Why an API key's row cannot be read or written, by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ApiKeyStoreFault {
+    #[error("a stored API key's scope is not a known one")]
+    UnknownScope,
+    #[error("an API key cannot be given this scope")]
+    ScopeNotForKeys,
+    #[error("database error: api key insert returned no id")]
+    NoId,
+    #[error("database error: api key hash cannot be NULL")]
+    HashMissing,
+    #[error("database error: api key hash must be 32 bytes")]
+    HashLength,
+}
+
+impl From<ApiKeyStoreFault> for StateError {
+    fn from(fault: ApiKeyStoreFault) -> Self {
+        Self::ApiKey(fault)
     }
 }
 
@@ -115,6 +144,8 @@ impl StateError {
             | Self::I2p(_)
             | Self::Network(_)
             | Self::Torrent(_)
+            | Self::ApiKey(_)
+            | Self::TaskEnded(_)
             | Self::NoRandomBytes(_) => None,
         }
     }
@@ -151,6 +182,8 @@ impl From<&StateError> for WriteFailed {
                 | StateError::I2p(_)
                 | StateError::Network(_)
                 | StateError::Torrent(_)
+                | StateError::ApiKey(_)
+                | StateError::TaskEnded(_)
                 | StateError::NoRandomBytes(_) => false,
             },
         }

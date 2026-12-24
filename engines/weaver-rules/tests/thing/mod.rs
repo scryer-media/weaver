@@ -7,18 +7,81 @@
 use std::time::Duration;
 
 use weaver_rules::{
-    Diagnostic, DiagnosticCode, Engine, Failure, Family, Field, Head, HeadKind, Heads, Input,
-    Judged, Limits, Observation, Outcome, OutputProblem, OutputProblemKind, Revision, RuleId,
-    RuleSource, Scalar, ScalarKind, check,
+    Diagnostic, DiagnosticCode, Engine, Failure, Family, FieldSpec, HeadKind, HeadSpec, Heads,
+    Input, Judged, Limits, Name, Observation, Outcome, OutputProblem, OutputProblemKind, Revision,
+    RuleId, RuleSource, Scalar, ScalarKind, check,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
     NotYet,
     Unsupported,
+}
+
+macro_rules! names {
+    ($kind:ident { $($variant:ident = $code:literal $text:literal,)+ }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $kind {
+            $($variant,)+
+        }
+
+        impl Name for $kind {
+            fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text,)+
+                }
+            }
+
+            fn code(self) -> u8 {
+                match self {
+                    $(Self::$variant => $code,)+
+                }
+            }
+
+            fn from_code(code: u8) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+names! {
+    ThingField {
+        Name = 1 "name",
+        Size = 2 "size",
+        Labels = 3 "labels",
+        Shift = 4 "shift",
+        Color = 5 "color",
+        Fragile = 6 "fragile",
+        Weight = 7 "weight",
+    }
+}
+
+names! {
+    ThingFact {
+        Ratio = 1 "ratio",
+        Done = 2 "done",
+        Free = 3 "free",
+        Drift = 4 "drift",
+        Owner = 5 "owner",
+        Condition = 6 "condition",
+        Places = 7 "places",
+    }
+}
+
+names! {
+    ThingHead {
+        Keep = 1 "keep",
+        Limit = 2 "limit",
+        Note = 3 "note",
+        Labels = 4 "labels",
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,25 +100,25 @@ pub const INPUT_BYTES: usize = 200;
 /// The note this family does not accept.
 pub const REFUSED_NOTE: &str = "refused";
 
-const fn field(name: &'static str, kind: ScalarKind) -> Field {
-    Field {
-        name,
+const fn field<N: Copy>(field: N, kind: ScalarKind) -> FieldSpec<N> {
+    FieldSpec {
+        field,
         kind,
         choices: &[],
         missing: false,
     }
 }
 
-const fn fact(name: &'static str, kind: ScalarKind) -> Field {
-    Field {
+const fn fact(fact: ThingFact, kind: ScalarKind) -> FieldSpec<ThingFact> {
+    FieldSpec {
         missing: true,
-        ..field(name, kind)
+        ..field(fact, kind)
     }
 }
 
-const fn head(name: &'static str, kind: HeadKind) -> Head {
-    Head {
-        name,
+const fn head(head: ThingHead, kind: HeadKind) -> HeadSpec<ThingHead> {
+    HeadSpec {
+        head,
         kind,
         destructive: false,
     }
@@ -64,36 +127,39 @@ const fn head(name: &'static str, kind: HeadKind) -> Head {
 impl Family for Thing {
     const NAME: &'static str = "thing";
     const SUBJECT: &'static str = "thing";
-    const FIELDS: &'static [Field] = &[
-        field("name", ScalarKind::Text),
-        field("size", ScalarKind::Uint),
-        field("labels", ScalarKind::TextList),
-        field("shift", ScalarKind::Int),
-        Field {
+    type Field = ThingField;
+    const FIELDS: &'static [FieldSpec<ThingField>] = &[
+        field(ThingField::Name, ScalarKind::Text),
+        field(ThingField::Size, ScalarKind::Uint),
+        field(ThingField::Labels, ScalarKind::TextList),
+        field(ThingField::Shift, ScalarKind::Int),
+        FieldSpec {
             choices: &["red", "blue"],
-            ..field("color", ScalarKind::Text)
+            ..field(ThingField::Color, ScalarKind::Text)
         },
-        field("fragile", ScalarKind::Bool),
-        field("weight", ScalarKind::Float),
+        field(ThingField::Fragile, ScalarKind::Bool),
+        field(ThingField::Weight, ScalarKind::Float),
     ];
-    const FACTS: &'static [Field] = &[
-        fact("ratio", ScalarKind::Float),
-        fact("done", ScalarKind::Bool),
-        fact("free", ScalarKind::Uint),
-        fact("drift", ScalarKind::Int),
-        fact("owner", ScalarKind::Text),
-        Field {
+    type Fact = ThingFact;
+    const FACTS: &'static [FieldSpec<ThingFact>] = &[
+        fact(ThingFact::Ratio, ScalarKind::Float),
+        fact(ThingFact::Done, ScalarKind::Bool),
+        fact(ThingFact::Free, ScalarKind::Uint),
+        fact(ThingFact::Drift, ScalarKind::Int),
+        fact(ThingFact::Owner, ScalarKind::Text),
+        FieldSpec {
             choices: &["new", "worn"],
-            ..fact("condition", ScalarKind::Text)
+            ..fact(ThingFact::Condition, ScalarKind::Text)
         },
-        fact("places", ScalarKind::TextList),
+        fact(ThingFact::Places, ScalarKind::TextList),
     ];
-    const HEADS: &'static [Head] = &[
-        head("keep", HeadKind::Flag),
-        head("limit", HeadKind::Uint { max: MAX_LIMIT }),
-        head("note", HeadKind::Text { max_len: NOTE_LEN }),
+    type Head = ThingHead;
+    const HEADS: &'static [HeadSpec<ThingHead>] = &[
+        head(ThingHead::Keep, HeadKind::Flag),
+        head(ThingHead::Limit, HeadKind::Uint { max: MAX_LIMIT }),
+        head(ThingHead::Note, HeadKind::Text { max_len: NOTE_LEN }),
         head(
-            "labels",
+            ThingHead::Labels,
             HeadKind::TextList {
                 max_items: LABELS,
                 max_len: LABEL_LEN,
@@ -115,20 +181,20 @@ impl Family for Thing {
         }
     }
 
-    fn decide(heads: &Heads<'_>) -> Result<Decision, OutputProblem> {
-        let note = heads.text("note")?;
+    fn decide(heads: &Heads<'_, Self>) -> Result<Decision, OutputProblem<ThingHead>> {
+        let note = heads.text(ThingHead::Note)?;
         if note == Some(REFUSED_NOTE) {
             return Err(OutputProblem {
-                head: "note",
+                head: ThingHead::Note,
                 kind: OutputProblemKind::Refused,
             });
         }
         Ok(Decision {
-            keep: heads.flag("keep")?,
-            limit: heads.uint("limit")?,
+            keep: heads.flag(ThingHead::Keep)?,
+            limit: heads.uint(ThingHead::Limit)?,
             note: note.map(str::to_owned),
             labels: heads
-                .text_list("labels")?
+                .text_list(ThingHead::Labels)?
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
@@ -167,15 +233,15 @@ pub fn engine(rules: &[&str]) -> Engine<Thing> {
 /// A thing with every field and fact known.
 pub fn thing() -> Input<Thing> {
     let mut input = Input::new();
-    input.field("name", Scalar::Text("lamp".into()));
-    input.field("size", Scalar::Uint(40));
+    input.field(ThingField::Name, Scalar::Text("lamp".into()));
+    input.field(ThingField::Size, Scalar::Uint(40));
     input.field(
-        "labels",
+        ThingField::Labels,
         Scalar::TextList(["red".into(), "old".into()].into()),
     );
-    input.fact("ratio", Observation::Known(Scalar::Float(1.5)));
-    input.fact("done", Observation::Known(Scalar::Bool(true)));
-    input.fact("free", Observation::Known(Scalar::Uint(9)));
+    input.fact(ThingFact::Ratio, Observation::Known(Scalar::Float(1.5)));
+    input.fact(ThingFact::Done, Observation::Known(Scalar::Bool(true)));
+    input.fact(ThingFact::Free, Observation::Known(Scalar::Uint(9)));
     input
 }
 
@@ -217,7 +283,7 @@ pub fn refusals(rego: &str) -> Vec<Diagnostic> {
 pub fn places(rego: &str) -> Vec<(DiagnosticCode, Option<u32>, Option<u32>)> {
     refusals(rego)
         .into_iter()
-        .map(|refusal| (refusal.code, refusal.line, refusal.column))
+        .map(|refusal| (refusal.code(), refusal.line, refusal.column))
         .collect()
 }
 
@@ -253,8 +319,8 @@ pub const FAILS_UNDER_WITH: [&str; 2] = [
 pub enum Seen {
     NoMatch,
     Decided(Decision),
-    Held(Vec<(&'static str, Reason)>),
-    Failed(Failure),
+    Held(Vec<(ThingFact, Reason)>),
+    Failed(Failure<ThingHead>),
 }
 
 pub fn seen(judged: Vec<Judged<Thing>>) -> Vec<(RuleId, Seen)> {
@@ -274,7 +340,7 @@ pub fn seen(judged: Vec<Judged<Thing>>) -> Vec<(RuleId, Seen)> {
 
 pub fn sized(size: u64) -> Input<Thing> {
     let mut input = thing();
-    input.field("size", Scalar::Uint(size));
+    input.field(ThingField::Size, Scalar::Uint(size));
     input
 }
 
@@ -309,9 +375,9 @@ pub fn mixed_rules() -> Vec<String> {
 /// Things that bring the mixed rules to every kind of outcome.
 pub fn mixed_subjects() -> Vec<Input<Thing>> {
     let mut chair = sized(3);
-    chair.field("name", Scalar::Text("chair".into()));
-    chair.fact("free", Observation::Unknown(Reason::NotYet));
+    chair.field(ThingField::Name, Scalar::Text("chair".into()));
+    chair.fact(ThingFact::Free, Observation::Unknown(Reason::NotYet));
     let mut bare = Input::new();
-    bare.field("size", Scalar::Uint(2));
+    bare.field(ThingField::Size, Scalar::Uint(2));
     vec![thing(), sized(0), chair, sized(81), bare, thing()]
 }

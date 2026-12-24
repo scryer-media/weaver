@@ -22,8 +22,8 @@ const NUMBER = [
 const schema: ApiSchema = {
   fields: [
     {
-      section: "SUBJECT",
-      name: "private",
+      field: "PRIVATE",
+      fact: null,
       kind: "BOOL",
       choices: [],
       comparisons: [
@@ -32,15 +32,15 @@ const schema: ApiSchema = {
       ],
     },
     {
-      section: "SUBJECT",
-      name: "state",
+      field: "STATE",
+      fact: null,
       kind: "TEXT",
       choices: ["queued", "stalled", "seeding"],
       comparisons: [{ comparison: "IS_ONE_OF", operand: "TEXT_SET" }],
     },
     {
-      section: "FACTS",
-      name: "ratio",
+      field: null,
+      fact: "RATIO",
       kind: "FLOAT",
       choices: [],
       comparisons: NUMBER,
@@ -48,7 +48,7 @@ const schema: ApiSchema = {
   ],
   outputs: [
     {
-      name: "add_tags",
+      name: "ADD_TAGS",
       kind: "TEXT_LIST",
       destructive: false,
       max: null,
@@ -56,7 +56,7 @@ const schema: ApiSchema = {
       maxBytes: 64,
     },
     {
-      name: "pause",
+      name: "PAUSE",
       kind: "FLAG",
       destructive: false,
       max: null,
@@ -64,7 +64,7 @@ const schema: ApiSchema = {
       maxBytes: null,
     },
     {
-      name: "upload_limit",
+      name: "SET_UPLOAD_LIMIT",
       kind: "UINT",
       destructive: false,
       max: 1_099_511_627_776,
@@ -81,34 +81,38 @@ export const tagPrivate: ApiModel = {
   join: "ALL",
   conditions: [
     {
-      section: "SUBJECT",
-      name: "private",
+      field: "PRIVATE",
+      fact: null,
       comparison: "IS_TRUE",
       value: "",
       values: [],
     },
   ],
-  outputs: [{ name: "add_tags", value: "", values: ["private"] }],
+  outputs: [{ name: "ADD_TAGS", value: "", values: ["private"] }],
 };
 const pauseStalled: ApiModel = {
   join: "ALL",
   conditions: [
     {
-      section: "SUBJECT",
-      name: "state",
+      field: "STATE",
+      fact: null,
       comparison: "IS_ONE_OF",
       value: "",
       values: ["stalled"],
     },
   ],
-  outputs: [{ name: "pause", value: "", values: [] }],
+  outputs: [{ name: "PAUSE", value: "", values: [] }],
 };
 const written = (model: ApiModel) =>
   [
     "package rule",
     "",
-    ...model.outputs.map(({ name }) => `${name} if {`),
-    ...model.conditions.map(({ name }) => `  input.${name}`),
+    ...model.outputs.map(({ name }) => `${name.toLowerCase()} if {`),
+    ...model.conditions.map(({ field, fact }) =>
+      field === null
+        ? `  input.facts.${fact?.toLowerCase()}`
+        : `  input.job.${field.toLowerCase()}`,
+    ),
     "}",
   ].join("\n");
 
@@ -171,7 +175,7 @@ export const rules: Stored[] = [
         diagnostics: [],
         failure: {
           kind: "OUTPUT",
-          output: "upload_limit",
+          output: "SET_UPLOAD_LIMIT",
           outputProblem: "TOO_LARGE",
           sizeBytes: null,
           limitBytes: null,
@@ -259,7 +263,7 @@ function refusalOf({ model, rego }: Source): ApiRefusal | null {
         };
   }
   const second = model?.outputs.findIndex(
-    ({ name }, index) => index > 0 && name === "pause",
+    ({ name }, index) => index > 0 && name === "PAUSE",
   );
   return second === undefined || second === -1
     ? null
@@ -306,12 +310,12 @@ export function graphql(name: string, variables: Variables) {
         data: {
           ruleSchema: schema,
           ruleTemplates: [
-            { id: "tag-private", model: tagPrivate },
-            { id: "pause-stalled", model: pauseStalled },
+            { id: "TAG_PRIVATE", model: tagPrivate },
+            { id: "PAUSE_STALLED", model: pauseStalled },
           ],
           scriptInstances: [
             { id: "31", name: "Notify", enabled: true, trigger: "RULE" },
-            { id: "32", name: "Unpack", enabled: true, trigger: "EVENT" },
+            { id: "32", name: "Unpack", enabled: true, trigger: "QUEUE" },
           ],
         },
       };

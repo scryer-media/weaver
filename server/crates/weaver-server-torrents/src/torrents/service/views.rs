@@ -1392,8 +1392,8 @@ impl TorrentService {
                 .map(|found| Some((name, found)))
         })
         .await
-        .map_err(|error| ActionError::State(error.to_string()))?
-        .map_err(|error| ActionError::State(error.to_string()))?;
+        .map_err(|error| ActionError::State(error.into()))?
+        .map_err(|error| ActionError::State(error.into()))?;
         let Some((name, found)) = found else {
             return Ok(None);
         };
@@ -1473,7 +1473,7 @@ impl TorrentService {
                         usize::try_from(offset).unwrap_or(usize::MAX),
                         want,
                     )
-                    .map_err(|error| ActionError::State(error.to_string()))?;
+                    .map_err(|error| ActionError::State(error.into()))?;
                 let more = names.len() == want;
                 let mut found = Vec::with_capacity(names.len());
                 for (at, name) in names.into_iter().enumerate() {
@@ -1487,7 +1487,7 @@ impl TorrentService {
                 Ok::<_, ActionError>((found, more))
             })
             .await
-            .map_err(|error| ActionError::State(error.to_string()))??;
+            .map_err(|error| ActionError::State(error.into()))??;
             let (found, full) = outputs;
             files.extend(found);
             // A name gone from the disk leaves the page short of one past
@@ -1527,7 +1527,7 @@ impl TorrentService {
         tokio::task::spawn_blocking(move || {
             let mut names = db
                 .torrent_outputs_page(job_id, offset, limit + 1)
-                .map_err(|error| ActionError::State(error.to_string()))?;
+                .map_err(|error| ActionError::State(error.into()))?;
             let more = names.len() > limit;
             names.truncate(limit);
             let files = names
@@ -1543,7 +1543,7 @@ impl TorrentService {
             Ok((files, more))
         })
         .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(error.into()))?
     }
 
     /// The files the torrent's unpacking placed beside its own, which its
@@ -1566,7 +1566,7 @@ impl TorrentService {
         tokio::task::spawn_blocking(move || {
             let names = db
                 .torrent_outputs(job_id)
-                .map_err(|error| ActionError::State(error.to_string()))?;
+                .map_err(|error| ActionError::State(error.into()))?;
             Ok(names
                 .into_iter()
                 .filter_map(|name| {
@@ -1579,7 +1579,7 @@ impl TorrentService {
                 .collect())
         })
         .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(error.into()))?
     }
 
     /// What a support report reads of one torrent: its view, its metainfo,

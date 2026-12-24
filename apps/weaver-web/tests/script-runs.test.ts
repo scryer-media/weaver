@@ -5,31 +5,37 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   formatRunDuration,
+  readTrigger,
   triggerLabel,
 } from "../src/next/data/script-runs.ts";
+import type { ScriptKind } from "../src/next/data/script-instances.ts";
 import { englishTranslate as t } from "./english-translate.ts";
 
+const label = (kind: ScriptKind, event: string) =>
+  triggerLabel(t, readTrigger({ kind, event }));
+
 test("a trigger reads in words, whatever it was for", () => {
-  assert.equal(triggerLabel(t, "post_processing"), "Post-processing");
-  assert.equal(triggerLabel(t, "scan"), "Scan");
-  assert.equal(triggerLabel(t, "feed:12"), "Feed");
-  assert.equal(triggerLabel(t, "scheduler:4"), "Schedule");
-  assert.equal(triggerLabel(t, "rule"), "Rule");
+  assert.equal(label("POST_PROCESSING", "post_processing"), "Post-processing");
+  assert.equal(label("SCAN", "scan"), "Scan");
+  assert.equal(label("FEED", "feed:12"), "Feed");
+  assert.equal(label("SCHEDULER", "scheduler:4"), "Schedule");
+  assert.equal(label("RULE", "rule"), "Rule");
 });
 
 test("a queue trigger keeps the event that fired it", () => {
-  assert.equal(triggerLabel(t, "queue:NZB_ADDED"), "Queue · NZB_ADDED");
+  assert.equal(label("QUEUE", "queue:NZB_ADDED"), "Queue · NZB_ADDED");
   assert.equal(
-    triggerLabel(t, "queue:FILE_DOWNLOADED"),
+    label("QUEUE", "queue:FILE_DOWNLOADED"),
     "Queue · FILE_DOWNLOADED",
   );
-  assert.equal(triggerLabel(t, "queue"), "Queue");
-  assert.equal(triggerLabel(t, "queue:"), "Queue");
+  assert.equal(label("QUEUE", "queue"), "Queue");
+  assert.equal(label("QUEUE", "queue:"), "Queue");
 });
 
 test("a trigger the screen does not know is shown as the daemon named it", () => {
-  assert.equal(triggerLabel(t, "import:3"), "import:3");
-  assert.equal(triggerLabel(t, ""), "");
+  assert.equal(label("QUEUE", "queue:NEW_EVENT"), "Queue · NEW_EVENT");
+  assert.equal(label("IMPORT" as ScriptKind, "import:3"), "import:3");
+  assert.equal(label("IMPORT" as ScriptKind, ""), "");
 });
 
 test("a run's duration reads in milliseconds, then seconds, then minutes", () => {

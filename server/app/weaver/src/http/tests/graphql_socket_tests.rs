@@ -247,11 +247,11 @@ async fn deleting_an_api_key_closes_only_the_sockets_that_key_opened() {
     let deleted_key = "deleted-integration-key";
     server
         .db
-        .insert_api_key("kept", &hash_api_key(kept_key), "control")
+        .insert_api_key("kept", &hash_api_key(kept_key), CallerScope::Control)
         .unwrap();
     let deleted_id = server
         .db
-        .insert_api_key("deleted", &hash_api_key(deleted_key), "control")
+        .insert_api_key("deleted", &hash_api_key(deleted_key), CallerScope::Control)
         .unwrap();
 
     let mut kept_by_init = server
@@ -334,7 +334,7 @@ async fn sockets_are_refused_to_pages_from_other_origins() {
     let key = "origin-check-key";
     server
         .db
-        .insert_api_key("origin", &hash_api_key(key), "read")
+        .insert_api_key("origin", &hash_api_key(key), CallerScope::Read)
         .unwrap();
     let init = serde_json::json!({ "api_key": key });
 
@@ -459,7 +459,7 @@ async fn read_key_socket(server: &SocketServer, key: &str) -> Client {
 fn insert_read_key(server: &SocketServer, key: &str) {
     server
         .db
-        .insert_api_key(key, &hash_api_key(key), "read")
+        .insert_api_key(key, &hash_api_key(key), CallerScope::Read)
         .unwrap();
 }
 

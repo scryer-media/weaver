@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_torrents::torrents::service::cross_seed::CrossSeedRefusal;
+
 use super::*;
+use crate::jobs::class::CrossSeedAsker;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
@@ -877,8 +881,9 @@ async fn the_trackers_a_torrent_comes_with_are_the_torrents() {
 
 // Added, replaced and removed trackers are written where the torrent's
 // trackers live, reach its session, and are what a restart starts with. A
-// tracker an edit names that the torrent did not list is the operator's;
-// one it listed keeps who named it.
+// tracker an edit names that the torrent did not list is the operator's; one
+// it listed is theirs once they add it, and keeps who named it when the list
+// is replaced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tracker_edits_outlive_a_restart() {
     let a = "http://a.invalid/announce";
@@ -898,7 +903,26 @@ async fn tracker_edits_outlive_a_restart() {
         .await
         .unwrap();
 
-    // Added tiers go after the last; a tracker it lists is left out.
+    // The whole list given back with one more names only the one more.
+    rig.service
+        .replace_trackers(job_id, vec![(0, a.into()), (1, b.into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, a.into(), torrent), (1, b.into(), operator)]
+    );
+    rig.service
+        .remove_trackers(job_id, &[b.into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, a.into(), torrent)]
+    );
+
+    // Added tiers go after the last; a tracker it lists stays where it is,
+    // and is the operator's.
     rig.service
         .add_trackers(
             job_id,
@@ -909,7 +933,7 @@ async fn tracker_edits_outlive_a_restart() {
     assert_eq!(
         listed_trackers(&rig.service, job_id).await,
         [
-            (0, a.into(), torrent),
+            (0, a.into(), operator),
             (1, b.into(), operator),
             (2, c.into(), operator)
         ]
@@ -926,7 +950,7 @@ async fn tracker_edits_outlive_a_restart() {
         listed_trackers(&rig.service, job_id).await,
         [
             (0, c.into(), operator),
-            (1, a.into(), torrent),
+            (1, a.into(), operator),
             (2, d.into(), operator)
         ]
     );
@@ -991,6 +1015,140 @@ async fn tracker_edits_outlive_a_restart() {
         only_c
     );
     again.stop().await;
+}
+
+// A tracker at a private address that the torrent's file names is the
+// operator's once they add it: listed once and where it was, so written and
+// so held by its session, and so after a restart. The others stay the
+// torrent's, and neither the whole list given back nor what another file of
+// the torrent names changes who named any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_tracker_the_operator_adds_is_theirs() {
+    let own = "http://192.168.7.7:6969/announce";
+    let other = "http://192.168.7.8:6969/announce";
+    let (torrent, operator) = (NamedBy::Torrent, NamedBy::Operator);
+    // d 8:announce <own> 13:announce-list l l <own> <other> e e ...
+    let rest = plain("listed", 9);
+    let mut bytes = b"d".to_vec();
+    bstr(&mut bytes, b"announce");
+    bstr(&mut bytes, own.as_bytes());
+    bstr(&mut bytes, b"announce-list");
+    bytes.extend_from_slice(b"ll");
+    bstr(&mut bytes, own.as_bytes());
+    bstr(&mut bytes, other.as_bytes());
+    bytes.extend_from_slice(b"ee");
+    bytes.extend_from_slice(&rest[1..]);
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(bytes.clone()))
+        })
+        .await
+        .unwrap();
+    let as_filed = [(0, own.into(), torrent), (0, other.into(), torrent)];
+    assert_eq!(listed_trackers(&rig.service, job_id).await, as_filed);
+
+    // The same URL, written otherwise.
+    rig.service
+        .add_trackers(
+            job_id,
+            vec![vec![" HTTP://192.168.7.7:6969/announce ".into()]],
+        )
+        .await
+        .unwrap();
+    let taken = [(0, own.into(), operator), (0, other.into(), torrent)];
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+
+    rig.service
+        .replace_trackers(job_id, vec![(0, own.into()), (0, other.into())])
+        .await
+        .unwrap();
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+    // Its file offered again, which names both.
+    let offered = rig
+        .service
+        .cross_seed_asked(bytes, None, CrossSeedAsker::OPERATOR, Reached::default())
+        .await;
+    assert!(
+        matches!(offered.came, Err(CrossSeedRefusal::AlreadyHeld(held)) if held == job_id),
+        "{:?}",
+        offered.came
+    );
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+
+    let tracker = |url: &str| weaver_torrent::Url::parse(url).unwrap();
+    let held = [vec![
+        weaver_torrent::tracker::Tracker::operator(tracker(own)),
+        weaver_torrent::tracker::Tracker::torrent(tracker(other)),
+    ]];
+    assert_eq!(
+        handle_of(&rig.service, job_id)
+            .await
+            .shared()
+            .tracker_tiers(),
+        held
+    );
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert_eq!(listed_trackers(&again, job_id).await, taken);
+    // Several torrents at once, as one add.
+    let outcome = again
+        .add_trackers_many(&[job_id], &[vec![other.into()]])
+        .await;
+    assert_eq!(outcome.get(&job_id), Some(&Ok(())));
+    assert_eq!(
+        listed_trackers(&again, job_id).await,
+        [(0, own.into(), operator), (0, other.into(), operator)]
+    );
+    again.stop().await;
+}
+
+// A tracker on loopback that the torrent's file names hears nothing. Once
+// the operator adds it, it hears one `started`, and `stopped` as the
+// torrent stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_tracker_the_operator_adds_hears_one_started() {
+    let peer = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 9);
+    let (url, answered) = answering_tracker(peer).await;
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(announcing(
+            &plain("refused", 4),
+            &url,
+        ))))
+        .await
+        .unwrap();
+    trackers_once(&rig.service, job_id, |announces| announces[0].fails > 0).await;
+    assert!(answered.borrow().is_empty());
+
+    rig.service
+        .add_trackers(job_id, vec![vec![url.clone()]])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, url, NamedBy::Operator)]
+    );
+    rig.service.reannounce(job_id).await.unwrap();
+    announces_answered(&rig.service, job_id).await;
+    rig.service.reannounce(job_id).await.unwrap();
+    answered
+        .clone()
+        .wait_for(|answered| answered.len() == 2)
+        .await
+        .unwrap();
+    announces_answered(&rig.service, job_id).await;
+    rig.service.stop().await;
+    let heard: Vec<Told> = answered.borrow().iter().map(|(event, _)| *event).collect();
+    assert_eq!(heard, [Told::Started, Told::Regular, Told::Stopped]);
 }
 
 // A tracker edit picks the rule the torrent's trackers now match, and a
@@ -1214,7 +1372,7 @@ async fn a_reannounce_reaches_the_tracker_now() {
 // and the counters it carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Heard {
-    pub(super) event: Option<String>,
+    pub(super) event: Told,
     key: String,
     peer_id: String,
     pub(super) downloaded: u64,
@@ -1232,7 +1390,7 @@ impl Heard {
         };
         let count = |name: &str| field(name).unwrap().parse().unwrap();
         Self {
-            event: field("event"),
+            event: Told::of(field("event").as_deref()),
             key: field("key").unwrap(),
             peer_id: field("peer_id").unwrap(),
             downloaded: count("downloaded"),
@@ -1329,10 +1487,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     let (url, mut announces) = heard_tracker(&[]).await;
     let (rig, job_id, data, _, _) = seeding_beside_a_taken_name().await;
     tracked(&rig.service, job_id, &url).await;
-    assert_eq!(
-        next_event(&mut announces).await.event.as_deref(),
-        Some("started")
-    );
+    assert_eq!(next_event(&mut announces).await.event, Told::Started);
     announces_answered(&rig.service, job_id).await;
 
     let free = rig.dir.path().join("free");
@@ -1353,18 +1508,18 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
     // The run that ended and the run that began each tell the tracker on
     // their own, so it may read the two in either order.
     let mut between = [
-        next_event(&mut announces).await.event.unwrap(),
-        next_event(&mut announces).await.event.unwrap(),
+        next_event(&mut announces).await.event,
+        next_event(&mut announces).await.event,
     ];
     between.sort();
-    assert_eq!(between, ["started", "stopped"]);
+    assert_eq!(between, [Told::Started, Told::Stopped]);
     announces_answered(&rig.service, job_id).await;
     rig.service.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
 }
 
 // The next announce heard that carries an event.
@@ -1373,7 +1528,7 @@ pub(super) async fn next_event(
 ) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
-        if heard.event.is_some() {
+        if heard.event != Told::Regular {
             return heard;
         }
     }
@@ -1399,15 +1554,15 @@ async fn a_paused_and_resumed_torrent_keeps_its_key_and_peer_id() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
 
     rig.service.pause(job_id).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     rig.service.resume(job_id).await.unwrap();
     let again = next_event(&mut announces).await;
-    assert_eq!(again.event.as_deref(), Some("started"));
+    assert_eq!(again.event, Told::Started);
 
     assert_eq!(stopped.identity(), started.identity());
     assert_eq!(again.identity(), started.identity());
@@ -1435,7 +1590,7 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert!(started.peer_id.starts_with("-WV"), "{started:?}");
     // No announce waits for its answer, so the stop below owes `stopped`.
     announces_answered(&rig.service, job_id).await;
@@ -1475,10 +1630,10 @@ async fn a_rule_saved_later_renames_a_running_torrent() {
     rig.service.follow_routes().await;
 
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     let again = next_event(&mut announces).await;
-    assert_eq!(again.event.as_deref(), Some("started"));
+    assert_eq!(again.event, Told::Started);
     assert!(again.peer_id.starts_with("-qB5300-"), "{again:?}");
     // The torrent's own bytes after the prefix are kept; the two shapes
     // escape them differently, so they are compared unescaped.
@@ -1540,7 +1695,7 @@ async fn a_torrent_with_every_file_unwanted_starts_and_stops_and_never_completes
     let mut published = rig.service.inner.published.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!(
         (started.left, started.downloaded, started.uploaded),
         (160, 0, 0)
@@ -1568,10 +1723,13 @@ async fn a_torrent_with_every_file_unwanted_starts_and_stops_and_never_completes
     }
     let events: Vec<_> = after
         .iter()
-        .filter_map(|heard| heard.event.as_deref())
+        .filter_map(|heard| heard.event.named())
         .collect();
-    assert_eq!(events, ["stopped"], "{after:?}");
-    let stopped = after.iter().find(|heard| heard.event.is_some()).unwrap();
+    assert_eq!(events, [Told::Stopped], "{after:?}");
+    let stopped = after
+        .iter()
+        .find(|heard| heard.event != Told::Regular)
+        .unwrap();
     assert_eq!(
         (stopped.left, stopped.downloaded, stopped.uploaded),
         (160, 0, 0)
@@ -1635,7 +1793,7 @@ async fn finished_by_ignoring() -> FinishedByIgnoring {
     let mut settled = rig.service.inner.settled.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!(
         (started.left, started.downloaded, started.uploaded),
         (data.len() as u64, 0, 0)
@@ -1717,10 +1875,13 @@ async fn a_torrent_whose_missing_files_are_set_ignored_finishes_without_complete
     }
     let events: Vec<_> = after
         .iter()
-        .filter_map(|heard| heard.event.as_deref())
+        .filter_map(|heard| heard.event.named())
         .collect();
-    assert_eq!(events, ["stopped"], "{after:?}");
-    let stopped = after.iter().find(|heard| heard.event.is_some()).unwrap();
+    assert_eq!(events, [Told::Stopped], "{after:?}");
+    let stopped = after
+        .iter()
+        .find(|heard| heard.event != Told::Regular)
+        .unwrap();
     assert_eq!((stopped.left, stopped.downloaded), (half, half));
     assert_eq!(stopped.identity(), started.identity());
 }
@@ -1789,7 +1950,7 @@ async fn an_ignored_file_wanted_again_downloads_and_completes_once() {
     let handle = handle_of(&rig.service, job_id).await;
     handle.wait_until_completed().await.unwrap();
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     assert_eq!(
         (completed.left, completed.downloaded),
         (0, data.len() as u64)
@@ -1819,9 +1980,9 @@ async fn an_ignored_file_wanted_again_downloads_and_completes_once() {
     seeding.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
 }
 
 // A private torrent with nothing in hand, every file then set ignored, has
@@ -1861,7 +2022,7 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
     let mut settled = rig.service.inner.settled.subscribe();
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     assert_eq!((started.left, started.downloaded), (data.len() as u64, 0));
     started_accepted(&rig.service, job_id).await;
 
@@ -1909,7 +2070,7 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
         .await
         .unwrap();
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     assert_eq!(
         (completed.left, completed.downloaded),
         (0, data.len() as u64)
@@ -1934,9 +2095,9 @@ async fn a_torrent_that_wants_nothing_completes_without_completed_and_completes_
     seeding.stop().await;
     let mut after = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        after.extend(heard.event);
+        after.extend(heard.event.named());
     }
-    assert_eq!(after, ["stopped"], "only the shutdown's");
+    assert_eq!(after, [Told::Stopped], "only the shutdown's");
     rig.db.admitted_so_far().await;
     assert_eq!(
         rig.db
@@ -1963,7 +2124,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     tracked(&rig.service, job, &url).await;
     rig.service.resume(job).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     announces_answered(&rig.service, job).await;
 
     let mut settings = rig.service.settings();
@@ -1999,7 +2160,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job).await.unwrap();
     let next = announces.recv().await.unwrap();
-    assert_eq!(next.event, None);
+    assert_eq!(next.event, Told::Regular);
     assert_eq!(next.identity(), started.identity());
     rig.service.stop().await;
 }
@@ -2034,7 +2195,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     let old = handle_of(&rig.service, job_id).await;
     old.wait_until_completed().await.unwrap();
     let before = old.totals();
@@ -2042,7 +2203,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     // The old session's `completed` is answered before the move, so the new
     // session owes none and nothing of the old one's is under way.
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     announces_answered(&rig.service, job_id).await;
 
     rig.routes.route(TorrentScope::Default, 2);
@@ -2055,7 +2216,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     assert!(announces.try_recv().is_err());
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert_eq!(
         (again.downloaded, again.uploaded),
@@ -2089,7 +2250,7 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
     rig.service.stop().await;
     let mut stopped = Vec::new();
     while let Ok(heard) = announces.try_recv() {
-        if heard.event.as_deref() == Some("stopped") {
+        if heard.event == Told::Stopped {
             stopped.push(heard);
         }
     }
@@ -2135,13 +2296,13 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     let old = handle_of(&rig.service, job_id).await;
     old.wait_until_completed().await.unwrap();
     let before = old.totals();
     assert_eq!(before.downloaded_bytes, data.len() as u64);
     let completed = next_event(&mut announces).await;
-    assert_eq!(completed.event.as_deref(), Some("completed"));
+    assert_eq!(completed.event, Told::Completed);
     announces_answered(&rig.service, job_id).await;
     let first = session_of(&rig.service, job_id).await;
 
@@ -2155,7 +2316,7 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
     assert!(announces.try_recv().is_err());
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert_eq!(
         (again.downloaded, again.uploaded),
@@ -2165,12 +2326,16 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
 
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     assert_eq!(stopped.downloaded, before.downloaded_bytes);
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
 }
 
@@ -2195,7 +2360,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
 
     // A move is not a start: the tracker answered `started`, so the new
@@ -2205,7 +2370,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     started_accepted(&rig.service, job_id).await;
 
@@ -2213,11 +2378,15 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     // remove.
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
 }
 
@@ -2245,7 +2414,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let started = next_event(&mut announces).await;
-    assert_eq!(started.event.as_deref(), Some("started"));
+    assert_eq!(started.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
     let before = session_of(&rig.service, job_id).await;
 
@@ -2253,7 +2422,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     rig.service.follow_routes().await;
     rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
-    assert_eq!(again.event, None);
+    assert_eq!(again.event, Told::Regular);
     assert_eq!(again.identity(), started.identity());
     assert!(!Arc::ptr_eq(
         &session_of(&rig.service, job_id).await,
@@ -2266,11 +2435,15 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
     // remove.
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
     assert_eq!(stopped.identity(), started.identity());
     rig.service.stop().await;
     while let Ok(heard) = announces.try_recv() {
-        assert_eq!(heard.event, None, "the tracker heard more: {heard:?}");
+        assert_eq!(
+            heard.event,
+            Told::Regular,
+            "the tracker heard more: {heard:?}"
+        );
     }
     network.shutdown().await;
 }
@@ -2295,11 +2468,11 @@ async fn a_torrent_removed_and_added_again_takes_a_new_identity() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let first = next_event(&mut announces).await;
-    assert_eq!(first.event.as_deref(), Some("started"));
+    assert_eq!(first.event, Told::Started);
     started_accepted(&rig.service, job_id).await;
     rig.service.remove(job_id, false).await.unwrap();
     let stopped = next_event(&mut announces).await;
-    assert_eq!(stopped.event.as_deref(), Some("stopped"));
+    assert_eq!(stopped.event, Told::Stopped);
 
     let job_id = rig
         .service
@@ -2312,7 +2485,7 @@ async fn a_torrent_removed_and_added_again_takes_a_new_identity() {
     tracked(&rig.service, job_id, &url).await;
     rig.service.resume(job_id).await.unwrap();
     let second = next_event(&mut announces).await;
-    assert_eq!(second.event.as_deref(), Some("started"));
+    assert_eq!(second.event, Told::Started);
     assert_ne!(second.key, first.key);
     assert_ne!(second.peer_id, first.peer_id);
     rig.service.stop().await;

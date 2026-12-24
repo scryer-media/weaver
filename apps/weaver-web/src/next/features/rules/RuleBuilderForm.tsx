@@ -27,6 +27,7 @@ import {
   addOutput,
   availableHeads,
   conditionProblems,
+  entryKey,
   everyHeadChosen,
   fieldOf,
   headOf,
@@ -35,7 +36,6 @@ import {
   outputProblems,
   removeCondition,
   removeOutput,
-  RUN_SCRIPT,
   setConditionComparison,
   setConditionField,
   setConditionValue,
@@ -64,11 +64,6 @@ export type RuleBuilderFormProps = {
 
 /** Every control of a row fills its cell. */
 const CELL = "w-full min-w-0 disabled:text-wv-disabled";
-
-/** The select value of a field; the name alone can stand in both sections. */
-function fieldKey(field: { section: string; name: string }): string {
-  return `${field.section}.${field.name}`;
-}
 
 /** A field's short texts as chips, with an entry that adds one more. */
 function TextEntry({
@@ -361,8 +356,8 @@ function ConditionControls({
   };
   // The subject's fields come first, whatever the schema's order.
   const fields = [
-    ...schema.fields.filter((entry) => entry.section === "SUBJECT"),
-    ...schema.fields.filter((entry) => entry.section === "FACTS"),
+    ...schema.fields.filter(({ entry }) => entry.section === "SUBJECT"),
+    ...schema.fields.filter(({ entry }) => entry.section === "FACTS"),
   ];
 
   const operandControl = () => {
@@ -394,11 +389,11 @@ function ConditionControls({
             placeholder={
               condition.value === ""
                 ? valueLabel
-                : choiceLabel(t, field.name, condition.value)
+                : choiceLabel(t, field.entry.name, condition.value)
             }
             options={field.choices.map((choice) => ({
               value: choice,
-              label: choiceLabel(t, field.name, choice),
+              label: choiceLabel(t, field.entry.name, choice),
             }))}
             onChange={setValue}
             disabled={disabled}
@@ -424,7 +419,7 @@ function ConditionControls({
             options={[...new Set([...field.choices, ...condition.values])].map(
               (choice) => ({
                 value: choice,
-                label: choiceLabel(t, field.name, choice),
+                label: choiceLabel(t, field.entry.name, choice),
               }),
             )}
             onChange={(values) =>
@@ -436,7 +431,7 @@ function ConditionControls({
           />
         ) : (
           <TextEntry
-            key={fieldKey(condition)}
+            key={entryKey(field.entry)}
             id={`${id}-value`}
             label={valueLabel}
             values={condition.values}
@@ -457,29 +452,21 @@ function ConditionControls({
     <>
       <Select
         label={t("next.rules.builder.field")}
-        value={fieldKey(condition)}
+        value={condition.entry === null ? "" : entryKey(condition.entry)}
         placeholder={
-          condition.name === ""
+          condition.entry === null
             ? t("next.rules.builder.field")
-            : fieldLabel(t, condition.name)
+            : fieldLabel(t, condition.entry.name)
         }
-        options={fields.map((entry) => ({
-          value: fieldKey(entry),
+        options={fields.map(({ entry }) => ({
+          value: entryKey(entry),
           label: fieldLabel(t, entry.name),
           group: groups[entry.section],
         }))}
         onChange={(value) => {
-          const chosen = fields.find((entry) => fieldKey(entry) === value);
+          const chosen = fields.find(({ entry }) => entryKey(entry) === value);
           if (chosen !== undefined) {
-            onChange(
-              setConditionField(
-                model,
-                row,
-                chosen.section,
-                chosen.name,
-                schema,
-              ),
-            );
+            onChange(setConditionField(model, row, chosen.entry, schema));
           }
         }}
         disabled={disabled}
@@ -559,7 +546,7 @@ function OutputControls({
           />
         );
       case "TEXT":
-        return head.name === RUN_SCRIPT ? (
+        return head.name === "RUN_SCRIPT" ? (
           <Select
             label={valueLabel}
             value={output.value}
@@ -618,7 +605,11 @@ function OutputControls({
             label: headLabel(t, entry.name),
           }),
         )}
-        onChange={(value) => onChange(setOutputHead(model, row, value, schema))}
+        onChange={(value) => {
+          if (value !== "") {
+            onChange(setOutputHead(model, row, value, schema));
+          }
+        }}
         disabled={disabled}
         className={
           head?.destructive && !disabled

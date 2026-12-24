@@ -1480,19 +1480,24 @@ export const nextEl: LocaleDictionary = {
     "Το αρχείο που λήφθηκε δεν μπορεί να χρησιμοποιηθεί.",
   "next.scriptRuntime.error.disk":
     "Δεν ήταν δυνατή η ανάγνωση ή η εγγραφή στον κατάλογο δεδομένων.",
-  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "Το αρχείο ξεπερνά τα 4 MiB.",
   "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
-    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+    "Δεν είναι αρχείο διαμόρφωσης SABnzbd, NZBGet ή qBittorrent.",
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
-    "The config file belongs to another client.",
-  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+    "Το αρχείο διαμόρφωσης ανήκει σε άλλον πελάτη.",
+  "next.refusal.CLIENT_CONFIG_INVALID":
+    "Δεν είναι δυνατή η ανάγνωση του αρχείου διαμόρφωσης.",
   "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
-    "The path mapping is not valid.",
-  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
-  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
-  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
-  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
-  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
+    "Η αντιστοίχιση διαδρομών δεν είναι έγκυρη.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "Το αρχείο είναι πολύ μεγάλο.",
+  "next.refusal.TORRENT_IMPORT_INVALID":
+    "Δεν είναι δυνατή η ανάγνωση των αρχείων του torrent.",
+  "next.refusal.TORRENT_IMPORT_FAILED":
+    "Η εισαγωγή απέτυχε. Δείτε το αρχείο καταγραφής.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST":
+    "Το αίτημα εισαγωγής δεν είναι έγκυρο.",
+  "next.refusal.REAUTH_REQUIRED":
+    "Επιβεβαιώστε ξανά τον κωδικό σας για να το κάνετε αυτό.",
   "next.refusal.SCRIPT_RUNTIME_BUSY":
     "Εγκαθίσταται ή αφαιρείται αυτή τη στιγμή.",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Είναι ήδη εγκατεστημένο.",
@@ -1858,7 +1863,7 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Απόδοση",
   "next.firstRun.stepDone": "Τέλος",
   "next.firstRun.skipSetup": "Παράλειψη ρύθμισης",
-  "next.firstRun.skip": "Skip",
+  "next.firstRun.skip": "Παράλειψη",
   "next.firstRun.back": "Πίσω",
   "next.firstRun.continue": "Συνέχεια",
   "next.firstRun.saving": "Αποθήκευση…",
@@ -1888,182 +1893,196 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.categories.remove": "Αφαίρεση {{name}}",
   "next.firstRun.categories.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση της κατηγορίας: {{message}}",
-  "next.firstRun.import.title": "Import",
-  "next.firstRun.import.limits": "Speed limits",
-  "next.firstRun.import.torrentSettings": "Torrent settings",
-  "next.firstRun.import.alreadyAdded": "Already added",
-  "next.firstRun.import.added": "Added",
-  "next.firstRun.import.notAFolder": "Not a folder",
-  "next.firstRun.import.scriptNotValid": "Not valid",
-  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.title": "Εισαγωγή",
+  "next.firstRun.import.limits": "Όρια ταχύτητας",
+  "next.firstRun.import.torrentSettings": "Ρυθμίσεις torrent",
+  "next.firstRun.import.alreadyAdded": "Έχει ήδη προστεθεί",
+  "next.firstRun.import.added": "Προστέθηκε",
+  "next.firstRun.import.notAFolder": "Δεν είναι φάκελος",
+  "next.firstRun.import.scriptNotValid": "Μη έγκυρο",
+  "next.firstRun.import.scriptAmbiguous": "Πολλά σενάρια",
   "next.firstRun.import.pathMapFrom":
-    'Enter the client\'s folder as a full path without "..".',
-  "next.firstRun.import.alreadySet": "Already set",
-  "next.firstRun.import.addScripts": "Add imported scripts",
-  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
-  "next.firstRun.import.skip.ownInterface": "Web interface and API",
-  "next.firstRun.import.skip.notification": "Notifications",
-  "next.firstRun.import.skip.noPlanField": "No matching setting",
-  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
-  "next.firstRun.import.skip.incomplete": "Incomplete entries",
-  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
-  "next.firstRun.import.skip.notASetting": "Not a setting",
-  "next.firstRun.import.skip.unknownKey": "Unknown settings",
-  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
-  "next.firstRun.import.setting.listenPort": "Listen port",
-  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
-  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+    "Εισαγάγετε τον φάκελο του πελάτη ως πλήρη διαδρομή χωρίς «..».",
+  "next.firstRun.import.alreadySet": "Έχει ήδη οριστεί",
+  "next.firstRun.import.addScripts": "Προσθήκη εισαγόμενων σεναρίων",
+  "next.firstRun.import.skip.queueOrHistory": "Ουρά και ιστορικό",
+  "next.firstRun.import.skip.ownInterface": "Διεπαφή ιστού και API",
+  "next.firstRun.import.skip.notification": "Ειδοποιήσεις",
+  "next.firstRun.import.skip.noPlanField": "Καμία αντίστοιχη ρύθμιση",
+  "next.firstRun.import.skip.noMatchingTrigger":
+    "Κανένα αντίστοιχο έναυσμα σεναρίου",
+  "next.firstRun.import.skip.incomplete": "Ελλιπείς καταχωρίσεις",
+  "next.firstRun.import.skip.ignoredByClient":
+    "Δεν χρησιμοποιείται από τον πελάτη",
+  "next.firstRun.import.skip.notASetting": "Δεν είναι ρύθμιση",
+  "next.firstRun.import.skip.unknownKey": "Άγνωστες ρυθμίσεις",
+  "next.firstRun.import.skip.unsupportedValue": "Μη υποστηριζόμενες τιμές",
+  "next.firstRun.import.setting.listenPort": "Θύρα ακρόασης",
+  "next.firstRun.import.setting.ratioLimit": "Όριο αναλογίας",
+  "next.firstRun.import.setting.seedingLimit": "Όριο χρόνου seeding (λεπτά)",
   "next.firstRun.import.setting.inactiveSeedingLimit":
-    "Inactive seeding time limit (minutes)",
-  "next.firstRun.import.setting.limitAction": "Action at limit",
-  "next.firstRun.import.setting.limitMatch": "Limits to reach",
-  "next.firstRun.import.skip.externalCommand": "External commands",
-  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+    "Όριο χρόνου αδρανούς seeding (λεπτά)",
+  "next.firstRun.import.setting.limitAction": "Ενέργεια στο όριο",
+  "next.firstRun.import.setting.limitMatch": "Όρια προς επίτευξη",
+  "next.firstRun.import.skip.externalCommand": "Εξωτερικές εντολές",
+  "next.firstRun.import.skip.noWeaverSetting": "Καμία ρύθμιση στο Weaver",
   "next.firstRun.import.refused.SERVER_NOT_VALID":
-    "Weaver cannot use this server's settings.",
+    "Το Weaver δεν μπορεί να χρησιμοποιήσει τις ρυθμίσεις αυτού του διακομιστή.",
   "next.firstRun.import.refused.FOLDER_MISSING":
-    "The folder is not on this server.",
-  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
+    "Ο φάκελος δεν βρίσκεται σε αυτόν τον διακομιστή.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "Η διαδρομή δεν είναι φάκελος.",
   "next.firstRun.import.refused.FOLDER_UNREADABLE":
-    "The folder cannot be read.",
+    "Δεν είναι δυνατή η ανάγνωση του φακέλου.",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
-    "Weaver uses one scripts folder, and another was saved.",
+    "Το Weaver χρησιμοποιεί έναν φάκελο σεναρίων και έχει αποθηκευτεί άλλος.",
   "next.firstRun.import.refused.FOLDER_ALREADY_SET":
-    "Weaver has another folder set, and kept it.",
+    "Στο Weaver έχει οριστεί άλλος φάκελος και διατηρήθηκε.",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
-    "Weaver cannot use this category name.",
+    "Το Weaver δεν μπορεί να χρησιμοποιήσει αυτό το όνομα κατηγορίας.",
   "next.firstRun.import.refused.SCRIPT_MISSING":
-    "The script is not in the scripts folder.",
+    "Το σενάριο δεν βρίσκεται στον φάκελο σεναρίων.",
   "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
-    "{{candidates}} scripts in the scripts folder have this name.",
+    "{{candidates}} σενάρια στον φάκελο σεναρίων έχουν αυτό το όνομα.",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
-    "Weaver cannot use this script.",
+    "Το Weaver δεν μπορεί να χρησιμοποιήσει αυτό το σενάριο.",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
-    "The config does not say which queue event runs the script.",
+    "Η διαμόρφωση δεν αναφέρει ποιο συμβάν της ουράς εκτελεί το σενάριο.",
   "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
-    "A script job has one trigger, and this one was added with another.",
+    "Μια εργασία σεναρίου έχει ένα έναυσμα και αυτή προστέθηκε με άλλο.",
   "next.firstRun.import.refused.LISTEN_PORT_PINNED":
-    "The environment sets the listen port.",
-  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
-  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
-  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+    "Η θύρα ακρόασης ορίζεται από το περιβάλλον.",
+  "next.firstRun.import.invalid.NOT_BASE64": "Το αρχείο δεν έφτασε ακέραιο.",
+  "next.firstRun.import.invalid.NOT_UTF8": "Το αρχείο δεν είναι κείμενο UTF-8.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "Μια γραμμή είναι πολύ μεγάλη.",
   "next.firstRun.import.invalid.NEWER_VERSION":
-    "The file is from a newer version of the client.",
+    "Το αρχείο προέρχεται από νεότερη έκδοση του πελάτη.",
   "next.firstRun.import.invalid.MALFORMED":
-    "The file is not a valid config file.",
+    "Το αρχείο δεν είναι έγκυρο αρχείο διαμόρφωσης.",
   "next.firstRun.import.invalid.SECTION_TOO_DEEP":
-    "Sections are nested too deeply.",
-  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
+    "Οι ενότητες έχουν υπερβολικά βαθιά ένθεση.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "Ένα όνομα είναι πολύ μεγάλο.",
   "next.firstRun.import.invalid.TOO_MANY_KEYS":
-    "The file has too many settings.",
+    "Το αρχείο έχει πάρα πολλές ρυθμίσεις.",
   "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
-    "A value that refers to others grows too long.",
+    "Μια τιμή που παραπέμπει σε άλλες γίνεται πολύ μεγάλη.",
   "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
-    "The categories file is not valid JSON.",
+    "Το αρχείο κατηγοριών δεν είναι έγκυρο JSON.",
   "next.firstRun.import.invalid.TOO_MANY_SERVERS":
-    "The file has too many servers.",
+    "Το αρχείο έχει πάρα πολλούς διακομιστές.",
   "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
-    "The file has too many categories.",
+    "Το αρχείο έχει πάρα πολλές κατηγορίες.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
-    "The file has too many scripts.",
+    "Το αρχείο έχει πάρα πολλά σενάρια.",
   "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
-    "The file has too many script options.",
-  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
-  "next.torrentImport.title": "Import",
-  "next.torrentImport.pathMap": "Path mapping",
-  "next.torrentImport.usable": "Usable",
-  "next.torrentImport.notMapped": "Not mapped",
-  "next.torrentImport.finalNotKnown": "Final folder not known",
-  "next.torrentImport.categoryUnknown": "Not in Weaver",
-  "next.torrentImport.noMetadata": "No metadata",
-  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
-  "next.torrentImport.goalMet": "Goal met: {{action}}",
-  "next.torrentImport.selected": "Selected",
-  "next.torrentImport.selectNone": "Select none",
-  "next.torrentImport.progress": "{{done}} of {{total}}",
-  "next.torrentImport.none": "No .fastresume files in this folder",
+    "Το αρχείο έχει πάρα πολλές επιλογές σεναρίων.",
+  "next.firstRun.import.atLine": "Γραμμή {{line}}: {{reason}}",
+  "next.torrentImport.title": "Εισαγωγή",
+  "next.torrentImport.pathMap": "Αντιστοίχιση διαδρομών",
+  "next.torrentImport.usable": "Αξιοποιήσιμο",
+  "next.torrentImport.notMapped": "Χωρίς αντιστοίχιση",
+  "next.torrentImport.finalNotKnown": "Άγνωστος τελικός φάκελος",
+  "next.torrentImport.categoryUnknown": "Δεν υπάρχει στο Weaver",
+  "next.torrentImport.noMetadata": "Χωρίς μεταδεδομένα",
+  "next.torrentImport.unfinishedNames": "Αρχεία προς μετονομασία: {{count}}",
+  "next.torrentImport.goalMet": "Ο στόχος επιτεύχθηκε: {{action}}",
+  "next.torrentImport.selected": "Επιλεγμένα",
+  "next.torrentImport.selectNone": "Αποεπιλογή όλων",
+  "next.torrentImport.progress": "{{done}} από {{total}}",
+  "next.torrentImport.none":
+    "Δεν υπάρχουν αρχεία .fastresume σε αυτόν τον φάκελο",
   "next.torrentImport.fileUnreadable":
-    "The file cannot be read. Choose the folder again.",
+    "Δεν είναι δυνατή η ανάγνωση του αρχείου. Επιλέξτε ξανά τον φάκελο.",
   "next.torrentImport.pathMapFrom":
-    'Enter qBittorrent\'s folder as a full path without "..".',
+    "Εισαγάγετε τον φάκελο του qBittorrent ως πλήρη διαδρομή χωρίς «..».",
   "next.torrentImport.pathMapTo":
-    'Enter the folder on this server as a full path without "..".',
+    "Εισαγάγετε τον φάκελο σε αυτόν τον διακομιστή ως πλήρη διαδρομή χωρίς «..».",
   "next.torrentImport.invalid.NOT_BENCODE":
-    "The file is not a qBittorrent file.",
+    "Το αρχείο δεν είναι αρχείο qBittorrent.",
   "next.torrentImport.invalid.NOT_A_DICTIONARY":
-    "The file does not hold a torrent's data.",
-  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+    "Το αρχείο δεν περιέχει τα δεδομένα ενός torrent.",
+  "next.torrentImport.invalid.TOO_DEEP":
+    "Το αρχείο έχει υπερβολικά βαθιά ένθεση.",
   "next.torrentImport.invalid.TOO_MANY":
-    "The file has more entries than Weaver reads.",
-  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
+    "Το αρχείο έχει περισσότερες καταχωρίσεις από όσες διαβάζει το Weaver.",
+  "next.torrentImport.invalid.MISSING_KEY": "Από το αρχείο λείπει μια τιμή.",
   "next.torrentImport.invalid.WRONG_TYPE":
-    "The file has a value of the wrong type.",
-  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
+    "Το αρχείο έχει μια τιμή λανθασμένου τύπου.",
+  "next.torrentImport.invalid.NOT_UTF8":
+    "Το αρχείο έχει κείμενο που δεν είναι UTF-8.",
   "next.torrentImport.invalid.INVALID_VALUE":
-    "The file has a value that is not valid.",
+    "Το αρχείο έχει μια τιμή που δεν είναι έγκυρη.",
   "next.torrentImport.invalid.INFO_HASH_MISMATCH":
-    "The .fastresume and .torrent files are of different torrents.",
+    "Τα αρχεία .fastresume και .torrent ανήκουν σε διαφορετικά torrent.",
   "next.torrentImport.refused.STILL_REMOVING":
-    "Weaver is still removing this torrent.",
-  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+    "Το Weaver αφαιρεί ακόμη αυτό το torrent.",
+  "next.torrentImport.refused.NOT_MAPPED":
+    "Καμία αντιστοίχιση διαδρομών δεν καλύπτει τον φάκελό του.",
   "next.torrentImport.refused.FINAL_NOT_MAPPED":
-    "No path mapping covers its final folder.",
+    "Καμία αντιστοίχιση διαδρομών δεν καλύπτει τον τελικό φάκελό του.",
   "next.torrentImport.refused.FOLDER_MISSING":
-    "Its folder is not on this server.",
-  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+    "Ο φάκελός του δεν βρίσκεται σε αυτόν τον διακομιστή.",
+  "next.torrentImport.refused.NOT_A_FOLDER":
+    "Η διαδρομή του δεν είναι φάκελος.",
   "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
-    "A file has a priority Weaver does not know.",
+    "Ένα αρχείο έχει προτεραιότητα που δεν γνωρίζει το Weaver.",
   "next.torrentImport.refused.INVALID_NAME":
-    "A file has a name Weaver cannot use.",
+    "Ένα αρχείο έχει όνομα που δεν μπορεί να χρησιμοποιήσει το Weaver.",
   "next.torrentImport.refused.NAME_TAKEN":
-    "A file cannot be renamed: the name is taken.",
+    "Δεν είναι δυνατή η μετονομασία ενός αρχείου: το όνομα χρησιμοποιείται ήδη.",
   "next.torrentImport.refused.LINKED_PATH":
-    "A file to rename is in a linked folder.",
+    "Ένα αρχείο προς μετονομασία βρίσκεται σε συνδεδεμένο φάκελο.",
   "next.torrentImport.refused.SHARED_FILE":
-    "Another torrent uses a file to rename.",
-  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+    "Άλλο torrent χρησιμοποιεί ένα αρχείο προς μετονομασία.",
+  "next.torrentImport.refused.RENAME_FAILED":
+    "Δεν ήταν δυνατή η μετονομασία ενός αρχείου.",
   "next.torrentImport.refused.EXECUTABLE_FILE":
-    "It has an executable file, which the settings refuse.",
-  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+    "Έχει ένα εκτελέσιμο αρχείο, το οποίο απορρίπτουν οι ρυθμίσεις.",
+  "next.torrentImport.refused.UNNAMED": "Το torrent δεν έχει όνομα.",
   "next.torrentImport.refused.FILES_LEAVING":
-    "Its files are being removed with another torrent.",
-  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
-  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
-  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
-  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
-  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
-  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+    "Τα αρχεία του αφαιρούνται μαζί με άλλο torrent.",
+  "next.torrentImport.refused.TORRENTS_DISABLED":
+    "Τα torrent είναι απενεργοποιημένα.",
+  "next.torrentImport.refused.INVALID_TORRENT": "Το torrent δεν είναι έγκυρο.",
+  "next.torrentImport.refused.STOPPING": "Το Weaver τερματίζεται.",
+  "next.torrentImport.refused.FAILED":
+    "Η εισαγωγή απέτυχε. Δείτε το αρχείο καταγραφής.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Συνδεθείτε ξανά.",
+  "next.torrentImport.access.INVALID_API_KEY":
+    "Το κλειδί API δεν είναι έγκυρο.",
   "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
-    "The browser session could not be verified. Reload the page.",
-  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
-  "next.firstRun.import.schedule.serverOn": "Turn on server",
-  "next.firstRun.import.schedule.serverOff": "Turn off server",
-  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
-  "next.firstRun.import.schedule.resumeAll": "Resume all",
-  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+    "Δεν ήταν δυνατή η επαλήθευση της συνεδρίας του προγράμματος περιήγησης. Φορτώστε ξανά τη σελίδα.",
+  "next.torrentImport.access.FORBIDDEN": "Απαιτείται πρόσβαση διαχειριστή.",
+  "next.firstRun.import.schedule.serverOn": "Ενεργοποίηση διακομιστή",
+  "next.firstRun.import.schedule.serverOff": "Απενεργοποίηση διακομιστή",
+  "next.firstRun.import.schedule.everyHour": "Κάθε ώρα στις :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Συνέχιση όλων",
+  "next.firstRun.import.schedule.scanWatchFolder":
+    "Σάρωση φακέλου παρακολούθησης",
   "next.firstRun.import.schedule.removeFailed":
-    "Remove failed downloads and their files",
+    "Αφαίρεση αποτυχημένων λήψεων και των αρχείων τους",
   "next.firstRun.import.schedule.removeCompleted":
-    "Remove completed downloads from history",
-  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
-  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
-  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
-  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
-  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
-  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+    "Αφαίρεση ολοκληρωμένων λήψεων από το ιστορικό",
+  "next.firstRun.import.schedule.fetchFeeds": "Λήψη ροών RSS",
+  "next.firstRun.import.schedule.noWeaverAction": "Καμία ενέργεια στο Weaver",
+  "next.firstRun.import.schedule.serverNotSaved":
+    "Ο διακομιστής δεν προστέθηκε",
+  "next.firstRun.import.schedule.scriptNotValid": "Μη έγκυρο σενάριο",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Πολλά σενάρια",
+  "next.firstRun.import.schedule.scriptMissing": "Το σενάριο λείπει",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
-    "Weaver has no action that does this.",
+    "Το Weaver δεν έχει ενέργεια που να το κάνει αυτό.",
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
-    "The server is not saved in Weaver.",
+    "Ο διακομιστής δεν είναι αποθηκευμένος στο Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
-    "The file has too many schedules.",
-  "next.firstRun.interests.title": "What are you interested in?",
-  "next.firstRun.network.title": "Proxies, VPN and routes",
-  "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.now": "Set up now",
-  "next.firstRun.addAnother": "Add another",
-  "next.firstRun.torrentImport.title": "Import torrents",
-  "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
+    "Το αρχείο έχει πάρα πολλά χρονοπρογράμματα.",
+  "next.firstRun.interests.title": "Τι σας ενδιαφέρει;",
+  "next.firstRun.network.title": "Proxy, VPN και διαδρομές",
+  "next.firstRun.trackers.title": "Ιδιωτικοί tracker",
+  "next.firstRun.gate.now": "Ρύθμιση τώρα",
+  "next.firstRun.addAnother": "Προσθήκη άλλου",
+  "next.firstRun.torrentImport.title": "Εισαγωγή torrent",
+  "next.firstRun.scripts.saveFailed":
+    "Δεν ήταν δυνατή η αποθήκευση των σεναρίων: {{message}}",
   "next.firstRun.done.title": "Είστε έτοιμοι",
   "next.firstRun.done.providers": "Πάροχοι",
   "next.firstRun.done.noProvider":
@@ -2683,12 +2702,12 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "Κόμβοι εκκίνησης DHT",
   "next.torrents.unpack": "Αποσυμπίεση",
   "next.torrents.unpackInherit": "Κληρονομείται",
-  "next.torrents.contentLayout": "Content layout",
-  "next.torrents.layoutWeaver": "Weaver folder",
-  "next.torrents.layoutOriginal": "Original",
-  "next.torrents.layoutSubfolder": "Create subfolder",
-  "next.torrents.layoutNoSubfolder": "Don't create subfolder",
-  "next.torrents.incompleteDir": "Incomplete folder",
+  "next.torrents.contentLayout": "Διάταξη περιεχομένου",
+  "next.torrents.layoutWeaver": "Φάκελος Weaver",
+  "next.torrents.layoutOriginal": "Αρχική",
+  "next.torrents.layoutSubfolder": "Δημιουργία υποφακέλου",
+  "next.torrents.layoutNoSubfolder": "Χωρίς δημιουργία υποφακέλου",
+  "next.torrents.incompleteDir": "Φάκελος ημιτελών",
   "next.torrents.portInvalid": "Μια θύρα είναι από 1 έως 65535.",
   "next.torrents.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση των ρυθμίσεων torrent.",
@@ -3884,7 +3903,7 @@ export const nextEl: LocaleDictionary = {
   "next.posting.start": "Έναρξη",
   "next.posting.profileName": "Όνομα προφίλ",
   "next.posting.field.groups": "Ομάδες ειδήσεων",
-  "next.posting.field.from": "From",
+  "next.posting.field.from": "Αποστολέας (From)",
   "next.posting.field.domain": "Τομέας Message-ID",
   "next.posting.field.obfuscation": "Συσκότιση",
   "next.posting.field.articleBytes": "Μέγεθος άρθρου",
@@ -4227,8 +4246,6 @@ export const nextEl: LocaleDictionary = {
     "Το κείμενο του κανόνα είναι πολύ μεγάλο.",
   "next.refusal.RULE_FIELD_UNKNOWN":
     "Ο κανόνας διαβάζει πεδίο που δεν έχει αυτός ο διακομιστής.",
-  "next.refusal.RULE_OUTPUT_UNKNOWN":
-    "Ο κανόνας ορίζει ενέργεια που δεν έχει αυτός ο διακομιστής.",
   "next.refusal.RULE_NAME_TAKEN": "Άλλος κανόνας έχει αυτό το όνομα.",
   "next.refusal.RULE_NAME_INVALID": "Το όνομα δεν μπορεί να χρησιμοποιηθεί.",
   "next.refusal.RULE_LIMIT_REACHED": "Δεν μπορούν να προστεθούν άλλοι κανόνες.",
@@ -4367,30 +4384,31 @@ export const nextEl: LocaleDictionary = {
     "Ένα webhook μπορεί να έχει το πολύ {{limit}} κεφαλίδες.",
   "next.webhooks.header.VALUE_MISSING": "Εισαγάγετε τιμή κεφαλίδας.",
   "next.refusal.FEED_ROUTE_IN_USE":
-    "The webhook {{webhook}} uses this feed's route.",
-  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
+    "Το webhook {{webhook}} χρησιμοποιεί τη διαδρομή αυτής της ροής.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "Αυτό το webhook δεν υπάρχει πλέον.",
   "next.refusal.WEBHOOK_LIMIT_REACHED":
-    "There can be at most {{limit}} webhooks.",
-  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
+    "Μπορούν να υπάρχουν το πολύ {{limit}} webhook.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Εισαγάγετε ένα όνομα.",
   "next.refusal.WEBHOOK_NAME_LENGTH":
-    "The name is longer than {{limit}} characters.",
-  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
-  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
-  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
-  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+    "Το όνομα ξεπερνά τους {{limit}} χαρακτήρες.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Επιλέξτε τουλάχιστον ένα συμβάν.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED":
+    "Το Weaver δεν ενεργοποιεί ποτέ το συμβάν {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "Αυτή η διαδρομή δεν υπάρχει πλέον.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "Το πρότυπο δεν είναι έγκυρο.",
   "next.refusal.WEBHOOK_ADDRESS_INVALID":
-    "Enter a valid HTTP or HTTPS address.",
-  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+    "Εισαγάγετε μια έγκυρη διεύθυνση HTTP ή HTTPS.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "Μια κεφαλίδα δεν είναι έγκυρη.",
   "next.refusal.WEBHOOK_USERNAME_INVALID":
-    "The user name cannot hold a colon or a control character.",
+    "Το όνομα χρήστη δεν μπορεί να περιέχει άνω και κάτω τελεία ή χαρακτήρα ελέγχου.",
   "next.refusal.WEBHOOK_BASIC_LENGTH":
-    "The user name or password is longer than {{limit}} bytes.",
+    "Το όνομα χρήστη ή ο κωδικός ξεπερνά τα {{limit}} byte.",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+    "Το μυστικό υπογραφής πρέπει να έχει από {{minimum}} έως {{maximum}} byte μετά την αποκωδικοποίηση από base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
-    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+    "Γράψτε το μυστικό υπογραφής σε base64, με ή χωρίς whsec_ μπροστά.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
-    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
+    "Τα webhook δεν αποθηκεύονται όσο το κλειδί κρυπτογράφησης υπάρχει μόνο στη μνήμη. Ρυθμίστε έναν χώρο κλειδιών ή ορίστε το WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Η σύνδεση απέτυχε.",
   "next.oauth.apps": "Συνδεδεμένες εφαρμογές",
   "next.oauth.empty": "Δεν υπάρχουν συνδεδεμένες εφαρμογές.",
@@ -4656,6 +4674,8 @@ export const nextEl: LocaleDictionary = {
   "next.shares.outcome.SESSION_REFUSED": "Ο διακομιστής απέρριψε τη συνεδρία",
   "next.shares.outcome.ACCESS_DENIED":
     "Ο λογαριασμός δεν επιτρέπεται να χρησιμοποιήσει τον κοινόχρηστο φάκελο",
+  "next.shares.outcome.WRITE_REFUSED":
+    "Ο λογαριασμός δεν επιτρέπεται να γράψει στον κοινόχρηστο φάκελο",
   "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
     "Ο διακομιστής δεν προσφέρει κρυπτογράφηση",
   "next.shares.outcome.ENCRYPTION_REQUIRED":
@@ -4666,4 +4686,71 @@ export const nextEl: LocaleDictionary = {
     "Οι απαντήσεις του διακομιστή δεν περνούν τον έλεγχο υπογραφής",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Ο διακομιστής παραβίασε το πρωτόκολλο SMB",
+  "next.shares.failure.ACCESS_DENIED_PATH":
+    "Ο διακομιστής αρνήθηκε την πρόσβαση στο {{path}}",
+  "next.shares.failure.SHARE_GONE":
+    "Η κατηγορία δεν στέλνει πλέον σε αυτόν τον κοινόχρηστο φάκελο",
+  "next.shares.failure.NAME_INVALID":
+    "Ο κοινόχρηστος φάκελος δεν δέχεται το όνομα",
+  "next.shares.failure.VERIFY_FAILED":
+    "Το αρχείο στον κοινόχρηστο φάκελο διαφέρει από της εργασίας",
+  "next.shares.failure.LOCAL_READ":
+    "Δεν ήταν δυνατή η ανάγνωση αρχείου στον υπολογιστή του Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Ο διακομιστής έδωσε απρόσμενη απάντηση",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Λείπει αρχείο ή φάκελος από τον κοινόχρηστο φάκελο",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Άλλο αρχείο στον κοινόχρηστο φάκελο έχει το όνομα",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Στον κοινόχρηστο φάκελο υπάρχει αρχείο στη θέση φακέλου",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Στον κοινόχρηστο φάκελο υπάρχει φάκελος στη θέση αρχείου",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Ένας φάκελος στον κοινόχρηστο φάκελο δεν είναι κενός",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει σκληρούς συνδέσμους",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει αντιγραφή αρχείων",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Οι διαδρομές βρίσκονται σε διαφορετικούς τόμους",
+  "next.shares.failure.TOO_LARGE":
+    "Το αρχείο είναι πολύ μεγάλο για τον διακομιστή",
+  "next.shares.failure.RESUME_REFUSED":
+    "Η μεταφόρτωση δεν μπορεί να συνεχιστεί",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Η αποθηκευμένη θέση της μεταφόρτωσης δεν διαβάζεται",
+  "next.shares.failure.IS_A_LINK":
+    "Στον κοινόχρηστο φάκελο υπάρχει σύνδεσμος στη θέση αρχείου",
+  "next.shares.failure.SHORT_WRITE":
+    "Ο διακομιστής έγραψε λιγότερα από όσα έλαβε",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει την άμεση εγγραφή αρχείων στον δίσκο",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Ο κοινόχρηστος φάκελος δεν υποστηρίζει αραιά αρχεία",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει δέσμευση χώρου",
+  "next.refusal.NAME_TAKEN": "Το όνομα χρησιμοποιείται ήδη.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Εισαγάγετε όνομα.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Εισαγάγετε διακομιστή.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Εισαγάγετε μόνο το όνομα ή τη διεύθυνση του διακομιστή.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Η θύρα πρέπει να είναι από 1 έως 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Εισαγάγετε κοινόχρηστο φάκελο.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Το όνομα του κοινόχρηστου φακέλου δεν μπορεί να έχει κάθετο.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Εισαγάγετε όνομα χρήστη.",
+  "next.refusal.SMB_SHARE_NOT_FOUND":
+    "Ο κοινόχρηστος φάκελος δεν υπάρχει πλέον.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Η κατηγορία {{category}} στέλνει τις εργασίες της σε αυτόν τον κοινόχρηστο φάκελο.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Δεν ήταν δυνατή η αποθήκευση του κωδικού πρόσβασης.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Δεν ήταν δυνατή η ανάγνωση του αποθηκευμένου κωδικού πρόσβασης.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Ο φάκελος στον κοινόχρηστο φάκελο δεν είναι έγκυρος.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Επιλέξτε αποθηκευμένο κοινόχρηστο φάκελο ή διακομιστή, όχι και τα δύο.",
 };

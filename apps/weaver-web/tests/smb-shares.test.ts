@@ -7,11 +7,14 @@ import test from "node:test";
 import {
   foundHost,
   hostSharesInput,
+  jobFailureText,
   NEW_SMB_SHARE,
   outcomeKey,
   parseSmbAddress,
   pickedShare,
   serverName,
+  sendFailureKey,
+  sentFile,
   shareDestInput,
   shareDestText,
   shareLocation,
@@ -20,12 +23,17 @@ import {
   smbAddress,
   smbShareForm,
   smbShareInput,
+  testResultText,
+  type OutputShare,
+  type ShareSendFailureCode,
   type SmbAddressProblem,
   type SmbSearchOutcome,
   type SmbShare,
   type SmbShareOutcome,
 } from "../src/lib/smb-shares.ts";
+import { refusalMessage } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { englishTranslate } from "./english-translate.ts";
 
 const SAVED: SmbShare = {
   id: 4,
@@ -40,14 +48,60 @@ const SAVED: SmbShare = {
   verifyUploads: true,
 };
 
+const PLACE: OutputShare = {
+  host: "tower.lan",
+  port: 445,
+  share: "media",
+  path: "",
+};
+
 test("a job's place on a share reads as a file manager takes it", () => {
   assert.equal(
-    shareLocation({ host: "tower.lan", share: "media", path: "tv/Show.S01" }),
+    shareLocation({ ...PLACE, path: "tv/Show.S01" }),
     "\\\\tower.lan\\media\\tv\\Show.S01",
   );
+  assert.equal(shareLocation(PLACE), "\\\\tower.lan\\media");
+});
+
+test("the place names the port only where it is not the usual one", () => {
+  for (const [host, port, place] of [
+    ["tower.lan", 445, "\\\\tower.lan\\media"],
+    ["tower.lan", null, "\\\\tower.lan\\media"],
+    ["tower.lan", 1445, "\\\\tower.lan:1445\\media"],
+    ["fd00::7", 1445, "\\\\[fd00::7]:1445\\media"],
+  ] as const) {
+    assert.equal(shareLocation({ ...PLACE, host, port }), place);
+  }
+});
+
+test("a sent file is named by its folders and placed on the share", () => {
+  const share = { ...PLACE, port: 1445, path: "tv/Show" };
+  const folder = "//tower.lan:1445/media/tv/Show";
+  assert.deepEqual(
+    sentFile(share, folder, {
+      name: "notes.txt",
+      path: `${folder}/extras/notes.txt`,
+      sizeBytes: 5,
+    }),
+    {
+      name: "extras/notes.txt",
+      path: "\\\\tower.lan:1445\\media\\tv\\Show\\extras\\notes.txt",
+      sizeBytes: 5,
+    },
+  );
+  const elsewhere = { name: "a.mkv", path: "/complete/Show/a.mkv" };
+  assert.equal(sentFile(share, folder, elsewhere), elsewhere);
+});
+
+test("a refused test says which folder, and nothing for the share's root", () => {
+  const text = (outcome: SmbShareOutcome, folder: string | null) =>
+    testResultText(englishTranslate, { outcome, folder });
+  const refused = nextEn["next.shares.outcome.WRITE_REFUSED"];
+  assert.equal(text("WRITE_REFUSED", "library/tv"), `${refused}: library/tv`);
+  assert.equal(text("WRITE_REFUSED", ""), refused);
   assert.equal(
-    shareLocation({ host: "tower.lan", share: "media", path: "" }),
-    "\\\\tower.lan\\media",
+    text("SIGN_IN_REFUSED", null),
+    nextEn["next.shares.outcome.SIGN_IN_REFUSED"],
   );
 });
 
@@ -140,16 +194,18 @@ test("a category's destination is cleared by choosing no share", () => {
   assert.equal(shareDestText({ shareId: 9, folder: "tv" }, [SAVED]), "#9/tv");
 });
 
+const schema = readFileSync(
+  new URL("../../../api/graphql/schema.graphql", import.meta.url),
+  "utf8",
+);
+
+const values = (name: string) => {
+  const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
+  assert.ok(body, `${name} is in the schema`);
+  return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
+};
+
 test("every outcome the API answers has a sentence", () => {
-  const schema = readFileSync(
-    new URL("../../../api/graphql/schema.graphql", import.meta.url),
-    "utf8",
-  );
-  const values = (name: string) => {
-    const body = schema.split(`enum ${name} {`)[1]?.split("\n}")[0];
-    assert.ok(body, `${name} is in the schema`);
-    return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((match) => match[1]!);
-  };
   for (const outcome of [
     ...values("SmbShareTestOutcome"),
     ...values("SmbServerSearchOutcome"),
@@ -165,6 +221,72 @@ test("a refused session and required encryption are told apart from the rest", (
   assert.equal(
     told("ENCRYPTION_REQUIRED"),
     "The server requires encryption, which needs an account",
+  );
+});
+
+test("every cause of a failed send has a sentence", () => {
+  const codes = values("ShareSendFailureCode") as ShareSendFailureCode[];
+  assert.ok(codes.length > 0);
+  for (const code of codes) {
+    const key = sendFailureKey(code);
+    assert.ok(nextEn[key], `${code}: ${key}`);
+  }
+});
+
+test("a failed job says its cause, and the server's text when it has none", () => {
+  const error = "could not send the files to the share: the server said so";
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "ACCESS_DENIED", file: null },
+    }),
+    "The account may not use the share",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "ACCESS_DENIED", file: "done/Show/one.mkv" },
+    }),
+    "The server refused access to done/Show/one.mkv",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "VERIFY_FAILED", file: "season/one.mkv" },
+    }),
+    "The file on the share differs from the job's: season/one.mkv",
+  );
+  assert.equal(
+    jobFailureText(englishTranslate, { error, failure: null }),
+    error,
+  );
+  assert.equal(jobFailureText(englishTranslate, { error }), error);
+  assert.equal(jobFailureText(englishTranslate, { error: null }), null);
+  assert.equal(
+    jobFailureText(englishTranslate, {
+      error,
+      failure: { code: "LATER" as ShareSendFailureCode, file: null },
+    }),
+    error,
+  );
+});
+
+test("a share in use says which category sends to it", () => {
+  const message = "the server's own words";
+  assert.equal(
+    refusalMessage(englishTranslate, {
+      message,
+      graphQLErrors: [
+        {
+          message,
+          extensions: {
+            code: "SMB_SHARE_IN_USE",
+            params: { category: "tv" },
+          },
+        },
+      ],
+    }),
+    "The category tv sends its jobs to this share.",
   );
 });
 

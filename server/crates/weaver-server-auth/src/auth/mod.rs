@@ -33,7 +33,9 @@ pub use paired_devices::{
     DevicePlatform, LAST_SEEN_INTERVAL_SECS, MAX_PAIRED_DEVICES, PairedDevice, PairedDeviceQueries,
 };
 pub use passkeys::{PasskeyError, PasskeyRefusal, Passkeys, StoredPasskey};
-pub use password::{MIN_PASSWORD_CHARS, check_password_length, hash_password, verify_password};
+pub use password::{
+    MIN_PASSWORD_CHARS, PasswordError, check_password_length, hash_password, verify_password,
+};
 pub use repository::{AuthCredentials, BrowserSession, SignInMethod};
 pub use service::{
     Claims, JWT_TTL_SECS, JwtError, SETUP_CODE_ALPHABET, SETUP_CODE_LENGTH, SETUP_CODE_MARKER,

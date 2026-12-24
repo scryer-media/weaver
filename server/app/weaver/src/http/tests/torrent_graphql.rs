@@ -187,7 +187,7 @@ pub(super) async fn endpoint_over(
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(KEY),
         id: 1,
-        scope: "admin".to_owned(),
+        scope: CallerScope::Admin,
     });
     let schema = build_schema(SchemaContext {
         handle: handle.handle.clone(),

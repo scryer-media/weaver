@@ -16,8 +16,9 @@ use crate::auth::{
     AdminGuard, FreshAdminGuard, generate_api_key, graphql_error, hash_api_key, invalid_input,
 };
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::Database;
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, SigningKeys};
+use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, ApiKeyRow, SigningKeys};
 
 #[derive(Default)]
 pub(crate) struct AuthMutation;
@@ -35,37 +36,32 @@ impl AuthMutation {
         let db = ctx.data::<Database>()?;
         let raw_key = generate_api_key();
         let key_hash = hash_api_key(&raw_key);
-        let scope_str = match scope {
-            ApiKeyScope::Read => "read",
-            ApiKeyScope::Control => "control",
-            ApiKeyScope::Admin => "admin",
-        };
         let db = db.clone();
         let name_clone = name.clone();
         let id = spawn_blocking_with(
-            move || db.insert_api_key(&name_clone, &key_hash, scope_str),
+            move || db.insert_api_key(&name_clone, &key_hash, scope.into()),
             state_error,
         )
         .await?;
         ctx.data::<ApiKeyCache>()?.upsert(ApiKeyAuthRow {
             key_hash,
             id,
-            scope: scope_str.to_string(),
+            scope: scope.into(),
         });
 
-        info!(id, name = %name, scope = scope_str, "API key created");
+        info!(id, name = %name, scope = ?scope, "API key created");
 
         Ok(CreateApiKeyResult {
-            key: ApiKey {
+            key: ApiKey::from(ApiKeyRow {
                 id,
                 name,
-                scope,
+                scope: scope.into(),
                 created_at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_millis() as f64,
+                    .as_millis() as i64,
                 last_used_at: None,
-            },
+            }),
             raw_key,
         })
     }
@@ -82,21 +78,7 @@ impl AuthMutation {
         }
         let db = ctx.data::<Database>()?.clone();
         let rows = spawn_blocking_with(move || db.list_api_keys(), state_error).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| ApiKey {
-                id: row.id,
-                name: row.name,
-                scope: match row.scope.as_str() {
-                    "read" => ApiKeyScope::Read,
-                    "control" | "integration" => ApiKeyScope::Control,
-                    "admin" => ApiKeyScope::Admin,
-                    _ => ApiKeyScope::Control,
-                },
-                created_at: row.created_at as f64 * 1000.0,
-                last_used_at: row.last_used_at.map(|value| value as f64 * 1000.0),
-            })
-            .collect())
+        Ok(rows.into_iter().map(ApiKey::from).collect())
     }
     /// Set the address Weaver listens on, applied at the next restart.
     ///
@@ -115,7 +97,7 @@ impl AuthMutation {
         let security = ctx.data::<RuntimeSecurityConfig>()?;
         if matches!(security.bind_address_source, BindAddressSource::Environment) {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 "WEAVER_HTTP_BIND_ADDRESS is set in this deployment's environment, \
                  which takes precedence; change it there instead",
             ));
@@ -185,13 +167,13 @@ impl AuthMutation {
         enabled: bool,
     ) -> Result<crate::auth::types::McpServerStatus> {
         use weaver_server_core::security::{
-            ENV_MCP_ENABLED, RuntimeSecurityConfig, SETTING_MCP_ENABLED,
+            ENV_MCP_ENABLED, RuntimeSecurityConfig, SETTING_MCP_ENABLED, StoredSwitch,
         };
 
         let security = ctx.data::<RuntimeSecurityConfig>()?;
         if security.mcp_enabled_env.is_some() {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 format!(
                     "{ENV_MCP_ENABLED} is set in this deployment's environment, which takes \
                  precedence; change it there instead"
@@ -206,7 +188,7 @@ impl AuthMutation {
         spawn_blocking_with(
             move || {
                 saving.save_stored_mcp_enabled(enabled, || {
-                    db.set_setting(SETTING_MCP_ENABLED, if enabled { "true" } else { "false" })
+                    db.set_setting(SETTING_MCP_ENABLED, StoredSwitch::stored(enabled))
                 })
             },
             state_error,
@@ -333,7 +315,7 @@ impl AuthMutation {
         }
         if security.trust_env_pinned {
             return Err(graphql_error(
-                "ENV_PINNED",
+                RefusalCode::EnvPinned,
                 "WEAVER_TRUSTED_CIDRS is set in this deployment's environment, which takes \
                  precedence; change it there instead",
             ));
@@ -439,7 +421,8 @@ impl AuthMutation {
         if username.is_empty() || password.is_empty() {
             return Err(invalid_input("username and password must not be empty"));
         }
-        crate::auth::check_password_length(&password).map_err(invalid_input)?;
+        crate::auth::check_password_length(&password)
+            .map_err(|error| invalid_input(error.to_string()))?;
         let permit = weaver_server_core::auth::service::password_work_permit()
             .map_err(|message| crate::auth::guards::graphql_error("AUTH_BUSY", message))?;
         // Hashing fails only inside Weaver: a salt or argon2 fault.
@@ -448,7 +431,7 @@ impl AuthMutation {
                 let _permit = permit;
                 crate::auth::hash_password(&password)
             },
-            |message| graphql_error("INTERNAL", message),
+            |error| graphql_error("INTERNAL", error.to_string()),
         )
         .await?;
         let db = ctx.data::<Database>()?.clone();
@@ -498,7 +481,8 @@ impl AuthMutation {
         current_password: String,
         new_password: String,
     ) -> Result<bool> {
-        crate::auth::check_password_length(&new_password).map_err(invalid_input)?;
+        crate::auth::check_password_length(&new_password)
+            .map_err(|error| invalid_input(error.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         let auth_cache = ctx.data::<crate::auth::LoginAuthCache>()?.clone();
         let db2 = db.clone();
@@ -521,7 +505,7 @@ impl AuthMutation {
                     ));
                 }
                 crate::auth::hash_password(&new_password)
-                    .map_err(|message| graphql_error("INTERNAL", message))
+                    .map_err(|error| graphql_error("INTERNAL", error.to_string()))
             },
             |error| error,
         )

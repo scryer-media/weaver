@@ -105,7 +105,7 @@ fn job_files_test_router(
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key("session-token"),
         id: 9_998,
-        scope: "admin".to_string(),
+        scope: CallerScope::Admin,
     });
     let session_token = SessionToken(Arc::new("browser-session-token".to_string()));
     let request_auth = RequestAuthContext {
@@ -166,6 +166,7 @@ fn nzbget_history_row(
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -283,7 +284,7 @@ fn nzbget_test_router_with_base_url(
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key("session-token"),
         id: 9_999,
-        scope: "admin".to_string(),
+        scope: CallerScope::Admin,
     });
     let rss = weaver_server_api::RssService::new(handle.clone(), config.clone(), db.clone());
     let watch_folder = weaver_server_core::watch_folder::WatchFolderService::new(
@@ -339,12 +340,12 @@ async fn post_nzbget_xmlrpc(app: Router, body: &str, auth_value: &str) -> (Statu
     (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
-fn api_key_cache(raw_key: &str, scope: &str) -> ApiKeyCache {
+fn api_key_cache(raw_key: &str, scope: CallerScope) -> ApiKeyCache {
     let cache = ApiKeyCache::default();
     cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(raw_key),
         id: 42,
-        scope: scope.to_string(),
+        scope,
     });
     cache
 }
@@ -430,6 +431,7 @@ fn nzbget_test_job(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -452,6 +454,8 @@ fn nzbget_test_job(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 2,
         completed_files: 1,
@@ -902,6 +906,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -920,6 +925,8 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 2,
         health: 999,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -2349,7 +2356,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
     db.insert_api_key(
         "fixture-readonly",
         &hash_api_key("fixture-readonly-key"),
-        "readonly",
+        CallerScope::Read,
     )
     .unwrap();
     let readonly = router

@@ -24,6 +24,7 @@ use weaver_server_db::persistence::sql_runtime::{
 use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
+use crate::code::UploadErrorCode;
 use crate::model::{
     FIRST_SETTLED_CODE, JobFailure, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS,
     MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
@@ -343,7 +344,9 @@ fn outline_from_row(row: &SqlRow) -> Result<UploadOutline, StateError> {
             reposts: count(row, "reposts")?,
             elapsed_ms: count(row, "elapsed_ms")?,
         },
-        error_code: row.opt_text("error_code")?,
+        error_code: row
+            .opt_text("error_code")?
+            .map(UploadErrorCode::from_stored),
         has_password: row.opt_i64("password_in_nzb")?.is_some(),
         private: row.opt_bool("private")?.unwrap_or(false),
         total_pieces: row

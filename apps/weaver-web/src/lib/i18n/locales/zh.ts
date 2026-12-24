@@ -85,7 +85,7 @@ const zh: LocaleDictionary = {
   "upload.priorityHigh": "高",
   "upload.removeFile": "移除文件",
   "upload.rejected": "上传被服务器拒绝。",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired": "暂存的上传已过期。请重新添加文件。",
 
   // Jobs page
   "jobs.egressQuotaBadge": "出口配额",

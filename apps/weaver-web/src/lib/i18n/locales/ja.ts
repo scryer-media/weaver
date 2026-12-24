@@ -90,7 +90,8 @@ const ja: LocaleDictionary = {
   "upload.priorityHigh": "高",
   "upload.removeFile": "ファイルを除去",
   "upload.rejected": "アップロードはサーバーに拒否されました。",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "準備済みのアップロードの有効期限が切れました。ファイルをもう一度追加してください。",
 
   // Jobs page
   "jobs.egressQuotaBadge": "送信容量",

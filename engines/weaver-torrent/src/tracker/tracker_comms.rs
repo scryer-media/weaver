@@ -1725,6 +1725,9 @@ pub enum AnnounceErrorKind {
     /// The tracker is on I2P and the route's I2P has no destination yet:
     /// nothing was sent, and it is asked once there is one.
     AwaitsDestination,
+    /// The tracker came with the torrent, or was moved to, and no address
+    /// of it is public, so it was not asked ([`NotPublic`]).
+    NotPublic,
     /// Anything else: no answer, an answer that does not parse, a filtered
     /// address.
     Failed,
@@ -1749,6 +1752,7 @@ impl AnnounceErrorKind {
             Self::AwaitsDestination => false,
             Self::Refused
             | Self::Skipped
+            | Self::NotPublic
             | Self::Failed
             | Self::NoI2p
             | Self::I2p(_)
@@ -1782,6 +1786,8 @@ impl From<&anyhow::Error> for AnnounceError {
         }) || matches!(http, Some(weaver_tunnel::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
         let uncarried = e.chain().any(|c| c.is::<Uncarried>());
+        // The reason may be context on the refusal: read off the error too.
+        let not_public = e.is::<NotPublic>() || e.chain().any(|c| c.is::<NotPublic>());
         let udp = e
             .chain()
             .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
@@ -1808,6 +1814,7 @@ impl From<&anyhow::Error> for AnnounceError {
                 _ if uncarried => AnnounceErrorKind::AwaitsDestination,
                 (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
                 (_, true) => AnnounceErrorKind::Skipped,
+                _ if not_public => AnnounceErrorKind::NotPublic,
                 _ => AnnounceErrorKind::Failed,
             },
             message: format!("{e:#}"),

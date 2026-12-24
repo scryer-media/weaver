@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use thing::{
     Decision, FAILS_UNDER_WITH, INPUT_BYTES, LABEL_LEN, LABELS, MAX_LIMIT, NOTE_LEN, Reason, SHAPE,
-    Seen, Thing, decided, engine, judge, judge_all, judge_on, keep, mixed_rules, mixed_subjects,
-    seen, sized, source, thing as a_thing,
+    Seen, Thing, ThingFact, ThingField, ThingHead, decided, engine, judge, judge_all, judge_on,
+    keep, mixed_rules, mixed_subjects, seen, sized, source, thing as a_thing,
 };
 use weaver_rules::{
     DiagnosticCode, Engine, Failure, Family, Input, Limits, Observation, Outcome,
@@ -29,7 +29,7 @@ fn a_rule_that_matches_decides_and_one_that_does_not_is_no_match() {
         }
     );
     let mut other = a_thing();
-    other.field("name", Scalar::Text("chair".into()));
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
     assert!(matches!(judge_on(SHAPE, &other), Outcome::NoMatch));
 }
 
@@ -55,22 +55,26 @@ fn every_output_reaches_the_family() {
 #[test]
 fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
     let mut input = a_thing();
-    input.fact("free", Observation::Unknown(Reason::NotYet));
-    input.fact("ratio", Observation::Unknown(Reason::Unsupported));
+    input.fact(ThingFact::Free, Observation::Unknown(Reason::NotYet));
+    input.fact(ThingFact::Ratio, Observation::Unknown(Reason::Unsupported));
     // Were it run, this would fail.
     let fails = "keep if { to := 1 / 0; to > input.facts.free }";
     assert!(matches!(judge(fails), Outcome::Failed(Failure::Runtime)));
     let Outcome::Held(facts) = judge_on(fails, &input) else {
         panic!("not held");
     };
-    assert_eq!(facts, [("free", Reason::NotYet)]);
+    assert_eq!(facts, [(ThingFact::Free, Reason::NotYet)]);
     let Outcome::Held(facts) = judge_on("keep if input.facts.free > input.facts.ratio", &input)
     else {
         panic!("not held");
     };
+    // In the order of the catalog.
     assert_eq!(
         facts,
-        [("free", Reason::NotYet), ("ratio", Reason::Unsupported)]
+        [
+            (ThingFact::Ratio, Reason::Unsupported),
+            (ThingFact::Free, Reason::NotYet)
+        ]
     );
     // One that reads neither runs.
     assert_eq!(
@@ -82,7 +86,7 @@ fn a_rule_is_held_while_a_fact_it_reads_is_unknown() {
 #[test]
 fn a_rule_runs_when_a_fact_it_reads_is_absent() {
     let mut input = a_thing();
-    input.fact("free", Observation::Absent);
+    input.fact(ThingFact::Free, Observation::Absent);
     assert_eq!(
         decided(&judge_on("keep if not input.facts.free", &input)),
         &keep()
@@ -128,7 +132,7 @@ fn a_second_rule_under_one_id_is_refused() {
     let codes: Vec<_> = refused[0]
         .diagnostics
         .iter()
-        .map(|found| found.code)
+        .map(|found| found.code())
         .collect();
     assert_eq!(codes, [DiagnosticCode::DuplicateRule]);
     assert_eq!(decided(&judge_all(&engine, &a_thing())[0].outcome), &keep());
@@ -143,7 +147,7 @@ fn a_rule_that_fails_on_one_subject_fails_only_there() {
     ]);
     let mut evaluator = engine.evaluator();
     let mut empty = a_thing();
-    empty.field("size", Scalar::Uint(0));
+    empty.field(ThingField::Size, Scalar::Uint(0));
     let mut out = Vec::new();
     evaluator.judge(&empty, |_| true, &mut out);
     evaluator.judge(&a_thing(), |_| true, &mut out);
@@ -186,38 +190,46 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
     use OutputProblemKind::*;
     let long = |length: usize| "é".repeat(length / 2);
     let cases = [
-        ("keep := 1".to_owned(), "keep", WrongKind),
-        ("keep := null".to_owned(), "keep", WrongKind),
-        ("limit := \"1\"".to_owned(), "limit", WrongKind),
-        ("note := 1".to_owned(), "note", WrongKind),
-        ("labels := \"a\"".to_owned(), "labels", WrongKind),
-        ("labels := [1]".to_owned(), "labels", WrongKind),
-        ("limit := -1".to_owned(), "limit", Negative),
-        ("limit := 0 - 0.5".to_owned(), "limit", Negative),
-        ("limit := 1.5".to_owned(), "limit", NotWhole),
-        (format!("limit := {}", MAX_LIMIT + 1), "limit", TooLarge),
+        ("keep := 1".to_owned(), ThingHead::Keep, WrongKind),
+        ("keep := null".to_owned(), ThingHead::Keep, WrongKind),
+        ("limit := \"1\"".to_owned(), ThingHead::Limit, WrongKind),
+        ("note := 1".to_owned(), ThingHead::Note, WrongKind),
+        ("labels := \"a\"".to_owned(), ThingHead::Labels, WrongKind),
+        ("labels := [1]".to_owned(), ThingHead::Labels, WrongKind),
+        ("limit := -1".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 0 - 0.5".to_owned(), ThingHead::Limit, Negative),
+        ("limit := 1.5".to_owned(), ThingHead::Limit, NotWhole),
+        (
+            format!("limit := {}", MAX_LIMIT + 1),
+            ThingHead::Limit,
+            TooLarge,
+        ),
         (
             "limit := 18446744073709551616".to_owned(),
-            "limit",
+            ThingHead::Limit,
             TooLarge,
         ),
         (
             format!("note := \"{}\"", long(NOTE_LEN + 2)),
-            "note",
+            ThingHead::Note,
             TooLong,
         ),
         (
             format!("labels := [\"{}\"]", long(LABEL_LEN + 2)),
-            "labels",
+            ThingHead::Labels,
             TooLong,
         ),
         (
             format!("labels := [\"a\"{}]", ", \"a\"".repeat(LABELS)),
-            "labels",
+            ThingHead::Labels,
             TooMany,
         ),
-        ("note := \"refused\"".to_owned(), "note", Refused),
-        ("keep := true\nlimit := -1".to_owned(), "limit", Negative),
+        ("note := \"refused\"".to_owned(), ThingHead::Note, Refused),
+        (
+            "keep := true\nlimit := -1".to_owned(),
+            ThingHead::Limit,
+            Negative,
+        ),
     ];
     for (rego, head, kind) in cases {
         let Outcome::Failed(Failure::Output(problem)) = judge(&rego) else {
@@ -238,7 +250,7 @@ fn an_output_the_catalog_does_not_allow_never_decides() {
 fn an_input_over_its_limit_is_not_evaluated() {
     let sized = |size: usize| {
         let mut input = Input::new();
-        input.field("name", Scalar::Text("x".repeat(size).into()));
+        input.field(ThingField::Name, Scalar::Text("x".repeat(size).into()));
         assert_eq!(input.size(), size);
         input
     };
@@ -411,7 +423,7 @@ fn an_evaluator_answers_for_the_subject_it_is_given() {
         "note := input.thing.name",
     ]);
     let mut other = sized(60);
-    other.field("name", Scalar::Text("chair".into()));
+    other.field(ThingField::Name, Scalar::Text("chair".into()));
     let mut evaluator = engine.evaluator();
     let mut out = Vec::new();
     evaluator.judge(&a_thing(), |_| true, &mut out);

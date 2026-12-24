@@ -13,7 +13,7 @@ fn upload_nzb_router(db: Database) -> Router {
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(READ_KEY),
         id: 9_997,
-        scope: "read".to_string(),
+        scope: CallerScope::Read,
     });
     let request_auth = RequestAuthContext {
         db,

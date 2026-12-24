@@ -22,7 +22,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 use weaver_server_composition::jobs::JobsShareSendPersistenceQueries as _;
-use weaver_server_composition::jobs::share_send::{OutputShare, SendWait, ShareSendRow};
+use weaver_server_composition::jobs::share_send::{
+    OutputShare, SendWait, SentFile, ShareSendFailure, ShareSendRow,
+};
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
@@ -37,13 +39,9 @@ const LAST_RETRY: Duration = Duration::from_secs(10 * 60);
 // How much of one file goes to the share between two checkpoints of it.
 const CHECKPOINT_EVERY: u64 = 64 * 1024 * 1024;
 
-// How a send gets a connection to a saved share.
-#[async_trait::async_trait]
-pub trait ShareConnector: Send + Sync {
-    async fn connect(&self, share: &ShareConfig) -> Result<Share, ShareError>;
-}
+pub use crate::shares::ShareConnector;
 
-// Connects over the share's saved route.
+// Connects over the share's saved route, on the routes as they are then.
 pub(crate) struct RoutedShares(pub(crate) crate::SharedPipelineState);
 
 #[async_trait::async_trait]
@@ -179,17 +177,18 @@ impl SendLedger {
         }
     }
 
-    // As `save`, answering once the row is on disk. `None` when the write
-    // could not be queued.
-    fn save_committed(
+    // Marks the job sent and lists its files, answering once both are on disk.
+    // `None` when the write could not be queued.
+    fn save_sent(
         &self,
         db: &crate::Database,
         job_id: JobId,
         row: ShareSendRow,
+        files: Arc<[SentFile]>,
     ) -> Option<oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>> {
         self.notes().row = Some(row.clone());
-        db.try_queue_job_write_committed(job_id, "save_share_send", move |db| {
-            db.save_share_send(job_id, &row)
+        db.try_queue_job_write_committed(job_id, "save_share_sent", move |db| {
+            db.save_share_sent(job_id, &row, files)
         })
         .inspect_err(|error| {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");
@@ -214,6 +213,8 @@ struct JobSend {
     retry_at: Option<Instant>,
     // Attempts in a row that ended waiting with nothing sent.
     fruitless: u32,
+    // Why the send failed, once it has.
+    failure: Option<ShareSendFailure>,
     // The job is being removed: no attempt starts and no end is acted on.
     removing: bool,
 }
@@ -265,6 +266,10 @@ impl ShareSends {
 
     pub(crate) fn output_of(&self, job_id: JobId) -> Option<OutputShare> {
         self.jobs.get(&job_id)?.ledger.output()
+    }
+
+    pub(crate) fn failure_of(&self, job_id: JobId) -> Option<ShareSendFailure> {
+        self.jobs.get(&job_id)?.failure.clone()
     }
 
     pub(crate) fn underway(&self, job_id: JobId) -> bool {
@@ -608,6 +613,7 @@ impl Pipeline {
 
     fn fail_share_send(&mut self, job_id: JobId, failure: &SendFailure) {
         self.share_sends.unqueue(job_id);
+        self.share_sends.jobs.entry(job_id).or_default().failure = Some(failure.into());
         self.pipeline_failure_stages.insert(
             job_id,
             crate::post_processing::model::PipelineFailureStage::Move,

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::{TorrentService, certificate_of, queued, ssl_identity, state_error};
+use super::{StateFault, TorrentService, certificate_of, queued, ssl_identity, state_error};
 use crate::jobs::JobId;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
@@ -477,7 +477,7 @@ impl TorrentService {
     /// deleted follows the rule that matches it now, or none. A torrent
     /// whose rule now names another client goes through its session again
     /// on the tick this wakes.
-    pub async fn reload_tracker_rules(&self) -> Result<(), String> {
+    pub async fn reload_tracker_rules(&self) -> Result<(), StateFault> {
         let rules = self.read_rules().await?;
         self.apply_tracker_rules(rules).await;
         Ok(())
@@ -538,12 +538,12 @@ impl TorrentService {
         self.rules().of(Some(id)).cloned()
     }
 
-    pub async fn load_rules(&self) -> Result<(), String> {
+    pub async fn load_rules(&self) -> Result<(), StateFault> {
         self.install_rules(self.read_rules().await?);
         Ok(())
     }
 
-    async fn read_rules(&self) -> Result<Vec<TrackerRule>, String> {
+    async fn read_rules(&self) -> Result<Vec<TrackerRule>, StateFault> {
         self.db(|db| db.list_tracker_rules())
             .await
             .map_err(state_error)

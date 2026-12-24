@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::{TorrentService, state_error};
+use super::{StateFault, TorrentService, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::persistence::Database;
@@ -285,7 +285,7 @@ fn checkpoints_write(
                     let peers = match peers {
                         Ok(peers) => peers,
                         Err(error) => {
-                            let _ = landed.send(Err(Unwritten::Failed(error.to_string())));
+                            let _ = landed.send(Err(Unwritten::Failed(error.into())));
                             continue;
                         }
                     };
@@ -309,7 +309,7 @@ fn checkpoints_write(
             },
             |_| true,
         );
-        let answer = result.map_err(|error| Unwritten::Failed(error.to_string()));
+        let answer = result.map_err(|error| Unwritten::Failed(error.into()));
         for landed in carried {
             let _ = landed.send(answer.clone());
         }
@@ -367,13 +367,45 @@ pub struct Resume {
 }
 
 // Why a torrent's checkpoint was not written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Unwritten {
     // The writer left it out: its earlier writes wait behind its job's
     // graph checkpoint. Not a failure; it is written at a later tick.
     LeftOut,
     // Its write failed, or could not be made.
-    Failed(String),
+    Failed(StateFault),
+}
+
+// What a write on a torrent's lane of the database's ordered writer saves,
+// as the writer names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaneSave {
+    // Its ledger and peers.
+    Resume,
+    Checkpoint,
+    // Many torrents' checkpoints, in one transaction.
+    Checkpoints,
+    // The failure of a checkpoint is forgotten.
+    CheckpointLetGo,
+    Metainfo,
+    // What its unpacking placed, and how it came out.
+    FinishUnpack,
+    // The mark that its unpacking is over.
+    UnpackOver,
+}
+
+impl LaneSave {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resume => "torrent_resume",
+            Self::Checkpoint => "torrent_checkpoint",
+            Self::Checkpoints => "torrent_checkpoints",
+            Self::CheckpointLetGo => "torrent_checkpoint_let_go",
+            Self::Metainfo => "torrent_metainfo",
+            Self::FinishUnpack => "finish_torrent_unpack",
+            Self::UnpackOver => "torrent_unpack_over",
+        }
+    }
 }
 
 // A write of a torrent's checkpoint, with its ledger and peers when they
@@ -535,18 +567,18 @@ impl TorrentService {
         let lost = Arc::clone(&resume.lost);
         let save = resume_write(job_id, resume);
         let (sent, landed) = oneshot::channel();
-        if let Err(error) =
-            self.inner
-                .db
-                .try_queue_jobs_write(&[job_id], "torrent_resume", move |db, left_out| {
-                    let _ = sent.send(if left_out.contains(&job_id) {
-                        Err(Unwritten::LeftOut)
-                    } else {
-                        save(db).map_err(|error| Unwritten::Failed(state_error(error)))
-                    });
-                    Ok(())
-                })
-        {
+        if let Err(error) = self.inner.db.try_queue_jobs_write(
+            &[job_id],
+            LaneSave::Resume.as_str(),
+            move |db, left_out| {
+                let _ = sent.send(if left_out.contains(&job_id) {
+                    Err(Unwritten::LeftOut)
+                } else {
+                    save(db).map_err(|error| Unwritten::Failed(state_error(error)))
+                });
+                Ok(())
+            },
+        ) {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
         }
         Landing {
@@ -569,12 +601,11 @@ impl TorrentService {
         let job_id = taken.job_id;
         let (write, mut saves) = checkpoints_write(vec![taken]);
         if let Some(write) = write
-            && let Err(error) =
-                self.inner
-                    .db
-                    .try_queue_job_write(job_id, "torrent_checkpoint", move |db| {
-                        write(db, &BTreeSet::new())
-                    })
+            && let Err(error) = self.inner.db.try_queue_job_write(
+                job_id,
+                LaneSave::Checkpoint.as_str(),
+                move |db| write(db, &BTreeSet::new()),
+            )
         {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's checkpoint");
         }
@@ -587,13 +618,14 @@ impl TorrentService {
         let lost = Arc::clone(&resume.lost);
         let save = resume_write(job_id, resume);
         let (sent, landed) = oneshot::channel();
-        if let Err(error) = self
-            .inner
-            .db
-            .try_queue_job_write(job_id, "torrent_resume", move |db| {
-                let _ = sent.send(save(db).map_err(|error| Unwritten::Failed(state_error(error))));
-                Ok(())
-            })
+        if let Err(error) =
+            self.inner
+                .db
+                .try_queue_job_write(job_id, LaneSave::Resume.as_str(), move |db| {
+                    let _ =
+                        sent.send(save(db).map_err(|error| Unwritten::Failed(state_error(error))));
+                    Ok(())
+                })
         {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, error = %error, "could not queue a torrent's save");
         }
@@ -608,7 +640,7 @@ impl TorrentService {
     // written leaves what the database holds unknown, so the next writes
     // all of it. One left out is no failure: nothing is logged for it, and
     // it is due at the next tick, which writes it whole.
-    pub async fn landed(&self, landing: Option<Landing>) -> Result<(), String> {
+    pub async fn landed(&self, landing: Option<Landing>) -> Result<(), StateFault> {
         let Some(Landing {
             job_id,
             landed,
@@ -625,7 +657,7 @@ impl TorrentService {
                 return Ok(());
             }
             Ok(Err(Unwritten::Failed(error))) => Err(error),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error.into()),
         };
         match &result {
             Ok(()) => self
@@ -650,10 +682,11 @@ impl TorrentService {
     pub(super) fn queue_save<T: Send + 'static>(
         &self,
         job_id: JobId,
-        label: &'static str,
+        label: LaneSave,
         save: impl FnOnce(&Database) -> Result<T, StateError> + Send + 'static,
     ) -> oneshot::Receiver<Result<T, StateError>> {
         let (landed, receiver) = oneshot::channel();
+        let label = label.as_str();
         if let Err(error) = self.inner.db.try_queue_job_write(job_id, label, move |db| {
             let _ = landed.send(save(db));
             Ok(())
@@ -713,7 +746,7 @@ impl TorrentService {
                 && let Err(error) =
                     self.inner
                         .db
-                        .try_queue_jobs_write(&jobs, "torrent_checkpoints", write)
+                        .try_queue_jobs_write(&jobs, LaneSave::Checkpoints.as_str(), write)
             {
                 weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), error = %error, "could not queue the torrents' checkpoints");
             }
@@ -762,7 +795,7 @@ impl TorrentService {
             Some(landed) => match landed.await {
                 Ok(Ok(())) => None,
                 Ok(Err(unwritten)) => Some(unwritten),
-                Err(error) => Some(Unwritten::Failed(error.to_string())),
+                Err(error) => Some(Unwritten::Failed(error.into())),
             },
         };
         let Some(unwritten) = unwritten else {

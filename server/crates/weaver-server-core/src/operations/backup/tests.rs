@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::auth::CallerScope;
 use crate::auth::api_keys::AuthApiKeysQueries;
 use crate::bandwidth::persistence::BandwidthPersistenceInternalQueries;
 use crate::bandwidth::queries::BandwidthQueries;
@@ -148,10 +149,11 @@ async fn export_and_import_stable_state_roundtrip() {
     })
     .unwrap();
     let hash = [7u8; 32];
-    src.insert_api_key("integration", &hash, "integration")
+    src.insert_api_key("integration", &hash, CallerScope::Control)
         .unwrap();
     src.insert_job_history(&JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
@@ -331,6 +333,7 @@ fn restore_target_is_not_pristine_with_history() {
     assert!(db.restore_target_is_pristine().unwrap());
     db.insert_job_history(&JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
@@ -577,6 +580,7 @@ async fn a_legacy_bundles_history_attribute_lists_come_back_as_rows() {
     let src = Database::open_in_memory().unwrap();
     let row = |job_id: u64| JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

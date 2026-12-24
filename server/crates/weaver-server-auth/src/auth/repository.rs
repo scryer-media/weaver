@@ -8,6 +8,29 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime};
 pub const SETUP_COMPLETED_SETTING_KEY: &str = "auth.setup_completed_v1";
 pub const SETUP_PENDING_SETTING_KEY: &str = "auth.setup_pending_v1";
 
+// What `SETUP_PENDING_SETTING_KEY` holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupPending {
+    // First-time setup waits for its administrator.
+    Pending,
+}
+
+impl SetupPending {
+    // `None` for a value that says no setup is pending, as an absent one does.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "pending" => Some(Self::Pending),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InitialAuthenticatedSetup {
     pub username: String,
@@ -154,8 +177,8 @@ impl AuthRepositoryQueries for Database {
             SqlRuntime::run_in_transaction(&datastore, "mark_initial_setup_pending", |tx| {
                 Box::pin(async move {
                     for (key, value) in [
-                        (SETUP_PENDING_SETTING_KEY, "pending"),
-                        (weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION, weaver_server_base::security::AUTHENTICATED_POLICY_REVISION),
+                        (SETUP_PENDING_SETTING_KEY, SetupPending::Pending.as_str()),
+                        (weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION, weaver_server_base::security::PolicyRevision::Authenticated.as_str()),
                     ] {
                         tx.execute(
                             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -222,11 +245,11 @@ impl AuthRepositoryQueries for Database {
                     }
                     tx.execute(
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        &[SqlArg::Text(weaver_server_base::security::SETTING_ACCESS_MODE.to_string()), SqlArg::Text("login_required".to_string())],
+                        &[SqlArg::Text(weaver_server_base::security::SETTING_ACCESS_MODE.to_string()), SqlArg::Text(weaver_server_base::security::AccessMode::LoginRequired.as_setting_value().to_string())],
                     ).await?;
                     tx.execute(
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        &[SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()), SqlArg::Text(weaver_server_base::security::AUTHENTICATED_POLICY_REVISION.to_string())],
+                        &[SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()), SqlArg::Text(weaver_server_base::security::PolicyRevision::Authenticated.as_str().to_string())],
                     ).await?;
                     let session = setup.browser_session;
                     tx.execute(

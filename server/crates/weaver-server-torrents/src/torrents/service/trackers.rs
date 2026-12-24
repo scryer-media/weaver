@@ -40,6 +40,37 @@ enum Edited {
     Written(bytes::Bytes, Vec<String>, (Vec<WebSeed>, Vec<WebSeed>)),
 }
 
+// Whose edit of a torrent's web seeds it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeedEdit {
+    // The operator's add: a seed it names is theirs, listed already or not.
+    OperatorAdds,
+    // Any other of the operator's: a seed the torrent did not list is
+    // theirs, and one it listed keeps who named it.
+    OperatorChanges,
+    // What a metainfo, a magnet link or a tracker names: a seed the torrent
+    // did not list is the torrent's, and one it listed keeps who named it.
+    TorrentNames,
+}
+
+impl SeedEdit {
+    // Who named a seed the torrent did not list before the edit.
+    fn names_new(self) -> NamedBy {
+        match self {
+            Self::OperatorAdds | Self::OperatorChanges => NamedBy::Operator,
+            Self::TorrentNames => NamedBy::Torrent,
+        }
+    }
+
+    // Whether a seed it adds that the torrent lists becomes the operator's.
+    fn takes_listed(self) -> bool {
+        match self {
+            Self::OperatorAdds => true,
+            Self::OperatorChanges | Self::TorrentNames => false,
+        }
+    }
+}
+
 /// Whether a torrent may use the DHT, peer exchange and local discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PeerSources {
@@ -227,11 +258,10 @@ fn refused(error: weaver_torrent::TooManyBans) -> ActionError {
 // The trackers `edit` makes of the torrent's list, as they are kept, or why
 // the edit is refused. One held because its stored secrets do not decrypt
 // lists no tracker it could not open: an edit would write the list back
-// without them, so none is taken until the key is back. A tracker the list
-// did not hold is one `named_by` names.
+// without them, so none is taken until the key is back. Each tracker is as
+// whoever `edit` says named it.
 fn edited(
     torrent: &super::Live,
-    named_by: NamedBy,
     edit: impl FnOnce(Vec<TrackerEntry>) -> Result<Vec<TrackerEntry>, ActionError>,
 ) -> Result<TrackerEdit, ActionError> {
     if let Some(why) = &torrent.sealed {
@@ -239,15 +269,14 @@ fn edited(
             "the torrent's trackers are not changed while it is held: {why}"
         )));
     }
-    let listed = &torrent.trackers;
-    let trackers = edit(listed.to_vec())?;
+    let trackers = edit(torrent.trackers.to_vec())?;
     tracker_urls(&trackers)?;
     // An earlier session could have marked the torrent before the mark
     // reached its row. Preserve it even if this edit removes that tracker.
     let was_i2p = is_on_i2p(torrent);
     Ok(TrackerEdit::new(
         torrent.record.job_id,
-        named_as_listed(listed, tidy_trackers(trackers), named_by),
+        tidy_trackers(trackers),
         was_i2p,
     ))
 }
@@ -269,19 +298,20 @@ pub(super) struct Merged {
 }
 
 // The web seeds a magnet holds until its metainfo, with `removed` taken
-// out and then `added` put in, named by `named_by`, as
+// out and then `added` put in, named as `by` names them, as
 // `with_web_seeds_edited` edits a metainfo's `url-list`: in order, each
 // once, a URL removed when it is the one listed or reads as the same URL.
-// A URL it holds already keeps who named it. None when nothing changes.
+// A URL it holds already is held once, the operator's from their own add of
+// it and as it was named from any other edit. None when nothing changes.
 // An added URL longer than `MAX_ADDED_WEB_SEED_URL_BYTES`, or a list
 // past `MAX_ADDED_WEB_SEEDS`, refuses the edit whole.
 fn pending_edited(
     pending: &[PendingWebSeed],
     removed: &[String],
     added: Vec<String>,
-    named_by: NamedBy,
+    by: SeedEdit,
 ) -> Result<Option<Vec<PendingWebSeed>>, ActionError> {
-    let added: Vec<String> = added.into_iter().filter(|url| !url.is_empty()).collect();
+    let mut added: Vec<String> = added.into_iter().filter(|url| !url.is_empty()).collect();
     if added
         .iter()
         .any(|url| url.len() > MAX_ADDED_WEB_SEED_URL_BYTES)
@@ -296,9 +326,24 @@ fn pending_edited(
         .filter(|seed| !removed.iter().any(|named| same(&seed.url, named)))
         .cloned()
         .collect();
+    if by.takes_listed() {
+        let named: HashSet<String> = added.iter().map(|url| as_read(url)).collect();
+        let mut listed = HashSet::new();
+        for seed in &mut next {
+            let read = as_read(&seed.url);
+            if named.contains(&read) {
+                seed.named_by = NamedBy::Operator;
+                listed.insert(read);
+            }
+        }
+        added.retain(|url| !listed.contains(&as_read(url)));
+    }
     for url in added {
         if !next.iter().any(|seed| seed.url == url) {
-            next.push(PendingWebSeed { url, named_by });
+            next.push(PendingWebSeed {
+                url,
+                named_by: by.names_new(),
+            });
         }
     }
     if next.len() > MAX_ADDED_WEB_SEEDS {
@@ -309,14 +354,58 @@ fn pending_edited(
     Ok((next != pending).then_some(next))
 }
 
+// `url` as `tracker_url` reads it, or its own text when it does not parse:
+// two that read the same are one URL.
+fn as_read(url: &str) -> String {
+    weaver_torrent::tracker_url(url).map_or_else(|_| url.to_owned(), String::from)
+}
+
+// `trackers` with `tiers`, which the operator adds, after its last tier. One
+// listed already stays where it is, once, and is the operator's from now:
+// they named it too.
+fn with_operators_tiers(
+    mut trackers: Vec<TrackerEntry>,
+    tiers: &[Vec<String>],
+) -> Vec<TrackerEntry> {
+    let next = trackers
+        .iter()
+        .map(|tracker| tracker.tier + 1)
+        .max()
+        .unwrap_or(0);
+    let named: HashSet<String> = tiers
+        .iter()
+        .flatten()
+        .map(|url| as_read(url.trim()))
+        .collect();
+    let mut listed = HashSet::new();
+    for tracker in &mut trackers {
+        let read = as_read(&tracker.url);
+        if named.contains(&read) {
+            tracker.named_by = NamedBy::Operator;
+            listed.insert(read);
+        }
+    }
+    let added = tiers.iter().filter(|tier| !tier.is_empty());
+    for (tier, urls) in (next..).zip(added) {
+        trackers.extend(
+            urls.iter()
+                .filter(|url| !listed.contains(&as_read(url.trim())))
+                .map(|url| TrackerEntry {
+                    tier,
+                    url: url.clone(),
+                    named_by: NamedBy::Operator,
+                }),
+        );
+    }
+    trackers
+}
+
 // `trackers` without those whose URL is one of `urls`, trimmed: the same
 // URL once each is read as `tracker_url` reads it, or the same text when
 // one does not parse.
 pub fn without_urls(mut trackers: Vec<TrackerEntry>, urls: &[String]) -> Vec<TrackerEntry> {
-    let read =
-        |url: &str| weaver_torrent::tracker_url(url).map_or_else(|_| url.to_owned(), String::from);
-    let gone: HashSet<String> = urls.iter().map(|url| read(url.trim())).collect();
-    trackers.retain(|tracker| !gone.contains(&read(&tracker.url)));
+    let gone: HashSet<String> = urls.iter().map(|url| as_read(url.trim())).collect();
+    trackers.retain(|tracker| !gone.contains(&as_read(&tracker.url)));
     trackers
 }
 
@@ -334,7 +423,7 @@ pub fn named_as_listed(
     trackers
         .into_iter()
         .map(|tracker| TrackerEntry {
-            named_by: named.get(tracker.url.as_str()).copied().unwrap_or(newly),
+            named_by: named.get(tracker.url.trim()).copied().unwrap_or(newly),
             ..tracker
         })
         .collect()
@@ -485,28 +574,16 @@ impl TorrentService {
             .ok_or(ActionError::NotFound(job_id))
     }
 
-    /// Add `tiers`, which the operator names, after the torrent's last tier,
-    /// leaving out the trackers it already lists.
+    /// Add `tiers`, which the operator names, after the torrent's last tier.
+    /// A tracker it already lists stays where it is and goes on announcing
+    /// as it did, as the operator's from now.
     pub async fn add_trackers(
         &self,
         job_id: JobId,
         tiers: Vec<Vec<String>>,
     ) -> Result<(), ActionError> {
-        self.edit_trackers(job_id, |mut trackers| {
-            let next = trackers
-                .iter()
-                .map(|tracker| tracker.tier + 1)
-                .max()
-                .unwrap_or(0);
-            let added = tiers.into_iter().filter(|tier| !tier.is_empty());
-            for (tier, urls) in (next..).zip(added) {
-                trackers.extend(urls.into_iter().map(|url| TrackerEntry {
-                    tier,
-                    url,
-                    named_by: NamedBy::Operator,
-                }));
-            }
-            Ok(trackers)
+        self.edit_trackers(job_id, |trackers| {
+            Ok(with_operators_tiers(trackers, &tiers))
         })
         .await
     }
@@ -562,9 +639,10 @@ impl TorrentService {
         pending
     }
 
-    /// Add `urls` to the torrent's BEP 19 web seeds, leaving out those it
-    /// already lists (libtorrent `torrent_handle::add_url_seed`, as
-    /// qBittorrent's merge of a duplicate add calls it). They are kept in its
+    /// Add `urls` to the torrent's BEP 19 web seeds (libtorrent
+    /// `torrent_handle::add_url_seed`, as qBittorrent's merge of a duplicate
+    /// add calls it). One it already lists stays where it is, listed once,
+    /// and is the operator's from now. They are kept in its
     /// stored metainfo, outside its info dictionary, and its session fetches
     /// from them at once, as the operator's: at any address, across a
     /// restart. A magnet with no metainfo yet holds them until its
@@ -575,7 +653,7 @@ impl TorrentService {
     /// one its stored metainfo would not hold, is refused whole, before and
     /// after the metainfo.
     pub async fn add_web_seeds(&self, job_id: JobId, urls: Vec<String>) -> Result<(), ActionError> {
-        self.edit_web_seeds(job_id, NamedBy::Operator, |_| Ok((Vec::new(), urls)))
+        self.edit_web_seeds(job_id, SeedEdit::OperatorAdds, |_| Ok((Vec::new(), urls)))
             .await
     }
 
@@ -590,7 +668,7 @@ impl TorrentService {
         job_id: JobId,
         urls: Vec<String>,
     ) -> Result<(), ActionError> {
-        self.edit_web_seeds(job_id, NamedBy::Torrent, |_| Ok((Vec::new(), urls)))
+        self.edit_web_seeds(job_id, SeedEdit::TorrentNames, |_| Ok((Vec::new(), urls)))
             .await
     }
 
@@ -603,8 +681,10 @@ impl TorrentService {
         job_id: JobId,
         urls: Vec<String>,
     ) -> Result<(), ActionError> {
-        self.edit_web_seeds(job_id, NamedBy::Operator, |_| Ok((urls, Vec::new())))
-            .await
+        self.edit_web_seeds(job_id, SeedEdit::OperatorChanges, |_| {
+            Ok((urls, Vec::new()))
+        })
+        .await
     }
 
     /// List `new` as a web seed in place of `orig`, by one write
@@ -620,7 +700,7 @@ impl TorrentService {
         if orig == new {
             return self.ensure_known(job_id).await;
         }
-        self.edit_web_seeds(job_id, NamedBy::Operator, |listed| {
+        self.edit_web_seeds(job_id, SeedEdit::OperatorChanges, |listed| {
             if !listed
                 .iter()
                 .any(|url| std::str::from_utf8(url).is_ok_and(|url| same_web_seed_url(url, &orig)))
@@ -646,10 +726,9 @@ impl TorrentService {
     }
 
     // Write the web seeds `edit` makes of the torrent's listed ones: those
-    // it removes, then those it adds, named by `named_by`; a seed listed
-    // already keeps who named it. The torrent stays held
-    // from its read to its session's change, so no other change of it
-    // lands between; the write runs off the runtime, and one publish tells
+    // it removes, then those it adds, named as `by` names them. The torrent
+    // stays held from its read to its session's change, so no other change
+    // of it lands between; the write runs off the runtime, and one publish tells
     // of it. Its session stops fetching from a seed no longer listed and
     // starts on one newly listed. A magnet with no metainfo yet lists the
     // web seeds it holds until then, and the edit is made to those, its
@@ -657,7 +736,7 @@ impl TorrentService {
     async fn edit_web_seeds(
         &self,
         job_id: JobId,
-        named_by: NamedBy,
+        by: SeedEdit,
         edit: impl FnOnce(&[&[u8]]) -> Result<(Vec<String>, Vec<String>), ActionError>,
     ) -> Result<(), ActionError> {
         self.ensure(&[job_id]).await;
@@ -681,8 +760,7 @@ impl TorrentService {
                         .collect();
                     edit(&listed)?
                 };
-                let Some(next) =
-                    pending_edited(&torrent.pending_web_seeds, &removed, added, named_by)?
+                let Some(next) = pending_edited(&torrent.pending_web_seeds, &removed, added, by)?
                 else {
                     return Ok(());
                 };
@@ -692,7 +770,7 @@ impl TorrentService {
                     db.set_torrent_pending_web_seeds(job_id, &written)
                 })
                 .await
-                .map_err(|error| ActionError::State(error.to_string()))?
+                .map_err(|error| ActionError::State(error.into()))?
                 .map_err(|error| ActionError::State(state_error(error)))?;
                 if !stored {
                     return Err(ActionError::NotFound(job_id));
@@ -712,7 +790,7 @@ impl TorrentService {
                 .map(|url| WebSeed {
                     url,
                     kind: WebSeedKind::Url,
-                    named_by,
+                    named_by: by.names_new(),
                 })
                 .collect();
             if added
@@ -725,20 +803,40 @@ impl TorrentService {
             }
             // The rewrite, its write and the reads of the seeds before and
             // after it run off the runtime: a metainfo may be large. A seed
-            // the edit lists that the metainfo did not is named by
-            // `named_by`; one it listed keeps who named it.
+            // the edit lists that the metainfo did not is named as `by`
+            // names it; one it listed keeps who named it, unless the
+            // operator's add names it too.
             let db = self.inner.db.clone();
             let held = Arc::clone(&torrent.operator_web_seeds);
-            let by_operator = named_by == NamedBy::Operator;
+            let by_operator = by.names_new() == NamedBy::Operator;
             let edited = tokio::task::spawn_blocking(move || {
+                let before: HashSet<String> = listed_of(&metainfo, |_| true).into_iter().collect();
+                let mut added = added;
+                let mut taken = HashSet::new();
+                if by.takes_listed() {
+                    let named: HashSet<String> =
+                        added.iter().map(|seed| as_read(&seed.url)).collect();
+                    let mut listed = HashSet::new();
+                    for url in &before {
+                        let read = as_read(url);
+                        if named.contains(&read) {
+                            taken.insert(url.clone());
+                            listed.insert(read);
+                        }
+                    }
+                    added.retain(|seed| !listed.contains(&as_read(&seed.url)));
+                }
                 let edited = match try_web_seeds_edited(&metainfo, &removed, &added) {
                     Ok(Some(edited)) => edited,
+                    // The same list, one of it the operator's now.
+                    Ok(None) if taken.iter().any(|url| !held.contains(url)) => metainfo.clone(),
                     Ok(None) => return Ok(Edited::Unchanged),
                     Err(WouldNotHold) => return Ok(Edited::WouldNotHold),
                 };
-                let before: HashSet<String> = listed_of(&metainfo, |_| true).into_iter().collect();
                 let operator = listed_of(&edited, |url| {
-                    held.iter().any(|held| held == url) || (by_operator && !before.contains(url))
+                    held.iter().any(|held| held == url)
+                        || taken.contains(url)
+                        || (by_operator && !before.contains(url))
                 });
                 if operator.len() > MAX_ADDED_WEB_SEEDS {
                     return Ok(Edited::TooMany);
@@ -753,7 +851,7 @@ impl TorrentService {
                 Ok(Edited::Written(edited, operator, seeds))
             })
             .await
-            .map_err(|error| ActionError::State(error.to_string()))?
+            .map_err(|error| ActionError::State(error.into()))?
             .map_err(|error| ActionError::State(state_error(error)))?;
             let (edited, operator, (was, now)) = match edited {
                 Edited::Unchanged => return Ok(()),
@@ -791,12 +889,14 @@ impl TorrentService {
 
     /// List `urls`, which the operator names, in their tiers, in place of
     /// the torrent's own: announces to a tracker it no longer lists stop.
+    /// One it listed keeps who named it: the whole list is given back to
+    /// change a part of it, which names none of the rest.
     pub async fn replace_trackers(
         &self,
         job_id: JobId,
         urls: Vec<(u32, String)>,
     ) -> Result<(), ActionError> {
-        let trackers = urls
+        let trackers: Vec<TrackerEntry> = urls
             .into_iter()
             .map(|(tier, url)| TrackerEntry {
                 tier,
@@ -804,7 +904,10 @@ impl TorrentService {
                 named_by: NamedBy::Operator,
             })
             .collect();
-        self.edit_trackers(job_id, |_| Ok(trackers)).await
+        self.edit_trackers(job_id, |listed| {
+            Ok(named_as_listed(&listed, trackers, NamedBy::Operator))
+        })
+        .await
     }
 
     /// Stop listing each of `urls`.
@@ -876,9 +979,8 @@ impl TorrentService {
     }
 
     // Write the trackers `edit` makes of the torrent's list and hand them
-    // to its session. A tracker the list already held keeps who named it;
-    // the operator names any other. The rule they match is picked again; no
-    // rule is stored, a restart picks it from the trackers written here.
+    // to its session, each named as `edit` says. The rule they match is
+    // picked again; no rule is stored, a restart picks it from the trackers written here.
     async fn edit_trackers(
         &self,
         job_id: JobId,
@@ -887,7 +989,7 @@ impl TorrentService {
         self.ensure(&[job_id]).await;
         let (live, admission) = self.live_for_trackers(&[job_id]).await;
         let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
-        let edit = edited(torrent, NamedBy::Operator, edit)?;
+        let edit = edited(torrent, edit)?;
         let stored = self.commit_trackers(live, admission, vec![edit]).await?;
         if !stored.contains(&job_id) {
             return Err(ActionError::NotFound(job_id));
@@ -931,7 +1033,7 @@ impl TorrentService {
         if new.is_empty() {
             return Ok(merged);
         }
-        let edit = edited(torrent, NamedBy::Torrent, |mut trackers| {
+        let edit = edited(torrent, |mut trackers| {
             let next = trackers
                 .iter()
                 .map(|tracker| tracker.tier + 1)
@@ -939,7 +1041,8 @@ impl TorrentService {
                 .unwrap_or(0);
             trackers.extend(new.into_iter().map(|tracker| TrackerEntry {
                 tier: next.saturating_add(tracker.tier),
-                ..tracker
+                url: tracker.url,
+                named_by: NamedBy::Torrent,
             }));
             Ok(trackers)
         })?;
@@ -956,21 +1059,8 @@ impl TorrentService {
         job_ids: &[JobId],
         tiers: &[Vec<String>],
     ) -> super::batch::Outcome {
-        self.edit_trackers_many(job_ids, |mut trackers| {
-            let next = trackers
-                .iter()
-                .map(|tracker| tracker.tier + 1)
-                .max()
-                .unwrap_or(0);
-            let added = tiers.iter().filter(|tier| !tier.is_empty());
-            for (tier, urls) in (next..).zip(added) {
-                trackers.extend(urls.iter().map(|url| TrackerEntry {
-                    tier,
-                    url: url.clone(),
-                    named_by: NamedBy::Operator,
-                }));
-            }
-            Ok(trackers)
+        self.edit_trackers_many(job_ids, |trackers| {
+            Ok(with_operators_tiers(trackers, tiers))
         })
         .await
     }
@@ -1010,7 +1100,7 @@ impl TorrentService {
                     outcome.insert(job_id, Err(ActionError::NotFound(job_id)));
                     continue;
                 };
-                match edited(torrent, NamedBy::Operator, &edit) {
+                match edited(torrent, &edit) {
                     Ok(edit) => edits.push(edit),
                     Err(error) => {
                         outcome.insert(job_id, Err(error));
@@ -1131,7 +1221,7 @@ impl TorrentService {
             Ok::<_, crate::StateError>(written)
         })
         .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(error.into()))?
         .map_err(|error| ActionError::State(state_error(error)))
     }
 

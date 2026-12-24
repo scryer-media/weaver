@@ -2034,7 +2034,7 @@ pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> asyn
         RefusalReason::NoNetwork => "NO_NETWORK",
         RefusalReason::State => "INTERNAL",
         RefusalReason::Off | RefusalReason::Unavailable | RefusalReason::NotRunning => {
-            protocol.names().disabled_code
+            protocol.names().disabled_code.as_str()
         }
     };
     graphql_error(code, refusal.text)
@@ -2116,6 +2116,7 @@ mod tests {
     fn history_row(job_id: u64, output_dir: &std::path::Path) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

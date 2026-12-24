@@ -8,7 +8,10 @@
 
 use std::sync::Arc;
 
-use weaver_rules::job::{Job, Unmeasured};
+use weaver_rules::job::{
+    Job, JobFact, JobField, JobKind, JobPauser, JobSource, JobState, JobTorrentVersion,
+    JobTrackerStatus, Unmeasured,
+};
 use weaver_rules::{Family, Observation, Scalar};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::control::{HoldOrigin, HoldOwner};
@@ -34,14 +37,14 @@ const FACTS: usize = Job::FACTS.len();
 
 /// How each entry of the catalog is read of one kind of job, in its order.
 pub(crate) struct Table<J: 'static> {
-    pub(crate) fields: [(&'static str, Read<J, Scalar>); FIELDS],
-    pub(crate) facts: [(&'static str, Read<J, Value>); FACTS],
+    pub(crate) fields: [(JobField, Read<J, Scalar>); FIELDS],
+    pub(crate) facts: [(JobFact, Read<J, Value>); FACTS],
 }
 
 /// The entries of a table a set asks for, picked once for many jobs.
 pub(crate) struct Picked<J: 'static> {
-    fields: Vec<(&'static str, Read<J, Scalar>)>,
-    facts: Vec<(&'static str, Read<J, Value>)>,
+    fields: Vec<(JobField, Read<J, Scalar>)>,
+    facts: Vec<(JobFact, Read<J, Value>)>,
 }
 
 impl<J> Table<J> {
@@ -49,8 +52,10 @@ impl<J> Table<J> {
         let fields = self.fields.iter().copied();
         let facts = self.facts.iter().copied();
         Picked {
-            fields: fields.filter(|(name, _)| wanted.has_field(name)).collect(),
-            facts: facts.filter(|(name, _)| wanted.has_fact(name)).collect(),
+            fields: fields
+                .filter(|(field, _)| wanted.has_field(*field))
+                .collect(),
+            facts: facts.filter(|(fact, _)| wanted.has_fact(*fact)).collect(),
         }
     }
 }
@@ -58,11 +63,11 @@ impl<J> Table<J> {
 impl<J> Picked<J> {
     pub(crate) fn facts(&self, id: JobId, job: &J, now_ms: i64) -> JobFacts {
         let mut facts = JobFacts::new(rule_id(id));
-        for (name, read) in &self.fields {
-            facts.field(name, read(job, now_ms));
+        for (field, read) in &self.fields {
+            facts.field(*field, read(job, now_ms));
         }
-        for (name, read) in &self.facts {
-            facts.fact(name, read(job, now_ms));
+        for (fact, read) in &self.facts {
+            facts.fact(*fact, read(job, now_ms));
         }
         facts
     }
@@ -132,32 +137,32 @@ fn hours_since_or(at_ms: Option<i64>, now_ms: i64, none: Value) -> Value {
     uint_or(at_ms.map(|at_ms| hours_since(at_ms, now_ms)), none)
 }
 
-pub(crate) fn torrent_state(state: TorrentState) -> &'static str {
+pub(crate) fn torrent_state(state: TorrentState) -> JobState {
     match state {
-        TorrentState::Queued => "queued",
-        TorrentState::CheckingResumeData | TorrentState::CheckingFiles => "checking",
-        TorrentState::FetchingMetadata => "fetching_metadata",
-        TorrentState::Downloading => "downloading",
-        TorrentState::Stalled => "stalled",
-        TorrentState::NeedsCertificate => "needs_certificate",
-        TorrentState::Seeding => "seeding",
-        TorrentState::Paused => "paused",
-        TorrentState::FilesMissing => "files_missing",
-        TorrentState::Stopped => "stopped",
-        TorrentState::Moving => "moving",
+        TorrentState::Queued => JobState::Queued,
+        TorrentState::CheckingResumeData | TorrentState::CheckingFiles => JobState::Checking,
+        TorrentState::FetchingMetadata => JobState::FetchingMetadata,
+        TorrentState::Downloading => JobState::Downloading,
+        TorrentState::Stalled => JobState::Stalled,
+        TorrentState::NeedsCertificate => JobState::NeedsCertificate,
+        TorrentState::Seeding => JobState::Seeding,
+        TorrentState::Paused => JobState::Paused,
+        TorrentState::FilesMissing => JobState::FilesMissing,
+        TorrentState::Stopped => JobState::Stopped,
+        TorrentState::Moving => JobState::Moving,
     }
 }
 
-pub(crate) fn queue_state(status: &JobStatus) -> &'static str {
+pub(crate) fn queue_state(status: &JobStatus) -> JobState {
     match status {
-        JobStatus::AwaitingQueueScripts | JobStatus::Queued => "queued",
-        JobStatus::Checking | JobStatus::CheckingFiles => "checking",
-        JobStatus::FetchingMetadata => "fetching_metadata",
-        JobStatus::Downloading => "downloading",
-        JobStatus::Stalled => "stalled",
-        JobStatus::Seeding => "seeding",
-        JobStatus::Paused => "paused",
-        JobStatus::Moving => "moving",
+        JobStatus::AwaitingQueueScripts | JobStatus::Queued => JobState::Queued,
+        JobStatus::Checking | JobStatus::CheckingFiles => JobState::Checking,
+        JobStatus::FetchingMetadata => JobState::FetchingMetadata,
+        JobStatus::Downloading => JobState::Downloading,
+        JobStatus::Stalled => JobState::Stalled,
+        JobStatus::Seeding => JobState::Seeding,
+        JobStatus::Paused => JobState::Paused,
+        JobStatus::Moving => JobState::Moving,
         JobStatus::Verifying
         | JobStatus::QueuedRepair
         | JobStatus::Repairing
@@ -165,68 +170,68 @@ pub(crate) fn queue_state(status: &JobStatus) -> &'static str {
         | JobStatus::Extracting
         | JobStatus::QueuedPostProcessing
         | JobStatus::PostProcessing
-        | JobStatus::Sending => "processing",
-        JobStatus::Complete => "complete",
-        JobStatus::Partial => "partial",
-        JobStatus::Failed { .. } => "failed",
+        | JobStatus::Sending => JobState::Processing,
+        JobStatus::Complete => JobState::Complete,
+        JobStatus::Partial => JobState::Partial,
+        JobStatus::Failed { .. } => JobState::Failed,
     }
 }
 
-pub(crate) fn upload_state(status: UploadStatus) -> &'static str {
+pub(crate) fn upload_state(status: UploadStatus) -> JobState {
     match status {
-        UploadStatus::Queued => "queued",
-        UploadStatus::Preparing => "preparing",
-        UploadStatus::Posting => "posting",
-        UploadStatus::Checking => "checking",
-        UploadStatus::Paused => "paused",
-        UploadStatus::Held => "held",
-        UploadStatus::Posted => "posted",
-        UploadStatus::Failed => "failed",
-        UploadStatus::Cancelled => "cancelled",
-        UploadStatus::Created => "created",
+        UploadStatus::Queued => JobState::Queued,
+        UploadStatus::Preparing => JobState::Preparing,
+        UploadStatus::Posting => JobState::Posting,
+        UploadStatus::Checking => JobState::Checking,
+        UploadStatus::Paused => JobState::Paused,
+        UploadStatus::Held => JobState::Held,
+        UploadStatus::Posted => JobState::Posted,
+        UploadStatus::Failed => JobState::Failed,
+        UploadStatus::Cancelled => JobState::Cancelled,
+        UploadStatus::Created => JobState::Created,
     }
 }
 
-fn upload_kind(kind: UploadKind) -> &'static str {
+fn upload_kind(kind: UploadKind) -> JobKind {
     match kind {
-        UploadKind::Usenet => "usenet_upload",
-        UploadKind::Torrent => "torrent_upload",
+        UploadKind::Usenet => JobKind::UsenetUpload,
+        UploadKind::Torrent => JobKind::TorrentUpload,
     }
 }
 
-pub(crate) fn pauser(origin: HoldOrigin) -> &'static str {
+pub(crate) fn pauser(origin: HoldOrigin) -> JobPauser {
     match origin {
-        HoldOrigin::Manual => "manual",
-        HoldOrigin::Scheduled => "scheduled",
-        HoldOrigin::SpeedTest => "speed_test",
-        HoldOrigin::Wifi => "wifi",
+        HoldOrigin::Manual => JobPauser::Manual,
+        HoldOrigin::Scheduled => JobPauser::Scheduled,
+        HoldOrigin::SpeedTest => JobPauser::SpeedTest,
+        HoldOrigin::Wifi => JobPauser::Wifi,
     }
 }
 
-pub(crate) fn source(source: TorrentSource) -> &'static str {
+pub(crate) fn source(source: TorrentSource) -> JobSource {
     match source {
-        TorrentSource::Magnet => "magnet",
-        TorrentSource::Metainfo => "metainfo",
+        TorrentSource::Magnet => JobSource::Magnet,
+        TorrentSource::Metainfo => JobSource::Metainfo,
     }
 }
 
-pub(crate) fn version(version: TorrentVersion) -> &'static str {
+pub(crate) fn version(version: TorrentVersion) -> JobTorrentVersion {
     match version {
-        TorrentVersion::V1 => "v1",
-        TorrentVersion::V2 => "v2",
-        TorrentVersion::Hybrid => "hybrid",
+        TorrentVersion::V1 => JobTorrentVersion::V1,
+        TorrentVersion::V2 => JobTorrentVersion::V2,
+        TorrentVersion::Hybrid => JobTorrentVersion::Hybrid,
     }
 }
 
-pub(crate) fn tracker_status(status: TrackerStatus) -> &'static str {
+pub(crate) fn tracker_status(status: TrackerStatus) -> JobTrackerStatus {
     match status {
-        TrackerStatus::NotContacted => "not_contacted",
-        TrackerStatus::Working => "working",
-        TrackerStatus::NotWorking => "not_working",
-        TrackerStatus::TrackerError => "tracker_error",
-        TrackerStatus::Unreachable => "unreachable",
-        TrackerStatus::Disabled => "disabled",
-        TrackerStatus::Unsupported => "unsupported",
+        TrackerStatus::NotContacted => JobTrackerStatus::NotContacted,
+        TrackerStatus::Working => JobTrackerStatus::Working,
+        TrackerStatus::NotWorking => JobTrackerStatus::NotWorking,
+        TrackerStatus::TrackerError => JobTrackerStatus::TrackerError,
+        TrackerStatus::Unreachable => JobTrackerStatus::Unreachable,
+        TrackerStatus::Disabled => JobTrackerStatus::Disabled,
+        TrackerStatus::Unsupported => JobTrackerStatus::Unsupported,
     }
 }
 
@@ -241,39 +246,51 @@ fn unnamed(row: &TorrentRow) -> Value {
 
 pub(crate) const TORRENT: Table<TorrentRow> = Table {
     fields: [
-        ("kind", |_, _| text("torrent")),
-        ("name", |row, _| text(&row.view.name)),
-        ("category", |row, _| {
+        (JobField::Kind, |_, _| text(JobKind::Torrent.as_str())),
+        (JobField::Name, |row, _| text(&row.view.name)),
+        (JobField::Category, |row, _| {
             text(row.view.category.as_deref().unwrap_or_default())
         }),
-        ("tags", |row, _| {
+        (JobField::Tags, |row, _| {
             texts(row.view.tags.iter().map(String::as_str))
         }),
-        ("state", |row, _| text(torrent_state(row.view.state))),
-        ("private", |row, _| Scalar::Bool(row.view.private)),
-        ("size_bytes", |row, _| Scalar::Uint(row.view.total_bytes)),
-        ("progress_percent", |row, _| percent(row.view.progress)),
-        ("age_hours", |row, now_ms| {
+        (JobField::State, |row, _| {
+            text(torrent_state(row.view.state).as_str())
+        }),
+        (JobField::Private, |row, _| Scalar::Bool(row.view.private)),
+        (JobField::SizeBytes, |row, _| {
+            Scalar::Uint(row.view.total_bytes)
+        }),
+        (JobField::ProgressPercent, |row, _| {
+            percent(row.view.progress)
+        }),
+        (JobField::AgeHours, |row, now_ms| {
             Scalar::Uint(hours_since(row.view.added_at_ms, now_ms))
         }),
     ],
     facts: [
-        ("ratio", |row, _| known(Scalar::Float(row.view.ratio))),
-        ("uploaded_bytes", |row, _| uint(row.view.uploaded_bytes)),
-        ("downloaded_bytes", |row, _| uint(row.view.downloaded_bytes)),
-        ("run_uploaded_bytes", |row, _| {
+        (JobFact::Ratio, |row, _| {
+            known(Scalar::Float(row.view.ratio))
+        }),
+        (JobFact::UploadedBytes, |row, _| {
+            uint(row.view.uploaded_bytes)
+        }),
+        (JobFact::DownloadedBytes, |row, _| {
+            uint(row.view.downloaded_bytes)
+        }),
+        (JobFact::RunUploadedBytes, |row, _| {
             uint(row.view.run_uploaded_bytes)
         }),
-        ("run_downloaded_bytes", |row, _| {
+        (JobFact::RunDownloadedBytes, |row, _| {
             uint(row.view.run_downloaded_bytes)
         }),
-        ("wasted_bytes", |row, _| uint(row.view.wasted_bytes)),
-        ("have_bytes", |row, _| uint(row.view.have_bytes)),
-        ("wanted_bytes", |row, _| match row.view.version {
+        (JobFact::WastedBytes, |row, _| uint(row.view.wasted_bytes)),
+        (JobFact::HaveBytes, |row, _| uint(row.view.have_bytes)),
+        (JobFact::WantedBytes, |row, _| match row.view.version {
             Some(_) => uint(row.view.wanted_bytes),
             None => NOT_READ,
         }),
-        ("remaining_bytes", |row, _| match row.view.version {
+        (JobFact::RemainingBytes, |row, _| match row.view.version {
             Some(_) => uint(
                 row.view
                     .wanted_bytes
@@ -281,98 +298,118 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
             ),
             None => NOT_READ,
         }),
-        ("upload_bps", |row, _| uint(row.view.upload_bps)),
-        ("download_bps", |row, _| uint(row.view.download_bps)),
-        ("upload_avg_bps", |row, _| uint(row.view.upload_avg_bps)),
-        ("download_avg_bps", |row, _| uint(row.view.download_avg_bps)),
-        ("eta_seconds", |row, _| {
+        (JobFact::UploadBps, |row, _| uint(row.view.upload_bps)),
+        (JobFact::DownloadBps, |row, _| uint(row.view.download_bps)),
+        (JobFact::UploadAvgBps, |row, _| {
+            uint(row.view.upload_avg_bps)
+        }),
+        (JobFact::DownloadAvgBps, |row, _| {
+            uint(row.view.download_avg_bps)
+        }),
+        (JobFact::EtaSeconds, |row, _| {
             uint_or(row.view.eta_seconds, ABSENT)
         }),
-        ("upload_limit", |row, _| {
+        (JobFact::UploadLimit, |row, _| {
             uint_or(row.view.upload_limit, ABSENT)
         }),
-        ("download_limit", |row, _| {
+        (JobFact::DownloadLimit, |row, _| {
             uint_or(row.view.download_limit, ABSENT)
         }),
-        ("peers", |row, _| uint(row.view.peers.into())),
-        ("peers_seeding", |row, _| uint(row.view.seeds.into())),
-        ("peers_leeching", |row, _| uint(row.view.leechers.into())),
-        ("max_peers", |row, _| uint(row.view.max_peers.into())),
-        ("swarm_seeds", |row, _| {
+        (JobFact::Peers, |row, _| uint(row.view.peers.into())),
+        (JobFact::PeersSeeding, |row, _| uint(row.view.seeds.into())),
+        (JobFact::PeersLeeching, |row, _| {
+            uint(row.view.leechers.into())
+        }),
+        (JobFact::MaxPeers, |row, _| uint(row.view.max_peers.into())),
+        (JobFact::SwarmSeeds, |row, _| {
             uint_or(row.view.swarm_seeds.map(u64::from), NO_ANSWER)
         }),
-        ("swarm_leechers", |row, _| {
+        (JobFact::SwarmLeechers, |row, _| {
             uint_or(row.view.swarm_leechers.map(u64::from), NO_ANSWER)
         }),
-        ("active_hours", |row, _| {
+        (JobFact::ActiveHours, |row, _| {
             uint(row.view.active_seconds / HOUR_SECONDS)
         }),
-        ("seeding_hours", |row, _| {
+        (JobFact::SeedingHours, |row, _| {
             uint(row.view.seeding_seconds / HOUR_SECONDS)
         }),
-        ("consecutive_seeding_hours", |row, _| {
+        (JobFact::ConsecutiveSeedingHours, |row, _| {
             uint(row.view.consecutive_seeding_seconds / HOUR_SECONDS)
         }),
-        ("idle_hours", |row, now_ms| {
+        (JobFact::IdleHours, |row, now_ms| {
             hours_since_or(row.view.last_activity_ms, now_ms, ABSENT)
         }),
-        ("completed_hours", |row, now_ms| {
+        (JobFact::CompletedHours, |row, now_ms| {
             hours_since_or(row.view.completed_at_ms, now_ms, ABSENT)
         }),
-        ("last_seen_complete_hours", |row, now_ms| {
+        (JobFact::LastSeenCompleteHours, |row, now_ms| {
             hours_since_or(row.view.last_seen_complete_ms, now_ms, ABSENT)
         }),
-        ("seeding_goal_met", |row, _| flag(row.view.seeding_goal_met)),
-        ("forced", |row, _| flag(row.view.forced)),
-        ("cross_seed", |row, _| flag(row.view.cross_seed.is_some())),
-        ("source", |row, _| known(text(source(row.view.source)))),
-        ("version", |row, _| {
+        (JobFact::SeedingGoalMet, |row, _| {
+            flag(row.view.seeding_goal_met)
+        }),
+        (JobFact::Forced, |row, _| flag(row.view.forced)),
+        (JobFact::CrossSeed, |row, _| {
+            flag(row.view.cross_seed.is_some())
+        }),
+        (JobFact::Source, |row, _| {
+            known(text(source(row.view.source).as_str()))
+        }),
+        (JobFact::Version, |row, _| {
             row.view
                 .version
-                .map_or(NOT_READ, |held| known(text(version(held))))
+                .map_or(NOT_READ, |held| known(text(version(held).as_str())))
         }),
-        ("infohash", |row, _| known(text(&row.view.infohash))),
-        ("original_name", |row, _| {
+        (JobFact::Infohash, |row, _| known(text(&row.view.infohash))),
+        (JobFact::OriginalName, |row, _| {
             known(text(&row.view.original_name))
         }),
-        ("comment", |row, _| {
+        (JobFact::Comment, |row, _| {
             text_or(row.view.comment.as_deref(), unnamed(row))
         }),
-        ("created_by", |row, _| {
+        (JobFact::CreatedBy, |row, _| {
             text_or(row.view.created_by.as_deref(), unnamed(row))
         }),
-        ("tracker_hosts", |row, _| {
+        (JobFact::TrackerHosts, |row, _| {
             known(tracker_hosts(&row.trackers.hosts))
         }),
-        ("tracker_statuses", |row, _| {
-            known(texts(row.trackers.statuses.iter().map(tracker_status)))
+        (JobFact::TrackerStatuses, |row, _| {
+            known(texts(
+                row.trackers
+                    .statuses
+                    .iter()
+                    .map(|status| tracker_status(status).as_str()),
+            ))
         }),
-        ("tracker_rule", |row, _| {
+        (JobFact::TrackerRule, |row, _| {
             text_or(row.view.tracker_rule.as_deref(), ABSENT)
         }),
-        ("queue_position", |row, _| {
+        (JobFact::QueuePosition, |row, _| {
             uint_or(row.view.queue_position.map(u64::from), ABSENT)
         }),
-        ("paused_by", |row, _| {
-            text_or(row.view.paused_by.map(pauser), ABSENT)
+        (JobFact::PausedBy, |row, _| {
+            text_or(
+                row.view.paused_by.map(|origin| pauser(origin).as_str()),
+                ABSENT,
+            )
         }),
-        ("storage_dir", |row, _| {
+        (JobFact::StorageDir, |row, _| {
             text_or(row.view.storage_dir.as_deref(), ABSENT)
         }),
-        ("disk_free_bytes", |_, _| NOT_READ),
-        ("health", |_, _| ABSENT),
-        ("failed_bytes", |_, _| ABSENT),
-        ("total_files", |_, _| ABSENT),
-        ("completed_files", |_, _| ABSENT),
-        ("remaining_par_files", |_, _| ABSENT),
-        ("has_password", |_, _| ABSENT),
-        ("total_articles", |_, _| ABSENT),
-        ("posted_articles", |_, _| ABSENT),
-        ("accepted_articles", |_, _| ABSENT),
-        ("failed_tries", |_, _| ABSENT),
-        ("reposts", |_, _| ABSENT),
-        ("profile", |_, _| ABSENT),
-        ("error_code", |_, _| ABSENT),
+        (JobFact::DiskFreeBytes, |_, _| NOT_READ),
+        (JobFact::Health, |_, _| ABSENT),
+        (JobFact::FailedBytes, |_, _| ABSENT),
+        (JobFact::TotalFiles, |_, _| ABSENT),
+        (JobFact::CompletedFiles, |_, _| ABSENT),
+        (JobFact::RemainingParFiles, |_, _| ABSENT),
+        (JobFact::HasPassword, |_, _| ABSENT),
+        (JobFact::TotalArticles, |_, _| ABSENT),
+        (JobFact::PostedArticles, |_, _| ABSENT),
+        (JobFact::AcceptedArticles, |_, _| ABSENT),
+        (JobFact::FailedTries, |_, _| ABSENT),
+        (JobFact::Reposts, |_, _| ABSENT),
+        (JobFact::Profile, |_, _| ABSENT),
+        (JobFact::ErrorCode, |_, _| ABSENT),
     ],
 };
 
@@ -414,9 +451,9 @@ pub(crate) struct Texts {
 impl Texts {
     pub(crate) fn of(wanted: FactMask) -> Self {
         Self {
-            name: wanted.has_field("name"),
-            category: wanted.has_field("category"),
-            storage_dir: wanted.has_fact("storage_dir"),
+            name: wanted.has_field(JobField::Name),
+            category: wanted.has_field(JobField::Category),
+            storage_dir: wanted.has_fact(JobFact::StorageDir),
         }
     }
 }
@@ -525,99 +562,111 @@ fn completed(job: &QueueJob) -> Value {
 
 pub(crate) const QUEUE: Table<QueueJob> = Table {
     fields: [
-        ("kind", |_, _| text("usenet")),
-        ("name", |job, _| text(&job.name)),
-        ("category", |job, _| text(&job.category)),
-        ("tags", |job, _| texts(job.tags.iter().map(String::as_str))),
-        ("state", |job, _| text(queue_state(&job.status))),
-        ("private", |_, _| Scalar::Bool(false)),
-        ("size_bytes", |job, _| Scalar::Uint(job.total_bytes)),
-        ("progress_percent", |job, _| percent(job.progress)),
-        ("age_hours", |job, now_ms| {
+        (JobField::Kind, |_, _| text(JobKind::Usenet.as_str())),
+        (JobField::Name, |job, _| text(&job.name)),
+        (JobField::Category, |job, _| text(&job.category)),
+        (JobField::Tags, |job, _| {
+            texts(job.tags.iter().map(String::as_str))
+        }),
+        (JobField::State, |job, _| {
+            text(queue_state(&job.status).as_str())
+        }),
+        (JobField::Private, |_, _| Scalar::Bool(false)),
+        (JobField::SizeBytes, |job, _| Scalar::Uint(job.total_bytes)),
+        (JobField::ProgressPercent, |job, _| percent(job.progress)),
+        (JobField::AgeHours, |job, now_ms| {
             Scalar::Uint(hours_since(job.created_at_ms, now_ms))
         }),
     ],
     facts: [
-        ("ratio", |_, _| ABSENT),
-        ("uploaded_bytes", |_, _| ABSENT),
-        ("downloaded_bytes", |job, _| job.held(job.downloaded_bytes)),
-        ("run_uploaded_bytes", |_, _| ABSENT),
-        ("run_downloaded_bytes", |_, _| ABSENT),
-        ("wasted_bytes", |_, _| ABSENT),
-        ("have_bytes", |job, _| {
+        (JobFact::Ratio, |_, _| ABSENT),
+        (JobFact::UploadedBytes, |_, _| ABSENT),
+        (JobFact::DownloadedBytes, |job, _| {
+            job.held(job.downloaded_bytes)
+        }),
+        (JobFact::RunUploadedBytes, |_, _| ABSENT),
+        (JobFact::RunDownloadedBytes, |_, _| ABSENT),
+        (JobFact::WastedBytes, |_, _| ABSENT),
+        (JobFact::HaveBytes, |job, _| {
             job.held(job.wanted_bytes.saturating_sub(job.remaining_bytes))
         }),
-        ("wanted_bytes", |job, _| job.outlined(job.wanted_bytes)),
-        ("remaining_bytes", |job, _| job.held(job.remaining_bytes)),
-        ("upload_bps", |_, _| ABSENT),
+        (JobFact::WantedBytes, |job, _| {
+            job.outlined(job.wanted_bytes)
+        }),
+        (JobFact::RemainingBytes, |job, _| {
+            job.held(job.remaining_bytes)
+        }),
+        (JobFact::UploadBps, |_, _| ABSENT),
         // A download under way has no rate until it is measured.
-        ("download_bps", |job, _| match &job.download {
+        (JobFact::DownloadBps, |job, _| match &job.download {
             Some(phase) => uint_or(phase.rate_bps, NOT_READ),
             None => uint(0),
         }),
-        ("upload_avg_bps", |_, _| ABSENT),
-        ("download_avg_bps", |_, _| NOT_READ),
-        ("eta_seconds", |job, _| match &job.download {
+        (JobFact::UploadAvgBps, |_, _| ABSENT),
+        (JobFact::DownloadAvgBps, |_, _| NOT_READ),
+        (JobFact::EtaSeconds, |job, _| match &job.download {
             Some(phase) => uint_or(
                 phase.estimated_remaining_ms.map(|ms| ms.div_ceil(1000)),
                 NOT_READ,
             ),
             None => ABSENT,
         }),
-        ("upload_limit", |_, _| ABSENT),
-        ("download_limit", |_, _| ABSENT),
-        ("peers", |_, _| ABSENT),
-        ("peers_seeding", |_, _| ABSENT),
-        ("peers_leeching", |_, _| ABSENT),
-        ("max_peers", |_, _| ABSENT),
-        ("swarm_seeds", |_, _| ABSENT),
-        ("swarm_leechers", |_, _| ABSENT),
-        ("active_hours", |_, _| NOT_READ),
-        ("seeding_hours", |_, _| ABSENT),
-        ("consecutive_seeding_hours", |_, _| ABSENT),
+        (JobFact::UploadLimit, |_, _| ABSENT),
+        (JobFact::DownloadLimit, |_, _| ABSENT),
+        (JobFact::Peers, |_, _| ABSENT),
+        (JobFact::PeersSeeding, |_, _| ABSENT),
+        (JobFact::PeersLeeching, |_, _| ABSENT),
+        (JobFact::MaxPeers, |_, _| ABSENT),
+        (JobFact::SwarmSeeds, |_, _| ABSENT),
+        (JobFact::SwarmLeechers, |_, _| ABSENT),
+        (JobFact::ActiveHours, |_, _| NOT_READ),
+        (JobFact::SeedingHours, |_, _| ABSENT),
+        (JobFact::ConsecutiveSeedingHours, |_, _| ABSENT),
         // Counted from the last byte of this run of the server alone.
-        ("idle_hours", |job, now_ms| {
+        (JobFact::IdleHours, |job, now_ms| {
             hours_since_or(job.last_byte_at_ms, now_ms, NOT_READ)
         }),
-        ("completed_hours", |job, _| completed(job)),
-        ("last_seen_complete_hours", |_, _| ABSENT),
-        ("seeding_goal_met", |_, _| ABSENT),
-        ("forced", |_, _| ABSENT),
-        ("cross_seed", |_, _| ABSENT),
-        ("source", |_, _| ABSENT),
-        ("version", |_, _| ABSENT),
-        ("infohash", |_, _| ABSENT),
-        ("original_name", |_, _| ABSENT),
-        ("comment", |_, _| ABSENT),
-        ("created_by", |_, _| ABSENT),
-        ("tracker_hosts", |_, _| ABSENT),
-        ("tracker_statuses", |_, _| ABSENT),
-        ("tracker_rule", |_, _| ABSENT),
-        ("queue_position", |_, _| ABSENT),
-        ("paused_by", |job, _| {
-            text_or(job.paused_by.map(pauser), ABSENT)
+        (JobFact::CompletedHours, |job, _| completed(job)),
+        (JobFact::LastSeenCompleteHours, |_, _| ABSENT),
+        (JobFact::SeedingGoalMet, |_, _| ABSENT),
+        (JobFact::Forced, |_, _| ABSENT),
+        (JobFact::CrossSeed, |_, _| ABSENT),
+        (JobFact::Source, |_, _| ABSENT),
+        (JobFact::Version, |_, _| ABSENT),
+        (JobFact::Infohash, |_, _| ABSENT),
+        (JobFact::OriginalName, |_, _| ABSENT),
+        (JobFact::Comment, |_, _| ABSENT),
+        (JobFact::CreatedBy, |_, _| ABSENT),
+        (JobFact::TrackerHosts, |_, _| ABSENT),
+        (JobFact::TrackerStatuses, |_, _| ABSENT),
+        (JobFact::TrackerRule, |_, _| ABSENT),
+        (JobFact::QueuePosition, |_, _| ABSENT),
+        (JobFact::PausedBy, |job, _| {
+            text_or(job.paused_by.map(|origin| pauser(origin).as_str()), ABSENT)
         }),
-        ("storage_dir", |job, _| {
+        (JobFact::StorageDir, |job, _| {
             text_or(job.storage_dir.as_deref(), ABSENT)
         }),
-        ("disk_free_bytes", |_, _| NOT_READ),
-        ("health", |job, _| job.held(job.health.into())),
-        ("failed_bytes", |job, _| job.held(job.failed_bytes)),
-        ("total_files", |job, _| job.outlined(job.total_files.into())),
-        ("completed_files", |job, _| {
+        (JobFact::DiskFreeBytes, |_, _| NOT_READ),
+        (JobFact::Health, |job, _| job.held(job.health.into())),
+        (JobFact::FailedBytes, |job, _| job.held(job.failed_bytes)),
+        (JobFact::TotalFiles, |job, _| {
+            job.outlined(job.total_files.into())
+        }),
+        (JobFact::CompletedFiles, |job, _| {
             job.held(job.completed_files.into())
         }),
-        ("remaining_par_files", |job, _| {
+        (JobFact::RemainingParFiles, |job, _| {
             job.outlined(job.remaining_par_files.into())
         }),
-        ("has_password", |job, _| flag(job.has_password)),
-        ("total_articles", |_, _| ABSENT),
-        ("posted_articles", |_, _| ABSENT),
-        ("accepted_articles", |_, _| ABSENT),
-        ("failed_tries", |_, _| ABSENT),
-        ("reposts", |_, _| ABSENT),
-        ("profile", |_, _| ABSENT),
-        ("error_code", |_, _| ABSENT),
+        (JobFact::HasPassword, |job, _| flag(job.has_password)),
+        (JobFact::TotalArticles, |_, _| ABSENT),
+        (JobFact::PostedArticles, |_, _| ABSENT),
+        (JobFact::AcceptedArticles, |_, _| ABSENT),
+        (JobFact::FailedTries, |_, _| ABSENT),
+        (JobFact::Reposts, |_, _| ABSENT),
+        (JobFact::Profile, |_, _| ABSENT),
+        (JobFact::ErrorCode, |_, _| ABSENT),
     ],
 };
 
@@ -721,95 +770,112 @@ fn whole_percent(done: u64, total: u64) -> u64 {
 
 pub(crate) const UPLOAD: Table<UploadJob> = Table {
     fields: [
-        ("kind", |job, _| text(upload_kind(job.outline().kind))),
-        ("name", |job, _| text(&job.outline().name)),
-        ("category", |_, _| text("")),
-        ("tags", |job, _| {
+        (JobField::Kind, |job, _| {
+            text(upload_kind(job.outline().kind).as_str())
+        }),
+        (JobField::Name, |job, _| text(&job.outline().name)),
+        (JobField::Category, |_, _| text("")),
+        (JobField::Tags, |job, _| {
             texts(job.row.tags.iter().map(String::as_str))
         }),
-        ("state", |job, _| text(upload_state(job.status()))),
-        ("private", |job, _| Scalar::Bool(job.outline().private)),
-        ("size_bytes", |job, _| {
+        (JobField::State, |job, _| {
+            text(upload_state(job.status()).as_str())
+        }),
+        (JobField::Private, |job, _| {
+            Scalar::Bool(job.outline().private)
+        }),
+        (JobField::SizeBytes, |job, _| {
             Scalar::Uint(job.outline().total_bytes)
         }),
-        ("progress_percent", |job, _| Scalar::Uint(job.progress())),
-        ("age_hours", |job, now_ms| {
+        (JobField::ProgressPercent, |job, _| {
+            Scalar::Uint(job.progress())
+        }),
+        (JobField::AgeHours, |job, now_ms| {
             Scalar::Uint(hours_since(job.outline().created_at, now_ms))
         }),
     ],
     facts: [
-        ("ratio", |_, _| ABSENT),
-        ("uploaded_bytes", |_, _| ABSENT),
-        ("downloaded_bytes", |_, _| ABSENT),
-        ("run_uploaded_bytes", |_, _| ABSENT),
-        ("run_downloaded_bytes", |_, _| ABSENT),
-        ("wasted_bytes", |_, _| ABSENT),
-        ("have_bytes", |_, _| ABSENT),
-        ("wanted_bytes", |_, _| ABSENT),
-        ("remaining_bytes", |_, _| ABSENT),
-        ("upload_bps", |_, _| ABSENT),
-        ("download_bps", |_, _| ABSENT),
-        ("upload_avg_bps", |_, _| ABSENT),
-        ("download_avg_bps", |_, _| ABSENT),
-        ("eta_seconds", |_, _| ABSENT),
-        ("upload_limit", |_, _| ABSENT),
-        ("download_limit", |_, _| ABSENT),
-        ("peers", |_, _| ABSENT),
-        ("peers_seeding", |_, _| ABSENT),
-        ("peers_leeching", |_, _| ABSENT),
-        ("max_peers", |_, _| ABSENT),
-        ("swarm_seeds", |_, _| ABSENT),
-        ("swarm_leechers", |_, _| ABSENT),
-        ("active_hours", |job, _| {
+        (JobFact::Ratio, |_, _| ABSENT),
+        (JobFact::UploadedBytes, |_, _| ABSENT),
+        (JobFact::DownloadedBytes, |_, _| ABSENT),
+        (JobFact::RunUploadedBytes, |_, _| ABSENT),
+        (JobFact::RunDownloadedBytes, |_, _| ABSENT),
+        (JobFact::WastedBytes, |_, _| ABSENT),
+        (JobFact::HaveBytes, |_, _| ABSENT),
+        (JobFact::WantedBytes, |_, _| ABSENT),
+        (JobFact::RemainingBytes, |_, _| ABSENT),
+        (JobFact::UploadBps, |_, _| ABSENT),
+        (JobFact::DownloadBps, |_, _| ABSENT),
+        (JobFact::UploadAvgBps, |_, _| ABSENT),
+        (JobFact::DownloadAvgBps, |_, _| ABSENT),
+        (JobFact::EtaSeconds, |_, _| ABSENT),
+        (JobFact::UploadLimit, |_, _| ABSENT),
+        (JobFact::DownloadLimit, |_, _| ABSENT),
+        (JobFact::Peers, |_, _| ABSENT),
+        (JobFact::PeersSeeding, |_, _| ABSENT),
+        (JobFact::PeersLeeching, |_, _| ABSENT),
+        (JobFact::MaxPeers, |_, _| ABSENT),
+        (JobFact::SwarmSeeds, |_, _| ABSENT),
+        (JobFact::SwarmLeechers, |_, _| ABSENT),
+        (JobFact::ActiveHours, |job, _| {
             uint(job.counters().elapsed_ms / HOUR_MS)
         }),
-        ("seeding_hours", |_, _| ABSENT),
-        ("consecutive_seeding_hours", |_, _| ABSENT),
-        ("idle_hours", |_, _| ABSENT),
-        ("completed_hours", |job, now_ms| {
+        (JobFact::SeedingHours, |_, _| ABSENT),
+        (JobFact::ConsecutiveSeedingHours, |_, _| ABSENT),
+        (JobFact::IdleHours, |_, _| ABSENT),
+        (JobFact::CompletedHours, |job, now_ms| {
             hours_since_or(job.delivered_at(), now_ms, ABSENT)
         }),
-        ("last_seen_complete_hours", |_, _| ABSENT),
-        ("seeding_goal_met", |_, _| ABSENT),
-        ("forced", |_, _| ABSENT),
-        ("cross_seed", |_, _| ABSENT),
-        ("source", |_, _| ABSENT),
-        ("version", |_, _| ABSENT),
-        ("infohash", |_, _| ABSENT),
-        ("original_name", |_, _| ABSENT),
-        ("comment", |_, _| ABSENT),
-        ("created_by", |_, _| ABSENT),
-        ("tracker_hosts", |_, _| ABSENT),
-        ("tracker_statuses", |_, _| ABSENT),
-        ("tracker_rule", |_, _| ABSENT),
-        ("queue_position", |_, _| ABSENT),
-        ("paused_by", |_, _| ABSENT),
-        ("storage_dir", |job, _| known(text(&job.outline().base_dir))),
-        ("disk_free_bytes", |_, _| ABSENT),
-        ("health", |_, _| ABSENT),
-        ("failed_bytes", |_, _| ABSENT),
-        ("total_files", |_, _| ABSENT),
-        ("completed_files", |_, _| ABSENT),
-        ("remaining_par_files", |_, _| ABSENT),
-        ("has_password", |job, _| flag(job.outline().has_password)),
-        ("total_articles", |job, _| {
+        (JobFact::LastSeenCompleteHours, |_, _| ABSENT),
+        (JobFact::SeedingGoalMet, |_, _| ABSENT),
+        (JobFact::Forced, |_, _| ABSENT),
+        (JobFact::CrossSeed, |_, _| ABSENT),
+        (JobFact::Source, |_, _| ABSENT),
+        (JobFact::Version, |_, _| ABSENT),
+        (JobFact::Infohash, |_, _| ABSENT),
+        (JobFact::OriginalName, |_, _| ABSENT),
+        (JobFact::Comment, |_, _| ABSENT),
+        (JobFact::CreatedBy, |_, _| ABSENT),
+        (JobFact::TrackerHosts, |_, _| ABSENT),
+        (JobFact::TrackerStatuses, |_, _| ABSENT),
+        (JobFact::TrackerRule, |_, _| ABSENT),
+        (JobFact::QueuePosition, |_, _| ABSENT),
+        (JobFact::PausedBy, |_, _| ABSENT),
+        (JobFact::StorageDir, |job, _| {
+            known(text(&job.outline().base_dir))
+        }),
+        (JobFact::DiskFreeBytes, |_, _| ABSENT),
+        (JobFact::Health, |_, _| ABSENT),
+        (JobFact::FailedBytes, |_, _| ABSENT),
+        (JobFact::TotalFiles, |_, _| ABSENT),
+        (JobFact::CompletedFiles, |_, _| ABSENT),
+        (JobFact::RemainingParFiles, |_, _| ABSENT),
+        (JobFact::HasPassword, |job, _| {
+            flag(job.outline().has_password)
+        }),
+        (JobFact::TotalArticles, |job, _| {
             job.articles(job.outline().total_articles)
         }),
-        ("posted_articles", |job, _| {
+        (JobFact::PostedArticles, |job, _| {
             job.articles(job.counters().posted_articles)
         }),
-        ("accepted_articles", |job, _| {
+        (JobFact::AcceptedArticles, |job, _| {
             job.articles(job.counters().accepted_articles)
         }),
-        ("failed_tries", |job, _| {
+        (JobFact::FailedTries, |job, _| {
             job.articles(job.counters().failed_tries)
         }),
-        ("reposts", |job, _| job.articles(job.counters().reposts)),
-        ("profile", |job, _| {
+        (JobFact::Reposts, |job, _| {
+            job.articles(job.counters().reposts)
+        }),
+        (JobFact::Profile, |job, _| {
             text_or(job.outline().profile_name.as_deref(), ABSENT)
         }),
-        ("error_code", |job, _| {
-            text_or(job.outline().error_code.as_deref(), ABSENT)
+        (JobFact::ErrorCode, |job, _| {
+            text_or(
+                job.outline().error_code.as_ref().map(|code| code.as_str()),
+                ABSENT,
+            )
         }),
     ],
 };
