@@ -208,6 +208,7 @@ pub fn build_schema_with_backup(
     .data(context.nntp_pool)
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
+    .data(weaver_server_core::auth::oauth_server::OauthServer::default())
     .data(context.torrent_availability)
     .data(replay)
     .data(history_delete_manager)

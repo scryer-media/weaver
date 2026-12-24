@@ -19,8 +19,8 @@ use weaver_server_oidc::{OidcError, OsRandom, RandomSource, Secret};
 
 use super::oidc_sign_in::{Clock, SystemClock, unix};
 use super::{
-    AccessGrant, CodeRefusal, NewClient, NewCode, NewTokenPair, OauthQueries, OauthScope,
-    PresentedCode, PresentedToken, RefreshRefusal, StoredClient, hash_api_key,
+    AccessGrant, CodeRefusal, ConnectedApp, NewClient, NewCode, NewTokenPair, OauthQueries,
+    OauthScope, PresentedCode, PresentedToken, RefreshRefusal, StoredClient, hash_api_key,
 };
 
 pub const CODE_TTL_SECS: i64 = 60;
@@ -615,6 +615,17 @@ impl OauthServer {
         let hash = hash_api_key(bearer);
         let now = self.now();
         blocking(db, move |db| db.oauth_access_grant(&hash, now)).await
+    }
+
+    // One page of the links that can still be used, newest first.
+    pub async fn connected_apps(
+        &self,
+        db: &Database,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<ConnectedApp>, Failure> {
+        let now = self.now();
+        blocking(db, move |db| db.oauth_connected_apps(limit, offset, now)).await
     }
 
     fn random(&self, bytes: usize) -> Result<String, Failure> {

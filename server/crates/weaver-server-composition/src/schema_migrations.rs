@@ -829,6 +829,21 @@ mod tests {
                 "idx_oauth_tokens_grant",
             ),
             (
+                "DELETE FROM oauth_grants WHERE id IN (
+                     SELECT grant_id FROM oauth_tokens
+                     WHERE consumed_at IS NULL AND refresh_expires_at <= 1
+                     ORDER BY refresh_expires_at LIMIT 10)",
+                "idx_oauth_tokens_expiry",
+            ),
+            (
+                "SELECT g.id FROM oauth_grants g
+                 JOIN oauth_clients c ON c.client_id = g.client_id
+                 WHERE (SELECT t.refresh_expires_at FROM oauth_tokens t
+                     WHERE t.grant_id = g.id AND t.consumed_at IS NULL) > 1
+                 ORDER BY g.id DESC LIMIT 50 OFFSET 0",
+                "idx_oauth_tokens_live",
+            ),
+            (
                 "DELETE FROM oauth_codes WHERE expires_at <= 1",
                 "idx_oauth_codes_expiry",
             ),

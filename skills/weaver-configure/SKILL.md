@@ -132,8 +132,9 @@ Each file's leading comment gives its purpose and a variables example.
 `ListConnectedApps`: one row per app linked with OAuth, newest first, with its
 access level (`READ`, `CONTROL`, `ADMIN`). `limit` is 50 unless given, at most
 200; `offset` reads the next page. Times are milliseconds since 1970.
-`lastUsedAt` moves when the app renews its tokens, not on every request. Web
-UI: **Settings → Security → Connected apps**.
+`lastUsedAt` moves when the app renews its tokens, not on every request. A
+link not renewed for 90 days has ended: it is not listed, and the app has to be
+linked again. Web UI: **Settings → Security → Connected apps**.
 
 `RevokeConnectedApp`: show the row's name, host, access level and dates, wait
 for a yes, then send its `grantId`. `true` = removed and its tokens refused at

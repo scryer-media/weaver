@@ -14,6 +14,9 @@ use super::model::CallerScope;
 // The most apps kept that hold no link, and how long one is kept.
 pub const MAX_UNLINKED_CLIENTS: i64 = 100;
 pub const UNLINKED_CLIENT_TTL_SECS: i64 = 24 * 60 * 60;
+// The most dead links one write removes. Each takes its used tokens with it,
+// so a write stays short; what is left goes with the next one.
+pub const DEAD_GRANT_BATCH: i64 = 10;
 
 // What a link lets its app do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,11 +147,12 @@ pub struct ConnectedApp {
 }
 
 pub trait OauthQueries {
-    // Stores an app after pruning those without a link: the ones past their
-    // time, then the oldest until this one fits.
+    // Stores an app after pruning the links that can no longer be used, then
+    // the apps without a link: the ones past their time, then the oldest until
+    // this one fits.
     fn register_oauth_client(&self, client: &NewClient) -> Result<(), StateError>;
     fn oauth_client(&self, client_id: &str) -> Result<Option<StoredClient>, StateError>;
-    // Stores a code and drops the expired ones.
+    // Stores a code and drops the expired ones, and dead links.
     fn insert_oauth_code(&self, code: &NewCode, now: i64) -> Result<(), StateError>;
     // Uses the code up for a new link and its first tokens, or says why not.
     // A second use removes the link the first one made.
@@ -159,7 +163,7 @@ pub trait OauthQueries {
         now: i64,
     ) -> Result<Result<OauthScope, CodeRefusal>, StateError>;
     // Uses the refresh token up for the next pair, or says why not. A second
-    // use removes the link.
+    // use removes the link, and so does a token past its time.
     fn rotate_oauth_tokens(
         &self,
         client_id: &str,
@@ -176,11 +180,12 @@ pub trait OauthQueries {
     // Removes the link the token belongs to; false when there is none.
     fn revoke_oauth_token(&self, token: PresentedToken) -> Result<bool, StateError>;
     fn delete_oauth_grant(&self, grant_id: i64) -> Result<bool, StateError>;
-    // One page of links, newest first.
+    // One page of the links that can still be used, newest first.
     fn oauth_connected_apps(
         &self,
         limit: u32,
         offset: u32,
+        now: i64,
     ) -> Result<Vec<ConnectedApp>, StateError>;
 }
 
@@ -201,6 +206,20 @@ async fn delete_grant(tx: &mut SqlTx<'_>, grant_id: i64) -> Result<(), StateErro
     tx.execute(
         "DELETE FROM oauth_grants WHERE id = {}",
         &[SqlArg::I64(grant_id)],
+    )
+    .await?;
+    Ok(())
+}
+
+// Removes links whose last refresh token is past its time, longest dead first.
+// A link has one unused refresh token: rotating uses one up and adds the next.
+async fn prune_dead_grants(tx: &mut SqlTx<'_>, now: i64) -> Result<(), StateError> {
+    tx.execute(
+        "DELETE FROM oauth_grants WHERE id IN (
+             SELECT grant_id FROM oauth_tokens
+             WHERE consumed_at IS NULL AND refresh_expires_at <= {}
+             ORDER BY refresh_expires_at LIMIT {})",
+        &[SqlArg::I64(now), SqlArg::I64(DEAD_GRANT_BATCH)],
     )
     .await?;
     Ok(())
@@ -327,6 +346,7 @@ async fn rotate_tokens(
         return Ok(Err(RefreshRefusal::Reused));
     }
     if row.i64("refresh_expires_at")? <= now {
+        delete_grant(tx, grant_id).await?;
         return Ok(Err(RefreshRefusal::Expired));
     }
     let scope = stored_scope(&row)?;
@@ -356,10 +376,12 @@ async fn rotate_tokens(
     )
     .await?;
     insert_tokens(tx, grant_id, tokens, now).await?;
+    prune_dead_grants(tx, now).await?;
     Ok(Ok(scope))
 }
 
 async fn register_client(tx: &mut SqlTx<'_>, client: &NewClient) -> Result<(), StateError> {
+    prune_dead_grants(tx, client.created_at).await?;
     tx.execute(
         &format!("DELETE FROM oauth_clients WHERE created_at < {{}} AND {WITHOUT_GRANT}"),
         &[SqlArg::I64(client.created_at - UNLINKED_CLIENT_TTL_SECS)],
@@ -476,6 +498,7 @@ impl OauthQueries for Database {
                         &[SqlArg::I64(now)],
                     )
                     .await?;
+                    prune_dead_grants(tx, now).await?;
                     tx.execute(
                         "INSERT INTO oauth_codes
                              (code_hash, client_id, redirect_uri, scope, code_challenge, expires_at)
@@ -649,15 +672,20 @@ impl OauthQueries for Database {
         &self,
         limit: u32,
         offset: u32,
+        now: i64,
     ) -> Result<Vec<ConnectedApp>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT g.id, c.name, g.redirect_uri, g.scope, g.created_at, g.last_used_at
-                 FROM oauth_grants g JOIN oauth_clients c ON c.client_id = g.client_id
+                 FROM oauth_grants g
+                 JOIN oauth_clients c ON c.client_id = g.client_id
+                 WHERE (SELECT t.refresh_expires_at FROM oauth_tokens t
+                     WHERE t.grant_id = g.id AND t.consumed_at IS NULL) > {}
                  ORDER BY g.id DESC LIMIT {} OFFSET {}",
                 &[
+                    SqlArg::I64(now),
                     SqlArg::I64(i64::from(limit)),
                     SqlArg::I64(i64::from(offset)),
                 ],

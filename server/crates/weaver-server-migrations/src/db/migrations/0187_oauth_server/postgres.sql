@@ -4,7 +4,10 @@
 --
 -- Retention:
 --   Revoking a link deletes its grant with its tokens and codes in one
---   statement. So does a second use of a code or of a refresh token.
+--   statement. So does a second use of a code or of a refresh token, and a
+--   refresh with a token past its time.
+--   Registering an app, issuing a code and rotating a refresh token each
+--   delete up to 10 grants whose unused refresh token has expired.
 --   Issuing a code deletes the expired codes.
 --   Rotating a refresh token deletes the token rows of that grant whose
 --   refresh_expires_at has passed.
@@ -75,6 +78,11 @@ CREATE TABLE oauth_tokens (
     consumed_at         BIGINT
 );
 
+-- A grant has one unused refresh token at a time.
+CREATE UNIQUE INDEX idx_oauth_tokens_live ON oauth_tokens(grant_id) WHERE consumed_at IS NULL;
+-- Which grants can no longer be used.
+CREATE INDEX idx_oauth_tokens_expiry ON oauth_tokens(refresh_expires_at, grant_id)
+    WHERE consumed_at IS NULL;
 CREATE INDEX idx_oauth_tokens_grant ON oauth_tokens(grant_id, refresh_expires_at);
 CREATE UNIQUE INDEX idx_oauth_tokens_refresh ON oauth_tokens(refresh_hash);
 CREATE UNIQUE INDEX idx_oauth_tokens_access ON oauth_tokens(access_hash);
