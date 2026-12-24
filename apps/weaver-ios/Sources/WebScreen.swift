@@ -10,12 +10,26 @@ struct WebScreen: UIViewRepresentable {
     /// Nil when the server opened no device session.
     let cookie: HTTPCookie?
 
+    /// The system's own name for a web view, then this app's.
+    private static let agentName = "Mobile/15E148 WeaverIOS/1"
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let configuration = WKWebViewConfiguration()
+        // How the page knows it is in this app, and may draw to every edge.
+        configuration.applicationNameForUserAgent = Self.agentName
+        let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
+        // The page pads itself clear of the bars; the web view adds nothing.
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        // The page fills the screen and scrolls inside itself.
+        view.scrollView.bounces = false
+        // Until the page draws, the screen behind shows, not a white sheet.
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         return view
     }
 

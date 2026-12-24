@@ -26,11 +26,13 @@ struct RootView: View {
         case .pending:
             StateScreen(status: .starting)
         case .open(let cookie):
+            // The page reaches every edge; a setup code keeps the top one.
             VStack(spacing: 0) {
                 if let code = host.setupCode { SetupCodeBar(code: code) }
                 WebScreen(origin: origin, cookie: cookie)
+                    .ignoresSafeArea(edges: host.setupCode == nil ? .all : [.horizontal, .bottom])
             }
-            .ignoresSafeArea(.keyboard)
+            .background(Color(uiColor: .systemBackground))
         case .failed(let failure):
             StateScreen(status: .failed(failure))
         }

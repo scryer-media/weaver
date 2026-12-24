@@ -14,6 +14,7 @@ import { installShiftClickRange } from "./lib/shift-click-range";
 import "./next/fonts.css";
 import { androidApp, startAndroidBridge } from "./lib/android-bridge";
 import { applyTvViewport } from "./next/shell/shell-layout";
+import { applyIosViewport } from "./lib/ios-app";
 import { startDesktopBridge } from "./lib/desktop-bridge";
 import {
   holdKeyboardUntilEnter,
@@ -30,6 +31,7 @@ import {
 applyAppearance(readEntryAppearance());
 startAndroidBridge();
 applyTvViewport();
+applyIosViewport();
 startDesktopBridge();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();
