@@ -62,7 +62,7 @@ async fn a_post_whose_every_article_is_missing_is_refused_at_the_delivery_gate()
     let refusal = reconcile_delivery(&mut pipeline, job_id)
         .expect_err("a payload nothing delivered and nothing claims is not a delivery");
     assert!(
-        refusal.contains("silver-horizon.mkv"),
+        refusal.names == ["silver-horizon.mkv"],
         "the refusal names the files it is refusing over: {refusal}"
     );
     assert!(
@@ -73,7 +73,7 @@ async fn a_post_whose_every_article_is_missing_is_refused_at_the_delivery_gate()
     let error = start_move_to_complete(&mut pipeline, job_id)
         .await
         .expect_err("the delivery gate must refuse the move");
-    assert!(error.contains("silver-horizon.mkv"));
+    assert!(error.to_string().contains("silver-horizon.mkv"));
     assert_eq!(
         terminal_cause(&pipeline, job_id),
         Some(&weaver_server_pipeline::jobs::SemanticTerminalCause::MissingArticlesOrLowHealth)

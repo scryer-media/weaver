@@ -423,7 +423,7 @@ fn an_impossible_repair_fails_in_the_recovery_failure_shape() {
     // The job delivers; what it ends as is read off its claims.
     assert_eq!(drive(&mut job, &mut slots, AskerId(1), 1), Step::Deliver);
     assert_eq!(
-        failure(&job.summary, &job.ruled, &job).map(|failure| failure.message),
+        failure(&job.summary, &job.ruled, &job).map(|failure| failure.to_string()),
         Some(
             "PAR2 recovery failed for 1 set(s): ember.par2 (ember.bin): \
              not repairable: 3 damaged slices, only 1 recovery blocks reachable"
@@ -489,7 +489,7 @@ fn a_repair_of_one_set_never_excuses_another() {
     let mut slots = RepairSlots::default();
     assert_eq!(drive(&mut job, &mut slots, AskerId(1), 1), Step::Deliver);
     assert_eq!(
-        failure(&job.summary, &job.ruled, &job).map(|failure| failure.message),
+        failure(&job.summary, &job.ruled, &job).map(|failure| failure.to_string()),
         Some(
             "PAR2 recovery failed for 1 set(s): ember.dat.par2 (ember.dat): \
              not repairable: 2 damaged slices, only 0 recovery blocks reachable"
@@ -581,13 +581,13 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
         unrepaired: names(unrepaired),
         ..Delivery::default()
     };
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     assert_eq!(
         delivery(&["ember.bin"], &[], &[]).status(None),
         JobStatus::Complete
     );
     assert_eq!(
-        delivery(&["ember.mkv"], &[], &["ember.dat"]).status(Some(&failed(error))),
+        delivery(&["ember.mkv"], &[], &["ember.dat"]).status(Some(&failed())),
         JobStatus::Partial
     );
     assert_eq!(
@@ -608,13 +608,13 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
         }
     );
     assert_eq!(
-        delivery(&[], &[], &["ember.dat"]).status(Some(&failed(error))),
+        delivery(&[], &[], &["ember.dat"]).status(Some(&failed())),
         JobStatus::Failed {
             error: error.to_string()
         }
     );
     assert_eq!(
-        delivery(&[], &["ember.dat"], &[]).status(Some(&failed(error))),
+        delivery(&[], &["ember.dat"], &[]).status(Some(&failed())),
         JobStatus::Failed {
             error: error.to_string()
         }
@@ -626,14 +626,14 @@ fn a_delivery_ends_complete_partial_or_failed_by_its_short_files() {
 // leaves the job failed, and stays in its working directory.
 #[test]
 fn a_short_delivery_is_partial_only_by_a_whole_file_of_a_known_type() {
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     let posted = |whole: &str| Delivery {
         whole: vec![whole.to_string()],
         unrepaired: vec!["ember.mkv".to_string()],
         ..Delivery::default()
     };
     assert_eq!(
-        posted("d1c70000.bin").status(Some(&failed(error))),
+        posted("d1c70000.bin").status(Some(&failed())),
         JobStatus::Failed {
             error: error.to_string()
         }
@@ -645,11 +645,11 @@ fn a_short_delivery_is_partial_only_by_a_whole_file_of_a_known_type() {
         }
     );
     assert_eq!(
-        posted("ember.nfo").status(Some(&failed(error))),
+        posted("ember.nfo").status(Some(&failed())),
         JobStatus::Partial
     );
     assert_eq!(
-        posted("ember.srt").status(Some(&failed(error))),
+        posted("ember.srt").status(Some(&failed())),
         JobStatus::Partial
     );
     // One member of a 7z unpacked whole, the other lost with the volume
@@ -805,12 +805,12 @@ fn an_empty_delivery_cannot_complete() {
 
 #[test]
 fn an_empty_delivery_preserves_the_feed_failure() {
-    let mut failure = failed("the source ended without usable output");
-    failure.from_feed = true;
+    let failure =
+        super::Failure::post_given_up("the source ended without usable output".to_string());
     assert_eq!(
         Delivery::default().status(Some(&failure)),
         JobStatus::Failed {
-            error: failure.message,
+            error: failure.to_string(),
         }
     );
 }
@@ -989,9 +989,9 @@ fn a_delivery_with_a_withheld_member_fails_worded_by_the_refusal() {
         JobStatus::Partial
     );
     // A recovery object's failure is the one that left the job short.
-    let error = "PAR2 recovery failed for 1 set(s)";
+    let error = RECOVERY_FAILED;
     assert_eq!(
-        withheld(&[], &[("lantern.rar", Why::Encrypted)]).status(Some(&failed(error))),
+        withheld(&[], &[("lantern.rar", Why::Encrypted)]).status(Some(&failed())),
         JobStatus::Failed {
             error: error.to_string()
         }
@@ -1260,19 +1260,27 @@ async fn a_graph_census_keeps_a_damaged_member_and_refuses_an_empty_delivery() {
         panic!("an empty graph delivery is refused");
     };
     assert_eq!(
-        error,
+        error.to_string(),
         "1 payload file(s) were never delivered and no verification, repair or discard \
          accounts for them (64 declared bytes): ember.bin"
     );
 }
 
+// What the recovery failure of `failed` reads.
+const RECOVERY_FAILED: &str = "PAR2 recovery failed for 1 set(s): ember.par2: \
+     not repairable: 3 damaged slices, only 1 recovery blocks reachable";
+
 // A recovery failure as the rulings word it, naming no object.
-fn failed(message: &str) -> super::Failure {
+fn failed() -> super::Failure {
     super::Failure {
         objects: Vec::new(),
-        message: message.to_owned(),
-        rejection: None,
-        from_feed: false,
+        cause: super::FailureCause::Unrepairable(vec![super::SetShort {
+            kind: Kind::Par2,
+            name: "ember.par2".to_owned(),
+            damaged_members: Vec::new(),
+            slices: 3,
+            reachable: 1,
+        }]),
     }
 }
 
@@ -1287,16 +1295,15 @@ fn a_short_delivery_names_the_repair_when_a_recovery_object_ruled_though_it_boun
         damaged: vec!["ember.bin".to_string()],
         ..Delivery::default()
     };
-    let message = "PAR2 recovery failed for 1 set(s)";
     assert_eq!(
         delivery.shortfall_stage(None),
         PipelineFailureStage::Extract
     );
     assert_eq!(
-        delivery.shortfall_stage(Some(&failed(message))),
+        delivery.shortfall_stage(Some(&failed())),
         PipelineFailureStage::Extract
     );
-    let mut ruled = failed(message);
+    let mut ruled = failed();
     ruled.objects = vec![NodeId(1)];
     assert_eq!(
         delivery.shortfall_stage(Some(&ruled)),

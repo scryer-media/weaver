@@ -589,7 +589,7 @@ impl Pipeline {
             "a volume's writer could not complete a file operation of a stopped job"
         );
         let device = graph.device_of(&failure.path);
-        self.fail_job_on_extraction_error(job_id, disk_error(failure, device).to_extraction());
+        self.fail_job_on_extraction_error(job_id, disk_error(failure, device).into_extraction());
     }
 
     // A delivery that waited for the job's file operations looks again:

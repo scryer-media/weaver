@@ -14,10 +14,12 @@ use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
 use weaver_server_settings::tags::TagsQueries;
-use weaver_server_torrent_create::TorrentCreateError;
+use weaver_server_torrent_create::{
+    CopyFault, CopyNotAdded, JobAction, RequestFault, TorrentCreateError,
+};
 use weaver_server_torrents::torrents::TorrentState;
-use weaver_server_torrents::torrents::rename::{RenameCode, RenameRefusal};
-use weaver_server_torrents::torrents::service::{ActionError, TorrentService};
+use weaver_server_torrents::torrents::rename::RenameCause;
+use weaver_server_torrents::torrents::service::{ActionError, AddError, TorrentService};
 
 use super::{Rig, known_to_tags, queue_of, rig, uploads};
 use crate::actions::{of_action, of_creation, of_posting, of_scheduler, of_state};
@@ -391,8 +393,8 @@ async fn with_posting_off_a_post_is_paused_and_not_resumed() {
     }
 }
 
-#[test]
-fn every_refusal_has_a_result() {
+#[tokio::test]
+async fn every_refusal_has_a_result() {
     let id = JobId(1);
     assert_eq!(rule_id(id), RuleJobId(1));
     let said = || "said".to_owned();
@@ -424,20 +426,17 @@ fn every_refusal_has_a_result() {
     }
     for (error, result) in [
         (ActionError::NotFound(id), JobGone),
-        (ActionError::UnmetGoal(said()), NotApplicable),
-        (ActionError::Invalid(said()), NotApplicable),
-        (ActionError::Conflict(said()), NotApplicable),
+        (ActionError::UnmetGoal("said".into()), NotApplicable),
+        (ActionError::Invalid("said".into()), NotApplicable),
+        (ActionError::Conflict("said".into()), NotApplicable),
         (ActionError::Moving, NotApplicable),
         (
             ActionError::State(StateError::Database(said()).into()),
             Failed,
         ),
-        (ActionError::Forbidden(said()), Failed),
+        (ActionError::Forbidden("said".into()), Failed),
         (ActionError::Stopping, Failed),
-        (
-            ActionError::Rename(RenameRefusal::new(RenameCode::NameTaken, "said")),
-            Failed,
-        ),
+        (ActionError::Rename(RenameCause::OnDiskSince.into()), Failed),
     ] {
         assert_eq!(of_action(&error), result, "{error:?}");
     }
@@ -475,26 +474,35 @@ fn every_refusal_has_a_result() {
     ] {
         assert_eq!(of_posting(&error), result, "{error:?}");
     }
+    let task = tokio::spawn(std::future::pending::<()>());
+    task.abort();
+    let ended = task.await.unwrap_err();
     for (error, result) in [
         (TorrentCreateError::JobNotFound(1), JobGone),
         (TorrentCreateError::NotTorrent(1), NotApplicable),
         (
             TorrentCreateError::JobState {
                 id: 1,
-                status: "created",
-                action: "paused",
+                status: UploadStatus::Created,
+                action: JobAction::Pause,
             },
             NotApplicable,
         ),
         (TorrentCreateError::Disabled, NotApplicable),
         (TorrentCreateError::Unavailable, NotApplicable),
-        (TorrentCreateError::Invalid(said()), Failed),
-        (TorrentCreateError::CopyInvalid(said()), Failed),
-        (TorrentCreateError::CopyNotAdded(said()), Failed),
+        (
+            TorrentCreateError::Invalid(RequestFault::RelativeSource),
+            Failed,
+        ),
+        (TorrentCreateError::CopyInvalid(CopyFault::TooLarge), Failed),
+        (
+            TorrentCreateError::CopyNotAdded(CopyNotAdded::Add(AddError::Forbidden("said".into()))),
+            Failed,
+        ),
         (TorrentCreateError::CopyDifferent(1), Failed),
         (TorrentCreateError::Store(store()), Failed),
         (TorrentCreateError::State(state()), Failed),
-        (TorrentCreateError::Task(said()), Failed),
+        (TorrentCreateError::Task(ended), Failed),
     ] {
         assert_eq!(of_creation(&error), result, "{error:?}");
     }

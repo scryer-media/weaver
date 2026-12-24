@@ -72,7 +72,7 @@ use crate::type_aliases::PeerStream;
 use initializing::TorrentStateInitializing;
 
 use self::paused::TorrentStatePaused;
-pub use self::stats::{TorrentStats, TorrentStatsState, TorrentTotals};
+pub use self::stats::{TorrentFault, TorrentStats, TorrentStatsState, TorrentTotals};
 pub use self::streaming::FileStream;
 
 // State machine transitions.
@@ -88,7 +88,7 @@ pub enum ManagedTorrentState {
     Initializing(Arc<TorrentStateInitializing>),
     Paused(Box<TorrentStatePaused>),
     Live(Arc<TorrentStateLive>),
-    Error(anyhow::Error),
+    Error(Arc<anyhow::Error>),
 
     // This is used when swapping between states, outside world should never see it.
     None,
@@ -1202,7 +1202,7 @@ impl ManagedTorrent {
 
         self.state_change_notify.notify_waiters();
 
-        g.state = ManagedTorrentState::Error(error)
+        g.state = ManagedTorrentState::Error(Arc::new(error))
     }
 
     /// start_paused: if set, the torrent will initialize (check file integrity), but will not start.
@@ -1348,7 +1348,9 @@ impl ManagedTorrent {
                                                 Ok(again) => {
                                                     ManagedTorrentState::Initializing(again)
                                                 }
-                                                Err(error) => ManagedTorrentState::Error(error),
+                                                Err(error) => {
+                                                    ManagedTorrentState::Error(Arc::new(error))
+                                                }
                                             };
                                         }
                                         drop(g);
@@ -1360,7 +1362,8 @@ impl ManagedTorrent {
 
                                     let result = anyhow::anyhow!("{:?}", err);
                                     t.shared.not_going_live();
-                                    t.locked.write().state = ManagedTorrentState::Error(err);
+                                    t.locked.write().state =
+                                        ManagedTorrentState::Error(Arc::new(err));
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
                                 }
@@ -1766,7 +1769,7 @@ impl ManagedTorrent {
             }
             Err(error) => {
                 let reason = anyhow::anyhow!("{error:#}");
-                g.state = ManagedTorrentState::Error(error);
+                g.state = ManagedTorrentState::Error(Arc::new(error));
                 Err(reason)
             }
         };
@@ -2103,11 +2106,11 @@ impl ManagedTorrent {
                 }
                 ManagedTorrentState::Error(e) => {
                     resp.state = S::Error;
-                    resp.error = Some(format!("{e:?}"))
+                    resp.error = Some(TorrentFault::Stopped(Arc::clone(e)));
                 }
                 ManagedTorrentState::None => {
                     resp.state = S::Error;
-                    resp.error = Some("bug: torrent in broken \"None\" state".to_string());
+                    resp.error = Some(TorrentFault::NoState);
                 }
             }
         }

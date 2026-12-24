@@ -7,6 +7,7 @@ use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 pub mod activation;
 pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
+use completion::finalize::fault::{MoveFault, MoveNoRoom, MoveNotRecorded, UnsafeDelivery};
 pub(crate) use completion::finalize::{ActiveRuntimeValues, RestoredPostProcessing};
 pub mod archive;
 mod capacity;
@@ -908,12 +909,18 @@ impl DownloadFailure {
 pub enum DownloadError {
     Fetch(DownloadFailure),
     // Local cache or resource failure; never evidence that an article is missing.
-    Local { raw_size: u64, error: String },
-    Decode { raw_size: u64, error: String },
+    Local {
+        raw_size: u64,
+        error: download::repeated::ArticleCacheFault,
+    },
+    Decode {
+        raw_size: u64,
+        error: String,
+    },
 }
 
 impl DownloadError {
-    pub(super) fn local(error: String) -> Self {
+    pub(super) fn local(error: download::repeated::ArticleCacheFault) -> Self {
         Self::Local { raw_size: 0, error }
     }
 
@@ -995,12 +1002,12 @@ pub struct MoveToCompleteResult {
 // an ordinary move failure, whose legacy script handling remains intact.
 #[derive(Debug)]
 pub enum MoveToCompleteFailure {
-    Security(String),
-    Operational(String),
+    Security(UnsafeDelivery),
+    Operational(MoveFault),
     // The row that says the move began could not be written for want of
     // room on the database's disk: nothing moved, and the job waits for
     // room on the data folder's disk.
-    RowFull(String),
+    RowFull(MoveNotRecorded),
     // An operational failure whose cause is known: the disk `path` lies on
     // had no room for an entry. The job waits for room there.
     // `needs` is what the entries whose copy found no room still have to
@@ -1010,7 +1017,7 @@ pub enum MoveToCompleteFailure {
     // it fails, but not on every mount, so the move replaces them.
     OutOfSpace {
         path: PathBuf,
-        message: String,
+        why: MoveNoRoom,
         needs: u64,
         again: Vec<PathBuf>,
         // An entry was refused by a quota, not by the disk.
@@ -1021,10 +1028,10 @@ pub enum MoveToCompleteFailure {
 impl std::fmt::Display for MoveToCompleteFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Security(message)
-            | Self::Operational(message)
-            | Self::RowFull(message)
-            | Self::OutOfSpace { message, .. } => formatter.write_str(message),
+            Self::Security(refusal) => refusal.fmt(formatter),
+            Self::Operational(fault) => fault.fmt(formatter),
+            Self::RowFull(not_recorded) => not_recorded.fmt(formatter),
+            Self::OutOfSpace { why, .. } => why.fmt(formatter),
         }
     }
 }

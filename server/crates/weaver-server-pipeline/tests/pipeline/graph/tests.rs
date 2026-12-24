@@ -19,7 +19,7 @@ use crate::jobs::model::JobStatus;
 use crate::pipeline::PipelineEvent;
 use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::graph::engine::echo::{Echoes, HEADER, SIGNATURE};
-use crate::pipeline::graph::engine::{Heard, Said};
+use crate::pipeline::graph::engine::{CheckpointFault, Heard, Said};
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::pipeline::graph::status::{Delivered, Delivery};
 use crate::pipeline::tests::engines::harness::{
@@ -855,7 +855,7 @@ async fn a_checkpoint_error_queued_before_resume_cannot_pause_the_resumed_job() 
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write("fixture storage failure".into()),
         },
     };
     pipeline.graph_run_said(error(revision));
@@ -883,8 +883,8 @@ async fn a_blocked_checkpoint_of_a_job_outside_the_pipeline_goes_to_it() {
     struct Blocked(std::sync::Mutex<Vec<String>>);
     impl Hears for Blocked {
         fn said(&self, said: Said, _slots: usize) {
-            if let Heard::CheckpointBlocked { error, .. } = said.heard {
-                self.0.lock().unwrap().push(error);
+            if let Heard::CheckpointBlocked { fault, .. } = said.heard {
+                self.0.lock().unwrap().push(fault.to_string());
             }
         }
 
@@ -905,7 +905,7 @@ async fn a_blocked_checkpoint_of_a_job_outside_the_pipeline_goes_to_it() {
         heard: Heard::CheckpointBlocked {
             control: Default::default(),
             revision: 0,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write("fixture storage failure".into()),
         },
     });
     assert_eq!(*heard.0.lock().unwrap(), ["fixture storage failure"]);
@@ -973,7 +973,7 @@ async fn a_graph_job_kept_across_a_pause_holds_its_extraction_clock() {
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write("fixture storage failure".into()),
         },
     });
     assert_eq!(pipeline.jobs[&job_id].status, JobStatus::Paused);
@@ -1092,13 +1092,10 @@ async fn a_closed_checkpoint_writer_pauses_with_an_actionable_error() {
         let said = pipeline.graph_runs.recv().await.unwrap();
         pipeline.graph_run_said(said);
     }
-    assert!(
-        pipeline.jobs[&job_id]
-            .failure_error
-            .as_deref()
-            .unwrap()
-            .contains("Checkpoint could not be persisted")
-    );
+    assert!(matches!(
+        pipeline.jobs[&job_id].failure_error,
+        Some(crate::jobs::hold::JobFault::CheckpointUnwritten(_))
+    ));
     assert!(working_dir.exists());
     pipeline.db = db;
     retire_pipeline_database(pipeline).await;
@@ -1275,10 +1272,10 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
     assert!(pipeline.pending_graph_terminals.contains_key(&job_id));
     assert!(!pipeline.releasing_failed_jobs.contains(&job_id));
     assert!(working_dir.exists());
-    assert_eq!(
-        pipeline.jobs[&job_id].failure_error.as_deref(),
-        Some("first failure")
-    );
+    assert!(matches!(
+        &pipeline.jobs[&job_id].failure_error,
+        Some(crate::jobs::hold::JobFault::Failed(words)) if words == "first failure"
+    ));
     let retired = &pipeline.retiring_graph_jobs[&job_id];
     let node = retired.tree().engines()[0];
     let generation = retired.runs().generation(node).unwrap();

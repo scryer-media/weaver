@@ -407,6 +407,25 @@ pub(super) fn slashed(path: &Path) -> String {
 // do.
 const NAME_PART_BYTES: usize = 255;
 
+/// A name a file or folder of a torrent cannot have, and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the name {name:?} is not valid: {why}")]
+pub struct NameFault {
+    pub name: String,
+    pub why: NameWhy,
+}
+
+/// Why a name is not one a torrent's file or folder can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NameWhy {
+    #[error("a part of it is longer than 255 bytes")]
+    LongPart,
+    #[error("it holds a control character")]
+    ControlCharacter,
+    #[error("it must be a path inside the torrent's folder, each part a name")]
+    Outside,
+}
+
 /// A name an operator gives a torrent's file or folder, components joined
 /// by `/`, as a path under the torrent's folder, or why it cannot be one:
 /// what [`relative`] asks of a metainfo name, and of each part what
@@ -414,23 +433,20 @@ const NAME_PART_BYTES: usize = 255;
 /// 255 bytes, and no control character. Nothing is cleaned: an empty part,
 /// `.` or `..` is refused, not dropped. The one check of every name given,
 /// at every entry point, and of every name read back.
-pub fn valid_name(name: &str) -> io::Result<PathBuf> {
-    let invalid = |why: &str| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("the name {name:?} is not valid: {why}"),
-        )
+pub fn valid_name(name: &str) -> Result<PathBuf, NameFault> {
+    let invalid = |why| NameFault {
+        name: name.to_owned(),
+        why,
     };
     for part in name.split('/') {
         if part.len() > NAME_PART_BYTES {
-            return Err(invalid("a part of it is longer than 255 bytes"));
+            return Err(invalid(NameWhy::LongPart));
         }
         if part.chars().any(|c| (c as u32) < 32 || c as u32 == 127) {
-            return Err(invalid("it holds a control character"));
+            return Err(invalid(NameWhy::ControlCharacter));
         }
     }
-    relative(name)
-        .map_err(|_| invalid("it must be a path inside the torrent's folder, each part a name"))
+    relative(name).map_err(|_| invalid(NameWhy::Outside))
 }
 
 // Each file's path under the directory, by file index; padding has none.
@@ -1123,8 +1139,7 @@ mod tests {
             "a\u{7f}",
             &"x".repeat(256),
         ] {
-            let error = valid_name(name).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+            assert_eq!(valid_name(name).unwrap_err().name, name);
         }
     }
 
@@ -1261,16 +1276,11 @@ mod tests {
                 |_, _| Ok(Shared::default()),
                 &Default::default(),
                 || {},
-                |_| {
-                    Err(super::super::rename::RenameRefusal::new(
-                        RenameCode::RenameFailed,
-                        "the names could not be kept",
-                    ))
-                },
+                |_| Err(super::super::rename::RenameCause::NoRow.into()),
             )
             .unwrap_err();
         assert_eq!(refused.code, RenameCode::RenameFailed);
-        assert_eq!(refused.message, "the names could not be kept");
+        assert_eq!(refused.cause, super::super::rename::RenameCause::NoRow);
         assert!(!dir.path().join("n").exists());
         assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
         assert_eq!(std::fs::read(dir.path().join("b.bin")).unwrap(), b"bbbb");

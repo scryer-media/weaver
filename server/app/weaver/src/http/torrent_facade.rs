@@ -37,6 +37,7 @@ use weaver_server_core::categories::{
     CategoryConfig, IncompleteFolder, Made, category_writes, completion_parent, make_category,
     remove_categories as remove_categories_by_id, validate_category_path_component,
 };
+use weaver_server_core::ingest::TorrentFetchError;
 use weaver_server_core::ingest::classify::{magnet_too_long, oversized_magnet};
 use weaver_server_core::ingest::{Kind, classify};
 use weaver_server_core::jobs::handle::QueueAction;
@@ -84,6 +85,9 @@ use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
 
 use super::auth::{LoginRateLimiter, login_client_id, same_origin_request};
 
+use self::answer::{Answer, Feature, Refused};
+
+mod answer;
 mod api;
 mod creator;
 mod sync;
@@ -626,11 +630,8 @@ fn ok() -> Response {
 }
 
 // A feature of the client Weaver does not have.
-fn unavailable(what: &str) -> Response {
-    text(
-        StatusCode::CONFLICT,
-        format!("{what} is not available in Weaver"),
-    )
+fn unavailable(feature: Feature) -> Response {
+    Refused::Unavailable(feature).response()
 }
 
 fn now_secs() -> i64 {
@@ -642,7 +643,7 @@ fn now_secs() -> i64 {
 }
 
 fn forbidden() -> Response {
-    text(StatusCode::FORBIDDEN, "Forbidden")
+    Answer::Forbidden.response()
 }
 
 // Whether a `hashes` parameter names every torrent.
@@ -660,7 +661,7 @@ fn held(result: Result<(), weaver_server_api::ScheduledResumeError>) -> Response
 // A failure inside weaver: logged, never shown to the caller.
 fn internal(error: impl std::fmt::Display) -> Response {
     tracing::warn!(%error, "torrent client compatibility request failed");
-    text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    Answer::Internal.response()
 }
 
 // An answer or an action over every torrent, asked for while the stored
@@ -923,7 +924,7 @@ impl NoEndpoint {
     // group the API's.
     fn answer(self, api: Api) -> Response {
         match self {
-            Self::Group => text(StatusCode::NOT_FOUND, "Not Found"),
+            Self::Group => Answer::NotFound.response(),
             Self::Action => api.no_action(),
         }
     }
@@ -1292,7 +1293,7 @@ async fn handle(
 ) -> Response {
     let asked = Asked::of(&group, &action);
     if !method_allowed(request.method(), asked) {
-        return text(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
+        return Answer::MethodNotAllowed.response();
     }
     let asked = match asked {
         Asked::Api(asked) => asked,
@@ -1357,8 +1358,8 @@ async fn handle(
         ApiAction::Log(LogAction::Main | LogAction::Peers) => axum::Json(json!([])).into_response(),
         // Nothing of the client's WebUI is kept.
         ApiAction::ClientData(ClientDataAction::Load) => axum::Json(json!({})).into_response(),
-        ApiAction::ClientData(ClientDataAction::Store) => unavailable("Client data"),
-        ApiAction::Search(_) => unavailable("Search"),
+        ApiAction::ClientData(ClientDataAction::Store) => unavailable(Feature::ClientData),
+        ApiAction::Search(_) => unavailable(Feature::Search),
         ApiAction::TorrentCreator(action) => {
             creator::torrent_creator(&ctx, action, &params, scope).await
         }
@@ -1385,10 +1386,7 @@ fn require(params: &Params, names: &[&str]) -> Result<(), Box<Response>> {
     if missing.is_empty() {
         return Ok(());
     }
-    Err(Box::new(text(
-        StatusCode::BAD_REQUEST,
-        format!("Missing required parameters: {}", missing.join(", ")),
-    )))
+    Err(Box::new(Refused::MissingParams(missing).response()))
 }
 
 // qBittorrent `AuthController::loginAction`: a session for the key the
@@ -1401,10 +1399,7 @@ async fn login(
 ) -> Response {
     let username = params.get("username").unwrap_or_default();
     if login_limiter.too_many_failures(username, client_id) {
-        return text(
-            StatusCode::FORBIDDEN,
-            "Your IP address has been banned after too many failed authentication attempts.",
-        );
+        return Answer::Banned.response();
     }
     let password = params.get("password").unwrap_or_default().trim();
     if password.is_empty() || ctx.resolve(password).await.is_err() {
@@ -1486,9 +1481,9 @@ async fn app(
         AppAction::NetworkInterfaceList => interface_list().await,
         AppAction::NetworkInterfaceAddressList => interface_addresses(params).await,
         // Weaver's process and its API keys are its own to manage.
-        AppAction::Shutdown => unavailable("Shutting down"),
-        AppAction::SendTestEmail => unavailable("Email"),
-        AppAction::RotateApiKey | AppAction::DeleteApiKey => unavailable("The client's API key"),
+        AppAction::Shutdown => unavailable(Feature::Shutdown),
+        AppAction::SendTestEmail => unavailable(Feature::Email),
+        AppAction::RotateApiKey | AppAction::DeleteApiKey => unavailable(Feature::ApiKey),
     }
 }
 
@@ -1663,9 +1658,9 @@ async fn torrents(
         TorrentsAction::SetDownloadPath if params.get("path").unwrap_or_default().is_empty() => {
             ok()
         }
-        TorrentsAction::SetDownloadPath => unavailable("A download path"),
+        TorrentsAction::SetDownloadPath => unavailable(Feature::DownloadPath),
         TorrentsAction::SetAutoManagement if params.flag("enable") == Some(true) => {
-            unavailable("Automatic torrent management")
+            unavailable(Feature::AutoManagement)
         }
         TorrentsAction::SetSuperSeeding => {
             let on = params.flag("value").unwrap_or(false);
@@ -1698,18 +1693,18 @@ async fn torrents(
         TorrentsAction::AddPeers => add_peers(ctx, params).await,
         TorrentsAction::PieceHashes
         | TorrentsAction::PieceStates
-        | TorrentsAction::PieceAvailability => unavailable("Piece detail"),
+        | TorrentsAction::PieceAvailability => unavailable(Feature::PieceDetail),
         TorrentsAction::Rename => rename(ctx, params).await,
         TorrentsAction::RenameFile => rename_file(ctx, params).await,
         TorrentsAction::RenameFolder => rename_folder(ctx, params, scope).await,
-        TorrentsAction::SetComment => unavailable("Editing a comment"),
+        TorrentsAction::SetComment => unavailable(Feature::Comment),
         TorrentsAction::SslParameters | TorrentsAction::SetSslParameters => {
-            unavailable("SSL torrents")
+            unavailable(Feature::Ssl)
         }
         TorrentsAction::FetchMetadata
         | TorrentsAction::ParseMetadata
-        | TorrentsAction::SaveMetadata => unavailable("Reading metadata before adding"),
-        TorrentsAction::DownloadFile => unavailable("Downloading one file"),
+        | TorrentsAction::SaveMetadata => unavailable(Feature::MetadataFirst),
+        TorrentsAction::DownloadFile => unavailable(Feature::OneFile),
     }
 }
 
@@ -1782,7 +1777,7 @@ async fn transfer_action(
         TransferAction::SetSpeedLimits
             if taken("alt_up_limit").is_some() || taken("alt_dl_limit").is_some() =>
         {
-            unavailable("Alternative speed limits")
+            unavailable(Feature::AltLimits)
         }
         TransferAction::SetSpeedLimits => ctx.api().without_result(
             save_rates(ctx, Some(taken("dl_limit")), Some(taken("up_limit"))).await,
@@ -1791,11 +1786,11 @@ async fn transfer_action(
         TransferAction::SetSpeedLimitsMode => {
             match params.get("mode").unwrap_or_default().trim().parse::<i64>() {
                 Ok(0) => ok(),
-                Ok(_) => unavailable("Alternative speed limits"),
-                Err(_) => text(StatusCode::BAD_REQUEST, "'mode': invalid argument"),
+                Ok(_) => unavailable(Feature::AltLimits),
+                Err(_) => Answer::ModeInvalid.response(),
             }
         }
-        TransferAction::ToggleSpeedLimitsMode => unavailable("Alternative speed limits"),
+        TransferAction::ToggleSpeedLimitsMode => unavailable(Feature::AltLimits),
         TransferAction::BanPeers => ban_peers(ctx, params).await,
         TransferAction::PauseSession => ctx.api().without_result(held(
             ctx.inner
@@ -2448,10 +2443,7 @@ fn info_rows<'r>(
             .map(|row| (row, info_field(row, scope, now_ms, column)))
             .collect();
         if sorted.first().is_some_and(|(_, value)| value.is_none()) {
-            return Err(Box::new(text(
-                StatusCode::BAD_REQUEST,
-                "'sort' parameter is invalid",
-            )));
+            return Err(Box::new(Answer::SortInvalid.response()));
         }
         sorted.sort_by(|(_, left), (_, right)| {
             info_order(
@@ -2669,7 +2661,7 @@ fn info_list(
     }
     if let Some(column) = sort {
         if list.first().is_some_and(|row| row.get(column).is_none()) {
-            return text(StatusCode::BAD_REQUEST, "'sort' parameter is invalid");
+            return Answer::SortInvalid.response();
         }
         list.sort_by(|left, right| info_order(&left[column], &right[column], reverse));
     }
@@ -2749,7 +2741,7 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
 }
 
 fn not_found() -> Response {
-    text(StatusCode::NOT_FOUND, "Not Found")
+    Answer::NotFound.response()
 }
 
 // A ratio as qBittorrent reports one: -1 from its cap up
@@ -2899,16 +2891,10 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         match index.trim().parse::<usize>() {
             Ok(index) if index < listed => indexes.push(index),
             Ok(_) => {
-                return text(
-                    StatusCode::CONFLICT,
-                    format!("Index {index} is out of bounds."),
-                );
+                return Refused::IndexOutOfBounds(index).response();
             }
             Err(_) => {
-                return text(
-                    StatusCode::CONFLICT,
-                    format!("\"{index}\" is not a valid file index."),
-                );
+                return Refused::NotAnIndex(index).response();
             }
         }
     }
@@ -3030,7 +3016,7 @@ fn file_list(view: &TorrentView, indexes: impl IntoIterator<Item = usize>) -> Ve
 async fn rename(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let name = params.get("name").unwrap_or_default();
     if name.trim().is_empty() {
-        return text(StatusCode::CONFLICT, "Incorrect torrent name");
+        return Answer::TorrentName.response();
     }
     let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
         return not_found();
@@ -3086,7 +3072,7 @@ async fn rename_file(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         params.get("newPath").unwrap_or_default(),
     );
     if !valid_last_part(new) {
-        return text(StatusCode::CONFLICT, "File name has invalid characters");
+        return Answer::FileName.response();
     }
     let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
         return not_found();
@@ -3096,15 +3082,12 @@ async fn rename_file(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     };
     let root = root_folder(&view);
     let Some(new_name) = under_root(root.as_deref(), new) else {
-        return text(
-            StatusCode::CONFLICT,
-            format!("The new path is invalid: '{new}'."),
-        );
+        return Refused::NewPath(new).response();
     };
     let file = under_root(root.as_deref(), old)
         .and_then(|old| view.files.iter().find(|file| file.path == old));
     let Some(file) = file else {
-        return text(StatusCode::CONFLICT, format!("No such file: '{old}'."));
+        return Refused::NoFile(old).response();
     };
     renamed(
         torrents
@@ -3129,7 +3112,7 @@ async fn rename_folder(
         params.get("newPath").unwrap_or_default(),
     );
     if !valid_last_part(new) {
-        return text(StatusCode::CONFLICT, "Folder name has invalid characters");
+        return Answer::FolderName.response();
     }
     let Some(view) = found!(ctx.by_hash(params.get("hash").unwrap_or_default()).await) else {
         return not_found();
@@ -3141,10 +3124,7 @@ async fn rename_folder(
     if root.as_deref() == Some(old.trim_end_matches('/')) {
         let name = new.trim_end_matches('/');
         if name.contains('/') {
-            return text(
-                StatusCode::CONFLICT,
-                format!("The new path is invalid: '{new}'."),
-            );
+            return Refused::NewPath(new).response();
         }
         return renamed(
             torrents
@@ -3153,13 +3133,10 @@ async fn rename_folder(
         );
     }
     let Some(old_name) = under_root(root.as_deref(), old) else {
-        return text(StatusCode::CONFLICT, format!("No such folder: '{old}'."));
+        return Refused::NoFolder(old).response();
     };
     let Some(new_name) = under_root(root.as_deref(), new) else {
-        return text(
-            StatusCode::CONFLICT,
-            format!("The new path is invalid: '{new}'."),
-        );
+        return Refused::NewPath(new).response();
     };
     renamed(
         torrents
@@ -3187,17 +3164,17 @@ async fn file_prio(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let (Some(hash), Some(ids), Some(priority)) =
         (params.get("hash"), params.get("id"), params.get("priority"))
     else {
-        return text(StatusCode::BAD_REQUEST, "Missing required parameters");
+        return Answer::PriorityParams.response();
     };
     let Some(level) = level_of(priority) else {
-        return text(StatusCode::BAD_REQUEST, "Priority is not valid");
+        return Answer::PriorityInvalid.response();
     };
     let Ok(ids) = ids
         .split('|')
         .map(|id| id.trim().parse::<i64>())
         .collect::<Result<Vec<_>, _>>()
     else {
-        return text(StatusCode::BAD_REQUEST, "File IDs must be integers");
+        return Answer::FileIdNotANumber.response();
     };
     let Some(view) = found!(ctx.by_hash(hash).await) else {
         return not_found();
@@ -3210,7 +3187,7 @@ async fn file_prio(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         .map(|id| u32::try_from(id).map(|id| (id, level)))
         .collect::<Result<Vec<_>, _>>()
     else {
-        return text(StatusCode::CONFLICT, "File ID is not valid");
+        return Answer::FileIdInvalid.response();
     };
     match torrents.set_file_priorities(view.job_id, &priorities).await {
         Ok(()) => ok(),
@@ -3417,7 +3394,8 @@ fn web_seed_urls(urls: &str) -> Result<Vec<String>, Box<Response>> {
     urls.split('|')
         .filter(|url| !url.is_empty())
         .map(|url| {
-            web_seed_url(url).map_err(|refusal| Box::new(text(StatusCode::BAD_REQUEST, refusal)))
+            web_seed_url(url)
+                .map_err(|refusal| Box::new(text(StatusCode::BAD_REQUEST, refusal.to_string())))
         })
         .collect()
 }
@@ -3441,7 +3419,7 @@ fn web_seeds_changed(result: Result<(), ActionError>) -> Response {
 // torrent's web seeds, or taken out of them.
 async fn edit_web_seeds(ctx: &TorrentFacadeContext, params: &Params, add: bool) -> Response {
     let (Some(hash), Some(urls)) = (params.get("hash"), params.get("urls")) else {
-        return text(StatusCode::BAD_REQUEST, "Missing parameter: hash, urls");
+        return Answer::NoHashUrls.response();
     };
     let Some(view) = found!(ctx.by_hash(hash).await) else {
         return not_found();
@@ -3469,17 +3447,16 @@ async fn edit_web_seed(ctx: &TorrentFacadeContext, params: &Params) -> Response 
         params.get("origUrl"),
         params.get("newUrl"),
     ) else {
-        return text(
-            StatusCode::BAD_REQUEST,
-            "Missing parameter: hash, origUrl, newUrl",
-        );
+        return Answer::NoHashOrigUrlNewUrl.response();
     };
     let Some(view) = found!(ctx.by_hash(hash).await) else {
         return not_found();
     };
     let (orig, new) = match (web_seed_url(orig), web_seed_url(new)) {
         (Ok(orig), Ok(new)) => (orig, new),
-        (Err(refusal), _) | (_, Err(refusal)) => return text(StatusCode::BAD_REQUEST, refusal),
+        (Err(refusal), _) | (_, Err(refusal)) => {
+            return text(StatusCode::BAD_REQUEST, refusal.to_string());
+        }
     };
     let Some(torrents) = &ctx.inner.torrents else {
         return not_found();
@@ -3492,7 +3469,7 @@ async fn edit_web_seed(ctx: &TorrentFacadeContext, params: &Params) -> Response 
 // The tiers go after each torrent's last.
 async fn add_trackers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let (Some(hash), Some(urls)) = (params.get("hash"), params.get("urls")) else {
-        return text(StatusCode::BAD_REQUEST, "Missing parameter: hash, urls");
+        return Answer::NoHashUrls.response();
     };
     let mut tiers: Vec<Vec<String>> = vec![Vec::new()];
     for line in urls.split('\n').map(str::trim) {
@@ -3509,16 +3486,42 @@ async fn add_trackers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     answered(&views, torrents.add_trackers_many(&job_ids, &tiers).await)
 }
 
+// Why `torrents/editTracker` changes no tracker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrackerEditRefusal {
+    NothingAsked,
+    TierOutOfRange,
+    TierNotANumber,
+    UrlTaken,
+    NotFound,
+    UrlInvalid,
+}
+
+impl TrackerEditRefusal {
+    // Each as qBittorrent words it, with its status.
+    fn answer(self) -> Response {
+        let (status, why) = match self {
+            Self::NothingAsked => (
+                StatusCode::BAD_REQUEST,
+                "Must specify at least one of [newUrl, tier]",
+            ),
+            Self::TierOutOfRange => (StatusCode::BAD_REQUEST, "tier must be between 0 and 255"),
+            Self::TierNotANumber => (StatusCode::BAD_REQUEST, "tier must be an integer"),
+            Self::UrlTaken => (StatusCode::CONFLICT, "New tracker URL already exists"),
+            Self::NotFound => (StatusCode::CONFLICT, "Tracker not found"),
+            Self::UrlInvalid => (StatusCode::BAD_REQUEST, "New tracker URL is invalid"),
+        };
+        text(status, why)
+    }
+}
+
 // `torrents/editTracker` (qBittorrent `editTrackerAction`): a new URL or
 // tier for one tracker, then an announce to every tracker.
 async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     // The tracker is `url` from 2.13.0, `origUrl` before it.
     let url = params.get("url").or_else(|| params.get("origUrl"));
     let (Some(hash), Some(url)) = (params.get("hash"), url) else {
-        return text(
-            StatusCode::BAD_REQUEST,
-            "Missing required parameters: hash, url",
-        );
+        return Answer::NoHashUrl.response();
     };
     let url = url.trim();
     let Some(torrents) = &ctx.inner.torrents else {
@@ -3529,16 +3532,13 @@ async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     };
     let (new_url, new_tier) = (params.get("newUrl"), params.get("tier"));
     if new_url.is_none() && new_tier.is_none() {
-        return text(
-            StatusCode::BAD_REQUEST,
-            "Must specify at least one of [newUrl, tier]",
-        );
+        return TrackerEditRefusal::NothingAsked.answer();
     }
     let new_tier = match new_tier.map(|tier| tier.trim().parse::<i64>()) {
         None => None,
         Some(Ok(tier @ 0..=255)) => Some(tier as u32),
-        Some(Ok(_)) => return text(StatusCode::BAD_REQUEST, "tier must be between 0 and 255"),
-        Some(Err(_)) => return text(StatusCode::BAD_REQUEST, "tier must be an integer"),
+        Some(Ok(_)) => return TrackerEditRefusal::TierOutOfRange.answer(),
+        Some(Err(_)) => return TrackerEditRefusal::TierNotANumber.answer(),
     };
     let new_url = new_url
         .map(str::trim)
@@ -3551,7 +3551,7 @@ async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let mut entries = Vec::with_capacity(view.trackers.len());
     for tracker in &view.trackers {
         if new_url.as_deref() == Some(tracker.url.as_str()) {
-            return text(StatusCode::CONFLICT, "New tracker URL already exists");
+            return TrackerEditRefusal::UrlTaken.answer();
         }
         let mut entry = (tracker.tier, tracker.url.clone());
         if tracker.url == url {
@@ -3565,7 +3565,7 @@ async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         entries.push(entry);
     }
     if !found {
-        return text(StatusCode::CONFLICT, "Tracker not found");
+        return TrackerEditRefusal::NotFound.answer();
     }
     let edited = match torrents.replace_trackers(view.job_id, entries).await {
         Ok(()) => torrents.reannounce(view.job_id).await,
@@ -3576,7 +3576,7 @@ async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     match edited {
         Ok(()) => ok(),
         Err(ActionError::NotFound(_)) => not_found(),
-        Err(ActionError::Invalid(_)) => text(StatusCode::BAD_REQUEST, "New tracker URL is invalid"),
+        Err(ActionError::Invalid(_)) => TrackerEditRefusal::UrlInvalid.answer(),
         Err(error) => internal(error),
     }
 }
@@ -3585,7 +3585,7 @@ async fn edit_tracker(ctx: &TorrentFacadeContext, params: &Params) -> Response {
 // names every torrent.
 async fn remove_trackers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let (Some(hash), Some(urls)) = (params.get("hash"), params.get("urls")) else {
-        return text(StatusCode::BAD_REQUEST, "Missing parameter: hash, urls");
+        return Answer::NoHashUrls.response();
     };
     let hash = if hash.trim() == "*" { "all" } else { hash };
     let urls = url_list(urls);
@@ -3651,7 +3651,7 @@ async fn reannounce(ctx: &TorrentFacadeContext, params: &Params) -> Response {
 // a torrent already added, is a failure.
 async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> Response {
     let Some(torrents) = &ctx.inner.torrents else {
-        return text(StatusCode::CONFLICT, "torrents are not enabled");
+        return Answer::TorrentsOff.response();
     };
     let urls: Vec<&str> = params
         .get("urls")
@@ -3669,13 +3669,13 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
         .is_empty()
     {
         let refusal = if urls.len() > 1 {
-            "Cannot specify filePriorities when adding multiple torrents"
+            Answer::PrioritiesOnMany
         } else if !params.files.is_empty() {
-            "Cannot specify filePriorities when uploading torrent files"
+            Answer::PrioritiesOnFile
         } else {
-            "`filePriorities` may only be specified when metadata has already been fetched"
+            Answer::PrioritiesUnread
         };
-        return text(StatusCode::BAD_REQUEST, refusal);
+        return refusal.response();
     }
     // The name each torrent added is shown by, trimmed (qBittorrent
     // `addAction`: `params()[u"rename"_s].trimmed()`, line breaks kept).
@@ -3703,16 +3703,13 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
         // A magnet link past the text bound fails as the add would fail it,
         // not as a file that is no torrent.
         if oversized_magnet(body) {
-            sources.push(Err(magnet_too_long()));
+            sources.push(Err(SourceRefused::MagnetTooLong));
             continue;
         }
         match AddSource::of(classify(body), body.clone()) {
             Ok(source) => sources.push(Ok(source)),
             Err(_) => {
-                return text(
-                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                    format!("Error: '{name}' is not a valid torrent file."),
-                );
+                return Refused::NotATorrentFile(name).response();
             }
         }
     }
@@ -3745,7 +3742,7 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
     let tags = params.get("tags").map_or_default(split_tags);
     let mut ids = Vec::new();
     let mut failed = 0usize;
-    let mut refusal: Option<String> = None;
+    let mut refusal: Option<SourceRefused> = None;
     // Each url is fetched once the source before it is added, so one
     // fetched body at a time is held, whatever the number of urls.
     let mut files = sources.into_iter();
@@ -3783,12 +3780,10 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
                 // Every source shares the one placement, so the first one
                 // refused is the first tried: nothing was added.
                 Err(AddError::Forbidden(_)) => return forbidden(),
-                added => added.map_err(|error| match error {
-                    AddError::State(error) => Err(error.to_string()),
-                    refused => Ok(refused.to_string()),
-                }),
+                Err(AddError::State(error)) => return internal(error),
+                added => added.map_err(SourceRefused::Add),
             },
-            Err(error) => Err(Ok(error)),
+            Err(refused) => Err(refused),
         };
         match added {
             Ok(job_id) => {
@@ -3816,17 +3811,40 @@ async fn add(ctx: &TorrentFacadeContext, params: Params, scope: CallerScope) -> 
                     ids.push(view.infohash.to_ascii_lowercase());
                 }
             }
-            Err(Ok(why)) => {
+            Err(why) => {
                 failed += 1;
                 refusal.get_or_insert(why);
             }
-            Err(Err(error)) => return internal(error),
         }
     }
     if ids.is_empty() && failed == 0 {
-        return text(StatusCode::BAD_REQUEST, "no torrents or urls");
+        return Answer::NothingToAdd.response();
     }
-    ctx.api().added(&ids, failed, refusal)
+    ctx.api()
+        .added(&ids, failed, refusal.map(|why| why.to_string()))
+}
+
+// Why one source of `torrents/add` was not added.
+#[derive(Debug)]
+enum SourceRefused {
+    MagnetTooLong,
+    Fetch(TorrentFetchError),
+    NoRoute,
+    // The line as a caller below Admin may read it.
+    NotATorrent { shown: String },
+    Add(AddError),
+}
+
+impl std::fmt::Display for SourceRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MagnetTooLong => formatter.write_str(&magnet_too_long()),
+            Self::Fetch(error) => error.fmt(formatter),
+            Self::NoRoute => formatter.write_str("torrent request has no route"),
+            Self::NotATorrent { shown } => write!(formatter, "{shown} is not a torrent"),
+            Self::Add(error) => error.fmt(formatter),
+        }
+    }
 }
 
 // One line of `torrents/add`'s urls as a source: a url fetched over the
@@ -3838,26 +3856,27 @@ async fn fetched_source(
     category: Option<&str>,
     params: &Params,
     line: &str,
-) -> Result<AddSource, String> {
+) -> Result<AddSource, SourceRefused> {
     // A magnet link past the text bound fails as the add would fail it.
     if oversized_magnet(line.as_bytes()) {
-        return Err(magnet_too_long());
+        return Err(SourceRefused::MagnetTooLong);
     }
     let body = match classify(line.as_bytes()) {
         Kind::Url(url) => match ctx.inner.handle.proxy_runtime() {
             Some(runtime) => torrents
                 .fetch_url(&runtime, category, &url, params.get("cookie"))
                 .await
-                .map_err(|error| error.to_string()),
-            None => Err("torrent request has no route".to_owned()),
+                .map_err(SourceRefused::Fetch),
+            None => Err(SourceRefused::NoRoute),
         },
         _ => Ok(line.as_bytes().to_vec()),
     }?;
     if oversized_magnet(&body) {
-        return Err(magnet_too_long());
+        return Err(SourceRefused::MagnetTooLong);
     }
-    AddSource::of(classify(&body), body)
-        .map_err(|_| format!("{} is not a torrent", redacted_article_link(line)))
+    AddSource::of(classify(&body), body).map_err(|_| SourceRefused::NotATorrent {
+        shown: redacted_article_link(line),
+    })
 }
 
 // Where an added torrent's files go, as qBittorrent `addAction` and
@@ -3922,10 +3941,7 @@ fn share_limit(
         // leaves the limit as it is (`addAction` reads it as the default).
         Ok(value) if !strict && value < 0.0 => Ok(Leaf::Off),
         Err(_) if !strict => Ok(current),
-        _ => Err(Box::new(text(
-            StatusCode::BAD_REQUEST,
-            format!("{name} is not a limit"),
-        ))),
+        _ => Err(Box::new(Refused::NotALimit(name).response())),
     }
 }
 
@@ -3944,10 +3960,7 @@ fn share_named<T>(
     };
     match of(value.trim()) {
         Some(named) => Ok(Some(named)),
-        None if strict => Err(Box::new(text(
-            StatusCode::BAD_REQUEST,
-            format!("'{name}' parameter has invalid value"),
-        ))),
+        None if strict => Err(Box::new(Refused::ParamInvalid(name).response())),
         None => Ok(Some(None)),
     }
 }
@@ -4386,10 +4399,7 @@ fn rate_limit_of(params: &Params, key: &str) -> Option<Result<Option<u64>, Box<R
         .get(key)
         .map(|limit| match limit.trim().parse::<i64>() {
             Ok(limit) => Ok(u64::try_from(limit).ok().filter(|limit| *limit > 0)),
-            Err(_) => Err(Box::new(text(
-                StatusCode::BAD_REQUEST,
-                format!("{key} is not a number"),
-            ))),
+            Err(_) => Err(Box::new(Refused::NotANumber(key).response())),
         })
 }
 
@@ -4408,7 +4418,7 @@ async fn set_rate_limit(
     let limit = match rate_limit_of(params, "limit") {
         Some(Ok(limit)) => Some(limit),
         Some(Err(response)) => return *response,
-        None => return text(StatusCode::BAD_REQUEST, "limit is not a number"),
+        None => return Answer::LimitNotANumber.response(),
     };
     let (upload, download) = match direction {
         Direction::Upload => (limit, None),
@@ -4530,25 +4540,28 @@ fn limit(limit: TorrentLimit) -> i64 {
 fn torrent_preferences(
     current: &TorrentConfig,
     changes: &Map<String, Value>,
-) -> Result<TorrentConfig, String> {
+) -> Result<TorrentConfig, PreferenceRefused> {
     let mut torrent = current.clone();
-    let out_of_range = |name: &str| format!("{name} is out of range");
-    let number = |name: &str| -> Result<Option<i64>, String> {
+    let number = |name: &'static str| -> Result<Option<i64>, PreferenceRefused> {
         changes
             .get(name)
-            .map(|value| value.as_i64().ok_or_else(|| out_of_range(name)))
+            .map(|value| {
+                value
+                    .as_i64()
+                    .ok_or_else(|| PreferenceRefused::OutOfRange(name))
+            })
             .transpose()
     };
-    let positive = |name: &str, value: i64| {
+    let positive = |name: &'static str, value: i64| {
         u32::try_from(value)
             .ok()
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| out_of_range(name))
+            .ok_or_else(|| PreferenceRefused::OutOfRange(name))
     };
-    let count = |name: &str| -> Result<Option<NonZeroU32>, String> {
+    let count = |name: &'static str| -> Result<Option<NonZeroU32>, PreferenceRefused> {
         number(name)?.map(|value| positive(name, value)).transpose()
     };
-    let limit = |name: &str| -> Result<Option<TorrentLimit>, String> {
+    let limit = |name: &'static str| -> Result<Option<TorrentLimit>, PreferenceRefused> {
         number(name)?
             .map(|value| match value {
                 ..=0 => Ok(TorrentLimit::Unlimited),
@@ -4564,9 +4577,9 @@ fn torrent_preferences(
     // Slow torrents (qBittorrent `IgnoreSlowTorrentsForQueueing`): the
     // download rate in KiB/s and the timer in seconds. The upload
     // threshold has no home and is taken and kept nowhere.
-    let unsigned = |name: &str| -> Result<Option<u32>, String> {
+    let unsigned = |name: &'static str| -> Result<Option<u32>, PreferenceRefused> {
         number(name)?
-            .map(|value| u32::try_from(value).map_err(|_| out_of_range(name)))
+            .map(|value| u32::try_from(value).map_err(|_| PreferenceRefused::OutOfRange(name)))
             .transpose()
     };
     if let Some(ignore) = flag("dont_count_slow_torrents") {
@@ -4597,8 +4610,8 @@ fn torrent_preferences(
         torrent.tcp_send_buffer_bytes = bytes;
     }
     if let Some(secs) = number("stop_tracker_timeout")? {
-        torrent.stop_tracker_timeout_secs =
-            u32::try_from(secs.max(0)).map_err(|_| out_of_range("stop_tracker_timeout"))?;
+        torrent.stop_tracker_timeout_secs = u32::try_from(secs.max(0))
+            .map_err(|_| PreferenceRefused::OutOfRange("stop_tracker_timeout"))?;
     }
     if let Some(allow) = flag("enable_multi_connections_from_same_ip") {
         torrent.allow_multiple_connections_per_ip = allow;
@@ -4611,7 +4624,7 @@ fn torrent_preferences(
             Some(0) => (true, true),
             Some(1) => (true, false),
             Some(2) => (false, true),
-            _ => return Err(out_of_range("bittorrent_protocol")),
+            _ => return Err(PreferenceRefused::OutOfRange("bittorrent_protocol")),
         };
     }
     // qBittorrent's `encryption`: 0 enabled keeps allowed or preferred as
@@ -4624,7 +4637,7 @@ fn torrent_preferences(
             }
             (Some(1), _) => TorrentEncryption::Require,
             (Some(2), _) => TorrentEncryption::Disabled,
-            _ => return Err(out_of_range("encryption")),
+            _ => return Err(PreferenceRefused::OutOfRange("encryption")),
         };
     }
     // The peer sources' global switches (qBittorrent `DHTEnabled`,
@@ -4641,7 +4654,7 @@ fn torrent_preferences(
     if let Some(server) = changes.get("webtorrent_stun_server") {
         server
             .as_str()
-            .ok_or_else(|| out_of_range("webtorrent_stun_server"))?
+            .ok_or_else(|| PreferenceRefused::OutOfRange("webtorrent_stun_server"))?
             .clone_into(&mut torrent.stun_server);
     }
     if let Some(nodes) = changes.get("dht_bootstrap_nodes").and_then(Value::as_str) {
@@ -4676,7 +4689,7 @@ fn torrent_preferences(
         let layout = layout
             .as_str()
             .and_then(ContentLayout::parse)
-            .ok_or_else(|| out_of_range("torrent_content_layout"))?;
+            .ok_or_else(|| PreferenceRefused::OutOfRange("torrent_content_layout"))?;
         if layout.as_str() != content_layout_name(torrent.content_layout) {
             torrent.content_layout = Some(layout);
         }
@@ -4689,7 +4702,7 @@ fn torrent_preferences(
         Some(value) => Some(
             value
                 .as_bool()
-                .ok_or_else(|| out_of_range("temp_path_enabled"))?,
+                .ok_or_else(|| PreferenceRefused::OutOfRange("temp_path_enabled"))?,
         ),
     };
     let path = match changes.get("temp_path") {
@@ -4698,7 +4711,7 @@ fn torrent_preferences(
             value
                 .as_str()
                 .map(str::trim)
-                .ok_or_else(|| out_of_range("temp_path"))?,
+                .ok_or_else(|| PreferenceRefused::OutOfRange("temp_path"))?,
         ),
     };
     match (enabled, path) {
@@ -4707,14 +4720,37 @@ fn torrent_preferences(
             torrent.incomplete_dir = Some(path.into());
         }
         (Some(true), _) if torrent.incomplete_dir.is_none() => {
-            return Err(out_of_range("temp_path"));
+            return Err(PreferenceRefused::OutOfRange("temp_path"));
         }
         (None, Some(path)) if !path.is_empty() && torrent.incomplete_dir.is_some() => {
             torrent.incomplete_dir = Some(path.into());
         }
         _ => {}
     }
-    torrent.checked().map_err(|errors| errors.join("\n"))
+    torrent.checked().map_err(PreferenceRefused::Torrent)
+}
+
+// Why a preferences change is refused, and with it the whole request.
+#[derive(Clone, Debug, PartialEq)]
+enum PreferenceRefused {
+    // By the name of its field.
+    OutOfRange(&'static str),
+    // What the settings say is wrong with the torrent settings.
+    Torrent(Vec<String>),
+    // What the settings say is wrong with the seeding terms.
+    Seeding(String),
+    LimitTooLarge,
+}
+
+impl std::fmt::Display for PreferenceRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutOfRange(name) => write!(formatter, "{name} is out of range"),
+            Self::Torrent(errors) => formatter.write_str(&errors.join("\n")),
+            Self::Seeding(error) => formatter.write_str(error),
+            Self::LimitTooLarge => formatter.write_str("limit too large"),
+        }
+    }
 }
 
 // The global seeding terms `changes` asks for over `current`, the keys as
@@ -4744,31 +4780,37 @@ fn names_share_limits(changes: &Map<String, Value>) -> bool {
 fn share_preferences(
     current: Option<SeedingPolicy>,
     changes: &Map<String, Value>,
-) -> Result<Option<SeedingPolicy>, String> {
+) -> Result<Option<SeedingPolicy>, PreferenceRefused> {
     if !names_share_limits(changes) {
         return Ok(None);
     }
-    let out_of_range = |name: &str| format!("{name} is out of range");
     let switched_off = |name: &str| changes.get(name).and_then(Value::as_bool) == Some(false);
     let mut policy = current.unwrap_or_default().at_global();
     if switched_off("max_ratio_enabled") {
         policy.ratio_goal = Leaf::Off;
     } else if let Some(ratio) = changes.get("max_ratio") {
-        let ratio = ratio.as_f64().ok_or_else(|| out_of_range("max_ratio"))?;
+        let ratio = ratio
+            .as_f64()
+            .ok_or_else(|| PreferenceRefused::OutOfRange("max_ratio"))?;
         policy.ratio_goal = if ratio < 0.0 {
             Leaf::Off
         } else {
             Leaf::Set(ratio)
         };
     }
-    let minutes = |enabled: &str, name: &str, current: Leaf<u32>| -> Result<Leaf<u32>, String> {
+    let minutes = |enabled: &str,
+                   name: &'static str,
+                   current: Leaf<u32>|
+     -> Result<Leaf<u32>, PreferenceRefused> {
         if switched_off(enabled) {
             return Ok(Leaf::Off);
         }
         let Some(value) = changes.get(name) else {
             return Ok(current);
         };
-        let value = value.as_i64().ok_or_else(|| out_of_range(name))?;
+        let value = value
+            .as_i64()
+            .ok_or_else(|| PreferenceRefused::OutOfRange(name))?;
         Ok(match u32::try_from(value) {
             Ok(minutes) => Leaf::Set(minutes),
             Err(_) if value < 0 => Leaf::Off,
@@ -4799,7 +4841,7 @@ fn share_preferences(
             _ => SeedingAction::Stop,
         });
     }
-    policy.validate()?;
+    policy.validate().map_err(PreferenceRefused::Seeding)?;
     Ok(Some(policy))
 }
 
@@ -4810,7 +4852,7 @@ async fn set_preferences(
 ) -> Response {
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
-        return text(StatusCode::BAD_REQUEST, "json is not an object");
+        return Answer::JsonNotAnObject.response();
     };
     // The global seeding terms are an admin's: a request naming any of them
     // from a lesser key is refused whole, before anything is saved.
@@ -4829,13 +4871,13 @@ async fn set_preferences(
     let bandwidth = match requested_bandwidth(config.bandwidth, rate("dl_limit"), rate("up_limit"))
     {
         Ok(limits) => limits,
-        Err(error) => return text(StatusCode::BAD_REQUEST, error),
+        Err(refused) => return text(StatusCode::BAD_REQUEST, refused.to_string()),
     };
     let (torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
         .and_then(|torrent| Ok((torrent, share_preferences(config.seeding, &changes)?)))
     {
         Ok(changed) => changed,
-        Err(error) => return text(StatusCode::BAD_REQUEST, error),
+        Err(refused) => return text(StatusCode::BAD_REQUEST, refused.to_string()),
     };
     // The folder torrents download in is an admin's, as a category's
     // folder is: a lesser key may write back only what it read.
@@ -4893,8 +4935,27 @@ async fn set_preferences(
     ok()
 }
 
+// Why a ban did not reach the settings.
+#[derive(Debug)]
+enum BanNotSaved {
+    // What the settings say is wrong with them.
+    Settings(Vec<String>),
+    Task(tokio::task::JoinError),
+    Store(weaver_server_core::StateError),
+}
+
+impl std::fmt::Display for BanNotSaved {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Settings(errors) => formatter.write_str(&errors.join("\n")),
+            Self::Task(error) => error.fmt(formatter),
+            Self::Store(error) => error.fmt(formatter),
+        }
+    }
+}
+
 // A ban shares the settings writer with both preferences and GraphQL.
-async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<(), String> {
+async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<(), BanNotSaved> {
     let inner = &ctx.inner;
     let _guard = SETTINGS_MUTATION_GUARD.lock().await;
     let config = inner.config.read().await;
@@ -4902,7 +4963,7 @@ async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<
     torrent
         .banned_ips
         .extend(ips.iter().map(ToString::to_string));
-    let torrent = torrent.checked().map_err(|errors| errors.join("\n"))?;
+    let torrent = torrent.checked().map_err(BanNotSaved::Settings)?;
     if torrent == config.torrent {
         return Ok(());
     }
@@ -4911,8 +4972,8 @@ async fn ban_session_wide(ctx: &TorrentFacadeContext, ips: &[IpAddr]) -> Result<
     let saved = torrent.clone();
     tokio::task::spawn_blocking(move || db.save_torrent_config(&saved))
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(BanNotSaved::Task)?
+        .map_err(BanNotSaved::Store)?;
     inner.config.write().await.torrent = torrent;
     ctx.refresh_settings().await;
     Ok(())
@@ -5025,10 +5086,7 @@ fn category_options(
         Some(_) => match params.flag_value("downloadPathEnabled") {
             Some(enabled) => Some(Some(enabled)),
             None => {
-                return Err(Box::new(text(
-                    StatusCode::BAD_REQUEST,
-                    "'downloadPathEnabled' parameter has invalid value",
-                )));
+                return Err(Box::new(Answer::DownloadPathEnabled.response()));
             }
         },
     };
@@ -5077,10 +5135,10 @@ async fn create_category(
 ) -> Response {
     let name = params.get("category").unwrap_or_default();
     if name.is_empty() {
-        return text(StatusCode::BAD_REQUEST, "Category cannot be empty");
+        return Answer::CategoryEmpty.response();
     }
     let Ok(name) = validate_category_path_component(name) else {
-        return text(StatusCode::CONFLICT, "Incorrect category name");
+        return Answer::CategoryName.response();
     };
     let inner = &ctx.inner;
     let held = category_writes().await;
@@ -5091,7 +5149,7 @@ async fn create_category(
             .iter()
             .any(|category| category.name.eq_ignore_ascii_case(&name))
         {
-            return text(StatusCode::CONFLICT, "Unable to create category");
+            return Answer::CategoryTaken.response();
         }
         match category_options(&config, &name, params, scope, None) {
             Ok(options) => options,
@@ -5106,7 +5164,7 @@ async fn create_category(
     };
     match make_category(&held, &inner.config, &inner.db, category).await {
         Ok(Made::New(_)) => {}
-        Ok(Made::There(_)) => return text(StatusCode::CONFLICT, "Unable to create category"),
+        Ok(Made::There(_)) => return Answer::CategoryTaken.response(),
         Err(error) => return internal(error),
     }
     drop(held);
@@ -5122,7 +5180,7 @@ async fn edit_category(
 ) -> Response {
     let name = params.get("category").unwrap_or_default();
     if name.is_empty() {
-        return text(StatusCode::BAD_REQUEST, "Category cannot be empty");
+        return Answer::CategoryEmpty.response();
     }
     let inner = &ctx.inner;
     let _held = category_writes().await;
@@ -5133,7 +5191,7 @@ async fn edit_category(
             .iter()
             .find(|category| category.name == name)
         else {
-            return text(StatusCode::NOT_FOUND, "Category does not exist");
+            return Answer::NoCategory.response();
         };
         match category_options(&config, &current.name, params, scope, Some(current)) {
             Ok(options) => CategoryConfig {
@@ -5218,17 +5276,14 @@ async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
     let named: Vec<&str> = params.get("peers").unwrap_or_default().split('|').collect();
     if named.len() > MAX_OPERATOR_PEERS {
-        return text(
-            StatusCode::BAD_REQUEST,
-            format!("At most {MAX_OPERATOR_PEERS} peers may be added at once"),
-        );
+        return Refused::TooManyPeers(MAX_OPERATOR_PEERS).response();
     }
     let peers: Vec<SocketAddr> = named
         .iter()
         .filter_map(|peer| peer.trim().parse::<SocketAddr>().ok())
         .collect();
     if peers.is_empty() {
-        return text(StatusCode::BAD_REQUEST, "No valid peers were specified");
+        return Answer::PeersInvalid.response();
     }
     let Some(torrents) = &ctx.inner.torrents else {
         return axum::Json(json!({})).into_response();
@@ -5646,7 +5701,7 @@ async fn torrent_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response 
 // torrent. A torrent that fails to save does not stop the others.
 async fn ban_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     let Some(peers) = params.get("peers") else {
-        return text(StatusCode::BAD_REQUEST, "Missing parameter: peers");
+        return Answer::NoPeers.response();
     };
     let ips: Vec<_> = peers
         .split('|')
@@ -5669,7 +5724,9 @@ async fn ban_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         Some(torrents) => {
             let job_ids = torrents.job_ids().await;
             match torrents.ban_peers_many(&job_ids, &ips).await {
-                Err(ActionError::Invalid(why)) => return text(StatusCode::BAD_REQUEST, why),
+                Err(ActionError::Invalid(why)) => {
+                    return text(StatusCode::BAD_REQUEST, why.to_string());
+                }
                 banned => banned,
             }
         }
@@ -5704,30 +5761,48 @@ async fn directory_content(params: &Params) -> Response {
     }
     let dir = params.get("dirPath").unwrap_or_default();
     if dir.is_empty() || dir.starts_with(':') || !Path::new(dir).is_absolute() {
-        return text(StatusCode::BAD_REQUEST, "Invalid directory path");
+        return Answer::DirectoryInvalid.response();
     }
     let dir = PathBuf::from(dir);
-    let mode = params.get("mode").unwrap_or("all").to_owned();
+    let mode = params
+        .get("mode")
+        .map_or(Some(ListMode::All), ListMode::from_param);
     let with_metadata = params.flag("withMetadata").unwrap_or(false);
-    tokio::task::spawn_blocking(move || list_directory(&dir, &mode, with_metadata))
+    tokio::task::spawn_blocking(move || list_directory(&dir, mode, with_metadata))
         .await
         .unwrap_or_else(internal)
 }
 
-fn list_directory(dir: &Path, mode: &str, with_metadata: bool) -> Response {
+// Which entries of a directory are listed, as qBittorrent's `mode` names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    All,
+    Dirs,
+    Files,
+}
+
+impl ListMode {
+    fn from_param(word: &str) -> Option<Self> {
+        match word {
+            "all" => Some(Self::All),
+            "dirs" => Some(Self::Dirs),
+            "files" => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
+// No `mode` is one qBittorrent does not name: refused, once the directory is
+// known to be there.
+fn list_directory(dir: &Path, mode: Option<ListMode>, with_metadata: bool) -> Response {
     if !dir.is_dir() {
-        return text(StatusCode::NOT_FOUND, "Directory does not exist");
+        return Answer::NoDirectory.response();
     }
     let (dirs, files) = match mode {
-        "all" => (true, true),
-        "dirs" => (true, false),
-        "files" => (false, true),
-        _ => {
-            return text(
-                StatusCode::BAD_REQUEST,
-                "Invalid mode, allowed values: all, dirs, files",
-            );
-        }
+        Some(ListMode::All) => (true, true),
+        Some(ListMode::Dirs) => (true, false),
+        Some(ListMode::Files) => (false, true),
+        None => return Answer::DirectoryMode.response(),
     };
     let since_epoch = |at: std::io::Result<std::time::SystemTime>| {
         at.ok()
@@ -5785,8 +5860,8 @@ fn set_cookies(params: &Params) -> Response {
     match serde_json::from_str::<Value>(params.get("cookies").unwrap_or_default().trim()) {
         Err(error) => text(StatusCode::BAD_REQUEST, error.to_string()),
         Ok(Value::Array(cookies)) if cookies.is_empty() => ok(),
-        Ok(Value::Array(_)) => unavailable("A cookie jar"),
-        Ok(_) => text(StatusCode::BAD_REQUEST, "cookies must be array"),
+        Ok(Value::Array(_)) => unavailable(Feature::CookieJar),
+        Ok(_) => Answer::CookiesNotAnArray.response(),
     }
 }
 
@@ -5849,7 +5924,7 @@ async fn set_location(
         .filter(|path| !path.is_empty())
         .map(str::to_owned)
     else {
-        return text(StatusCode::BAD_REQUEST, "Save path cannot be empty");
+        return Answer::SavePathEmpty.response();
     };
     // Refused before any torrent moves (`TorrentService::may_place`).
     if let Some(torrents) = &ctx.inner.torrents
@@ -5877,21 +5952,18 @@ async fn set_location(
 // the metainfo without it.
 async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope) -> Response {
     let Some(torrents) = &ctx.inner.torrents else {
-        return text(StatusCode::NOT_FOUND, "Not Found");
+        return Answer::NotFound.response();
     };
     let hash = params.get("hash").unwrap_or_default();
     let Some(view) = found!(ctx.by_hash(hash).await) else {
-        return text(StatusCode::NOT_FOUND, "Not Found");
+        return Answer::NotFound.response();
     };
     let Some(metainfo) = torrents
         .support(view.job_id)
         .await
         .and_then(|support| support.metainfo)
     else {
-        return text(
-            StatusCode::CONFLICT,
-            "Unable to export torrent file. Error: the torrent has no metadata yet",
-        );
+        return Answer::ExportNoMetadata.response();
     };
     let name: String = view
         .name
@@ -5916,10 +5988,7 @@ async fn export(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScope)
         match read.await.ok().flatten() {
             Some(metainfo) => bytes::Bytes::from(metainfo),
             None => {
-                return text(
-                    StatusCode::CONFLICT,
-                    "Unable to export torrent file. Error: the metainfo could not be read",
-                );
+                return Answer::ExportUnread.response();
             }
         }
     };
@@ -5944,7 +6013,7 @@ fn requested_bandwidth(
     current: Bandwidth,
     download: Option<Option<u64>>,
     upload: Option<Option<u64>>,
-) -> Result<Option<Bandwidth>, &'static str> {
+) -> Result<Option<Bandwidth>, PreferenceRefused> {
     if download.is_none() && upload.is_none() {
         return Ok(None);
     }
@@ -5953,7 +6022,9 @@ fn requested_bandwidth(
         upload_bps: upload.unwrap_or(current.upload_bps),
         ..current
     };
-    limits.validate().map_err(|_| "limit too large")?;
+    limits
+        .validate()
+        .map_err(|_| PreferenceRefused::LimitTooLarge)?;
     Ok(Some(limits))
 }
 
@@ -5968,7 +6039,7 @@ async fn save_rates(
     {
         Ok(Some(limits)) => limits,
         Ok(None) => return ok(),
-        Err(error) => return text(StatusCode::BAD_REQUEST, error),
+        Err(refused) => return text(StatusCode::BAD_REQUEST, refused.to_string()),
     };
     match inner
         .handle
@@ -6018,7 +6089,7 @@ async fn rss(
     let get = |name: &str| params.get(name).unwrap_or_default();
     match action {
         RssAction::Items => rss_items(ctx, params.flag("withData").unwrap_or(false), scope).await,
-        RssAction::AddFolder => unavailable("RSS folders"),
+        RssAction::AddFolder => unavailable(Feature::RssFolders),
         RssAction::AddFeed => add_feed(ctx, get("url"), get("path"), get("refreshInterval")).await,
         RssAction::SetFeedUrl => {
             let url = get("url").trim().to_owned();
@@ -6048,7 +6119,7 @@ async fn rss(
                     .await,
                 )
             }
-            _ => text(StatusCode::BAD_REQUEST, "Invalid 'refreshInterval' value"),
+            _ => Answer::RefreshInterval.response(),
         },
         RssAction::RemoveItem => remove_feed(ctx, get("path")).await,
         RssAction::MoveItem => move_feed(ctx, get("itemPath"), get("destPath")).await,
@@ -6076,7 +6147,7 @@ async fn rss(
         | RssAction::RemoveRule
         | RssAction::MatchingArticles
         | RssAction::ExportRules
-        | RssAction::ImportRules => unavailable("The client's RSS download rules"),
+        | RssAction::ImportRules => unavailable(Feature::RssRules),
     }
 }
 
@@ -6279,7 +6350,7 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
     let url = url.trim().to_owned();
     let path = path.to_owned();
     if path.contains('\\') {
-        return unavailable("RSS folders");
+        return unavailable(Feature::RssFolders);
     }
     let every = refresh_secs(every.trim().parse::<i64>().unwrap_or(0).max(0));
     let added = feeds_changed(ctx, move |db| {
@@ -6359,7 +6430,7 @@ async fn edit_feed(
 // qBittorrent `removeItemAction`.
 async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
     if path.is_empty() {
-        return text(StatusCode::CONFLICT, "Cannot delete root folder.");
+        return Answer::RssRootDeleted.response();
     }
     let path = path.to_owned();
     let removed = feeds_changed(ctx, move |db| {
@@ -6389,16 +6460,13 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
 // qBittorrent `moveItemAction`: with no folders, a move is a rename.
 async fn move_feed(ctx: &TorrentFacadeContext, from: &str, to: &str) -> Response {
     if from.is_empty() {
-        return text(StatusCode::CONFLICT, "Cannot move root folder.");
+        return Answer::RssRootMoved.response();
     }
     if to.contains('\\') {
-        return unavailable("RSS folders");
+        return unavailable(Feature::RssFolders);
     }
     if to.is_empty() {
-        return text(
-            StatusCode::CONFLICT,
-            format!("Incorrect RSS Item path: {to}."),
-        );
+        return Refused::RssPath(to).response();
     }
     let (from, to) = (from.to_owned(), to.to_owned());
     let moved = feeds_changed(ctx, move |db| {

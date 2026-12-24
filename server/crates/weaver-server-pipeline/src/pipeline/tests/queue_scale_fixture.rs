@@ -382,8 +382,11 @@ pub fn persisted_admissions(db: &Database) -> HashSet<JobId> {
     db.load_nzb_admissions().unwrap()
 }
 
-pub fn failure_error(pipeline: &Pipeline, id: JobId) -> Option<&str> {
-    pipeline.jobs[&id].failure_error.as_deref()
+pub fn failure_error(pipeline: &Pipeline, id: JobId) -> Option<String> {
+    pipeline.jobs[&id]
+        .failure_error
+        .as_ref()
+        .map(ToString::to_string)
 }
 
 pub fn hold_first_lane_work(pipeline: &mut Pipeline, job_id: JobId) -> SegmentId {

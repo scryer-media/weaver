@@ -637,7 +637,7 @@ impl Pipeline {
             .expect("install rows read panicked");
             let mut rows_of = move |job_id: JobId| {
                 rows.remove(&job_id)
-                    .unwrap_or_else(|| Err("its rows were not read".to_string()))
+                    .unwrap_or(Err(crate::jobs::unread::RowsUnread::Missing))
             };
             let mut entries = Vec::new();
             for (seat, request) in tickets {
@@ -1060,7 +1060,7 @@ impl Pipeline {
                 )
             }) && let Err(error) = self.start_move_to_complete(job_id).await
             {
-                self.fail_job(job_id, error);
+                self.fail_job(job_id, error.to_string());
             }
         }
         // The pause held every graph job's repair and extraction slots. Each

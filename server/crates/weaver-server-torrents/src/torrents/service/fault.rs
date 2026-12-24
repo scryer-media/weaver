@@ -7,49 +7,14 @@
 use super::cross_seed::CrossSeedFailure;
 use super::intake::AddError;
 use super::restore::{GiveError, UnmadeFault};
+use super::trackers::UNKNOWN_TRACKERS;
 use super::{ActionError, NEEDS_DHT};
 use crate::StateError;
 use crate::torrents::intake::StoreFault;
 use crate::torrents::relocate::MoveError;
-use std::fmt;
-use std::sync::Arc;
 use tokio::sync::oneshot::error::RecvError;
 use tokio::task::JoinError;
-
-// An error held by each answer it is given to. Its words are the error's
-// own, under `Debug` too, so a dump of an answer says no more than the
-// answer does. Equal to itself alone.
-pub struct Shared<E>(Arc<E>);
-
-impl<E> From<E> for Shared<E> {
-    fn from(error: E) -> Self {
-        Self(Arc::new(error))
-    }
-}
-
-impl<E> Clone for Shared<E> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<E> PartialEq for Shared<E> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl<E: fmt::Display> fmt::Display for Shared<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl<E: fmt::Display> fmt::Debug for Shared<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.0)
-    }
-}
+pub use weaver_server_torrent_store::torrents::fault::Shared;
 
 // What of Weaver's own failed an action, an add or the load.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -62,6 +27,9 @@ pub enum StateFault {
     // A queued write went without an answer.
     #[error("{0}")]
     Unanswered(RecvError),
+    // Whether a tracker change was stored is not known.
+    #[error("database error: {}", UNKNOWN_TRACKERS)]
+    TrackersUnknown,
     #[error("{0}")]
     CrossSeed(CrossSeedFailure),
     #[error("the read of the stored torrents ended: {0}")]

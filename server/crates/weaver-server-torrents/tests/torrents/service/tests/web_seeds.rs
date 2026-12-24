@@ -3,6 +3,7 @@
 
 use super::intake::{attached_seeds, names_handed_to};
 use super::*;
+use crate::torrents::service::cause::InvalidCause;
 
 const ONE: &str = "http://one.invalid/files";
 const TWO: &str = "https://two.invalid/files";
@@ -281,9 +282,7 @@ async fn a_web_seed_url_past_its_bound_is_refused_after_the_metadata() {
         format!("{head}{}", "a".repeat(bytes - head.len()))
     };
     let refused = |result: Result<(), ActionError>| match result {
-        Err(ActionError::Invalid(message)) => {
-            assert!(message.contains(&MAX_ADDED_WEB_SEED_URL_BYTES.to_string()));
-        }
+        Err(ActionError::Invalid(why)) => assert_eq!(why, InvalidCause::WebSeedTooLong),
         other => panic!("not refused as invalid: {other:?}"),
     };
     let over = of_length(MAX_ADDED_WEB_SEED_URL_BYTES + 1);
@@ -599,7 +598,9 @@ async fn operator_web_seeds_past_their_count_are_refused_after_the_metadata() {
     let refused = |result: Result<(), ActionError>| match result {
         Err(ActionError::Invalid(message)) => {
             assert!(
-                message.contains(&MAX_ADDED_WEB_SEEDS.to_string()),
+                message
+                    .to_string()
+                    .contains(&MAX_ADDED_WEB_SEEDS.to_string()),
                 "{message}"
             );
         }

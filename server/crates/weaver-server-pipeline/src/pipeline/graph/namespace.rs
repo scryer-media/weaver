@@ -1135,7 +1135,7 @@ impl NamespaceWriter {
 
     // Read the job's content policy if it is still unread, and judge the
     // names that waited for it.
-    pub fn learn_policy(&mut self) -> Result<(), String> {
+    pub fn learn_policy(&mut self) -> Result<(), super::limits::PolicyUnread> {
         self.caps.learn_policy()
     }
 

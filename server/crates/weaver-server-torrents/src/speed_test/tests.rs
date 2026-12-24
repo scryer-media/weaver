@@ -1106,7 +1106,7 @@ async fn an_uploaded_nzb_is_measured_and_held_with_its_run() {
     assert_eq!(rig.service.held_nzb(started.id).unwrap(), upload);
     assert_eq!(
         rig.service.held_nzb(started.id + 1).unwrap_err(),
-        SpeedTestError::Invalid(format!("run {} holds no uploaded NZB", started.id + 1))
+        SpeedTestError::Invalid(RunInvalid::NoHeldNzb(started.id + 1))
     );
     assert!(
         std::fs::read_dir(rig._dir.path()).unwrap().next().is_none(),
@@ -1648,7 +1648,10 @@ async fn without_a_torrent_client_only_a_named_blocklist_fails_a_torrent_run() {
         ..banned
     };
     let error = service.ip_filter(&listed).await.unwrap_err();
-    assert!(error.contains("the blocklist did not load"), "{error}");
+    assert!(
+        error.to_string().contains("the blocklist did not load"),
+        "{error}"
+    );
 }
 
 // A torrent rig: torrents on, and the test torrent taken from `fixture`.

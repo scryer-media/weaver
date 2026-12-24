@@ -63,6 +63,7 @@ mod scripts;
 pub mod snapshot;
 pub use scripts::ScriptDirs;
 pub mod batch;
+pub mod cause;
 mod checkpoints;
 mod completion;
 pub mod cross_seed;
@@ -96,6 +97,7 @@ mod usage;
 pub mod views;
 pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
+use cause::{ConflictCause, ForbiddenCause, InvalidCause};
 use checkpoints::Landing;
 pub use disk_room::disk_warning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
@@ -446,20 +448,20 @@ pub enum ActionError {
     #[error("no torrent {}", .0.0)]
     NotFound(JobId),
     #[error("a private torrent's seeding goal is not met: {0}")]
-    UnmetGoal(String),
+    UnmetGoal(status::GoalLeft),
     #[error("{0}")]
-    Invalid(String),
+    Invalid(InvalidCause),
     #[error("{0}")]
     State(StateFault),
     // The caller may not use that location (`may_place`).
     #[error("{0}")]
-    Forbidden(String),
+    Forbidden(ForbiddenCause),
     // A rename refused: a name that is not one, taken, or not on disk.
     #[error("{0}")]
     Rename(crate::torrents::rename::RenameRefusal),
     // The change names something the torrent does not hold.
     #[error("{0}")]
-    Conflict(String),
+    Conflict(ConflictCause),
     // A move, a rename or a placing of its files is under way.
     #[error("the torrent is already moving")]
     Moving,

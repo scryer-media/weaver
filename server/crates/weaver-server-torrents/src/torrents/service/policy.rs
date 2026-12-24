@@ -12,13 +12,14 @@
 // write, and the removals.
 
 use super::batch::{Outcome, failed, present_among};
+use super::cause::InvalidCause;
 use super::checkpoints::{CheckpointSave, CheckpointTaken, Resume, take_checkpoint};
 use super::disk_room::{DiskHeld, PlaceBatch, StartHold};
 use super::live::Live;
 use super::queue::QueueEnd;
 use super::scripts::Ending;
 use super::settings::{TorrentSettings, WindDown};
-use super::{ActionError, TorrentService, queued, ratelimits_of, take_turn};
+use super::{ActionError, StateFault, TorrentService, queued, ratelimits_of, take_turn};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldSet;
@@ -229,20 +230,20 @@ pub(super) fn goal_met(
 // Whether a torrent's seeding may be stopped: it holds every piece it wants,
 // is not stopped already and is not forced, which keeps it seeding.
 fn may_stop_seeding(torrent: &Live) -> Result<(), ActionError> {
-    let refused = |reason: &str| Err(ActionError::Invalid(reason.to_owned()));
+    let refused = |cause| Err(ActionError::Invalid(cause));
     if torrent.record.intent() == TorrentIntent::Stopped {
-        return refused("the torrent is already stopped");
+        return refused(InvalidCause::AlreadyStopped);
     }
     if torrent.record.kept == KeptIntent::AwaitingCheck
         || matches!(torrent.engine, Engine::Checking)
     {
-        return refused("the torrent's files are being checked");
+        return refused(InvalidCause::BeingChecked);
     }
     if !torrent.seeding() || torrent.files_missing {
-        return refused("the torrent does not hold every piece it wants");
+        return refused(InvalidCause::NotSeeding);
     }
     if torrent.record.forced {
-        return refused("the torrent is forced to seed");
+        return refused(InvalidCause::ForcedToSeed);
     }
     Ok(())
 }
@@ -1011,7 +1012,7 @@ impl TorrentService {
                     });
                 }
                 Err(error) => {
-                    undo_seed(live, &undo, &ended, &began, &error.to_string());
+                    undo_seed(live, &undo, &ended, &began, &error.into());
                 }
             }
         }
@@ -1070,8 +1071,8 @@ impl TorrentService {
         {
             let failed = match landed.await {
                 Ok(Ok(())) => None,
-                Ok(Err(error)) => Some(error.to_string()),
-                Err(error) => Some(error.to_string()),
+                Ok(Err(error)) => Some(StateFault::from(error)),
+                Err(error) => Some(StateFault::from(error)),
             };
             if let Some(error) = failed {
                 let mut live = self.inner.live.lock().await;
@@ -1271,7 +1272,13 @@ impl TorrentService {
 // the next pass finds its session off and writes it again; one whose
 // super-seeding `began` by its goal has its record off again, and the next
 // pass that finds the goal met writes it again.
-fn undo_seed(live: &mut LiveMap, undo: &[SeedUndo], ended: &[JobId], began: &[JobId], error: &str) {
+fn undo_seed(
+    live: &mut LiveMap,
+    undo: &[SeedUndo],
+    ended: &[JobId],
+    began: &[JobId],
+    error: &StateFault,
+) {
     for job_id in began {
         if let Some(torrent) = live.get_mut(job_id) {
             weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = *job_id, job_id = job_id.0, error = %error, "could not record that a torrent super-seeds");

@@ -18,6 +18,15 @@ use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 pub(crate) static ADDED_SCRIPT_RAISES: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+// Why a job failed at its queue scripts.
+#[derive(Debug, thiserror::Error)]
+enum ScriptFault {
+    #[error("FAILURE/BAD: marked bad by script")]
+    MarkedBad,
+    #[error("queue script directives could not be restored: {0}")]
+    DirectivesUnread(crate::StateError),
+}
+
 // What a script is told of a queue job, whoever holds the job.
 struct ScriptJob<'a> {
     job_id: JobId,
@@ -459,15 +468,12 @@ impl Pipeline {
                 {
                     // No NZB_DELETED event: a job a script marked bad runs no
                     // further queue scripts except NZB_MARKED.
-                    self.fail_job(job_id, "FAILURE/BAD: marked bad by script".into());
+                    self.fail_job(job_id, ScriptFault::MarkedBad.to_string());
                     return true;
                 }
             }
             Err(error) => {
-                self.fail_job(
-                    job_id,
-                    format!("queue script directives could not be restored: {error}"),
-                );
+                self.fail_job(job_id, ScriptFault::DirectivesUnread(error).to_string());
                 return true;
             }
         }

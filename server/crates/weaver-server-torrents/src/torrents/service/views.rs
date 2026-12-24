@@ -1146,7 +1146,8 @@ impl TorrentService {
             files_dir: record.files_dir.clone(),
             move_to: record.move_to.clone(),
             queue_position: torrent.queue_rank,
-            seeding_left: status::goal_left(&policy, counters, have, now),
+            seeding_left: status::goal_left(&policy, counters, have, now)
+                .map(|left| left.to_string()),
             seeding_goal_met: status::goals_met(&policy, &seeding_goals),
             seeding_goals,
             seeding_override: record.policy_override,
@@ -1192,7 +1193,7 @@ impl TorrentService {
                 let db = self.inner.db.clone();
                 tokio::task::spawn_blocking(move || db.tag_snapshot())
                     .await
-                    .map_err(|error| crate::StateError::Database(error.to_string()))
+                    .map_err(crate::StateError::TaskEnded)
                     .and_then(|result| result)
             }
         };

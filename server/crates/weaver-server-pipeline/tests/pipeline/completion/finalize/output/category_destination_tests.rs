@@ -72,7 +72,7 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
         .await
         .unwrap_err();
     assert!(
-        matches!(error, MoveToCompleteFailure::Operational(message) if message.contains("does not exist"))
+        matches!(error, MoveToCompleteFailure::Operational(MoveFault::ScriptDirectoryMissing(path)) if path == missing)
     );
     crate::jobs::working_dir::mark_weaver_owned_working_dir(&complete, &destination, JobId(2))
         .unwrap();
@@ -81,7 +81,7 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
         .await
         .unwrap_err();
     assert!(
-        matches!(error, MoveToCompleteFailure::Security(message) if message.contains("foreign ownership marker"))
+        matches!(error, MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(message)) if message.contains("foreign ownership marker"))
     );
     assert_eq!(
         std::fs::read(source.join("payload.bin")).unwrap(),
@@ -102,9 +102,10 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
         let error = validate_script_move_destination(db, context, &alias)
             .await
             .unwrap_err();
-        assert!(
-            matches!(error, MoveToCompleteFailure::Security(message) if message.contains("changed after reservation"))
-        );
+        assert!(matches!(
+            error,
+            MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectoryChanged)
+        ));
         assert!(actual.exists());
         assert!(
             std::fs::symlink_metadata(alias)

@@ -106,7 +106,9 @@ pub fn note_missing_after_refusal(pipeline: &mut Pipeline, job_id: JobId, server
 }
 
 pub fn login_refusal_words(pipeline: &Pipeline, id: JobId) -> Option<String> {
-    pipeline.login_refusal_words(id)
+    pipeline
+        .login_refusal(id)
+        .map(|refused| refused.to_string())
 }
 pub fn has_login_refusals(pipeline: &Pipeline, id: JobId) -> bool {
     pipeline.login_refusals.contains_key(&id)

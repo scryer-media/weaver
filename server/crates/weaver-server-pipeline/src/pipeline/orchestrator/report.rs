@@ -88,7 +88,7 @@ impl Pipeline {
             let report = &row.report;
             let job = &report.job;
             job.status == *status
-                && job.error.as_deref() == error
+                && job.error.as_deref() == error.as_deref()
                 && job.download_state == download_state
                 && job.download_wait_reason.as_deref() == reason.as_deref()
                 && job.download_retry_at_epoch_ms == retry_at
@@ -118,17 +118,21 @@ impl Pipeline {
         self.awaiting_queue_script_barrier(state.job_id) && state.status == JobStatus::Downloading
     }
 
-    fn reported_error<'a>(&self, state: &'a JobState) -> Option<&'a str> {
+    fn reported_error<'a>(&self, state: &'a JobState) -> Option<std::borrow::Cow<'a, str>> {
         if let JobStatus::Failed { error } = &state.status {
-            Some(error)
+            Some(error.as_str().into())
         } else if state.status == JobStatus::Partial {
             // What a partial delivery lacks, as its verdict words it.
             state
                 .delivered
                 .as_ref()
                 .and_then(|verdict| verdict.shortfall_message.as_deref())
+                .map(Into::into)
         } else if self.blocked_restores.contains_key(&state.job_id) {
-            state.failure_error.as_deref()
+            state
+                .failure_error
+                .as_ref()
+                .map(|fault| fault.to_string().into())
         } else {
             None
         }
@@ -317,7 +321,7 @@ impl Pipeline {
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),
             name: state.spec.name.clone(),
-            error: self.reported_error(state).map(str::to_owned),
+            error: self.reported_error(state).map(std::borrow::Cow::into_owned),
             download_wait_reason: self
                 .dispatch_wait_reason(state.job_id, self.login_refusal_view())
                 .map(std::borrow::Cow::into_owned),

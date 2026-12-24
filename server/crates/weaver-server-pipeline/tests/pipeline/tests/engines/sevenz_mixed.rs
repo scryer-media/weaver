@@ -2469,7 +2469,7 @@ mod shortfall_text {
     // a password is refused only at quiet, the job's end, so no restart
     // falls between.
     async fn same_after_a_restart(scenario: Scenario) {
-        use weaver_server_pipeline::pipeline::graph::status::shortfall_message;
+        use weaver_server_pipeline::pipeline::graph::status::Shortfall;
         use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::run_restarted_after_refusal;
         let whole = run(&scenario).await;
         assert_eq!(
@@ -2482,7 +2482,7 @@ mod shortfall_text {
         assert_eq!(restarted.restarts, 1, "taken down between refusal and end");
         assert_eq!(restarted.status, whole.status);
         assert_eq!(
-            shortfall_message(&restarted.graph.delivery, None),
+            Shortfall::of(&restarted.graph.delivery, None).map(|why| why.to_string()),
             whole.history_error
         );
         assert_eq!(

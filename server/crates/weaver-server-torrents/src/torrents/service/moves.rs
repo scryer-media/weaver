@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cause::{ForbiddenCause, InvalidCause};
 use super::disk_room::OwedLanding;
 use super::file_work::Working;
-use super::intake::OUTSIDE_SAVE_FOLDERS;
 use super::retire::{Shown, held_of, held_tops};
 use super::{ActionError, StateFault, TorrentService, files_dir, give_back, locked, state_error};
 use crate::StateError;
@@ -19,7 +19,7 @@ use crate::torrents::persistence::{
 use crate::torrents::protected::Roots;
 use crate::torrents::relocate;
 use crate::torrents::relocate::{Carried, Existing, MoveError, Shares};
-use crate::torrents::rename::{RenameCode, RenameRefusal};
+use crate::torrents::rename::RenameCause;
 use crate::torrents::shared::{Leaving, shared_paths};
 use crate::torrents::storage::Pieces;
 use crate::torrents::store::TorrentStore;
@@ -65,7 +65,7 @@ impl TorrentService {
         parent: String,
     ) -> Result<(), ActionError> {
         if !self.may_place(caller, Path::new(parent.trim())) {
-            return Err(ActionError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
+            return Err(ActionError::Forbidden(ForbiddenCause::OutsideSaveFolders));
         }
         self.set_location(job_id, parent).await
     }
@@ -117,7 +117,7 @@ impl TorrentService {
                         Err(refused) => Err(refused),
                     }
                 } else {
-                    Err(ActionError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()))
+                    Err(ActionError::Forbidden(ForbiddenCause::OutsideSaveFolders))
                 };
                 let ends =
                     matches!(&moved, Err(error) if !matches!(error, ActionError::NotFound(_)));
@@ -230,9 +230,7 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         let parent = PathBuf::from(parent.trim());
         if !parent.is_absolute() {
-            return Err(ActionError::Invalid(
-                "the location must be an absolute path".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::RelativeLocation));
         }
         // Its files are its job's: a job still waiting for the tick is
         // restored first, as a removal restores it.
@@ -266,16 +264,12 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             // The row of a held one could follow a move that moves
             // nothing: the one it owes waits for its files.
             if torrent.files_missing && *made_for == MoveFor::Landing {
-                return Err(ActionError::Invalid(
-                    "the torrent's files are not where they were".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::FilesMissing));
             }
             // A complete torrent's move to its save folder is over once
             // it is anywhere else it was asked to be.
@@ -308,9 +302,7 @@ impl TorrentService {
                         .clone()
                         .filter(|_| ends == OwedMove::Done),
                 )),
-                _ => Err(ActionError::Invalid(
-                    "the torrent has no files to move yet".to_owned(),
-                )),
+                _ => Err(ActionError::Invalid(InvalidCause::NoFilesToMove)),
             }
         })
         .await
@@ -324,9 +316,9 @@ impl TorrentService {
     async fn land_under(&self, job_id: JobId, parent: &Path) -> Result<bool, ActionError> {
         // As a location is made for a torrent that moves now, so one that
         // cannot be made is refused here and not when it completes.
-        tokio::fs::create_dir_all(parent).await.map_err(|error| {
-            ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-        })?;
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error)))?;
         // Spelled as the folders a removal asks about are (`Protected`).
         let to = parent
             .components()
@@ -340,9 +332,7 @@ impl TorrentService {
             return Err(ActionError::Moving);
         }
         if torrent.removing {
-            return Err(ActionError::Invalid(
-                "the torrent is being removed".to_owned(),
-            ));
+            return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
         }
         if !torrent.lands_later() {
             return Ok(false);
@@ -425,18 +415,14 @@ impl TorrentService {
         // answers "Cannot make save path" as a conflict).
         let to = claim_complete_destination_path(&parent, name, job_id, &HashSet::new())
             .await
-            .map_err(|error| {
-                ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-            })?;
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error)))?;
         let started = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
                     return Err(ActionError::Moving);
                 }
                 if torrent.removing {
-                    return Err(ActionError::Invalid(
-                        "the torrent is being removed".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
                 }
                 torrent.settle(self.inner.clock.unix_ms());
                 torrent.moving = Some(Moving::Dir(to.clone()));
@@ -549,9 +535,7 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             torrent.settle(self.inner.clock.unix_ms());
             torrent.moving = Some(Moving::Dir(to.clone()));
@@ -574,10 +558,7 @@ impl TorrentService {
             store.relocate(
                 |_| {
                     if !anothers_at(&db, job_id, &names, &to) {
-                        return Err(ActionError::Rename(RenameRefusal::new(
-                            RenameCode::NameTaken,
-                            "something is already at that name",
-                        )));
+                        return Err(ActionError::Rename(RenameCause::OnDiskSince.into()));
                     }
                     match db
                         .take_up_torrent_dir(job_id, &to.to_string_lossy())
@@ -587,10 +568,9 @@ impl TorrentService {
                             Ok((to.clone(), Moved::of_dir(to, Carried::Renamed)))
                         }
                         PathsWritten::NoTorrent => Err(ActionError::NotFound(job_id)),
-                        PathsWritten::Leaving(_) => Err(ActionError::Rename(RenameRefusal::new(
-                            RenameCode::NameTaken,
-                            super::rename::LEAVING_WITH_FILES,
-                        ))),
+                        PathsWritten::Leaving(_) => {
+                            Err(ActionError::Rename(RenameCause::LeavingWithFiles.into()))
+                        }
                     }
                 },
                 |_| false,
@@ -659,9 +639,7 @@ impl TorrentService {
                 return Err(ActionError::Moving);
             }
             if torrent.removing {
-                return Err(ActionError::Invalid(
-                    "the torrent is being removed".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
             }
             let still_held = torrent.files_missing
                 && torrent
@@ -669,9 +647,7 @@ impl TorrentService {
                     .as_ref()
                     .is_some_and(|held| Arc::ptr_eq(held, store));
             if !still_held {
-                return Err(ActionError::Invalid(
-                    "the torrent's files were found while it was moved; move it again".to_owned(),
-                ));
+                return Err(ActionError::Invalid(InvalidCause::FoundWhileMoved));
             }
             let stored = dir.clone();
             self.db(move |db| db.record_torrent_dir_move(job_id, &stored, Carried::Renamed, ends))
@@ -715,18 +691,16 @@ impl TorrentService {
         let to_made = tokio::fs::symlink_metadata(&to).await.is_err();
         // qBittorrent `TorrentsController::setLocationAction` makes the
         // location first, and answers a conflict when it cannot.
-        tokio::fs::create_dir_all(&to).await.map_err(|error| {
-            ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
-        })?;
+        tokio::fs::create_dir_all(&to)
+            .await
+            .map_err(|error| ActionError::Invalid(InvalidCause::directory(error)))?;
         let storage = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() {
                     return Err(ActionError::Moving);
                 }
                 if torrent.removing {
-                    return Err(ActionError::Invalid(
-                        "the torrent is being removed".to_owned(),
-                    ));
+                    return Err(ActionError::Invalid(InvalidCause::BeingRemoved));
                 }
                 torrent.settle(self.inner.clock.unix_ms());
                 torrent.moving = Some(Moving::Files);
@@ -1033,9 +1007,10 @@ impl TorrentService {
             if torrent.moving.is_some() {
                 return Err(ActionError::Moving);
             }
-            let attached = torrent.attached.as_ref().ok_or_else(|| {
-                ActionError::Invalid("the torrent is in no session to check it".into())
-            })?;
+            let attached = torrent
+                .attached
+                .as_ref()
+                .ok_or_else(|| ActionError::Invalid(InvalidCause::InNoSession))?;
             attached
                 .session
                 .force_recheck(&attached.handle)
@@ -1594,11 +1569,15 @@ fn anothers_at(db: &crate::Database, job_id: JobId, files: &Names, to: &Path) ->
 fn not_begun(at: &Path, error: StateError) -> NotMoved {
     NotMoved::from(MoveError {
         path: at.to_path_buf(),
-        source: std::io::Error::other(format!(
-            "what the torrent made could not be read or set aside ({error})"
-        )),
+        source: std::io::Error::other(OutputsUnread(error)),
     })
 }
+
+// Why a move did not begin: the database did not give what the torrent
+// made, or did not take what of it was set aside.
+#[derive(Debug, thiserror::Error)]
+#[error("what the torrent made could not be read or set aside ({0})")]
+struct OutputsUnread(StateError);
 
 // What a torrent about to move has where it is, and what of it another
 // lists.

@@ -591,6 +591,15 @@ struct Staying {
     protected: crate::torrents::protected::Protected,
 }
 
+// Why what stays was not read.
+#[derive(Debug, thiserror::Error)]
+enum StayingUnread {
+    #[error("{0}")]
+    Read(weaver_server_db::persistence::StateError),
+    #[error("{0}")]
+    TaskEnded(tokio::task::JoinError),
+}
+
 // `Staying` for the listed jobs of one call, read once for all of them. A
 // read of what is held that fails leaves every listed file of the call where
 // it is.
@@ -599,7 +608,7 @@ async fn staying<D: DeleteFilesDatabase>(
     intermediate_dir: &std::path::Path,
     staging_roots: &[PathBuf],
     listed: &BTreeMap<JobId, Listed>,
-) -> Result<std::sync::Arc<Staying>, String> {
+) -> Result<std::sync::Arc<Staying>, StayingUnread> {
     use crate::torrents::protected::{Protected, Roots};
     use crate::torrents::service::LiveHeld;
     if listed.is_empty() {
@@ -640,8 +649,8 @@ async fn staying<D: DeleteFilesDatabase>(
     });
     match read.await {
         Ok(Ok(staying)) => Ok(std::sync::Arc::new(staying)),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
+        Ok(Err(error)) => Err(StayingUnread::Read(error)),
+        Err(error) => Err(StayingUnread::TaskEnded(error)),
     }
 }
 
@@ -1399,9 +1408,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let recorded =
             tokio::task::spawn_blocking(move || record_db.record_archived_history_files(&kept))
                 .await
-                .map_err(|error| {
-                    weaver_server_db::persistence::StateError::Database(error.to_string())
-                })
+                .map_err(weaver_server_db::persistence::StateError::TaskEnded)
                 .and_then(|result| result);
         if let Err(error) = recorded {
             warn!(%error, "could not keep the record of output folders before removing them");
@@ -1537,9 +1544,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let result =
             tokio::task::spawn_blocking(move || stamp_db.stamp_history_archived(&stamped, now))
                 .await
-                .map_err(|error| {
-                    weaver_server_db::persistence::StateError::Database(error.to_string())
-                })
+                .map_err(weaver_server_db::persistence::StateError::TaskEnded)
                 .and_then(|result| result);
         if let Err(error) = result {
             warn!(%error, "could not mark history entries archived");

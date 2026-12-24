@@ -7,6 +7,7 @@ use crate::torrents::model::{
     UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
+use crate::torrents::sealed::Unopened;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::attribute_rows::AttributeReader;
@@ -46,7 +47,7 @@ pub fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
 pub fn tracker_entry(
     row: &SqlRow,
     key: Option<&EncryptionKey>,
-) -> Result<Result<TrackerEntry, String>, StateError> {
+) -> Result<Result<TrackerEntry, Unopened>, StateError> {
     let tier = row.i64("tier")?;
     let named_by = row.text("named_by")?;
     let url = match super::sealed::open_url(key, &row.text("url")?) {
@@ -77,7 +78,7 @@ fn opt_u32(row: &SqlRow, column: &str) -> Result<Option<u32>, StateError> {
 pub fn opened_metainfo(
     key: Option<&EncryptionKey>,
     stored: Vec<u8>,
-) -> (Option<bytes::Bytes>, Option<String>) {
+) -> (Option<bytes::Bytes>, Option<Unopened>) {
     match super::sealed::open_metainfo(key, stored) {
         Ok(metainfo) => (Some(bytes::Bytes::from(metainfo)), None),
         Err(error) => (None, Some(error)),
@@ -152,7 +153,7 @@ pub async fn pending_web_seeds_among(
     among: &str,
     args: &[SqlArg],
     key: Option<&EncryptionKey>,
-) -> Result<Vec<(JobId, Result<PendingWebSeed, String>)>, StateError> {
+) -> Result<Vec<(JobId, Result<PendingWebSeed, Unopened>)>, StateError> {
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
         &format!(
@@ -1354,7 +1355,7 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             )
             .await?
             .into_iter()
-            .map(|(_, seed)| seed.map_err(StateError::Database))
+            .map(|(_, seed)| seed.map_err(|error| StateError::Database(error.to_string())))
             .collect()
         })
     }
@@ -1562,7 +1563,7 @@ fn sized(row: &SqlRow) -> Result<(JobId, u64), StateError> {
 pub struct RestoredTorrent {
     pub record: TorrentRecord,
     // Why its stored metainfo did not decrypt, when it did not.
-    pub sealed: Option<String>,
+    pub sealed: Option<Unopened>,
     pub levels: Result<Vec<FilePriority>, StateError>,
     pub seed_verified: Result<Option<Vec<u8>>, StateError>,
     // Whether its held paths are its own; when not, what unpacking placed
@@ -1572,7 +1573,7 @@ pub struct RestoredTorrent {
     pub unheld_outputs: Vec<String>,
     // Its trackers, in the order [`Database::list_torrent_trackers`] gives,
     // or why one of its URLs did not decrypt.
-    pub trackers: Result<Vec<TrackerEntry>, String>,
+    pub trackers: Result<Vec<TrackerEntry>, Unopened>,
     // Its ledger, saved peers and kept pieces; None with no row of them.
     pub counters: Option<crate::torrents::persistence::CountersRow>,
     // The names its renamed files go by, by file.
@@ -1580,7 +1581,7 @@ pub struct RestoredTorrent {
     // A magnet's web seeds before its metainfo, in the order they were
     // named, or why one of their URLs did not decrypt. Read only for a
     // torrent with no metainfo.
-    pub pending_web_seeds: Result<Vec<PendingWebSeed>, String>,
+    pub pending_web_seeds: Result<Vec<PendingWebSeed>, Unopened>,
     // The web seeds of its metainfo's `url-list` the operator named, as
     // written there, in its order.
     pub operator_web_seeds: Vec<String>,

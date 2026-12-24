@@ -223,13 +223,19 @@ async fn a_private_torrent_short_of_its_goal_is_removed_when_asked_and_kept_from
         .await
         .unwrap();
     use crate::jobs::handle::{CancellationOrigin, QueueAction};
+    use crate::torrents::status::{GoalKind, GoalLeft, GoalProgress};
     // A cancel Weaver decides on keeps it while its goal is unmet, alone
     // and in a batch.
     for origin in [
         CancellationOrigin::SemanticBad,
         CancellationOrigin::SemanticSuperseded,
     ] {
-        let unmet = ActionError::UnmetGoal("ratio 0.00 of 1.00".into());
+        let unmet = ActionError::UnmetGoal(GoalLeft::Unmet(vec![GoalProgress {
+            kind: GoalKind::Ratio,
+            met: false,
+            current: 0.0,
+            target: 1.0,
+        }]));
         assert_eq!(
             rig.service.act(job_id, QueueAction::Cancel(origin)).await,
             Err(unmet.clone())

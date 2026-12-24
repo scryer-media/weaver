@@ -472,7 +472,9 @@ impl SealedCredentialQueries for Database {
                 let opened = if kind == "torrent metainfo" {
                     let stored = row.bytes("sample")?;
                     crate::torrents::sealed::is_sealed(&stored).then(|| {
-                        crate::torrents::sealed::open_metainfo(Some(&key), stored).map(drop)
+                        crate::torrents::sealed::open_metainfo(Some(&key), stored)
+                            .map(drop)
+                            .map_err(|error| error.to_string())
                     })
                 } else {
                     let stored = row.text("sample")?;

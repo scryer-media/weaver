@@ -420,7 +420,10 @@ pub fn parked_write_waits() -> u64 {
 pub async fn read_parked(
     pipeline: &Pipeline,
     id: JobId,
-) -> Vec<(JobId, Result<Option<RestoreJobRequest>, String>)> {
+) -> Vec<(
+    JobId,
+    Result<Option<RestoreJobRequest>, crate::jobs::unread::ParkedUnread>,
+)> {
     pipeline.parked_loads(vec![id]).read().await
 }
 

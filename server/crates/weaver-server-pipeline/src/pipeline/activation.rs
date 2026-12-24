@@ -23,8 +23,9 @@ use crate::jobs::model::{ActiveArticles, FileSummaries, FileSummary, JobArticles
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
+use crate::jobs::unread::StoredNzbUnread;
 use crate::pipeline::download::queue::DownloadQueue;
-use crate::pipeline::download::repeated::RepeatedArticles;
+use crate::pipeline::download::repeated::{ArticleCacheUnbuilt, RepeatedArticles};
 use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
 use crate::pipeline::held::HeldPart;
 
@@ -81,6 +82,28 @@ pub(crate) struct MoveGates {
     pub(crate) leaving: Option<Arc<MoveGate>>,
 }
 
+// Why a job's articles were not read back as it took its slot.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ArticlesUnread {
+    #[error("{0}")]
+    StoredNzb(StoredNzbUnread),
+    #[error("stored NZB no longer matches the job's files")]
+    FilesChanged,
+    #[error("{0}")]
+    Cache(ArticleCacheUnbuilt),
+    #[error("{0}")]
+    Graph(GraphRestoreError),
+    #[error("article read worker failed: {0}")]
+    ReadEnded(tokio::task::JoinError),
+    #[error("staging choice worker failed: {0}")]
+    StagingEnded(tokio::task::JoinError),
+}
+
+// The job fails for it.
+#[derive(Debug, thiserror::Error)]
+#[error("job articles could not be read: {0}")]
+pub(crate) struct NotActivated(ArticlesUnread);
+
 // What the read of one job's stored NZB produced.
 pub(crate) struct JobActivated {
     pub(crate) job_id: JobId,
@@ -92,7 +115,7 @@ pub(crate) struct JobActivated {
     // The working directory the job had when the read was sent: a move is
     // taken only by what still names this one.
     pub(crate) started_in: PathBuf,
-    pub(crate) result: Result<ReadArticles, String>,
+    pub(crate) result: Result<ReadArticles, ArticlesUnread>,
 }
 
 // Whether a move of a job's working directory is out, was cancelled while
@@ -498,7 +521,7 @@ impl Pipeline {
                 )
             })
             .await
-            .unwrap_or_else(|error| Err(format!("article read worker failed: {error}")));
+            .unwrap_or_else(|error| Err(ArticlesUnread::ReadEnded(error)));
             // A job restored from its checkpoint keeps the staging it had,
             // and asks nothing of the disk.
             let result = match result {
@@ -526,7 +549,7 @@ impl Pipeline {
                         read
                     })
                     .await
-                    .map_err(|error| format!("staging choice worker failed: {error}"))
+                    .map_err(ArticlesUnread::StagingEnded)
                 }
                 other => other,
             };
@@ -779,7 +802,7 @@ impl Pipeline {
                 self.download_dispatch_wake = true;
             }
             Err(error) => {
-                self.fail_job(job_id, format!("job articles could not be read: {error}"));
+                self.fail_job(job_id, NotActivated(error).to_string());
             }
         }
     }
@@ -1146,15 +1169,15 @@ pub mod before_kept {
 pub(crate) fn read_stored_lists(
     db: &crate::Database,
     job_id: JobId,
-) -> Result<(PathBuf, crate::ingest::outline::StoredRead), String> {
+) -> Result<(PathBuf, crate::ingest::outline::StoredRead), StoredNzbUnread> {
     let (nzb_path, nzb_zstd) = db
         .load_active_job_persisted_nzb(job_id)
-        .map_err(|error| format!("stored NZB could not be loaded: {error}"))?
-        .ok_or_else(|| "the job has no stored row".to_string())?;
-    let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+        .map_err(StoredNzbUnread::Load)?
+        .ok_or(StoredNzbUnread::NoRow)?;
+    let nzb_zstd = nzb_zstd.ok_or(StoredNzbUnread::NoNzb)?;
     db.nzb_parsed();
     let read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
-        .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
+        .map_err(StoredNzbUnread::Parse)?;
     Ok((nzb_path, read))
 }
 
@@ -1164,7 +1187,7 @@ pub(crate) fn read_stored_spec(
     job_id: JobId,
     category: Option<String>,
     metadata: Vec<(String, String)>,
-) -> Result<JobSpec, String> {
+) -> Result<JobSpec, StoredNzbUnread> {
     let (nzb_path, mut read) = read_stored_lists(db, job_id)?;
     Ok(read.spec(&nzb_path, category, metadata))
 }
@@ -1177,16 +1200,15 @@ pub(crate) fn read_stored_spec_and_passwords(
     job_id: JobId,
     category: Option<String>,
     metadata: Vec<(String, String)>,
-) -> Result<(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>), String> {
+) -> Result<(JobSpec, Option<Vec<crate::jobs::ArchivePasswordCandidate>>), StoredNzbUnread> {
     let Ok(sources) = db.load_active_job_password_sources(job_id) else {
         return read_stored_spec(db, job_id, category, metadata).map(|spec| (spec, None));
     };
-    let ((nzb_path, nzb_zstd), supplied) =
-        sources.ok_or_else(|| "the job has no stored row".to_string())?;
-    let nzb_zstd = nzb_zstd.ok_or_else(|| "the job has no stored NZB".to_string())?;
+    let ((nzb_path, nzb_zstd), supplied) = sources.ok_or(StoredNzbUnread::NoRow)?;
+    let nzb_zstd = nzb_zstd.ok_or(StoredNzbUnread::NoNzb)?;
     db.nzb_parsed();
     let mut read = crate::ingest::outline::read_stored_lists(&nzb_zstd, &nzb_path)
-        .map_err(|error| format!("stored NZB could not be parsed: {error}"))?;
+        .map_err(StoredNzbUnread::Parse)?;
     drop(nzb_zstd);
     let passwords = crate::pipeline::job_carried_password_candidates(
         &supplied,
@@ -1209,7 +1231,7 @@ fn read_job_articles(
     ahead: Option<(JobSpec, crate::pipeline::next_up::HeldLists)>,
     memory: Arc<ProcessMemoryBudget>,
     seat: RestoreSeat,
-) -> Result<ReadArticles, String> {
+) -> Result<ReadArticles, ArticlesUnread> {
     let matches = |spec: &JobSpec| {
         spec.files.len() == expected.0.len()
             && spec
@@ -1227,16 +1249,19 @@ fn read_job_articles(
     // Lists read ahead that no longer match are read again.
     let spec = match ahead.filter(|spec| matches(spec)) {
         Some(spec) => spec,
-        None => read_stored_spec(db, job_id, category, metadata)?,
+        None => {
+            read_stored_spec(db, job_id, category, metadata).map_err(ArticlesUnread::StoredNzb)?
+        }
     };
     if !matches(&spec) {
-        return Err("stored NZB no longer matches the job's files".to_string());
+        return Err(ArticlesUnread::FilesChanged);
     }
-    let repeated = RepeatedArticles::new(&spec, seat.working_dir(), memory)?;
+    let repeated =
+        RepeatedArticles::new(&spec, seat.working_dir(), memory).map_err(ArticlesUnread::Cache)?;
     let restored = match seat.restore(job_id, root_files(&spec)) {
         Ok(restored) => Some(restored),
         Err(GraphRestoreError::NoCheckpoint(_)) => None,
-        Err(error) => return Err(error.to_string()),
+        Err(error) => return Err(ArticlesUnread::Graph(error)),
     };
     let adoption_inventory = if restored.is_none() {
         crate::history::attributes::existing_dir(&spec.metadata)

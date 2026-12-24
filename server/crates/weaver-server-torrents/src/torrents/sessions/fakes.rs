@@ -418,7 +418,7 @@ impl Routes for FakeRoutes {
         .map(RouteFailure::leg_down)
     }
 
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String> {
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault> {
         if let Some(on_open) = self.on_open.lock().unwrap().as_ref() {
             on_open();
         }
@@ -428,7 +428,7 @@ impl Routes for FakeRoutes {
         self.opened.fetch_add(1, Ordering::SeqCst);
         self.peers.lock().unwrap().push(peers);
         if let Some(error) = self.refuse.lock().unwrap().clone() {
-            return Err(error);
+            return Err(LegFault::Route(error));
         }
         let factory = self.leg.lock().unwrap().as_ref().map_or_else(
             || Arc::new(Nowhere) as Arc<dyn SocketFactory>,
@@ -446,12 +446,15 @@ impl Routes for FakeRoutes {
                 ),
                 None => network.torrent_leg(plan.scope, plan.exit, 8, Duration::from_secs(30)),
             })
-            .transpose()?;
+            .transpose()
+            .map_err(LegFault::Route)?;
         if self.through_legs.load(Ordering::SeqCst)
             && let Some(leg) = leg
         {
             let bridge = match plan.kind {
-                LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge()?),
+                LegKind::Ladder if leg.i2p().is_none() => {
+                    Some(leg.bridge().map_err(LegFault::Route)?)
+                }
                 _ => None,
             };
             return OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg));
@@ -531,7 +534,7 @@ impl Routes for FakeRoutes {
         Some(self.reloads.subscribe())
     }
 
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String> {
+    async fn fetch_blocklist(&self, _: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
         let mut unanswered = self.blocklist_unanswered.subscribe();
         self.fetched.send_modify(|fetched| *fetched += 1);
         let _ = unanswered.wait_for(|unanswered| !unanswered).await;
@@ -540,10 +543,12 @@ impl Routes for FakeRoutes {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| format!("{url} is unreachable"))?;
+            .ok_or(BlocklistFetchFault::Status(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            ))?;
         IpRanges::create_from_stream(&mut std::io::Cursor::new(list))
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| BlocklistFetchFault::List(error.into()))
     }
 }
 

@@ -177,13 +177,13 @@ impl Pipeline {
             .db
             .try_queue_job_write_committed(job_id, "set_active_job_runtime", move |db| {
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                if status == "moving"
+                if status == Self::persist_active_status_for(&JobStatus::Moving)
                     && let Some(refused) = MOVING_ROW_REFUSED.lock().unwrap().pop_front()
                 {
                     return Err(refused);
                 }
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                if status == "moving" {
+                if status == Self::persist_active_status_for(&JobStatus::Moving) {
                     MOVING_ROWS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 db.set_active_job_runtime_at(
@@ -227,7 +227,7 @@ impl Pipeline {
             run_state: Some(state.run_state.as_str()),
             error: match &state.status {
                 JobStatus::Failed { error } => Some(error.clone()),
-                _ => state.failure_error.clone(),
+                _ => state.failure_error.as_ref().map(ToString::to_string),
             },
             queued_repair_at_epoch_ms: state.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: state.queued_extract_at_epoch_ms,
@@ -370,7 +370,8 @@ impl Pipeline {
             let old_download_state = state.download_state;
             let old_post_state = state.post_state;
             let old_run_state = state.run_state;
-            let old_failure_error = state.failure_error.clone();
+            // The words the row stores.
+            let old_failure_error = state.failure_error.as_ref().map(ToString::to_string);
             let queued_repair_at = state.queued_repair_at_epoch_ms;
             let queued_extract_at = state.queued_extract_at_epoch_ms;
             let old_paused_resume_status = state.paused_resume_status.clone();
@@ -382,7 +383,7 @@ impl Pipeline {
                 || old_run_state != new_run_state;
             let now = crate::jobs::model::epoch_ms_now();
             if let JobStatus::Failed { error } = &new_status {
-                state.failure_error = Some(error.clone());
+                state.failure_error = Some(crate::jobs::hold::JobFault::Failed(error.clone()));
             } else if !matches!(new_status, JobStatus::Failed { .. }) {
                 state.failure_error = None;
             }
@@ -422,7 +423,7 @@ impl Pipeline {
             state.post_state = new_post_state;
             state.run_state = new_run_state;
             let persisted_snapshot_changed = transitioned
-                || state.failure_error != old_failure_error
+                || state.failure_error.as_ref().map(ToString::to_string) != old_failure_error
                 || state.queued_repair_at_epoch_ms != queued_repair_at
                 || state.queued_extract_at_epoch_ms != queued_extract_at
                 || state.paused_resume_status != old_paused_resume_status

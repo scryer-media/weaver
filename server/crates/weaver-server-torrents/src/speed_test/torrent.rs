@@ -28,17 +28,19 @@ use weaver_torrent::{
 };
 use weaver_tunnel::pipe::Dialer;
 
+use super::cause::{GetFault, JoinFault, PathFault, ServeFault, StepFault, TestTorrentFault};
+use super::failure::SpeedTestFailure;
 use super::progress::StreamProvider;
 use super::runner::RunClock;
 use super::torrent_net::{PieceStore, ProbeSockets, Watched};
 use crate::proxies::{
-    AttemptError, FetchOptions, FetchPath, PathBridge, ResolvedBy, fetch_on, read_body,
+    AttemptError, FetchOptions, FetchPath, PathBridge, ResolvedBy, fetch_on, read_bounded_body,
 };
 use crate::proxies::{ProbeLeg, TorrentProbe};
 use crate::settings::TorrentConfig;
 use crate::torrents::identity::IDENTITY;
 use crate::torrents::net::{Exposure, LegKind};
-use crate::torrents::sessions::{OpenLeg, SessionError, session_options};
+use crate::torrents::sessions::{BlocklistFault, OpenLeg, SessionError, session_options};
 pub use weaver_server_composition::speed_test::torrent::*;
 
 // The directory listing and the torrent may be no larger than this.
@@ -65,7 +67,7 @@ pub(crate) struct P2pLeg {
     pub names: Option<ResolvedBy>,
     // The torrent settings as they stand.
     pub torrent: TorrentConfig,
-    pub ip_filter: Result<IpFilter, String>,
+    pub ip_filter: Result<IpFilter, BlocklistFault>,
     pub allow_private_network: bool,
     // What the test's waits are timed by.
     pub clock: RunClock,
@@ -81,18 +83,20 @@ pub(crate) struct P2pPath {
     down: Option<crate::torrents::sessions::RouteFailure>,
     names: Option<ResolvedBy>,
     torrent: TorrentConfig,
-    ip_filter: Result<IpFilter, String>,
+    ip_filter: Result<IpFilter, BlocklistFault>,
     allow_private_network: bool,
     clock: RunClock,
 }
 
 impl P2pPath {
-    pub(crate) async fn open(leg: P2pLeg) -> Result<Self, String> {
+    pub(crate) async fn open(leg: P2pLeg) -> Result<Self, PathFault> {
         let bridge = match leg.kind {
-            LegKind::Ladder => Some(PathBridge::onto(StreamProvider::new(
-                Arc::clone(&leg.stage),
-                None,
-            ) as Arc<dyn FetchPath>)?),
+            LegKind::Ladder => Some(
+                PathBridge::onto(
+                    StreamProvider::new(Arc::clone(&leg.stage), None) as Arc<dyn FetchPath>
+                )
+                .map_err(PathFault::Bridge)?,
+            ),
             _ => None,
         };
         match OpenLeg::on(leg.kind, Arc::clone(&leg.stage), bridge.clone(), None) {
@@ -111,7 +115,7 @@ impl P2pPath {
                 if let Some(bridge) = bridge {
                     bridge.revoke().await;
                 }
-                Err(error)
+                Err(PathFault::Leg(error))
             }
         }
     }
@@ -126,7 +130,7 @@ impl P2pPath {
     // session's on the same leg, under the same settings, listening on a
     // port of its own and announcing that port, with the test's peer limit
     // and the route's loaded IP filter.
-    pub(crate) fn session_options(&self, dir: &Path) -> Result<SessionOptions, String> {
+    pub(crate) fn session_options(&self, dir: &Path) -> Result<SessionOptions, BlocklistFault> {
         let torrent = TorrentConfig {
             announce_port: None,
             ..self.torrent.clone()
@@ -153,7 +157,7 @@ pub(crate) struct P2pPlan {
 pub struct P2pTest {
     pub source: TestTorrentSource,
     pub torrent: TorrentConfig,
-    pub ip_filter: Result<weaver_torrent::IpFilter, String>,
+    pub ip_filter: Result<weaver_torrent::IpFilter, BlocklistFault>,
     pub allow_private_network: bool,
     // What the test's waits are timed by.
     pub clock: RunClock,
@@ -186,7 +190,7 @@ impl TorrentProbe for P2pTest {
                     };
                     probe(path, &plan, stop).await
                 }
-                Err(error) => P2pReport::failed(error),
+                Err(error) => P2pReport::failed(error.to_string()),
             }
         })
     }
@@ -209,12 +213,12 @@ pub(crate) async fn probe(
 ) -> P2pReport {
     let fetched = tokio::select! {
         biased;
-        () = stop.as_mut() => Err("stopped".into()),
+        () = stop.as_mut() => Err(TestTorrentFault::Stopped),
         fetched = TestTorrent::fetch(&path, &plan.source) => fetched,
     };
     let report = match fetched {
         Ok(torrent) => run(&path, plan, &torrent, stop).await,
-        Err(error) => failed_at(P2pStep::Torrent, error),
+        Err(error) => failed_at(P2pStep::Torrent, error.to_string()),
     };
     path.close().await;
     report
@@ -238,9 +242,9 @@ pub(crate) fn pick_torrent(listing: &str) -> Option<String> {
 // GET `url` over `path`'s leg, its addresses checked and pinned on every
 // hop as a torrent added by URL is fetched; nothing goes out while the leg
 // is down.
-async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, String> {
+async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, GetFault> {
     if let Some(reason) = &path.down {
-        return Err(SessionError::RouteDown(reason.clone()).to_string());
+        return Err(GetFault::RouteDown(SessionError::RouteDown(reason.clone())));
     }
     let over = StreamProvider::new(Arc::clone(&path.stage), None) as Arc<dyn FetchPath>;
     let options = FetchOptions {
@@ -254,24 +258,31 @@ async fn get_capped(path: &P2pPath, url: &reqwest::Url) -> Result<Vec<u8>, Strin
     // The fetch is bounded by its options' timeout, FETCH_WAIT.
     let response = fetch_on(&over, url, &options, &|request, _, _| request)
         .await
-        .map_err(|error| match error {
-            AttemptError::TimedOut { .. } => format!("GET {url} timed out"),
-            AttemptError::Route => format!("GET {url} failed: the path did not carry it"),
-            // The request was handed over and failed before its response: by
-            // the path or the destination, which this path cannot tell apart.
-            AttemptError::Sent { cause, .. } => format!("GET {url} failed: {cause}"),
-            AttemptError::Routed(error) | AttemptError::Unresolved(error) => {
-                format!("GET {url} failed: {error}")
+        .map_err(|error| {
+            let url = url.clone();
+            match error {
+                AttemptError::TimedOut { .. } => GetFault::TimedOut(url),
+                AttemptError::Route => GetFault::NotCarried(url),
+                AttemptError::Sent { cause, .. } => GetFault::Cut { url, cause },
+                AttemptError::Routed(cause) | AttemptError::Unresolved(cause) => {
+                    GetFault::Dial { url, cause }
+                }
+                AttemptError::Destination(cause) => GetFault::Destination { url, cause },
+                AttemptError::Answered(cause) => GetFault::Answered { url, cause },
             }
-            AttemptError::Destination(failure) => format!("GET {url} failed: {failure}"),
-            AttemptError::Answered(message) => format!("GET {url} failed: {message}"),
         })?;
     if !response.status().is_success() {
-        return Err(format!("GET {url} answered {}", response.status()));
+        return Err(GetFault::Status {
+            url: url.clone(),
+            status: response.status(),
+        });
     }
-    read_body(response, FETCH_LIMIT)
+    read_bounded_body(response, FETCH_LIMIT)
         .await
-        .map_err(|error| format!("reading {url} failed: {error}"))
+        .map_err(|cause| GetFault::Unread {
+            url: url.clone(),
+            cause,
+        })
 }
 
 // The test torrent, fetched over a path: its name, metainfo and trackers.
@@ -285,17 +296,19 @@ pub(crate) struct TestTorrent {
 }
 
 impl TestTorrent {
-    pub(crate) async fn fetch(path: &P2pPath, source: &TestTorrentSource) -> Result<Self, String> {
+    pub(crate) async fn fetch(
+        path: &P2pPath,
+        source: &TestTorrentSource,
+    ) -> Result<Self, TestTorrentFault> {
         let listing = get_capped(path, &source.directory).await?;
         let name = pick_torrent(&String::from_utf8_lossy(&listing))
-            .ok_or_else(|| format!("{} lists no netinst torrent", source.directory))?;
+            .ok_or_else(|| TestTorrentFault::NoneListed(source.directory.clone()))?;
         let url = source
             .directory
             .join(&name)
-            .map_err(|error| error.to_string())?;
+            .map_err(TestTorrentFault::Url)?;
         let bytes = get_capped(path, &url).await?;
         let (trackers, lengths) = weaver_torrent::torrent_from_bytes(&bytes)
-            .map_err(|error| error.to_string())
             .and_then(|torrent| {
                 let tiers = if torrent.announce_list.iter().flatten().next().is_some() {
                     torrent.announce_list.clone()
@@ -316,9 +329,11 @@ impl TestTorrent {
                     .data
                     .validate()
                     .map(|info| (trackers, *info.lengths()))
-                    .map_err(|error| error.to_string())
             })
-            .map_err(|error| format!("{name} is not a torrent: {error}"))?;
+            .map_err(|cause| TestTorrentFault::NotATorrent {
+                name: name.clone(),
+                cause,
+            })?;
         Ok(Self {
             name,
             bytes,
@@ -355,8 +370,8 @@ impl Joined {
         store: &PieceStore,
         have: &[u32],
         watched: Arc<Watched>,
-    ) -> Result<Self, String> {
-        let dir = tempfile::TempDir::new().map_err(|error| error.to_string())?;
+    ) -> Result<Self, JoinFault> {
+        let dir = tempfile::TempDir::new().map_err(JoinFault::Directory)?;
         let (events, mapped) = mpsc::unbounded_channel();
         // A route's session's options; only its sockets are watched, and its
         // mappers' reports kept.
@@ -367,7 +382,7 @@ impl Joined {
         };
         let session = Session::new_with_opts(dir.path().join("output"), options)
             .await
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(JoinFault::Session)?;
         let pieces = torrent.pieces();
         let wanted: HashSet<u32> = store.wanted().iter().copied().collect();
         let mut initial_have: BitBox<u8, Msb0> =
@@ -404,11 +419,11 @@ impl Joined {
             }),
             Ok(None) => {
                 session.stop().await;
-                Err("the torrent was not added".into())
+                Err(JoinFault::NotAdded)
             }
             Err(error) => {
                 session.stop().await;
-                Err(format!("{error:#}"))
+                Err(JoinFault::Add(error))
             }
         }
     }
@@ -453,7 +468,7 @@ async fn run(
     let store = PieceStore::new(vec![piece]);
     let joined = match Joined::open(torrent, path, &store, &[], watched.clone()).await {
         Ok(joined) => joined,
-        Err(error) => return failed_at(P2pStep::Announce, error),
+        Err(error) => return failed_at(P2pStep::Announce, error.to_string()),
     };
     run_joined(path, plan, torrent, store, watched, joined, stop).await
 }
@@ -486,7 +501,7 @@ async fn run_joined(
                 .unwrap_or_else(tokio::time::Instant::now);
             Some(serve(path, handle, budget, started, stop.as_mut()).await)
         }
-        (_, Some(_)) => Some(PeerUpload::Failed("no piece arrived to serve".into())),
+        (_, Some(_)) => Some(ServeFault::NothingHeld.told()),
         (_, None) => None,
     };
     let (exposure, mapped_port) = joined.exposure(path);
@@ -510,7 +525,7 @@ async fn run_joined(
 // did not.
 pub(crate) struct Pulled {
     store: PieceStore,
-    pub failure: Option<String>,
+    pub failure: Option<SpeedTestFailure>,
 }
 
 // Pull the test torrent from its swarm over `path` as a leecher until every
@@ -534,7 +549,7 @@ pub(crate) async fn pull(
         Err(error) => {
             return Pulled {
                 store,
-                failure: Some(error),
+                failure: Some(SpeedTestFailure::Other(error.to_string())),
             };
         }
     };
@@ -562,7 +577,7 @@ pub(crate) async fn pull(
         .rungs
         .into_iter()
         .find_map(|rung| match rung.outcome {
-            P2pOutcome::Failed(error) => Some(error),
+            P2pOutcome::Failed(error) => Some(SpeedTestFailure::Other(error)),
             _ => None,
         });
     Pulled { store, failure }
@@ -580,12 +595,12 @@ pub(crate) async fn seed(
     let store = pulled.store.holding();
     let held = store.held();
     if held.is_empty() {
-        return PeerUpload::Failed("no piece arrived to serve".into());
+        return ServeFault::NothingHeld.told();
     }
     let watched = Arc::new(Watched::new());
     let joined = match Joined::open(torrent, path, &store, &held, watched.clone()).await {
         Ok(joined) => joined,
-        Err(error) => return PeerUpload::Failed(error),
+        Err(error) => return ServeFault::Join(error).told(),
     };
     let upload = match joined.handle.wait_until_initialized().await {
         Ok(()) => {
@@ -598,7 +613,7 @@ pub(crate) async fn seed(
             )
             .await
         }
-        Err(error) => PeerUpload::Failed(format!("{error:#}")),
+        Err(error) => ServeFault::NotReady(error).told(),
     };
     joined.leave().await;
     upload
@@ -680,7 +695,7 @@ async fn serve(
     mut stop: Pin<&mut (dyn Future<Output = ()> + Send)>,
 ) -> PeerUpload {
     let Some(live) = handle.live() else {
-        return PeerUpload::Failed("the torrent is not running".into());
+        return ServeFault::NotRunning.told();
     };
     let uploads = live.upload_watch();
     let mut announces = handle.tracker_status().map(|status| status.subscribe());
@@ -727,10 +742,10 @@ async fn serve(
 // none, and one that does took the peers that did.
 fn inbound(exposure: &Exposure, watched: &Watched) -> P2pOutcome {
     if !exposure.inbound {
-        return P2pOutcome::Failed("this path cannot take peer connections".into());
+        return StepFault::NotInbound.told();
     }
     match watched.inbound() {
-        0 => P2pOutcome::Failed("no peer connected in: not connectable".into()),
+        0 => StepFault::NoneConnected.told(),
         peers => P2pOutcome::Passed(format!("{peers} connected in")),
     }
 }
@@ -756,6 +771,7 @@ fn rungs(
             _ => "announced".into(),
         }),
         None => {
+            // What each tracker said, beside its URL: worded here alone.
             let errors: Vec<String> = announces
                 .iter()
                 .filter_map(|tracker| {
@@ -768,10 +784,8 @@ fn rungs(
                 .collect();
             match ended {
                 Ended::Stopped => P2pOutcome::NotReached,
-                _ if errors.is_empty() && announces.is_empty() => {
-                    P2pOutcome::Failed("the torrent names no tracker".into())
-                }
-                _ if errors.is_empty() => P2pOutcome::Failed("no tracker answered".into()),
+                _ if errors.is_empty() && announces.is_empty() => StepFault::NoTracker.told(),
+                _ if errors.is_empty() => StepFault::NoAnswer.told(),
                 _ => P2pOutcome::Failed(errors.join("; ")),
             }
         }
@@ -788,18 +802,16 @@ fn rungs(
     } else {
         let errors = watched.errors();
         if errors.is_empty() {
-            P2pOutcome::Failed("the tracker returned no peer to dial".into())
+            StepFault::NoPeer.told()
         } else {
-            P2pOutcome::Failed(errors.join("; "))
+            StepFault::Peers(errors).told()
         }
     };
     let piece_outcome = match ended {
         Ended::Verified => {
             P2pOutcome::Passed(format!("piece {piece} ({piece_len} bytes) verified"))
         }
-        _ if matches!(handshake, P2pOutcome::Passed(_)) => {
-            P2pOutcome::Failed("no peer sent the piece".into())
-        }
+        _ if matches!(handshake, P2pOutcome::Passed(_)) => StepFault::NoPiece.told(),
         _ => P2pOutcome::NotReached,
     };
     P2pReport {

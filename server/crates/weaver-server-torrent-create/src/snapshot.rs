@@ -56,15 +56,21 @@ pub(crate) fn encode(listing: &Listing) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn decode(format: i64, bytes: &[u8]) -> Result<Snapshot, String> {
+// Why a job's stored state does not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum StateUnread {
+    #[error("torrent job state format {0} is not known")]
+    Format(i64),
+    #[error("torrent job state is {0} bytes, not {SNAPSHOT_BYTES}")]
+    Length(usize),
+}
+
+pub(crate) fn decode(format: i64, bytes: &[u8]) -> Result<Snapshot, StateUnread> {
     if format != i64::from(SNAPSHOT_FORMAT) {
-        return Err(format!("torrent job state format {format} is not known"));
+        return Err(StateUnread::Format(format));
     }
     let Ok(bytes) = <[u8; SNAPSHOT_BYTES]>::try_from(bytes) else {
-        return Err(format!(
-            "torrent job state is {} bytes, not {SNAPSHOT_BYTES}",
-            bytes.len()
-        ));
+        return Err(StateUnread::Length(bytes.len()));
     };
     let mut files = [0; 8];
     let mut digest = [0; 32];

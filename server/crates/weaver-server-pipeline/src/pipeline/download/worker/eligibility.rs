@@ -3,6 +3,28 @@
 
 use super::*;
 
+// The gate a job that holds no lane is stopped at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DispatchHold {
+    BytePressure,
+    NoServer,
+    Checkpoint,
+    // Posting fills every server the job may use.
+    Posting,
+}
+
+impl DispatchHold {
+    // The wait reason the queue reports.
+    fn reason(self) -> &'static str {
+        match self {
+            Self::BytePressure => "byte_pressure",
+            Self::NoServer => "no_server",
+            Self::Checkpoint => "checkpoint",
+            Self::Posting => crate::pipeline::CONNECTIONS_POSTING_WAIT_REASON,
+        }
+    }
+}
+
 impl Pipeline {
     pub(in crate::pipeline::download) fn status_allows_download_dispatch(
         status: &JobStatus,
@@ -116,10 +138,11 @@ impl Pipeline {
     pub fn job_dispatch_hold_reason(&self, job_id: JobId) -> Option<&'static str> {
         self.jobs
             .get(&job_id)
-            .and_then(|state| self.hold_reason_of(job_id, state))
+            .and_then(|state| self.hold_of(job_id, state))
+            .map(DispatchHold::reason)
     }
 
-    fn hold_reason_of(&self, job_id: JobId, state: &JobState) -> Option<&'static str> {
+    fn hold_of(&self, job_id: JobId, state: &JobState) -> Option<DispatchHold> {
         if !Self::has_dispatchable_work(state) || self.job_has_current_download_activity(job_id) {
             return None;
         }
@@ -128,18 +151,18 @@ impl Pipeline {
             self.metrics.download_pressure_state.load(Ordering::Relaxed),
         ) == crate::DownloadPressureState::Hard
         {
-            return Some("byte_pressure");
+            return Some(DispatchHold::BytePressure);
         }
         if self.nntp.pool().server_count() == 0 {
-            return Some("no_server");
+            return Some(DispatchHold::NoServer);
         }
         // The job's own checkpoint holds it whatever the servers do; only
         // work the checkpoint lets through can be waiting on a server.
-        if let Some(hold) = self.checkpoint_hold_of(job_id, state) {
-            return Some(hold);
+        if self.held_by_checkpoint(job_id, state) {
+            return Some(DispatchHold::Checkpoint);
         }
         self.waits_for_posting_of(job_id, state)
-            .then_some(crate::pipeline::CONNECTIONS_POSTING_WAIT_REASON)
+            .then_some(DispatchHold::Posting)
     }
 
     // Whether every server that may serve the job's queued download work is
@@ -191,19 +214,21 @@ impl Pipeline {
             })
     }
 
-    // The restart checkpoint holding every queued article the job could
-    // dispatch, if it does.
-    fn checkpoint_hold_of(&self, job_id: JobId, state: &JobState) -> Option<&'static str> {
+    // Whether the restart checkpoint holds every queued article the job
+    // could dispatch.
+    fn held_by_checkpoint(&self, job_id: JobId, state: &JobState) -> bool {
         let checkpoint = self.checkpoint_admission(job_id);
         if !checkpoint.enforced {
-            return None;
+            return false;
         }
-        let queue = state.articles.download_queue()?;
+        let Some(queue) = state.articles.download_queue() else {
+            return false;
+        };
         // A checkpoint holding every payload article admits only recovery,
         // and the queue counts its recovery articles, so a queue of payload
         // alone is held without reading an article.
         if checkpoint.holds_every_payload_article() && queue.recovery_work_count() == 0 {
-            return Some("checkpoint");
+            return true;
         }
         let open = queue.peek_first_matching(|work| {
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -211,11 +236,7 @@ impl Pipeline {
                 .fetch_add(1, Ordering::Relaxed);
             checkpoint.decision(work, &[]).allows()
         });
-        if open.is_some() {
-            None
-        } else {
-            Some("checkpoint")
-        }
+        open.is_none()
     }
 
     // The dispatcher's word on a job: the wait it recorded, else the gate
@@ -260,8 +281,8 @@ impl Pipeline {
             }
         }
         let state = self.jobs.get(&job_id)?;
-        if let Some(reason) = self.hold_reason_of(job_id, state) {
-            return Some(Cow::Borrowed(reason));
+        if let Some(hold) = self.hold_of(job_id, state) {
+            return Some(Cow::Borrowed(hold.reason()));
         }
         if (!self.disk_waiting.is_empty() && self.disk_waiting.contains(&job_id))
             || self.held_for_full_disk(job_id)

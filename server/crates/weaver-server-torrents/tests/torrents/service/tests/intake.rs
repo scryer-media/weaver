@@ -8,6 +8,7 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::tags::TagsQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{AddInvalid, NoNetworkCause};
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
@@ -357,7 +358,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -394,7 +395,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(bare.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
 
     // Reopened without one, the add is still refused.
@@ -405,7 +406,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -1978,7 +1979,9 @@ async fn a_service_with_nowhere_to_make_a_category_refuses_a_new_one() {
         rig.service
             .add_opened(in_category(AddSource::Metainfo(plain("one", 1)), "films"))
             .await,
-        Err(AddError::Invalid("no category films".to_owned()))
+        Err(AddError::Invalid(AddInvalid::NoCategory(
+            "films".to_owned()
+        )))
     );
     assert!(rig.db.list_categories().unwrap().is_empty());
     rig.service.stop().await;

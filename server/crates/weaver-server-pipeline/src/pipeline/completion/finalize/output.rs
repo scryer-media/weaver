@@ -9,18 +9,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::deobfuscate::{self, DeliveryNamingPlan, SrrdbInputs};
+use super::fault::{
+    ClaimFault, DeliveryRoot, DeliverySourceFault, EntriesUnmoved, EntryFault, MoveFault,
+    MoveNoRoom, MoveNotRecorded, MoveNotResumed, MoveNotStarted, UnmovedEntry, UnsafeDelivery,
+};
 use crate::jobs::working_dir::{WORKING_DIR_MARKER, mark_weaver_owned_output_dir};
 use crate::pipeline::full_disk::{Stage, Wants};
 use crate::post_processing::model::PostProcessingSettings;
 use crate::runtime::{file_cache, fs as runtime_fs};
 use weaver_server_disk::runtime::fs::Placement;
-
-#[derive(Debug)]
-struct UnacceptableExtensionMatch {
-    // Relative to the delivery, `/`-separated: the path the file would have
-    // been published under.
-    relative_path: String,
-}
 
 #[derive(Debug, Default)]
 pub struct DeliverySourceValidation {
@@ -118,13 +115,13 @@ pub fn validate_delivery_sources(
     staging_dir: Option<&Path>,
     settings: &PostProcessingSettings,
     left_behind: &HashSet<PathBuf>,
-) -> Result<DeliverySourceValidation, String> {
+) -> Result<DeliverySourceValidation, DeliverySourceFault> {
     let mut validation = DeliverySourceValidation::default();
     let mut source_exists = false;
     if let Some(staging_dir) = staging_dir {
         source_exists |= scan_delivery_root(
             staging_dir,
-            "staging",
+            DeliveryRoot::Staging,
             &[".weaver-chunks", WORKING_DIR_MARKER],
             &HashSet::new(),
             settings,
@@ -133,7 +130,7 @@ pub fn validate_delivery_sources(
     }
     source_exists |= scan_delivery_root(
         working_dir,
-        "working",
+        DeliveryRoot::Working,
         &[
             ".weaver-chunks",
             weaver_graph::names::CACHE_DIR,
@@ -146,43 +143,32 @@ pub fn validate_delivery_sources(
     )?;
     source_exists
         .then_some(validation)
-        .ok_or_else(|| format!("no delivery source exists at {}", working_dir.display()))
+        .ok_or_else(|| DeliverySourceFault::NoSource(working_dir.to_path_buf()))
 }
 
 fn scan_delivery_root(
     root: &Path,
-    source_name: &str,
+    source_root: DeliveryRoot,
     ignored_entries: &[&str],
     ignored_paths: &HashSet<PathBuf>,
     settings: &PostProcessingSettings,
     validation: &mut DeliverySourceValidation,
-) -> Result<bool, String> {
+) -> Result<bool, DeliverySourceFault> {
+    let root_unread = |source| DeliverySourceFault::RootUnread {
+        path: root.to_path_buf(),
+        source,
+    };
     let root_metadata = match std::fs::symlink_metadata(root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "could not inspect delivery root {}: {error}",
-                root.display()
-            ));
-        }
+        Err(error) => return Err(root_unread(error)),
     };
     if metadata_is_link_or_reparse(&root_metadata) || !root_metadata.is_dir() {
-        return Err(format!("unsafe delivery root {}", root.display()));
+        return Err(DeliverySourceFault::UnsafeRoot(root.to_path_buf()));
     }
-    let entries = std::fs::read_dir(root).map_err(|error| {
-        format!(
-            "could not inspect delivery root {}: {error}",
-            root.display()
-        )
-    })?;
+    let entries = std::fs::read_dir(root).map_err(root_unread)?;
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            format!(
-                "could not inspect delivery root {}: {error}",
-                root.display()
-            )
-        })?;
+        let entry = entry.map_err(root_unread)?;
         if entry
             .file_name()
             .to_str()
@@ -202,18 +188,17 @@ fn scan_delivery_root(
         let mut emptied = HashSet::new();
         let mut stack = vec![(entry_path.clone(), PathBuf::from(&entry_name))];
         while let Some((path, relative_path)) = stack.pop() {
-            let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-                format!(
-                    "could not inspect delivery entry {}: {error}",
-                    path.display()
-                )
+            let metadata = std::fs::symlink_metadata(&path).map_err(|source| {
+                DeliverySourceFault::EntryUnread {
+                    path: path.clone(),
+                    source,
+                }
             })?;
             if metadata_is_link_or_reparse(&metadata) {
-                return Err(format!(
-                    "unsafe delivery link or reparse point at {}/{}",
-                    source_name,
-                    relative_path.display()
-                ));
+                return Err(DeliverySourceFault::Link {
+                    root: source_root,
+                    path: relative_path,
+                });
             }
             if metadata.is_dir() {
                 if settings.unwanted_extension_action
@@ -221,40 +206,33 @@ fn scan_delivery_root(
                 {
                     folders.push((path.clone(), relative_path.clone()));
                 }
-                let children = std::fs::read_dir(&path).map_err(|error| {
-                    format!(
-                        "could not inspect delivery directory {}: {error}",
-                        path.display()
-                    )
-                })?;
+                let unread = |source| DeliverySourceFault::DirectoryUnread {
+                    path: path.clone(),
+                    source,
+                };
+                let children = std::fs::read_dir(&path).map_err(unread)?;
                 for child in children {
-                    let child = child.map_err(|error| {
-                        format!(
-                            "could not inspect delivery directory {}: {error}",
-                            path.display()
-                        )
-                    })?;
+                    let child = child.map_err(unread)?;
                     stack.push((child.path(), relative_path.join(child.file_name())));
                 }
                 continue;
             }
             if !metadata.is_file() {
-                return Err(format!(
-                    "unsupported delivery entry at {}/{}",
-                    source_name,
-                    relative_path.display()
-                ));
+                return Err(DeliverySourceFault::Unsupported {
+                    root: source_root,
+                    path: relative_path,
+                });
             }
             let filename = path.file_name().unwrap_or_default().to_string_lossy();
             // The policy deletes such a file: it is left out of the delivery,
             // which the job's ruling already counts short.
             if settings.removes(&filename) {
-                std::fs::remove_file(&path).map_err(|error| {
-                    format!(
-                        "could not remove {}/{}, which has an unwanted extension: {error}",
-                        source_name,
-                        relative_path.display()
-                    )
+                std::fs::remove_file(&path).map_err(|source| {
+                    DeliverySourceFault::FileNotRemoved {
+                        root: source_root,
+                        path: relative_path.clone(),
+                        source,
+                    }
                 })?;
                 if let Some(parent) = path.parent() {
                     emptied.insert(parent.to_path_buf());
@@ -262,17 +240,14 @@ fn scan_delivery_root(
                 continue;
             }
             if settings.unacceptable_extension_match(&filename).is_some() {
-                let rejection = UnacceptableExtensionMatch {
-                    relative_path: relative_path.to_string_lossy().replace('\\', "/"),
-                };
-                return Err(crate::post_processing::model::unwanted_extension_reason(
-                    &rejection.relative_path,
+                return Err(DeliverySourceFault::UnwantedExtension(
+                    relative_path.to_string_lossy().replace('\\', "/"),
                 ));
             }
             entry_bytes = entry_bytes.saturating_add(metadata.len());
             validation.total_bytes = validation.total_bytes.saturating_add(metadata.len());
         }
-        remove_emptied_folders(&folders, &mut emptied, source_name)?;
+        remove_emptied_folders(&folders, &mut emptied, source_root)?;
         validation.root_entry_bytes.insert(entry_path, entry_bytes);
     }
     Ok(true)
@@ -287,8 +262,8 @@ fn scan_delivery_root(
 fn remove_emptied_folders(
     folders: &[(PathBuf, PathBuf)],
     emptied: &mut HashSet<PathBuf>,
-    source_name: &str,
-) -> Result<(), String> {
+    source_root: DeliveryRoot,
+) -> Result<(), DeliverySourceFault> {
     if emptied.is_empty() {
         return Ok(());
     }
@@ -297,23 +272,19 @@ fn remove_emptied_folders(
             continue;
         }
         let empty = std::fs::read_dir(folder)
-            .map_err(|error| {
-                format!(
-                    "could not inspect delivery directory {}: {error}",
-                    folder.display()
-                )
+            .map_err(|source| DeliverySourceFault::DirectoryUnread {
+                path: folder.clone(),
+                source,
             })?
             .next()
             .is_none();
         if !empty {
             continue;
         }
-        std::fs::remove_dir(folder).map_err(|error| {
-            format!(
-                "could not remove {}/{}, which the unwanted files left empty: {error}",
-                source_name,
-                relative_path.display()
-            )
+        std::fs::remove_dir(folder).map_err(|source| DeliverySourceFault::FolderNotRemoved {
+            root: source_root,
+            path: relative_path.clone(),
+            source,
         })?;
         if let Some(parent) = folder.parent() {
             emptied.insert(parent.to_path_buf());
@@ -1076,25 +1047,20 @@ pub async fn validate_script_move_destination(
     if let Err(error) = tokio::fs::symlink_metadata(expected).await
         && error.kind() == std::io::ErrorKind::NotFound
     {
-        return Err(MoveToCompleteFailure::Operational(format!(
-            "script final directory {} does not exist",
-            expected.display()
-        )));
+        return Err(MoveToCompleteFailure::Operational(
+            MoveFault::ScriptDirectoryMissing(expected.to_path_buf()),
+        ));
     }
     let path = expected.to_path_buf();
     let validated = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
         crate::post_processing::effects::validate_directory(&db, &context, &path)
     })
     .await
-    .map_err(|error| {
-        MoveToCompleteFailure::Operational(format!(
-            "script destination validation worker failed: {error}"
-        ))
-    })?
-    .map_err(MoveToCompleteFailure::Security)?;
+    .map_err(|error| MoveToCompleteFailure::Operational(MoveFault::ScriptCheckEnded(error)))?
+    .map_err(|words| MoveToCompleteFailure::Security(UnsafeDelivery::ScriptDirectory(words)))?;
     if validated != expected {
         return Err(MoveToCompleteFailure::Security(
-            "script final directory changed after reservation".into(),
+            UnsafeDelivery::ScriptDirectoryChanged,
         ));
     }
     Ok(())
@@ -1114,14 +1080,15 @@ async fn moving_row_committed(
     });
     if let Err(error) = outcome {
         let _ = tokio::fs::remove_dir(dest).await;
-        let message = format!("could not record the move before starting it: {error}");
         // The database's disk had no room for the row: the job waits for
         // room there and records the move again. Any other failure of the
         // write fails the move.
-        return Err(if error.out_of_space {
-            MoveToCompleteFailure::RowFull(message)
+        let out_of_space = error.out_of_space;
+        let not_recorded = MoveNotRecorded(error);
+        return Err(if out_of_space {
+            MoveToCompleteFailure::RowFull(not_recorded)
         } else {
-            MoveToCompleteFailure::Operational(message)
+            MoveToCompleteFailure::Operational(MoveFault::NotRecorded(not_recorded))
         });
     }
     Ok(())
@@ -1169,10 +1136,10 @@ pub enum ClaimFailure {
     // `quota` says a quota refused it, not the disk.
     Full {
         path: PathBuf,
-        message: String,
+        why: ClaimFault,
         quota: bool,
     },
-    Other(String),
+    Other(ClaimFault),
 }
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -1298,16 +1265,8 @@ async fn run_move_to_claimed_destination(
                 database.post_processing_settings()
             })
             .await
-            .map_err(|error| {
-                MoveToCompleteFailure::Operational(format!(
-                    "could not load unacceptable extension policy: {error}"
-                ))
-            })?
-            .map_err(|error| {
-                MoveToCompleteFailure::Operational(format!(
-                    "could not load unacceptable extension policy: {error}"
-                ))
-            })?,
+            .map_err(|error| MoveToCompleteFailure::Operational(MoveFault::PolicyReadEnded(error)))?
+            .map_err(|error| MoveToCompleteFailure::Operational(MoveFault::PolicyUnread(error)))?,
         ),
     };
     let validation = {
@@ -1319,51 +1278,38 @@ async fn run_move_to_claimed_destination(
             validate_delivery_sources(&working_dir, staging_dir.as_deref(), &policy, &left_behind)
         })
         .await
-        .map_err(|error| {
-            MoveToCompleteFailure::Operational(format!(
-                "delivery security scan worker failed: {error}"
-            ))
-        })?
-        .map_err(MoveToCompleteFailure::Security)?
+        .map_err(|error| MoveToCompleteFailure::Operational(MoveFault::ScanEnded(error)))?
+        .map_err(|fault| MoveToCompleteFailure::Security(UnsafeDelivery::Source(fault)))?
     };
     phase_counters
         .total_bytes
         .store(validation.total_bytes, Ordering::Relaxed);
 
-    let dest_metadata = tokio::fs::symlink_metadata(&dest).await.map_err(|error| {
-        MoveToCompleteFailure::Operational(format!(
-            "could not inspect claimed complete directory {}: {error}",
-            dest.display()
-        ))
-    })?;
+    let dest_unread = |source| {
+        MoveToCompleteFailure::Operational(MoveFault::DestinationUnread {
+            path: dest.clone(),
+            source,
+        })
+    };
+    let dest_metadata = tokio::fs::symlink_metadata(&dest)
+        .await
+        .map_err(dest_unread)?;
     if !dest_metadata.is_dir() || metadata_is_link_or_reparse(&dest_metadata) {
-        return Err(MoveToCompleteFailure::Security(format!(
-            "claimed complete destination changed before publication: {}",
-            dest.display()
-        )));
+        return Err(MoveToCompleteFailure::Security(
+            UnsafeDelivery::DestinationChanged(dest),
+        ));
     }
-    let mut existing_entries = tokio::fs::read_dir(&dest).await.map_err(|error| {
-        MoveToCompleteFailure::Operational(format!(
-            "could not inspect claimed complete directory {}: {error}",
-            dest.display()
-        ))
-    })?;
+    let mut existing_entries = tokio::fs::read_dir(&dest).await.map_err(dest_unread)?;
     if !resumed
         && existing_entries
             .next_entry()
             .await
-            .map_err(|error| {
-                MoveToCompleteFailure::Operational(format!(
-                    "could not inspect claimed complete directory {}: {error}",
-                    dest.display()
-                ))
-            })?
+            .map_err(dest_unread)?
             .is_some()
     {
-        return Err(MoveToCompleteFailure::Security(format!(
-            "claimed complete directory was populated before publication: {}",
-            dest.display()
-        )));
+        return Err(MoveToCompleteFailure::Security(
+            UnsafeDelivery::DestinationFilled(dest),
+        ));
     }
 
     // A move that copies across filesystems books what it copies on the
@@ -1376,10 +1322,10 @@ async fn run_move_to_claimed_destination(
             let bytes = room.bytes_to_copy(&validation, &working_dir, staging_dir.as_deref());
             if let Err(needs) = room.book(bytes) {
                 return Err(MoveToCompleteFailure::OutOfSpace {
-                    message: format!(
-                        "the disk of {} has no room above its reserve for the {bytes} bytes the move copies",
-                        dest.display()
-                    ),
+                    why: MoveNoRoom::Reserve {
+                        dest: dest.clone(),
+                        bytes,
+                    },
                     // The folder the destination is made in, whose disk the
                     // booking was judged on: the job waits on that root.
                     path: dest.parent().unwrap_or(&dest).to_path_buf(),
@@ -1402,7 +1348,7 @@ async fn run_move_to_claimed_destination(
     };
 
     let mut moved = 0u32;
-    let mut failures = Vec::new();
+    let mut failures: Vec<UnmovedEntry> = Vec::new();
     // Whether an entry failed for want of room at the destination, and what
     // those entries hold: what the move needs free to go on.
     let mut full = false;
@@ -1464,19 +1410,19 @@ async fn run_move_to_claimed_destination(
                             cut_short.push(dst.clone());
                         }
                     }
-                    failures.push(format!(
-                        "{}: rename failed: {}; fallback failed: {}",
-                        file_name.to_string_lossy(),
-                        rename_err,
-                        copy_err
-                    ));
+                    failures.push(UnmovedEntry {
+                        name: file_name.to_string_lossy().into_owned(),
+                        fault: EntryFault::Refused {
+                            rename: rename_err,
+                            copy: copy_err,
+                        },
+                    });
                 }
                 Err(join_err) => {
-                    failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    ));
+                    failures.push(UnmovedEntry {
+                        name: file_name.to_string_lossy().into_owned(),
+                        fault: EntryFault::TaskEnded(join_err),
+                    });
                 }
             }
         }
@@ -1536,18 +1482,18 @@ async fn run_move_to_claimed_destination(
                             quota |= entry_found_quota(&rename_err, &copy_err);
                             needs = needs.saturating_add(left_to_copy(&src, &copy_err).await);
                         }
-                        failures.push(format!(
-                            "{}: rename failed: {}; fallback failed: {}",
-                            file_name.to_string_lossy(),
-                            rename_err,
-                            copy_err
-                        ));
+                        failures.push(UnmovedEntry {
+                            name: file_name.to_string_lossy().into_owned(),
+                            fault: EntryFault::Refused {
+                                rename: rename_err,
+                                copy: copy_err,
+                            },
+                        });
                     }
-                    Err(join_err) => failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    )),
+                    Err(join_err) => failures.push(UnmovedEntry {
+                        name: file_name.to_string_lossy().into_owned(),
+                        fault: EntryFault::TaskEnded(join_err),
+                    }),
                 }
                 continue;
             }
@@ -1580,34 +1526,30 @@ async fn run_move_to_claimed_destination(
                             cut_short.push(dst.clone());
                         }
                     }
-                    failures.push(format!(
-                        "{}: rename failed: {}; fallback failed: {}",
-                        file_name.to_string_lossy(),
-                        rename_err,
-                        copy_err
-                    ));
+                    failures.push(UnmovedEntry {
+                        name: file_name.to_string_lossy().into_owned(),
+                        fault: EntryFault::Refused {
+                            rename: rename_err,
+                            copy: copy_err,
+                        },
+                    });
                 }
                 Err(join_err) => {
-                    failures.push(format!(
-                        "{}: move task failed: {}",
-                        file_name.to_string_lossy(),
-                        join_err
-                    ));
+                    failures.push(UnmovedEntry {
+                        name: file_name.to_string_lossy().into_owned(),
+                        fault: EntryFault::TaskEnded(join_err),
+                    });
                 }
             }
         }
     }
 
-    if !failures.is_empty() {
-        for failure in &failures {
-            warn!(job_id = job_id.0, error = %failure, "failed to move entry to complete directory");
-        }
-        let message = format!(
-            "failed to move {} entr{} to complete directory: {}",
-            failures.len(),
-            if failures.len() == 1 { "y" } else { "ies" },
-            failures[0]
-        );
+    for failure in &failures {
+        warn!(job_id = job_id.0, error = %failure, "failed to move entry to complete directory");
+    }
+    let count = failures.len();
+    if let Some(first) = failures.into_iter().next() {
+        let unmoved = EntriesUnmoved { count, first };
         // An entry the destination had no room for: the job waits for room
         // on the destination's disk, and the move goes on from what it left.
         return Err(if full {
@@ -1616,13 +1558,13 @@ async fn run_move_to_claimed_destination(
             cut_short.extend(again.iter().cloned());
             MoveToCompleteFailure::OutOfSpace {
                 path: dest,
-                message,
+                why: MoveNoRoom::Entries(unmoved),
                 needs,
                 again: cut_short,
                 quota,
             }
         } else {
-            MoveToCompleteFailure::Operational(message)
+            MoveToCompleteFailure::Operational(MoveFault::Entries(unmoved))
         });
     }
 
@@ -1648,16 +1590,17 @@ async fn run_move_to_claimed_destination(
     {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
-            return Err(MoveToCompleteFailure::Operational(format!(
-                "could not set ownership and modes of {}: {error}",
-                dest.display()
-            )));
+            return Err(MoveToCompleteFailure::Operational(
+                MoveFault::OwnershipNotSet {
+                    path: dest,
+                    source: error,
+                },
+            ));
         }
         Err(error) => {
-            return Err(MoveToCompleteFailure::Operational(format!(
-                "ownership and mode worker failed for {}: {error}",
-                dest.display()
-            )));
+            return Err(MoveToCompleteFailure::Operational(
+                MoveFault::OwnershipEnded { path: dest, error },
+            ));
         }
     }
 
@@ -1834,7 +1777,7 @@ impl Pipeline {
         let parent = {
             let cfg = self.config.read().await;
             complete_parent_for_category(&self.complete_dir, &cfg.categories, category)
-                .map_err(ClaimFailure::Other)?
+                .map_err(|words| ClaimFailure::Other(ClaimFault::Category(words)))?
         };
         let reserved: HashSet<PathBuf> = self
             .reserved_complete_destinations
@@ -1847,12 +1790,11 @@ impl Pipeline {
                 Ok(dest) => return Ok(dest),
                 Err(error) => error,
             };
-        let message = format!(
-            "failed to reserve a complete directory under {}: {error}",
-            parent.display()
-        );
         if !crate::operations::is_out_of_space(&error) {
-            return Err(ClaimFailure::Other(message));
+            return Err(ClaimFailure::Other(ClaimFault::NotReserved {
+                parent,
+                source: error,
+            }));
         }
         // The folder that could not be made may not exist: the disk to wait
         // on is that of the nearest folder above it that does.
@@ -1865,8 +1807,11 @@ impl Pipeline {
         }
         Err(ClaimFailure::Full {
             path: path.to_path_buf(),
-            message,
             quota: crate::operations::is_quota_exceeded(&error),
+            why: ClaimFault::NotReserved {
+                parent: parent.clone(),
+                source: error,
+            },
         })
     }
 
@@ -1933,7 +1878,7 @@ impl Pipeline {
     // On collision, appends `.#<job_id>` (and a numeric suffix if needed).
     //
     // Uses rename() for same-filesystem moves, falls back to copy+delete for cross-FS.
-    pub async fn start_move_to_complete(&mut self, job_id: JobId) -> Result<(), String> {
+    pub async fn start_move_to_complete(&mut self, job_id: JobId) -> Result<(), MoveNotStarted> {
         self.start_move_to_complete_held(job_id, None).await
     }
 
@@ -1944,7 +1889,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         hold: Option<&'static str>,
-    ) -> Result<(), String> {
+    ) -> Result<(), MoveNotStarted> {
         // A job held for room in its move starts it again only when let go.
         if self.inflight_moves.contains(&job_id) || self.held_for_full_disk(job_id) {
             return Ok(());
@@ -1998,8 +1943,7 @@ impl Pipeline {
             .graph_jobs
             .get_mut(&job_id)
             .map(|graph| graph.release_delivery_files())
-            .transpose()
-            .map_err(str::to_owned)?
+            .transpose()?
             .unwrap_or_default();
         // Those closes, and every write before them, go through the volumes'
         // writers. Nothing is removed or moved until the last of them has
@@ -2070,13 +2014,13 @@ impl Pipeline {
         job_id: JobId,
         hold: Option<&'static str>,
         left_behind: HashSet<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Result<(), MoveNotStarted> {
         // A job let go in its download on the room its step needed has
         // taken that room by the time it moves: it is promised no longer.
         self.end_full_disk_promise(job_id);
         let (working_dir, staging_dir, job_name, folder_name, category) = {
             let Some(state) = self.jobs.get(&job_id) else {
-                return Err(format!("job {} not found for final move", job_id.0));
+                return Err(MoveNotStarted::JobGone { job_id });
             };
             (
                 state.working_dir.clone(),
@@ -2090,7 +2034,7 @@ impl Pipeline {
         let requested = self
             .db
             .job_script_effects(job_id.0)
-            .map_err(|error| error.to_string())?
+            .map_err(MoveNotStarted::ScriptEffectsUnread)?
             .final_directory;
         let (dest, script_validation) = if let Some(path) = requested {
             let event = self
@@ -2098,7 +2042,7 @@ impl Pipeline {
                     job_id,
                     crate::post_processing::model::QueueEvent::NzbDownloaded,
                 )
-                .ok_or("script job disappeared before final move")?;
+                .ok_or(MoveNotStarted::ScriptJobGone)?;
             let context = crate::post_processing::runner::JobExecutionContext {
                 job_id: job_id.0,
                 name: job_name.clone(),
@@ -2118,7 +2062,7 @@ impl Pipeline {
                 .iter()
                 .any(|(owner, reserved)| *owner != job_id && reserved == &path)
             {
-                return Err("script final directory is reserved by another job".into());
+                return Err(MoveNotStarted::ScriptDirectoryTaken);
             }
             (path, Some((self.db.clone(), context)))
         } else {
@@ -2127,17 +2071,13 @@ impl Pipeline {
                 .await
             {
                 Ok(dest) => (dest, None),
-                Err(ClaimFailure::Other(error)) => return Err(error),
-                Err(ClaimFailure::Full {
-                    path,
-                    message,
-                    quota,
-                }) => {
+                Err(ClaimFailure::Other(fault)) => return Err(MoveNotStarted::NotClaimed(fault)),
+                Err(ClaimFailure::Full { path, why, quota }) => {
                     self.hold_move_for_full_disk(
                         job_id,
                         Stage::Claim(left_behind),
                         &path,
-                        &message,
+                        &why.to_string(),
                         Wants {
                             quota,
                             ..Wants::default()
@@ -2255,7 +2195,7 @@ impl Pipeline {
             Err(error) => {
                 self.fail_job(
                     job_id,
-                    format!("could not find what is left to move after a restart: {error}"),
+                    MoveNotResumed::SourceUnread(error).to_string(),
                 );
                 return;
             }
@@ -2272,22 +2212,18 @@ impl Pipeline {
                 .await
             {
                 Ok(dest) => dest,
-                Err(ClaimFailure::Other(error)) => {
-                    self.fail_job(job_id, error);
+                Err(ClaimFailure::Other(fault)) => {
+                    self.fail_job(job_id, fault.to_string());
                     return;
                 }
                 // No room for the destination's folder: the job waits for
                 // room there, and comes back here once let go.
-                Err(ClaimFailure::Full {
-                    path,
-                    message,
-                    quota,
-                }) => {
+                Err(ClaimFailure::Full { path, why, quota }) => {
                     self.hold_move_for_full_disk(
                         job_id,
                         Stage::Restored,
                         &path,
-                        &message,
+                        &why.to_string(),
                         Wants {
                             quota,
                             ..Wants::default()
@@ -2314,24 +2250,12 @@ impl Pipeline {
                 );
                 self.start_terminal_post_processing(job_id);
             } else {
-                self.fail_job(
-                    job_id,
-                    format!(
-                        "neither the working directory nor the destination {} survived the restart",
-                        dest.display()
-                    ),
-                );
+                self.fail_job(job_id, MoveNotResumed::BothGone(dest).to_string());
             }
             return;
         };
         if !delivered {
-            self.fail_job(
-                job_id,
-                format!(
-                    "the destination {} of an interrupted move is gone",
-                    dest.display()
-                ),
-            );
+            self.fail_job(job_id, MoveNotResumed::DestinationGone(dest).to_string());
             return;
         }
         if let Some(state) = self.jobs.get_mut(&job_id) {
@@ -2361,21 +2285,23 @@ impl Pipeline {
         // A destination removed while the job waited is made again: the
         // move delivers what the job still has.
         if let Err(error) = tokio::fs::create_dir_all(&dest).await {
-            let message = format!(
-                "could not make the destination {} again: {error}",
-                dest.display()
-            );
-            if crate::operations::is_out_of_space(&error) {
+            let room = crate::operations::is_out_of_space(&error).then(|| Wants::of(&error, None));
+            let words = MoveNotResumed::DestinationNotRemade {
+                path: dest.clone(),
+                source: error,
+            }
+            .to_string();
+            if let Some(wants) = room {
                 let path = dest.parent().unwrap_or(&dest).to_path_buf();
                 self.hold_move_for_full_disk(
                     job_id,
                     Stage::Moving(dest, again),
                     &path,
-                    &message,
-                    Wants::of(&error, None),
+                    &words,
+                    wants,
                 );
             } else {
-                self.fail_job(job_id, message);
+                self.fail_job(job_id, words);
             }
             return;
         }
@@ -2661,10 +2587,12 @@ impl Pipeline {
                 self.start_terminal_post_processing(job_id);
             }
             Err(MoveToCompleteFailure::Security(error)) => {
-                self.fail_delivery_security_check(job_id, error);
+                self.fail_delivery_security_check(job_id, error.to_string());
             }
-            Err(MoveToCompleteFailure::Operational(error)) => self.fail_job(job_id, error),
-            Err(MoveToCompleteFailure::RowFull(message)) => {
+            Err(MoveToCompleteFailure::Operational(fault)) => {
+                self.fail_job(job_id, fault.to_string());
+            }
+            Err(MoveToCompleteFailure::RowFull(not_recorded)) => {
                 // Nothing moved and the claim was given back: the job waits
                 // on the database's disk, and when let go claims its
                 // destination and records the move again, as a move whose
@@ -2683,13 +2611,13 @@ impl Pipeline {
                     job_id,
                     Stage::Claim(left_behind),
                     &data_dir,
-                    &message,
+                    &not_recorded.to_string(),
                     Wants::default(),
                 );
             }
             Err(MoveToCompleteFailure::OutOfSpace {
                 path,
-                message,
+                why,
                 needs,
                 again,
                 quota,
@@ -2701,7 +2629,7 @@ impl Pipeline {
                     job_id,
                     Stage::Moving(dest, again.into_iter().collect()),
                     &path,
-                    &message,
+                    &why.to_string(),
                     Wants {
                         needs: (needs > 0).then_some(needs),
                         left: None,
@@ -3209,7 +3137,8 @@ impl Pipeline {
         let primary_failure = self
             .jobs
             .get(&job_id)
-            .and_then(|state| state.failure_error.clone())
+            .and_then(|state| state.failure_error.as_ref())
+            .map(ToString::to_string)
             .or_else(|| facts.as_ref().and_then(|facts| facts.primary_failure()));
         info!(
             job_id = job_id.0,

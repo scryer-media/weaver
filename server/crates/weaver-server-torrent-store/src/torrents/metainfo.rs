@@ -9,7 +9,8 @@ use weaver_torrent::core::InfoHashes;
 use weaver_torrent::{NamedBy, TorrentVersion, WebSeed, WebSeedKind, torrent_from_bytes};
 
 use super::admission::Manifest;
-use super::layout::{PieceLayout, layout_of};
+use super::fault::Shared;
+use super::layout::{LayoutError, PieceLayout, layout_of};
 use super::model::TrackerEntry;
 
 // A tracker the torrent's metainfo names.
@@ -55,15 +56,31 @@ pub fn metainfo_is_private(bytes: &[u8]) -> bool {
     parse(bytes).is_ok_and(|parsed| parsed.private)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
-    let invalid = |error: &dyn std::fmt::Display| format!("not a torrent: {error}");
-    let metainfo = torrent_from_bytes(bytes).map_err(|error| invalid(&error))?;
-    let info = metainfo
-        .info
-        .data
-        .validate()
-        .map_err(|error| invalid(&error))?;
-    let layout = Arc::new(layout_of(&info).map_err(|error| invalid(&error))?);
+/// Why bytes are not a torrent.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MetainfoFault {
+    #[error("not a torrent: {0}")]
+    Unread(Shared<weaver_torrent::core::Error>),
+    #[error("not a torrent: {0}")]
+    Layout(Shared<LayoutError>),
+}
+
+impl From<weaver_torrent::core::Error> for MetainfoFault {
+    fn from(error: weaver_torrent::core::Error) -> Self {
+        Self::Unread(error.into())
+    }
+}
+
+impl From<LayoutError> for MetainfoFault {
+    fn from(error: LayoutError) -> Self {
+        Self::Layout(error.into())
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Parsed, MetainfoFault> {
+    let metainfo = torrent_from_bytes(bytes)?;
+    let info = metainfo.info.data.validate()?;
+    let layout = Arc::new(layout_of(&info)?);
     let name = info.name().map_or_default(|name| name.into_owned());
     let mut trackers: Vec<TrackerEntry> = metainfo
         .announce_list
