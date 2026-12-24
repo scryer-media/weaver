@@ -581,6 +581,7 @@ pub(crate) fn of_state(error: &StateError) -> ActionResult {
         | StateError::Conflict(_)
         | StateError::Refused(_)
         | StateError::I2p(_)
-        | StateError::Network(_) => ActionResult::Failed,
+        | StateError::Network(_)
+        | StateError::Torrent(_) => ActionResult::Failed,
     }
 }

@@ -889,6 +889,23 @@ impl Live {
             .collect()
     }
 
+    // `whole_wanted` of a torrent complete or not: one short of a file does
+    // not hold what it has no figure for.
+    pub(super) fn whole_now(&self, files: std::ops::Range<usize>) -> Vec<usize> {
+        let mut whole = self.whole_wanted(files.clone());
+        if !self.complete()
+            && let Some(layout) = self.layout.as_deref()
+        {
+            let files = files.start.min(layout.file_count())..files.end.min(layout.file_count());
+            let have = self.file_have_page(files.clone());
+            whole.retain(|&index| {
+                let length = layout.file(index).map_or(0, |file| file.length);
+                have.get(index - files.start).copied().unwrap_or(0) >= length
+            });
+        }
+        whole
+    }
+
     // The ledger with what the session, whose totals are `seen` now, moved
     // since the last kept reading, and those bytes on the wire, received
     // and sent: the blocks and every other message around them.

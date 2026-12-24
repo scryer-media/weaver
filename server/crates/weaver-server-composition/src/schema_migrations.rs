@@ -3688,6 +3688,18 @@ mod tests {
             (shared::UNINDEXED_SQL.to_owned(), None),
             (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
             (
+                file_paths::LISTED_AT_SQL.to_owned(),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (
+                file_paths::PLACED_NAME_SQL.to_owned(),
+                Some("sqlite_autoindex_torrent_outputs_"),
+            ),
+            (
+                crate::torrents::persistence::HISTORY_FILE_AT_SQL.to_owned(),
+                Some("sqlite_autoindex_job_history_files_"),
+            ),
+            (
                 shared::HISTORY_LISTED_SQL.replacen("{among}", "'a', 'b'", 1),
                 Some("idx_job_history_files_path"),
             ),

@@ -15,6 +15,7 @@ use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
 use crate::settings::{Seeding, SeedingPolicy};
 use crate::tags::TagsQueries;
+use crate::torrents::file_paths::{TorrentFilePathsQueries, name_under};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
     Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
@@ -629,8 +630,8 @@ pub struct FilesPage {
     pub total: usize,
 }
 
-/// One page of the files a finished torrent holds whole
-/// (`TorrentService::completed_files`).
+/// One page of the files a torrent holds whole
+/// (`TorrentService::completed_files`, `TorrentService::output_files`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedPage {
     /// The directory its files are in.
@@ -1249,11 +1250,100 @@ impl TorrentService {
         from: u64,
         limit: usize,
     ) -> Result<Option<CompletedPage>, ActionError> {
+        self.whole_files_page(job_id, from, limit, true).await
+    }
+
+    /// [`Self::completed_files`] of a torrent at any time: before it has
+    /// completed, the files it has whole so far, and what its unpacking
+    /// placed once that is over.
+    pub async fn output_files(
+        &self,
+        job_id: JobId,
+        from: u64,
+        limit: usize,
+    ) -> Result<CompletedPage, ActionError> {
+        self.whole_files_page(job_id, from, limit, false)
+            .await?
+            .ok_or(ActionError::NotFound(job_id))
+    }
+
+    /// How many files every page of [`Self::output_files`] has together, and
+    /// their bytes. Reads every file's figure, and looks at each file its
+    /// unpacking placed.
+    pub async fn output_totals(&self, job_id: JobId) -> Result<(u64, u64), ActionError> {
+        let (mut count, mut bytes) = (0u64, 0u64);
+        for file in self.unpacked_files(job_id).await? {
+            count += 1;
+            bytes = bytes.saturating_add(file.length);
+        }
+        let live = self.inner.live.lock().await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        if let Some(layout) = torrent.layout.as_deref() {
+            for index in torrent.whole_now(0..layout.file_count()) {
+                count += 1;
+                bytes = bytes.saturating_add(layout.file(index).map_or(0, |file| file.length));
+            }
+        }
+        Ok((count, bytes))
+    }
+
+    /// The folder the torrent's files are in, and the name there of the one
+    /// `requested` names, a path from that folder or an absolute one: a file
+    /// the torrent lists or one its unpacking placed, looked up by the path.
+    /// None for any other path. Nothing says it is on disk.
+    pub async fn listed_file(
+        &self,
+        job_id: JobId,
+        requested: String,
+    ) -> Result<Option<(PathBuf, String)>, ActionError> {
+        self.ensure(&[job_id]).await;
+        let root = {
+            let live = self.inner.live.lock().await;
+            super::files_dir(live.get(&job_id).ok_or(ActionError::NotFound(job_id))?)
+        };
+        let db = self.inner.db.clone();
+        let dir = root.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let Some(name) = name_under(&dir, &requested) else {
+                return Ok(None);
+            };
+            db.torrent_file_named(job_id, &dir, &name)
+                .map(|found| Some((name, found)))
+        })
+        .await
+        .map_err(|error| ActionError::State(error.to_string()))?
+        .map_err(|error| ActionError::State(error.to_string()))?;
+        let Some((name, found)) = found else {
+            return Ok(None);
+        };
+        let live = self.inner.live.lock().await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        let own = found.files.iter().any(|&file| {
+            let index = file as usize;
+            torrent
+                .layout
+                .as_deref()
+                .and_then(|layout| layout.file(index))
+                .is_some_and(|file| current_name(&torrent.renamed, index, &file.name) == name)
+        });
+        let placed = found.placed && torrent.record.unpack_end.is_some();
+        Ok((own || placed).then_some((root, name)))
+    }
+
+    // One page of the files a torrent has whole. None for one that is not
+    // complete or still unpacking when only a `finished` one is asked for.
+    async fn whole_files_page(
+        &self,
+        job_id: JobId,
+        from: u64,
+        limit: usize,
+        finished: bool,
+    ) -> Result<Option<CompletedPage>, ActionError> {
         self.ensure(&[job_id]).await;
         let (root, mut files, count, unpacked) = {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
-            if !torrent.complete() || torrent.unpacking() {
+            if finished && (!torrent.complete() || torrent.unpacking()) {
                 return Ok(None);
             }
             let root = super::files_dir(torrent);
@@ -1271,7 +1361,7 @@ impl TorrentService {
             while at < count && files.len() <= limit {
                 let chunk = at..at.saturating_add(COMPLETED_CHUNK).min(count);
                 at = chunk.end;
-                for index in torrent.whole_wanted(chunk) {
+                for index in torrent.whole_now(chunk) {
                     let Some(file) = layout.file(index) else {
                         continue;
                     };

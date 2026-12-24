@@ -222,6 +222,9 @@ async fn a_finished_torrent_is_brought_over_where_its_files_are() {
         record.files_dir,
         Some(import.dir.to_string_lossy().into_owned())
     );
+    assert_eq!(record.storage_dir, None);
+    let complete = import.rig.dir.path().join("complete");
+    assert!(names_in(&complete).is_empty(), "no folder is made for it");
     assert_eq!(record.added_at_ms, ADDED_MS);
     assert_eq!(record.completed_at_ms, Some(COMPLETED_MS));
     assert_eq!(

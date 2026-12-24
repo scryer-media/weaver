@@ -194,6 +194,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         session_token: session_token.clone(),
         security: Arc::clone(&request_security),
     };
+    let job_torrents = super::jobs::JobTorrents(torrents.clone());
     let torrent_imports = super::torrent_import::TorrentImports::new(torrents.clone());
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
@@ -324,6 +325,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .layer(Extension(login_limiter))
         .layer(Extension(api_key_cache))
         .layer(Extension(request_auth))
+        .layer(Extension(job_torrents))
         .layer(Extension(metrics_exporter))
         // The diagnostics package reads the configured storage roots, so the
         // shared config is published alongside the collectors below rather than

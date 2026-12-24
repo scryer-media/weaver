@@ -29,7 +29,7 @@ use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_settings::categories::model;
-use weaver_server_torrent_store::torrents::service::{Deletion, Links, deletion};
+use weaver_server_torrent_store::torrents::service::{Deletion, FilesFolder, Links, deletion};
 
 impl TorrentService {
     /// Move the torrent's directory under `parent`, where it goes on
@@ -263,12 +263,17 @@ impl TorrentService {
                     }
                     MoveFor::Location | MoveFor::Landing | MoveFor::Name(_) => OwedMove::Stays,
                 };
-                match (torrent.store.clone(), torrent.record.storage_dir.clone()) {
-                    (Some(store), Some(dir)) => Ok((
+                let record = &torrent.record;
+                let from = match (&record.files_dir, &record.storage_dir) {
+                    (Some(shared), _) => Some(FilesAt::Shared(PathBuf::from(shared))),
+                    (None, Some(own)) => Some(FilesAt::Own(PathBuf::from(own))),
+                    (None, None) => None,
+                };
+                match (torrent.store.clone(), from) {
+                    (Some(store), Some(from)) => Ok((
                         MovedFrom {
                             store,
-                            storage: PathBuf::from(dir),
-                            placed: torrent.record.files_dir.clone().map(PathBuf::from),
+                            from,
                             held: torrent.files_missing,
                             ends,
                         },
@@ -305,23 +310,25 @@ impl TorrentService {
     ) -> Result<(), ActionError> {
         let MovedFrom {
             store,
-            storage: from,
-            placed,
+            from,
             held,
             ends,
         } = at;
-        if let Some(placed) = placed {
-            return self
-                .move_placed(
-                    job_id,
-                    store,
-                    &placed,
-                    parent,
-                    (made_for.existing(), ends),
-                    owed,
-                )
-                .await;
-        }
+        let from = match from {
+            FilesAt::Own(dir) => dir,
+            FilesAt::Shared(placed) => {
+                return self
+                    .move_placed(
+                        job_id,
+                        store,
+                        &placed,
+                        parent,
+                        (made_for.existing(), ends),
+                        owed,
+                    )
+                    .await;
+            }
+        };
         let current = from
             .file_name()
             .and_then(|name| name.to_str())
@@ -638,7 +645,7 @@ impl TorrentService {
     // `to` (libtorrent `torrent::move_storage` moves every file of a
     // torrent from its save path to the new one), with what unpacking
     // placed beside them, and its row follows in the one write the move
-    // itself makes (`move_listed`). The directory claimed for it stays
+    // itself makes (`move_listed`). A directory claimed for it stays
     // where it was.
     async fn move_placed(
         &self,
@@ -1358,12 +1365,18 @@ impl MoveFor {
     }
 }
 
+// The folder a torrent's files are in.
+enum FilesAt {
+    // Its own, which moves with them.
+    Own(PathBuf),
+    // One it shares, which they leave.
+    Shared(PathBuf),
+}
+
 // The files of a torrent about to move, where they are.
 struct MovedFrom {
     store: Arc<TorrentStore>,
-    storage: PathBuf,
-    // The folder they were placed in, outside `storage`.
-    placed: Option<PathBuf>,
+    from: FilesAt,
     // They are missing, and it is held for them.
     held: bool,
     // What the move makes of the one the torrent owes.
@@ -1571,7 +1584,7 @@ impl Left {
             existing == Existing::Replace,
         );
         // The folder counts as the torrent's own by its marker alone.
-        let deletion = deletion(files, &outputs, Some(dir));
+        let deletion = deletion(files, &outputs, FilesFolder::Shared { claimed: Some(dir) });
         Ok(Self {
             outputs,
             deletion,
@@ -1613,7 +1626,7 @@ impl Left {
 // The torrent a move of placed files is for.
 pub(in crate::torrents) struct Listed<'a> {
     pub(in crate::torrents) job_id: JobId,
-    // The folder claimed for it, which stays where it is.
+    // The folder claimed for it, if one was, which stays where it is.
     pub(in crate::torrents) storage: Option<&'a str>,
     // What unpacking placed beside its files, as its row names them.
     pub(in crate::torrents) outputs: &'a [String],

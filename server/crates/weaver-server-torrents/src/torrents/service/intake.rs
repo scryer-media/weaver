@@ -156,6 +156,33 @@ pub struct Placement {
     pub no_download_path: bool,
 }
 
+// The folder a torrent's files go to as it is added.
+pub(super) enum AddedIn {
+    // Its own.
+    Own(String),
+    // One it shares: it has none of its own.
+    Shared(String),
+}
+
+impl AddedIn {
+    // Sets where its files are on `record`.
+    pub(super) fn put_on(&self, record: &mut TorrentRecord) {
+        (record.storage_dir, record.files_dir) = match self {
+            Self::Own(dir) => (Some(dir.clone()), None),
+            Self::Shared(dir) => (None, Some(dir.clone())),
+        };
+    }
+
+    // Gives back the folder made for a torrent that was not added; one it
+    // would have shared stays.
+    async fn give_back(&self, job_id: JobId) {
+        match self {
+            Self::Own(dir) => give_back(dir, job_id).await,
+            Self::Shared(_) => {}
+        }
+    }
+}
+
 // `placement` with its paths absolute, as qBittorrent
 // `SessionImpl::initLoadTorrentParams` makes them as a torrent is added: a
 // relative save path is under the default save path, here `default_save`,
@@ -733,8 +760,8 @@ impl TorrentService {
                         job_id,
                     )
                     .await;
-                let (dir, files_dir) = match placed {
-                    Ok(placed) => placed,
+                let folder = match placed {
+                    Ok(folder) => folder,
                     Err(error) => {
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
@@ -742,8 +769,7 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                record.storage_dir = Some(dir.clone());
-                record.files_dir = files_dir;
+                folder.put_on(&mut record);
                 record.seed_mode =
                     request.placement.seed_mode && whole_there(&record, &parsed.layout).await;
                 record.private = parsed.private;
@@ -759,7 +785,7 @@ impl TorrentService {
                     Ok(torrent) => torrent,
                     Err(why) => {
                         let error = self.not_inserted(why).await;
-                        give_back(&dir, job_id).await;
+                        folder.give_back(job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
@@ -1277,7 +1303,7 @@ impl TorrentService {
 
     // The torrent's directory under its category's parent, taken on disk
     // now: its output name, suffixed with the job's id when that is taken.
-    pub(super) async fn claim_dir(
+    async fn claim_dir(
         &self,
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
@@ -1308,15 +1334,14 @@ impl TorrentService {
         Ok(dir.to_string_lossy().into_owned())
     }
 
-    // Where a torrent's job writes, and where its files go when that is not
-    // there, as `record` asks. Without a save path or a layout that strips
-    // the folder, its files go in a folder of its own claimed under its
-    // category's directory, as weaver lays every torrent out. With a save
+    // Where a torrent's files go, as `record` asks. Without a save path or a
+    // layout that strips the folder, they go in a folder of its own claimed
+    // under its category's directory, as weaver lays every torrent out. With a save
     // path they go under it as qBittorrent lays them out
     // (`SessionImpl::addTorrent_impl`), the metainfo's layout unless asked
     // otherwise, into whatever is there already. Files with no folder of
-    // their own sit straight in the directory they go to, and the job
-    // writes in a folder of its own claimed as weaver claims one.
+    // their own sit straight in the directory they go to, and the torrent
+    // has no folder.
     async fn place(
         &self,
         settings: &TorrentSettings,
@@ -1324,7 +1349,7 @@ impl TorrentService {
         record: &TorrentRecord,
         manifest: &Manifest,
         job_id: JobId,
-    ) -> Result<(String, Option<String>), AddError> {
+    ) -> Result<AddedIn, AddError> {
         let layout = record.content_layout;
         let category_parent = || {
             completion_parent(
@@ -1357,22 +1382,20 @@ impl TorrentService {
                 })
                 .await
                 .map_err(|error| AddError::State(error.to_string()))??;
-                Ok((dir.to_string_lossy().into_owned(), None))
+                Ok(AddedIn::Own(dir.to_string_lossy().into_owned()))
             }
             Some(parent) => {
                 tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
-                let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned())))
+                Ok(AddedIn::Shared(parent.to_string_lossy().into_owned()))
             }
-            None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => Ok((
-                self.claim_dir(settings, category, manifest, job_id).await?,
-                None,
-            )),
+            None if layout.is_none_or(|layout| layout.foldered(manifest.single_file)) => self
+                .claim_dir(settings, category, manifest, job_id)
+                .await
+                .map(AddedIn::Own),
             None => {
                 let parent = category_parent()?;
                 tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
-                let dir = self.claim_dir(settings, category, manifest, job_id).await?;
-                Ok((dir, Some(parent.to_string_lossy().into_owned())))
+                Ok(AddedIn::Shared(parent.to_string_lossy().into_owned()))
             }
         }
     }
@@ -2092,7 +2115,7 @@ impl TorrentService {
         )
         .await?;
         let category = settings.category(record.category_id).cloned();
-        let (dir, files_dir) = self
+        let folder = self
             .place(
                 &settings,
                 category.as_ref(),
@@ -2103,8 +2126,7 @@ impl TorrentService {
             .await?;
         let held = {
             let mut placed = record.clone();
-            placed.storage_dir = Some(dir.clone());
-            placed.files_dir = files_dir.clone();
+            folder.put_on(&mut placed);
             held_at(
                 &placed,
                 held_tops(parsed.manifest.paths.iter().map(String::as_str)),
@@ -2124,7 +2146,7 @@ impl TorrentService {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id).filter(|torrent| !torrent.removing) else {
                 drop(live);
-                give_back(&dir, job_id).await;
+                folder.give_back(job_id).await;
                 return Ok(Step::Done(Prepared::Gone));
             };
             // A ban made while it fetched holds over the fetch's list.
@@ -2152,8 +2174,7 @@ impl TorrentService {
         record.infohash_v1 = parsed.hashes.v1.map(|hash| hash.0);
         record.infohash_v2 = parsed.hashes.v2.map(|hash| hash.0);
         record.name = parsed.manifest.name.clone();
-        record.storage_dir = Some(dir.clone());
-        record.files_dir = files_dir.clone();
+        folder.put_on(&mut record);
         let mut took = Took {
             record,
             metainfo: false,
@@ -2205,7 +2226,10 @@ impl TorrentService {
             let (v1, v2) = (took.record.infohash_v1, took.record.infohash_v2);
             let (name, bytes, private) =
                 (parsed.manifest.name.clone(), bytes.clone(), parsed.private);
-            let (dir, files_dir) = (dir.clone(), files_dir.clone());
+            let (storage_dir, files_dir) = (
+                took.record.storage_dir.clone(),
+                took.record.files_dir.clone(),
+            );
             let peers = peers.clone();
             let operator = operator.clone();
             // On the torrent's lane, as each save of its peers is.
@@ -2220,7 +2244,7 @@ impl TorrentService {
                         &name,
                         &bytes,
                         private,
-                        &dir,
+                        storage_dir.as_deref(),
                         files_dir.as_deref(),
                         &trackers,
                         &held,
@@ -2239,7 +2263,7 @@ impl TorrentService {
             // Nothing was written, and nothing of it is set on the torrent.
             Ok((PathsWritten::Leaving(other), _)) => {
                 drop(step);
-                give_back(&dir, job_id).await;
+                folder.give_back(job_id).await;
                 return Ok(Step::FilesLeaving(other));
             }
             Ok((PathsWritten::Written | PathsWritten::NoTorrent, trackers)) => trackers,

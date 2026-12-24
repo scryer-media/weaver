@@ -141,7 +141,16 @@ fn profile() -> SystemProfile {
 
 // The endpoint as the server mounts it, over a schema built with `torrents`.
 async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService) -> Router {
-    let handle = test_scheduler_handle();
+    endpoint_over(dir, db, torrents, test_scheduler_handle()).await
+}
+
+// `endpoint` over the queue of `handle`.
+pub(super) async fn endpoint_over(
+    dir: &std::path::Path,
+    db: Database,
+    torrents: TorrentService,
+    handle: TestQueue,
+) -> Router {
     let config = test_config();
     torrents.make_categories_in(config.clone());
     let server_transfer_policy = Arc::new(
@@ -231,7 +240,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         }))
 }
 
-async fn graphql(app: &Router, query: &str) -> serde_json::Value {
+pub(super) async fn graphql(app: &Router, query: &str) -> serde_json::Value {
     let body = serde_json::json!({ "query": query }).to_string();
     let response = app
         .clone()

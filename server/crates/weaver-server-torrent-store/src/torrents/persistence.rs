@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::{
-    StateError,
+    StateError, TorrentStoreFault,
     sql_runtime::{Commit, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_engine},
 };
 use weaver_server_settings::settings::model::tracker_host;
@@ -1376,7 +1376,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         name: &str,
         metainfo: &[u8],
         private: bool,
-        storage_dir: &str,
+        storage_dir: Option<&str>,
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
@@ -1755,7 +1755,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         name: &str,
         metainfo: &[u8],
         private: bool,
-        storage_dir: &str,
+        storage_dir: Option<&str>,
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
@@ -1763,6 +1763,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         operator_web_seeds: &[String],
     ) -> Result<PathsWritten, StateError> {
         let id = stored(job_id.0)?;
+        let Some(base) = files_dir.or(storage_dir) else {
+            return Err(TorrentStoreFault::NoFolder.into());
+        };
         // The peers and bans written whole, as `PeersSaved::written` holds
         // them after: what the torrent held before is not read.
         let resume = peers
@@ -1781,7 +1784,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptBytes(infohash_v2.map(|hash| hash.to_vec())),
             SqlArg::Text(name.to_owned()),
             SqlArg::Bool(private),
-            SqlArg::Text(storage_dir.to_owned()),
+            SqlArg::OptText(storage_dir.map(str::to_owned)),
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
             title,
@@ -1794,7 +1797,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             job_id,
             metainfo,
             &self.torrent_file_names(job_id)?,
-            Path::new(files_dir.unwrap_or(storage_dir)),
+            Path::new(base),
         ));
         let i2p = on_i2p(trackers);
         let trackers = trackers.to_vec();

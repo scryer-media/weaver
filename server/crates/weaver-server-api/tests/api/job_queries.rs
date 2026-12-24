@@ -3050,3 +3050,80 @@ async fn completed_files_of_a_torrent_come_from_its_list() {
     written.await.unwrap();
     assert!(completed_files_page(&h, 7_301, "").await.is_null());
 }
+
+// Two torrents' histories over one folder: each lists its own files alone,
+// in its list's order and by place in it, with the totals of those still
+// there. One without a list says nothing of the folder.
+#[tokio::test]
+async fn output_files_of_a_torrent_come_from_its_list() {
+    let h = TestHarness::new().await;
+    let shared = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        ("Movie.mkv", 7),
+        ("Extra.mkv", 3),
+        ("Other.mkv", 5),
+        ("Foreign.mkv", 9),
+    ] {
+        std::fs::write(shared.path().join(name), vec![0u8; bytes]).unwrap();
+    }
+    let root = shared.path().to_string_lossy().into_owned();
+    let lists: [(u64, Option<&[&str]>); 3] = [
+        (7_401, Some(&["Movie.mkv", "Gone.mkv", "Extra.mkv"])),
+        (7_402, Some(&["Other.mkv"])),
+        (7_403, None),
+    ];
+    for (job_id, files) in lists {
+        let mut row = sample_history_row(job_id, "Movie", "complete", 1_700_000_000);
+        row.protocol = weaver_server_core::Protocol::Torrent;
+        row.output_dir = Some(root.clone());
+        let list = files.map(
+            |files| weaver_server_core::torrents::persistence::CompletedList {
+                root: root.clone(),
+                files: files.iter().map(|&name| name.to_owned()).collect(),
+            },
+        );
+        let (written, _) =
+            h.db.queue_torrent_history(
+                weaver_server_core::JobId(job_id),
+                row,
+                weaver_server_core::jobs::model::HistoryStatus::Complete.into(),
+                false,
+                Vec::new(),
+                list,
+            )
+            .unwrap();
+        written.await.unwrap();
+    }
+    let file = |name: &str, size| {
+        let path = shared.path().join(name).to_string_lossy().into_owned();
+        (name.to_owned(), path, size)
+    };
+
+    let all = output_files_page(&h, 7_401, "").await;
+    assert_eq!(all["outputDir"].as_str(), Some(root.as_str()));
+    assert_eq!(
+        page_files(&all),
+        [file("Movie.mkv", 7), file("Extra.mkv", 3)]
+    );
+    assert_eq!(all["totalCount"].as_u64(), Some(2));
+    assert_eq!(all["totalBytes"].as_u64(), Some(10));
+    assert!(all["nextCursor"].is_null());
+
+    let mut paged = Vec::new();
+    let mut args = ", first: 1".to_owned();
+    loop {
+        let page = output_files_page(&h, 7_401, &args).await;
+        assert_eq!(page["totalCount"].as_u64(), Some(2));
+        paged.extend(page_files(&page));
+        let Some(after) = page["nextCursor"].as_str() else {
+            break;
+        };
+        args = format!(", first: 1, after: \"{after}\"");
+    }
+    assert_eq!(paged, page_files(&all));
+
+    let other = output_files_page(&h, 7_402, "").await;
+    assert_eq!(page_files(&other), [file("Other.mkv", 5)]);
+    assert_eq!(other["totalCount"].as_u64(), Some(1));
+    assert!(output_files_page(&h, 7_403, "").await.is_null());
+}

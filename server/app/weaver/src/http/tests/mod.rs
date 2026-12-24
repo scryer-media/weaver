@@ -91,6 +91,15 @@ fn login_body(username: &str, password: &str) -> Body {
 }
 
 fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
+    job_files_test_router(db, handle, None)
+}
+
+// `job_nzb_test_router` of a server that runs `torrents`.
+fn job_files_test_router(
+    db: Database,
+    handle: SchedulerHandle,
+    torrents: Option<weaver_server_core::torrents::service::TorrentService>,
+) -> Router {
     let auth_cache = LoginAuthCache::default();
     let api_key_cache = ApiKeyCache::default();
     api_key_cache.upsert(ApiKeyAuthRow {
@@ -117,6 +126,7 @@ fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
             post(jobs::job_output_file_download_handler),
         )
         .layer(super::compression_layer())
+        .layer(Extension(jobs::JobTorrents(torrents)))
         .layer(Extension(handle))
         .layer(Extension(db))
         .layer(Extension(auth_cache))
@@ -2267,6 +2277,7 @@ mod restart_handler_tests;
 mod setup_handler_tests;
 mod torrent_graphql;
 mod torrent_import_tests;
+mod torrent_output_files;
 mod upload_nzb_tests;
 mod upload_torrent_tests;
 

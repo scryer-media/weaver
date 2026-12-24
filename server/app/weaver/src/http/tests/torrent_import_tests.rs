@@ -86,7 +86,7 @@ fn bstr(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
-fn info(name: &str, data: &[u8]) -> Vec<u8> {
+pub(super) fn info(name: &str, data: &[u8]) -> Vec<u8> {
     let mut info = b"d".to_vec();
     bstr(&mut info, b"length");
     info.extend_from_slice(format!("i{}e", data.len()).as_bytes());
@@ -104,7 +104,7 @@ fn info(name: &str, data: &[u8]) -> Vec<u8> {
     info
 }
 
-fn torrent(info: &[u8]) -> Vec<u8> {
+pub(super) fn torrent(info: &[u8]) -> Vec<u8> {
     [b"d4:info", info, b"e"].concat()
 }
 

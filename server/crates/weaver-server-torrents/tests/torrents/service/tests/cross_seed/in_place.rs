@@ -381,7 +381,7 @@ async fn neither_of_a_pair_in_place_renames_the_files() {
 }
 
 // Its source's files are in a folder that is not a job's: they are read
-// there, and the cross-seed's own folder is made for its job alone.
+// there, and no folder is made for the cross-seed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
     let held = Held::new().await;
@@ -410,7 +410,8 @@ async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
     fetch_every_piece(service, on_shelf, &content().concat()).await;
     assert_eq!(held.stored(on_shelf).files_dir, Some(text(&shelf)));
     held.remove(held.source).await;
-    let before = tree(&shelf);
+    let (before, complete) = (tree(&shelf), held.rig.dir.path().join("complete"));
+    let made = tree(&complete);
 
     let candidate = renamed(&a, &b, false, None);
     let added = service
@@ -421,8 +422,8 @@ async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
     assert_eq!((added.source, added.link), (on_shelf, LinkKind::InPlace));
     let record = held.stored(job_id);
     assert_eq!(record.files_dir, Some(text(&shelf)));
-    let own = PathBuf::from(record.storage_dir.unwrap());
-    assert!(!own.starts_with(&shelf));
+    assert_eq!(record.storage_dir, None);
+    assert_eq!(tree(&complete), made);
     held.assert_rows(job_id).await;
     held.assert_reads(job_id, &as_renamed()).await;
     assert_eq!(tree(&shelf), before);
@@ -431,7 +432,6 @@ async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
     held.assert_reads(job_id, &as_renamed()).await;
     held.remove(job_id).await;
     assert_eq!(tree(&shelf), ["theirs.txt"]);
-    assert!(!own.exists());
     service.stop().await;
 }
 

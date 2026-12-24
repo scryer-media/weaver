@@ -349,7 +349,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             "torrent 5",
             b"d4:infodee",
             false,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &more,
             &[],
@@ -395,7 +395,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             "torrent 5",
             b"d4:infodee",
             true,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &[],
             &[],
@@ -639,7 +639,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             "torrent 5",
             b"d4:infodee",
             false,
-            "/data/t5",
+            Some("/data/t5"),
             None,
             &[],
             &[],
@@ -2045,7 +2045,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             "torrent 2",
             &second,
             true,
-            "/data/t2",
+            Some("/data/t2"),
             None,
             &second_trackers,
             &[],
@@ -3028,4 +3028,34 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
         })
         .unwrap();
     assert_eq!((status.as_str(), lifecycle.as_str()), ("queued", "active"));
+}
+
+// A magnet's metainfo that comes with no folder for its files is refused by
+// its cause, and nothing of it is written.
+#[test]
+fn metainfo_with_no_folder_for_its_files_is_refused() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&torrent(5, Some([5; 20]), None), &[])
+        .unwrap();
+    let refused = db.set_torrent_metainfo(
+        JobId(5),
+        Some([5; 20]),
+        None,
+        "torrent 5",
+        b"d4:infodee",
+        false,
+        None,
+        None,
+        &[],
+        &[],
+        None,
+        &[],
+    );
+    assert!(matches!(
+        refused,
+        Err(crate::StateError::Torrent(
+            crate::TorrentStoreFault::NoFolder
+        ))
+    ));
+    assert_eq!(db.get_torrent(JobId(5)).unwrap().unwrap().metainfo, None);
 }

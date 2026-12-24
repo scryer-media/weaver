@@ -428,7 +428,7 @@ async fn a_torrent_added_at_a_save_path_has_the_files_already_there() {
 }
 
 // qBittorrent `NoSubfolder`: the files sit straight in the save path, with no
-// folder of the torrent's own, and are found there.
+// folder of the torrent's own made anywhere, and are found there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() {
     let (metainfo, data) = placed_torrent();
@@ -455,7 +455,10 @@ async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() 
         view.files_dir.as_deref(),
         Some(save.to_string_lossy().as_ref())
     );
+    assert_eq!(view.storage_dir, None);
     assert_eq!(std::fs::read(save.join("a.bin")).unwrap(), data);
+    assert_eq!(names_in(&save), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     rig.service.stop().await;
 }
 
@@ -932,7 +935,8 @@ async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
 
 // A single file under `Original` or `NoSubfolder`, added with no save path,
 // goes straight into its category's directory, and a copy of it already
-// there is taken as its own: the check as it is added finds every piece.
+// there is taken as its own: the check as it is added finds every piece,
+// and nothing is made beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_single_file_already_in_its_category_folder_is_found_whole() {
     let data: Vec<u8> = (0..65_536u32).map(|at| (at % 239) as u8).collect();
@@ -970,14 +974,16 @@ async fn a_single_file_already_in_its_category_folder_is_found_whole() {
         view.files_dir.as_deref(),
         Some(folder.to_string_lossy().as_ref())
     );
+    assert_eq!(view.storage_dir, None);
     assert_eq!(std::fs::read(folder.join("film.mkv")).unwrap(), data);
+    assert_eq!(names_in(&folder), ["film.mkv"]);
     rig.service.stop().await;
 }
 
 // qBittorrent `TorrentImpl::setSavePath`, libtorrent `torrent::move_storage`:
 // files that sat straight in their save path move straight into the new
-// one, the torrent's save path and files directory follow them, and it
-// seeds on from there.
+// one, the torrent's save path and files directory follow them, no folder is
+// made for its job, and it seeds on from there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn placed_files_move_to_a_new_location_and_the_record_follows() {
     let (metainfo, data) = placed_torrent();
@@ -1011,7 +1017,9 @@ async fn placed_files_move_to_a_new_location_and_the_record_follows() {
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(stored.files_dir.as_deref(), Some(moved_text.as_str()));
     assert_eq!(stored.save_path.as_deref(), Some(moved_text.as_str()));
-    assert_eq!(stored.storage_dir, before.storage_dir);
+    assert_eq!((stored.storage_dir, before.storage_dir), (None, None));
+    assert_eq!(names_in(&moved), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.files_dir.as_deref(), Some(moved_text.as_str()));
     assert_eq!(view.paths().0, moved_text);

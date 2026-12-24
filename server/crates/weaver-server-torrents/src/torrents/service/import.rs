@@ -22,7 +22,7 @@ use super::intake::{
     with_web_seeds,
 };
 use super::retire::{held_at, held_tops};
-use super::{KeptRoots, TorrentService, give_back};
+use super::{KeptRoots, TorrentService};
 use crate::jobs::JobId;
 use crate::persistence::Database;
 use crate::settings::{Seeding, SeedingAction, SeedingPolicy};
@@ -772,13 +772,6 @@ impl TorrentService {
             return Err(ImportRefusal::UnknownFilePriority);
         };
         let job_id = record.job_id;
-        let settings = self.settings();
-        let category = settings.category(planned.add.category_id);
-        // Its files sit in a folder that is not its own: its job has one.
-        let own = self
-            .claim_dir(&settings, category, &parsed.manifest, job_id)
-            .await
-            .map_err(refusal)?;
         let cleaned = {
             let (db, roots) = (self.inner.db.clone(), self.roots());
             let (dir, layout) = (dir.to_path_buf(), Arc::clone(&parsed.layout));
@@ -786,15 +779,8 @@ impl TorrentService {
             tokio::task::spawn_blocking(move || clean(&db, &roots, job_id, &dir, &layout, &names))
                 .await
                 .unwrap_or_else(|error| Err(failed(&error)))
-        };
-        let cleaned = match cleaned {
-            Ok(cleaned) => cleaned,
-            Err(refusal) => {
-                give_back(&own, job_id).await;
-                return Err(refusal);
-            }
-        };
-        record.storage_dir = Some(own.clone());
+        }?;
+        // Its files sit in a folder that is not its own, and it has none.
         record.files_dir = Some(shown(dir));
         let tops = held_tops(names.iter().flatten().map(|name| name.clean.as_str()));
         let held = held_at(&record, tops).await;
@@ -813,10 +799,7 @@ impl TorrentService {
             Err(why) => {
                 let (refusal, row) = self.not_brought(job_id, why).await;
                 match row {
-                    Row::Gone => {
-                        give_names_back(job_id, dir, &parsed.layout, cleaned).await;
-                        give_back(&own, job_id).await;
-                    }
+                    Row::Gone => give_names_back(job_id, dir, &parsed.layout, cleaned).await,
                     // The names its row has are those its files keep.
                     Row::Doubtful => {}
                 }

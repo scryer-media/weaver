@@ -1497,7 +1497,7 @@ impl TorrentService {
                 bytes,
                 layout,
                 intake,
-                torrent.record.storage_dir.clone().unwrap_or_default(),
+                files_dir_of(&torrent.record).to_string_lossy().into_owned(),
                 self.held_back(&settings, &rules, torrent, now),
                 ratelimits,
                 (checkpoint, torrent.record.seed_mode, store),

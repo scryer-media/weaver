@@ -274,6 +274,48 @@ async fn a_start_of_every_torrent_is_not_held_by_a_route_whose_session_does_not_
     again.stop().await;
 }
 
+// A torrent in a shared folder, with no folder of its own, rejoins at a
+// restart and reads its files where they are; nothing is made for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_with_no_folder_of_its_own_reads_its_files_after_a_restart() {
+    let (metainfo, data) = placed_torrent();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("flat");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("a.bin"), &data).unwrap();
+    let (job_id, _) = completed_placed(
+        &rig,
+        metainfo,
+        Placement {
+            save_path: Some(save.to_string_lossy().into_owned()),
+            layout: Some(ContentLayout::NoSubfolder),
+            ..Placement::default()
+        },
+    )
+    .await;
+    rig.service.stop().await;
+    rig.db.prune_orphan_active_state(JobId(u64::MAX)).unwrap();
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    again.opened(job_id).await;
+    let handle = handle_of(&again, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
+    let stats = handle.stats();
+    assert!(stats.finished);
+    assert_eq!(stats.progress_bytes, data.len() as u64);
+    let read = upload_read(&again, job_id).await.unwrap();
+    assert_eq!(read, data[..read.len()]);
+    let view = again.torrent(job_id).await.unwrap();
+    assert_eq!(view.storage_dir, None);
+    assert_eq!(view.files_dir.as_deref(), save.to_str());
+    assert_eq!(names_in(&save), ["a.bin"]);
+    assert!(names_in(&rig.dir.path().join("complete")).is_empty());
+    again.stop().await;
+}
+
 // A torrent held for its files moved to where they are now takes that
 // place as its own: nothing is moved or made, and it runs with every piece
 // (qBittorrent `TorrentImpl::handleMoveStorageJobFinished`,
