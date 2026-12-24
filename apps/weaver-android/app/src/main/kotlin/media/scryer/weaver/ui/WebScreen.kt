@@ -42,6 +42,8 @@ class WebScreen(
     private val host: FrameLayout,
     private val isTv: Boolean,
     private val events: Events,
+    /** Sees every main-frame navigation first; true keeps it from loading. */
+    private val takeNavigation: (String) -> Boolean = { false },
 ) {
     interface Events {
         fun onMessage(message: WebMessage)
@@ -95,6 +97,12 @@ class WebScreen(
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
             setGeolocationEnabled(false)
+            if (isTv) {
+                // The page names the width it is laid out at in its viewport
+                // tag, and is drawn at the scale that fits it to the screen.
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
             userAgentString = userAgentString + " WeaverAndroid/1 (" + (if (isTv) "tv" else "phone") + ")"
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
@@ -119,9 +127,11 @@ class WebScreen(
             bindBridge(view, origin)
         }
         lastUrl = origin + path
-        LocalOnly.apply(context) {
-            // A later load, or the end of this WebView, may have come first.
-            if (webView === view) lastUrl?.let(view::loadUrl)
+        DeviceCookie.prepare {
+            LocalOnly.apply(context) {
+                // A later load, or the end of this WebView, may have come first.
+                if (webView === view) lastUrl?.let(view::loadUrl)
+            }
         }
     }
 
@@ -188,6 +198,16 @@ class WebScreen(
         listenerOrigin = null
     }
 
+    /** Ends the WebView and its renderer to give their memory back. Answers the page to restore. */
+    fun release(): String? {
+        val url = currentUrl()
+        destroy()
+        return url
+    }
+
+    /** The page that is shown, or the one loaded last when the WebView names none of the server's. */
+    private fun currentUrl(): String? = webView?.url?.takeIf { Origins.isSameOrigin(it, origin) } ?: lastUrl
+
     private fun resetBridge() {
         reply = null
         helloSeen = false
@@ -196,6 +216,7 @@ class WebScreen(
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
+            if (request.isForMainFrame && takeNavigation(url)) return true
             return when (val target = Origins.classify(url, origin)) {
                 LinkTarget.Local -> false
                 is LinkTarget.External -> {
@@ -228,9 +249,7 @@ class WebScreen(
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            val url = view.url?.takeIf { Origins.isSameOrigin(it, origin) } ?: lastUrl
-            destroy()
-            lastUrl = url
+            lastUrl = release()
             events.onRendererGone(detail.didCrash())
             return true
         }

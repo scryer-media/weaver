@@ -126,6 +126,21 @@ export const settingsIds = {
   // Sign-in and Security.
   loginSubmit: "login-submit",
   loginProvider: "login-provider",
+  loginPasskey: "login-passkey",
+  loginCode: "login-code",
+  loginCodeKind: "login-code-kind",
+  loginCodeCancel: "login-code-cancel",
+  codesTurnOn: "security-codes-turn-on",
+  codesTurnOff: "security-codes-turn-off",
+  codesRegenerate: "security-codes-regenerate",
+  codesQr: "security-codes-qr",
+  codesSecret: "security-codes-secret",
+  codesCode: "security-codes-code",
+  codesRecovery: "security-codes-recovery",
+  codesRecoveryCopy: "security-codes-recovery-copy",
+  codesRecoveryDone: "security-codes-recovery-done",
+  passkeyRename: (id: number) => `security-passkey-rename-${id}`,
+  passkeyRemove: (id: number) => `security-passkey-remove-${id}`,
   oidcEdit: "security-oidc-edit",
   oidcRemove: "security-oidc-remove",
   oidcLink: "security-oidc-link",
@@ -137,6 +152,18 @@ export const settingsIds = {
   passwordChange: "security-password-change",
   signOutEverywhere: "security-sign-out-everywhere",
   appRevoke: (grantId: number) => `security-app-revoke-${grantId}`,
+
+  // Pairing another device with the Android app.
+  pairCode: "pair-code",
+  pairSubmit: "pair-submit",
+  pairSignIn: "pair-sign-in",
+  devicesAllow: "devices-allow",
+  devicesRemove: "devices-remove",
+  devicesAddress: "devices-address",
+  devicesCode: "devices-code",
+  devicesQr: "devices-qr",
+  /** A paired device or a linked app, by its id. */
+  devicesEntry: (kind: "device" | "app", id: number) => `devices-${kind}-${id}`,
   consentName: "oauth-consent-name",
   consentAllow: "oauth-consent-allow",
   consentDeny: "oauth-consent-deny",
@@ -157,6 +184,17 @@ export const settingsIds = {
   providerConnections: "provider-connections",
   providerTransport: (kind: "tls" | "plain") => `provider-transport-${kind}`,
 
+  // SMB shares: the editor's checks and pickers.
+  shareTest: "share-test",
+  /** The line a test ends in; it carries its outcome in `data-outcome`. */
+  shareTestResult: "share-test-result",
+  shareFindServers: "share-find-servers",
+  shareChoose: "share-choose",
+  /** One server found, by its id in the search. */
+  shareServer: (id: number) => `share-server-${id}`,
+  /** One share of a server, by its name. */
+  shareListed: (name: string) => `share-listed-${name}`,
+
   // Schedules.
   scheduleEnabled: "schedule-enabled",
   // Watch folder: the Scan now button and the last scan's report.
@@ -168,6 +206,8 @@ export const settingsIds = {
   /** A proxy row's line naming the profile that finds its address, shown only when it is not System. */
   proxyDnsProfile: (proxyId: number) => `proxy-dns-profile-${proxyId}`,
   // RSS: a feed row's poll button and state cell, a rule's action cell, the seen list's clear button.
+  /** Polls every feed. */
+  rssPollAll: "rss-poll-all",
   rssFeedPoll: "rss-feed-poll",
   rssFeedState: "rss-feed-state",
   /** A rule's action cell, by the product's action value (ACCEPT, REJECT). */
@@ -217,6 +257,31 @@ export const settingsIds = {
   scriptRunOutput: "script-run-output",
   scriptRunCopy: "script-run-copy",
   scriptRunExitCode: "script-run-exit-code",
+
+  // Webhooks: the list, a webhook's editor, its test and its deliveries.
+  webhookEnabled: "webhook-enabled",
+  webhookTest: "webhook-test",
+  webhookDeliveries: "webhook-deliveries",
+  webhookRemove: "webhook-remove",
+  /** How a delivery or a test ended, by its outcome. */
+  webhookOutcome: (outcome: string) => `webhook-outcome-${outcome}`,
+  webhookEvent: (event: string) => `webhook-event-${event}`,
+  /** A template field's parts, by the field (ADDRESS, BODY). */
+  webhookTemplate: (field: string) => `webhook-template-${field}`,
+  webhookTemplateFacts: (field: string) => `webhook-template-${field}-facts`,
+  webhookTemplateFact: (field: string, name: string) => `webhook-template-${field}-fact-${name}`,
+  webhookTemplatePreview: (field: string) => `webhook-template-${field}-preview`,
+  webhookTemplateSample: (field: string) => `webhook-template-${field}-sample`,
+  webhookTemplateText: (field: string) => `webhook-template-${field}-text`,
+  /** What is wrong with a template, or with a header, said under it; `data-problem` carries the code. */
+  webhookTemplateProblem: (field: string) => `webhook-template-${field}-problem`,
+  webhookHeaderProblem: "webhook-header-problem",
+  webhookHeaderAdd: "webhook-header-add",
+  webhookHeaderName: (index: number) => `webhook-header-${index}-name`,
+  webhookHeaderValue: (index: number) => `webhook-header-${index}-value`,
+  webhookHeaderRemove: (index: number) => `webhook-header-${index}-remove`,
+  webhookTestSend: "webhook-test-send",
+  webhookDeliveriesOf: "webhook-deliveries-of",
 
   // Backup storage and the stored backups table.
   backupCreate: "backup-create",

@@ -55,6 +55,7 @@ const JOB_NAME: &str = "lantern beacon";
 // A stored settings value that does not parse.
 pub const CORRUPT_POLICY: &str = "{unreadable";
 
+#[derive(Clone)]
 pub struct Post {
     pub name: String,
     pub role: FileRole,

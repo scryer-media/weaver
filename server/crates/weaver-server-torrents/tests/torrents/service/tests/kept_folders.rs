@@ -64,6 +64,7 @@ fn category(name: &str) -> CategoryConfig {
         seeding: None,
         torrent_route: false,
         unpack: None,
+        share_dest: None,
     }
 }
 

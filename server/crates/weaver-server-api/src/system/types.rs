@@ -1335,6 +1335,27 @@ pub enum DeploymentEnvironmentGql {
     Container,
 }
 
+/// Whether this server offers scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "ScriptOffer")]
+pub enum ScriptOfferGql {
+    /// Scripts can be set up and run.
+    Offered,
+    /// This platform has no scripts: none is started, and changes to the
+    /// script settings are refused.
+    NotOfferedOnPlatform,
+}
+
+impl From<weaver_server_core::post_processing::offer::ScriptOffer> for ScriptOfferGql {
+    fn from(value: weaver_server_core::post_processing::offer::ScriptOffer) -> Self {
+        use weaver_server_core::post_processing::offer::ScriptOffer;
+        match value {
+            ScriptOffer::Offered => Self::Offered,
+            ScriptOffer::NotOfferedOnPlatform => Self::NotOfferedOnPlatform,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum OperatingSystemGql {
     Linux,

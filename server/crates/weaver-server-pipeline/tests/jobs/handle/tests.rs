@@ -558,6 +558,8 @@ fn job_download_rates_report_only_transferring_download_phases() {
 
     fn info(job_id: u64, phase_progress: Vec<JobPhaseProgress>) -> JobInfo {
         JobInfo {
+            send_wait: None,
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: JobId(job_id),
             job_hash: None,
@@ -667,6 +669,8 @@ impl crate::jobs::JobClass for RecordingClass {
 
 fn owned_job(job_id: JobId, created_at_epoch_ms: f64) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: crate::jobs::Protocol::Torrent,
         file_remaining_bytes: Vec::new(),
         file_parked_bytes: Vec::new(),
@@ -1168,6 +1172,8 @@ fn the_queue_is_paused_only_by_a_hold_over_it() {
 fn a_job_s_debug_text_never_shows_its_password() {
     const SECRET: &str = "hunter-secret-7731";
     let info = JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(9),
         job_hash: None,

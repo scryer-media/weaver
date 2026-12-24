@@ -85,6 +85,12 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
             weaver_server_core::RunState::Active,
             None,
         ),
+        JobStatus::Sending => (
+            weaver_server_core::DownloadState::Complete,
+            weaver_server_core::PostState::Sending,
+            weaver_server_core::RunState::Active,
+            None,
+        ),
         JobStatus::QueuedPostProcessing => (
             weaver_server_core::DownloadState::Complete,
             weaver_server_core::PostState::QueuedPostProcessing,
@@ -117,6 +123,8 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
         ),
     };
     weaver_server_core::JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,
@@ -458,6 +466,7 @@ fn synthetic_download_flags_never_override_terminal_or_post_processing_states() 
         (JobStatus::Repairing, QueueItemState::Repairing),
         (JobStatus::Extracting, QueueItemState::Extracting),
         (JobStatus::Moving, QueueItemState::Finalizing),
+        (JobStatus::Sending, QueueItemState::Finalizing),
         (JobStatus::PostProcessing, QueueItemState::PostProcessing),
     ] {
         let mut job = base_job(status);
@@ -497,6 +506,7 @@ fn queue_item_keeps_the_delivery_tail_primary_over_a_stale_download_projection()
     // must name the work it is actually doing, matching its progress bar.
     for (status, expected) in [
         (JobStatus::Moving, QueueItemState::Finalizing),
+        (JobStatus::Sending, QueueItemState::Finalizing),
         (JobStatus::PostProcessing, QueueItemState::PostProcessing),
     ] {
         let mut job = base_job(status);
@@ -772,4 +782,48 @@ async fn queue_pause_then_resume_return_the_state_the_queue_holds() {
         "{:?}",
         resumed.state
     );
+}
+
+#[test]
+fn a_sending_job_is_finalizing_and_says_what_its_share_keeps_it_waiting_for() {
+    use weaver_server_core::jobs::share_send::{OutputShare, SendWait};
+
+    let mut job = base_job(JobStatus::Sending);
+    let item = queue_item_from_job(&job);
+    assert_eq!(item.state, QueueItemState::Finalizing);
+    assert_eq!(item.wait_reason, None);
+    assert_eq!(item.output_share, None);
+    assert_eq!(Job::from(&job).status, JobStatusGql::Sending);
+
+    job.output_share = Some(OutputShare {
+        share_id: 3,
+        host: "nas.home".to_string(),
+        share: "media".to_string(),
+        path: "tv/Sample".to_string(),
+    });
+    for (wait, reason) in [
+        (
+            SendWait::ShareUnreachable,
+            QueueWaitReason::ShareUnreachable,
+        ),
+        (SendWait::RouteDown, QueueWaitReason::ShareUnreachable),
+        (SendWait::ShareFull, QueueWaitReason::ShareFull),
+        (SendWait::QuotaFull, QueueWaitReason::ShareFull),
+        (SendWait::ShareBusy, QueueWaitReason::ShareBusy),
+    ] {
+        job.send_wait = Some(wait);
+        let item = queue_item_from_job(&job);
+        assert_eq!(item.state, QueueItemState::Finalizing);
+        assert_eq!(item.wait_reason, Some(reason));
+        assert_eq!(item.output_share.as_ref().unwrap().path, "tv/Sample");
+        assert_eq!(item.download_wait_reason, None);
+        // A listing copies the queue's row, and says the same.
+        let queue = weaver_server_core::pipeline::queue::Queue::new(vec![job.clone()]);
+        let listed = queue.read(|inner| {
+            let row = inner.jobs.first().unwrap();
+            queue_item_from_job(&row.view(&inner.globals).list_info())
+        });
+        assert_eq!(listed.wait_reason, item.wait_reason);
+        assert_eq!(listed.output_share, item.output_share);
+    }
 }

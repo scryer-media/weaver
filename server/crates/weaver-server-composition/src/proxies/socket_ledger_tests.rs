@@ -1424,10 +1424,15 @@ fn a_route_key_names_its_consumer() {
         Consumer::Torrent(TorrentScope::Default),
         Consumer::Torrent(TorrentScope::Category(4)),
         Consumer::Torrent(TorrentScope::TrackerRule(5)),
+        Consumer::Share(6),
+        Consumer::ShareDiscovery,
     ] {
         assert_eq!(Consumer::from_key(&consumer.key()), Some(consumer));
     }
+    assert_eq!(Consumer::Share(6).key(), "share:6");
+    assert_eq!(Consumer::ShareDiscovery.key(), "share-discovery");
     assert_eq!(Consumer::from_key("server:x"), None);
+    assert_eq!(Consumer::from_key("share:x"), None);
 }
 
 fn saved_wireguard(id: u32) -> ProxyProfile {

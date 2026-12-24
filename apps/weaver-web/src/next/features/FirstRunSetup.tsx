@@ -33,7 +33,9 @@ import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
+import { isDeviceSession } from "@/lib/login-required";
 import { refusalMessage } from "@/lib/refusal";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { firstRunIds, jobIds, testIds } from "@/next/testids";
 import { Eyebrow, Square } from "../components/chrome";
@@ -220,17 +222,20 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
     requestPolicy: "network-only",
   });
 
+  const [, finishSetup] = useMutation(FINISH_FIRST_RUN_SETUP_MUTATION);
+
   useEffect(() => {
-    if (fetching || (!data && !error)) {
+    if (decision !== "pending" || fetching || (!data && !error)) {
       return;
     }
-    setDecision((current) => {
-      if (current !== "pending") {
-        return current;
-      }
-      return !error && data?.firstRunSetup.pending ? "wizard" : "app";
-    });
-  }, [data, error, fetching]);
+    const owed = !error && data?.firstRunSetup.pending === true;
+    // The Android app has its own first screen, so its window records the
+    // setup as skipped and goes to the queue.
+    if (owed && isDeviceSession()) {
+      void finishSetup({});
+    }
+    setDecision(owed && !isDeviceSession() ? "wizard" : "app");
+  }, [data, decision, error, fetching, finishSetup]);
 
   if (decision === "pending") {
     return (
@@ -464,7 +469,12 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
 
   return (
     // The Next interface locks page scrolling, so the walk scrolls itself.
-    <div className="relative h-dvh overflow-y-auto bg-wv-app text-wv-fg">
+    <div
+      className={cn(
+        "relative h-dvh overflow-y-auto bg-wv-app text-wv-fg",
+        tvSafe("screen"),
+      )}
+    >
       <div
         className={cn(
           "mx-auto flex w-full flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16",

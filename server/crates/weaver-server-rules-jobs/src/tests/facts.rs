@@ -123,6 +123,7 @@ fn every_state_is_one_the_catalog_names() {
         JobStatus::Moving,
         JobStatus::QueuedPostProcessing,
         JobStatus::PostProcessing,
+        JobStatus::Sending,
         JobStatus::Complete,
         JobStatus::Partial,
         failed,

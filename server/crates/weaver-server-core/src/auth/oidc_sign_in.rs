@@ -9,8 +9,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use weaver_server_auth::auth::clock::unix;
+pub use weaver_server_auth::auth::clock::{Clock, SystemClock};
 use weaver_server_composition::proxies::ProxyRuntime;
 use weaver_server_composition::sign_in::{RoutedOidcHttp, UnreadableCertificates};
 use weaver_server_db::persistence::StateError;
@@ -47,18 +48,6 @@ const MAX_SUBJECT_BYTES: usize = 255;
 // authorities.
 pub trait ProviderConnector: Send + Sync {
     fn connect(&self, ca_pem: Option<&str>) -> Result<Arc<dyn OidcHttp>, OidcError>;
-}
-
-pub trait Clock: Send + Sync {
-    fn now(&self) -> SystemTime;
-}
-
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::now()
-    }
 }
 
 // Reaches the provider over the route saved for sign-in.
@@ -858,10 +847,4 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub(super) fn unix(now: SystemTime) -> i64 {
-    now.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
-        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-    })
 }

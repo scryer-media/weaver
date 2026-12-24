@@ -42,7 +42,7 @@ impl ScriptKind {
 // Declaration order is NZBGet's event priority, from lowest to highest.
 // Weaver's own events follow NZBGet's, so each keeps the priority a queued
 // event was stored with.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum QueueEvent {
     FileDownloaded,
@@ -76,11 +76,16 @@ pub enum QueueEvent {
     JobDeleted,
     // A route told down is available again.
     RouteUp,
+    // A job came to its end: an NZB job's as its history row is written,
+    // complete, partial or failed; a torrent's when its download is over and
+    // its files are in place, or when it failed short of that. A job deleted
+    // by hand never finishes.
+    JobFinished,
 }
 
 impl QueueEvent {
     // NZB_NAMED is retained for truthful declarations, but Weaver does not raise it.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::FileDownloaded,
         Self::UrlCompleted,
         Self::NzbMarked,
@@ -102,6 +107,7 @@ impl QueueEvent {
         Self::JobDownloaded,
         Self::JobDeleted,
         Self::RouteUp,
+        Self::JobFinished,
     ];
 
     // Whether the event is about a download, which has a directory.
@@ -121,7 +127,8 @@ impl QueueEvent {
             | Self::TorrentDeleted
             | Self::JobAdded
             | Self::JobDownloaded
-            | Self::JobDeleted => true,
+            | Self::JobDeleted
+            | Self::JobFinished => true,
             Self::UrlCompleted
             | Self::QuotaNormal
             | Self::QuotaTrickle
@@ -154,7 +161,12 @@ impl QueueEvent {
             Self::JobDownloaded => "JOB_DOWNLOADED",
             Self::JobDeleted => "JOB_DELETED",
             Self::RouteUp => "ROUTE_UP",
+            Self::JobFinished => "JOB_FINISHED",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.as_str() == name)
     }
 
     // The event every kind of job raises beside this one, if any.
@@ -226,6 +238,15 @@ pub mod vars {
     pub const UPLOAD_NZB: &str = "WEAVER_UPLOAD_NZB";
     // A rule's run for an upload job: its tags, comma separated.
     pub const TAGS: &str = "WEAVER_TAGS";
+    // JOB_FINISHED: how the job ended (`complete`, `partial` or `failed`),
+    // the stage that failed or left it short (`download`, `verify`, `repair`,
+    // `extract` or `move`) and the failure in words, each empty when there is
+    // none; its size in bytes; and the seconds from its arrival to its end.
+    pub const JOB_STATUS: &str = "WEAVER_JOB_STATUS";
+    pub const JOB_STAGE: &str = "WEAVER_JOB_STAGE";
+    pub const JOB_MESSAGE: &str = "WEAVER_JOB_MESSAGE";
+    pub const JOB_SIZE: &str = "WEAVER_JOB_SIZE";
+    pub const JOB_DURATION: &str = "WEAVER_JOB_DURATION";
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
@@ -338,10 +359,7 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
             "scan" => Some(Self::Scan),
             "rule" => Some(Self::Rule),
             _ => value.split_once(':').and_then(|(kind, value)| match kind {
-                "queue" => QueueEvent::ALL
-                    .into_iter()
-                    .find(|event| event.as_str() == value)
-                    .map(Self::Queue),
+                "queue" => QueueEvent::from_name(value).map(Self::Queue),
                 "scheduler" => value.parse().ok().map(Self::Scheduler),
                 "feed" => value.parse().ok().map(Self::Feed),
                 _ => None,

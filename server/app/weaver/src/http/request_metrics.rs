@@ -42,6 +42,8 @@ pub(crate) enum RouteLabel {
     OidcStart,
     OidcCallback,
     OidcBackChannelLogout,
+    PasskeyStart,
+    PasskeyFinish,
     OauthMetadata,
     OauthRegister,
     OauthDecision,
@@ -52,7 +54,7 @@ pub(crate) enum RouteLabel {
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -69,6 +71,8 @@ impl RouteLabel {
         Self::OidcStart,
         Self::OidcCallback,
         Self::OidcBackChannelLogout,
+        Self::PasskeyStart,
+        Self::PasskeyFinish,
         Self::OauthMetadata,
         Self::OauthRegister,
         Self::OauthDecision,
@@ -96,6 +100,8 @@ impl RouteLabel {
             Self::OidcStart => "/auth/oidc/start",
             Self::OidcCallback => "/auth/oidc/callback",
             Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
+            Self::PasskeyStart => "/api/auth/passkey/start",
+            Self::PasskeyFinish => "/api/auth/passkey/finish",
             Self::OauthMetadata => super::oauth::METADATA_PATH,
             Self::OauthRegister => "/oauth/register",
             Self::OauthDecision => "/oauth/authorize/decision",
@@ -124,13 +130,15 @@ impl RouteLabel {
             Self::OidcStart => 13,
             Self::OidcCallback => 14,
             Self::OidcBackChannelLogout => 15,
-            Self::OauthMetadata => 16,
-            Self::OauthRegister => 17,
-            Self::OauthDecision => 18,
-            Self::OauthToken => 19,
-            Self::OauthRevoke => 20,
-            Self::Static => 21,
-            Self::Other => 22,
+            Self::PasskeyStart => 16,
+            Self::PasskeyFinish => 17,
+            Self::OauthMetadata => 18,
+            Self::OauthRegister => 19,
+            Self::OauthDecision => 20,
+            Self::OauthToken => 21,
+            Self::OauthRevoke => 22,
+            Self::Static => 23,
+            Self::Other => 24,
         }
     }
 
@@ -164,6 +172,8 @@ impl RouteLabel {
             "/auth/oidc/start" => return Self::OidcStart,
             "/auth/oidc/callback" => return Self::OidcCallback,
             "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
+            "/api/auth/passkey/start" => return Self::PasskeyStart,
+            "/api/auth/passkey/finish" => return Self::PasskeyFinish,
             "/oauth/register" => return Self::OauthRegister,
             "/oauth/authorize/decision" => return Self::OauthDecision,
             "/oauth/token" => return Self::OauthToken,

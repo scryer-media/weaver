@@ -902,7 +902,7 @@ impl TorrentService {
                 torrent
                     .route
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
-                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+                self.raise_script_event(&torrent, QueueEvent::TorrentAdded);
                 self.enqueue(torrent).await;
                 self.resolve_link(job_id, Some(MagnetLink { listed, uri, tiers }))
                     .await;
@@ -931,7 +931,7 @@ impl TorrentService {
         // `torrentAdded` from `addTorrent_impl` alone), nor for one that was
         // added to another client long ago.
         match origin {
-            Origin::Added => self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]),
+            Origin::Added => self.raise_script_event(&torrent, QueueEvent::TorrentAdded),
             Origin::AnotherClient => {}
         }
         self.enqueue(torrent).await;

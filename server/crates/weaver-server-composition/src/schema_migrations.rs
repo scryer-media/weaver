@@ -768,6 +768,52 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // A paired device is found by its token's hash through an index, and one
+    // token names one device.
+    #[tokio::test]
+    async fn the_paired_devices_migration_indexes_its_lookup() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("Devices paired"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let insert = "INSERT INTO paired_devices (token_hash, platform, paired_at, last_seen_at)
+                      VALUES (x'01', 'mac', 1, 1)";
+        sqlx::query(insert).execute(&pool).await.unwrap();
+        assert!(sqlx::query(insert).execute(&pool).await.is_err());
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT id FROM paired_devices WHERE token_hash = x'01'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter().all(|(.., step)| step.starts_with("SEARCH")),
+            "{plan:?}"
+        );
+    }
+
     // Every lookup of the OAuth tables goes through an index, and what belongs
     // to an app or a link goes with it.
     #[tokio::test]
@@ -883,6 +929,90 @@ mod tests {
             sqlx::query(statement).execute(&pool).await.unwrap();
             let kept: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&pool).await.unwrap();
             assert_eq!(kept, left, "{statement}");
+        }
+    }
+
+    // One secret, one row for each recovery code, one passkey for each
+    // credential, and an index behind every lookup.
+    #[tokio::test]
+    async fn the_one_time_code_and_passkey_migration_keys_its_tables() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("One-time codes"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let code = "INSERT INTO one_time_code (id, secret, algorithm, digits, period_seconds)
+                    VALUES";
+        let recovery = "INSERT INTO one_time_recovery_codes (code_hash) VALUES";
+        let passkey = "INSERT INTO passkeys (credential_id, name, rp_id, user_handle, created_at,
+                           credential_format, credential) VALUES";
+        for (statement, kept) in [
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), true),
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), false),
+            (format!("{code} (2, 's', 'SHA1', 6, 30)"), false),
+            (format!("{recovery} (x'01'), (x'02')"), true),
+            (format!("{recovery} (x'01')"), false),
+            (
+                format!("{passkey} (x'01', 'n', 'h', x'02', 1, 1, x'03')"),
+                true,
+            ),
+            (
+                format!("{passkey} (x'01', 'n', 'i', x'02', 1, 1, x'03')"),
+                false,
+            ),
+        ] {
+            let saved = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await;
+            assert_eq!(saved.is_ok(), kept, "{statement}");
+        }
+        for (statement, index) in [
+            (
+                "SELECT id FROM passkeys WHERE credential_id = x'01'",
+                "idx_passkeys_credential",
+            ),
+            (
+                "SELECT id FROM passkeys WHERE rp_id = 'h' ORDER BY id LIMIT 1",
+                "idx_passkeys_rp",
+            ),
+            (
+                "UPDATE one_time_recovery_codes SET used_at = 1
+                 WHERE code_hash = x'01' AND used_at IS NULL",
+                "sqlite_autoindex_one_time_recovery_codes_1",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter()
+                    .all(|(.., step)| step.contains(index) && !step.contains("TEMP B-TREE")),
+                "{statement}: {plan:?}"
+            );
         }
     }
 
@@ -1827,7 +1957,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 190);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 196);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5373,6 +5503,55 @@ mod tests {
         assert_eq!(stamped, 1);
     }
 
+    // Migration 191 keeps every queued event and every result as a script's.
+    #[tokio::test]
+    async fn sqlite_migration_191_keeps_queued_events_and_results_as_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-queue-handlers.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(190), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, created_at, occurrence)
+             VALUES ('script-event-1', 5, 'NZB_ADDED', 3, 1, 'queued', '{}', 7, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO script_outputs (id, job_id, event, script, seq, raw_bytes, truncated, output, stored_bytes, result_json, status, created_at)
+             VALUES ('script-output-1', 5, 'queue:NZB_ADDED', 'a.sh', 2, 0, 0, x'', 0, '{}', 'succeeded', 7)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let queued: (String, String, Option<i64>, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT run_id, handler, handler_id, attempts, due_at, delivery_id FROM script_event_queue",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            queued,
+            ("script-event-1".into(), "script".into(), None, 0, 0, None)
+        );
+        let result: (String, String, Option<i64>) =
+            sqlx::query_as("SELECT id, handler, handler_id FROM script_outputs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(result, ("script-output-1".into(), "script".into(), None));
+        pool.close().await;
+    }
+
     // Migration 184 drops what was on disk before a torrent, and keeps the
     // torrent as it was.
     #[tokio::test]
@@ -5498,16 +5677,19 @@ mod tests {
                     || hex(output) || '|' || stored_bytes || '|' || result_json || '|'
                     || status || '|' || created_at || '|' || COALESCE(instance_id, 'none')
              FROM script_outputs ORDER BY rowid";
+        // Without the index migration 191 adds to the outputs.
         const INDEXES: &str = "SELECT name || '|' || tbl_name || '|' || COALESCE(sql, 'key')
              FROM sqlite_master
              WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'
+               AND name <> 'script_outputs_target_seq'
                AND tbl_name IN ('script_instances', 'script_instance_inputs',
                                 'script_instance_categories', 'feed_scripts', 'script_outputs')
              ORDER BY name";
+        // Without the webhooks migration 192 adds.
         const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
                     || f.\"to\" || '|' || f.on_delete
              FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
-             WHERE m.type = 'table' ORDER BY 1";
+             WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%' ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

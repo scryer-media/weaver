@@ -33,6 +33,7 @@ pub mod schema_migrations;
 pub use weaver_server_migrations::schema_upgrade;
 pub mod servers;
 pub mod settings;
+pub mod shares;
 pub mod speed_test;
 pub mod support;
 pub mod tags;

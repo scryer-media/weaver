@@ -887,9 +887,8 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               : {}),
             onClick: () => onRowClick?.(entry.id),
             onKeyDown: (event: React.KeyboardEvent) => {
-              if (event.target !== event.currentTarget && disclosure) {
-                return;
-              }
+              // A key pressed on a control in the row is that control's.
+              if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || (disclosure && event.key === " ")) {
                 event.preventDefault();
                 onRowClick?.(entry.id);

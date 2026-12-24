@@ -50,6 +50,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     diskNeedBytes
@@ -107,6 +108,11 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     category: storedCategory
     tags
     outputDir
+    outputShare {
+      host
+      share
+      path
+    }
     createdAt
     completedAt
     deleteOperation {
@@ -314,6 +320,7 @@ export const VERSION_QUERY = gql`
   query Version {
     version
     dismissedConfirmations
+    scriptOffer
   }
 `;
 
@@ -876,6 +883,11 @@ export const JOB_QUERY = gql`
         outcome
         error
         outputDir
+        outputShare {
+          host
+          share
+          path
+        }
         createdAt
       }
       historyItem {
@@ -976,6 +988,11 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         outcome
         error
         outputDir
+        outputShare {
+          host
+          share
+          path
+        }
         createdAt
       }
       historyItem {
@@ -1014,6 +1031,65 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
   }
   ${JOB_TIMELINE_FIELDS}
   ${DOWNLOAD_SUMMARY_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+/** What the TV app's page of a job shows of it: no event log, no providers, and of the summary its counts. */
+const TV_JOB_FIELDS = `
+      queueItem {
+        ...FacadeQueueItemFields
+        outcome
+        error
+        outputDir
+        outputShare {
+          host
+          share
+          path
+        }
+        createdAt
+      }
+      historyItem {
+        ...FacadeHistoryItemFields
+        outcome
+        error
+        failedForMemory
+        archivedAt
+        deleteOperation {
+          action
+          archiveOutcome
+        }
+      }
+      jobTimeline {
+        ...JobTimelineFields
+      }
+      downloadSummary {
+        recovery {
+          sets {
+            blocksReachable
+            damagedSlices
+          }
+        }
+        post {
+          missingArticles
+        }
+      }
+`;
+
+export const TV_JOB_QUERY = gql`
+  query TvJob($id: Int!) {
+    jobDetailSnapshot(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+export const TV_JOB_UPDATES_SUBSCRIPTION = gql`
+  subscription TvJobUpdates($id: Int!) {
+    jobDetailUpdates(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
   ${FACADE_QUEUE_ITEM_FIELDS}
   ${FACADE_HISTORY_ITEM_FIELDS}
 `;
@@ -1754,6 +1830,10 @@ export const CATEGORY_EDITOR_QUERY = gql`
       contentLayout
       incompleteDir
       incompleteOff
+      shareDest {
+        shareId
+        folder
+      }
     }
   }
   ${CATEGORY_FIELDS}
@@ -2885,6 +2965,94 @@ export const START_OIDC_SUBJECT_LINK_MUTATION = gql`
   }
 `;
 
+export const ONE_TIME_CODE_STATUS_QUERY = gql`
+  query OneTimeCodeStatus {
+    oneTimeCodeStatus {
+      enabledAt
+      recoveryCodesLeft
+    }
+  }
+`;
+
+export const START_ONE_TIME_CODES_MUTATION = gql`
+  mutation StartOneTimeCodes {
+    startOneTimeCodes {
+      authenticatorUrl
+      secret
+    }
+  }
+`;
+
+export const CONFIRM_ONE_TIME_CODES_MUTATION = gql`
+  mutation ConfirmOneTimeCodes($code: String!) {
+    confirmOneTimeCodes(code: $code)
+  }
+`;
+
+export const REGENERATE_RECOVERY_CODES_MUTATION = gql`
+  mutation RegenerateRecoveryCodes {
+    regenerateRecoveryCodes
+  }
+`;
+
+export const TURN_OFF_ONE_TIME_CODES_MUTATION = gql`
+  mutation TurnOffOneTimeCodes {
+    turnOffOneTimeCodes
+  }
+`;
+
+export const PASSKEYS_QUERY = gql`
+  query Passkeys($limit: Int!, $offset: Int!) {
+    passkeysAvailable
+    passkeys(limit: $limit, offset: $offset) {
+      id
+      name
+      host
+      addedAt
+      lastUsedAt
+    }
+  }
+`;
+
+export const START_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation StartPasskeyRegistration {
+    startPasskeyRegistration {
+      ceremony
+      options
+    }
+  }
+`;
+
+export const FINISH_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation FinishPasskeyRegistration(
+    $ceremony: String!
+    $credential: JSON!
+    $name: String!
+  ) {
+    finishPasskeyRegistration(
+      ceremony: $ceremony
+      credential: $credential
+      name: $name
+    ) {
+      id
+    }
+  }
+`;
+
+export const RENAME_PASSKEY_MUTATION = gql`
+  mutation RenamePasskey($id: Int!, $name: String!) {
+    renamePasskey(id: $id, name: $name) {
+      id
+    }
+  }
+`;
+
+export const REMOVE_PASSKEY_MUTATION = gql`
+  mutation RemovePasskey($id: Int!) {
+    removePasskey(id: $id)
+  }
+`;
+
 export const OAUTH_CONNECTED_APPS_QUERY = gql`
   query OauthConnectedApps($limit: Int!, $offset: Int!) {
     oauthConnectedApps(limit: $limit, offset: $offset) {
@@ -2901,6 +3069,49 @@ export const OAUTH_CONNECTED_APPS_QUERY = gql`
 export const REVOKE_OAUTH_APP_MUTATION = gql`
   mutation RevokeOauthApp($grantId: Int!) {
     revokeOauthApp(grantId: $grantId)
+  }
+`;
+
+export const OTHER_DEVICES_QUERY = gql`
+  query OtherDevices {
+    otherDevices {
+      enabled
+      devices {
+        id
+        platform
+        lastSeenAt
+      }
+    }
+  }
+`;
+
+export const SET_OTHER_DEVICES_MUTATION = gql`
+  mutation SetOtherDevices($enabled: Boolean!) {
+    setOtherDevices(enabled: $enabled) {
+      enabled
+    }
+  }
+`;
+
+export const REMOVE_PAIRED_DEVICE_MUTATION = gql`
+  mutation RemovePairedDevice($id: Int!) {
+    removePairedDevice(id: $id)
+  }
+`;
+
+export const OPEN_PAIRING_MUTATION = gql`
+  mutation OpenPairing {
+    openPairing {
+      code
+      expiresAt
+      pausedUntil
+    }
+  }
+`;
+
+export const CLOSE_PAIRING_MUTATION = gql`
+  mutation ClosePairing {
+    closePairing
   }
 `;
 

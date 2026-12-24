@@ -1074,6 +1074,7 @@ async fn a_torrent_reads_its_leechers_file_progress_and_seeding_policy() {
         upload_cap: None,
         complete_dir: rig._dir.path().join("complete"),
         categories: vec![CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),
@@ -3349,6 +3350,7 @@ async fn the_torrent_page_walks_the_list_by_its_next_cursor() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -3603,6 +3605,7 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
             upload_cap: None,
             complete_dir: complete.clone(),
             categories: vec![CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),

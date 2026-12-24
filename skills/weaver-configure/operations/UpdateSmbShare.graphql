@@ -1,0 +1,17 @@
+# Write. Changes a saved SMB share. Contacts no server. Scope: ADMIN.
+# name, host, share and username are always sent; any other field left out
+# keeps its value. Needs the operator's yes.
+# Variables: {"id": 1, "input": {"name": "Tower", "host": "tower.lan", "share": "media", "username": "weaver"}}
+mutation UpdateSmbShare($id: Int!, $input: SmbShareInput!) {
+  updateSmbShare(id: $id, input: $input) {
+    id
+    name
+    host
+    port
+    share
+    domain
+    hasPassword
+    requireEncryption
+    verifyUploads
+  }
+}

@@ -238,6 +238,7 @@ fn archive_job_moves_to_history() {
     .unwrap();
 
     let history = JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
@@ -470,6 +471,7 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&sample_job(42)).unwrap();
     let history = JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
@@ -516,6 +518,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
     db.create_active_job(&sample_job(1)).unwrap();
 
     let mut history = JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
@@ -553,6 +556,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
 
 fn finished(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}.nzb"),
@@ -747,6 +751,7 @@ fn max_job_id_all_spans_both_tables() {
     db.create_active_job(&sample_job(5)).unwrap();
 
     let history = JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 10,
         job_hash: None,
@@ -898,6 +903,7 @@ fn archive_job_uses_requested_job_id_for_history_row() {
     db.archive_job(
         JobId(7),
         &JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 999,
             job_hash: None,
@@ -936,6 +942,7 @@ fn late_active_state_writes_noop_after_archive() {
     db.archive_job(
         JobId(1),
         &JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 1,
             job_hash: None,
@@ -1220,6 +1227,7 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
 
     for job_id in [1, 2] {
         let history = JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,
@@ -1548,4 +1556,46 @@ async fn the_files_a_job_left_not_whole_go_with_its_history_row() {
     assert_eq!(among(&asked), ["E04.mkv"]);
     assert!(db.delete_job_history(7).unwrap());
     assert_eq!(stored(), 0);
+}
+
+#[test]
+fn a_send_is_kept_with_its_job_and_leaves_with_it() {
+    use crate::jobs::JobsShareSendPersistenceQueries;
+    use crate::jobs::share_send::{SendCheckpoint, SendingFile, ShareSendRow};
+    let db = Database::open_in_memory().unwrap();
+    let mut send = ShareSendRow {
+        share_id: 4,
+        dest_dir: "Media/Job".into(),
+        file: Some(SendingFile {
+            rel: "sub/film.mkv".into(),
+            checkpoint: Some(SendCheckpoint::new(vec![1, 2, 3]).unwrap()),
+        }),
+        sent: false,
+    };
+    // A job not in the queue gets no row.
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+
+    db.create_active_job(&sample_job(1)).unwrap();
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send.clone()));
+    send.file = None;
+    send.sent = true;
+    db.save_share_send(JobId(1), &send).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), Some(send));
+
+    let output_share = Some(crate::jobs::share_send::OutputShare {
+        share_id: 4,
+        host: "nas.invalid".into(),
+        share: "media".into(),
+        path: "Media/Job".into(),
+    });
+    let mut history = finished(1);
+    history.output_share = output_share.clone();
+    db.archive_job(JobId(1), &history).unwrap();
+    assert_eq!(db.load_share_send(JobId(1)).unwrap(), None);
+    assert_eq!(
+        db.get_job_history(1).unwrap().unwrap().output_share,
+        output_share
+    );
 }

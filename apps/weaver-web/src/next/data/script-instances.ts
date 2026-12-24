@@ -58,6 +58,7 @@ export const QUEUE_EVENTS = [
   "JOB_DOWNLOADED",
   "JOB_DELETED",
   "ROUTE_UP",
+  "JOB_FINISHED",
 ] as const;
 
 export type QueueEvent = (typeof QUEUE_EVENTS)[number];

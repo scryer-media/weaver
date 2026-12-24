@@ -18,7 +18,8 @@ import type { Bandwidth, BandwidthSplitState, Egress } from "@/lib/networking";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { RecordEditor } from "../../components/RecordEditor";
 import { RecordStatus } from "../../components/cards";
-import { SecondaryButton, TextField } from "../../components/controls";
+import { Combobox } from "../../components/Combobox";
+import { SecondaryButton } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import {
   SettingsBlocks,
@@ -612,27 +613,19 @@ export function EgressEditor({
             control: {
               kind: "custom" as const,
               control: (
-                <>
-                  <TextField
-                    label={t("next.networking.egress.sourceAddress")}
-                    list="network-source-addresses"
-                    value={editing.sourceAddress ?? ""}
-                    onChange={(sourceAddress) => patch({ sourceAddress })}
-                    className="w-[268px] max-w-full"
-                  />
-                  <datalist id="network-source-addresses">
-                    {discovered.flatMap((candidate) =>
-                      candidate.addresses.map((address) => (
-                        <option
-                          key={`${candidate.name}:${address}`}
-                          value={address}
-                        >
-                          {candidate.name}
-                        </option>
-                      )),
-                    )}
-                  </datalist>
-                </>
+                <Combobox
+                  label={t("next.networking.egress.sourceAddress")}
+                  suggestions={discovered.flatMap((candidate) =>
+                    candidate.addresses.map((address) => ({
+                      value: address,
+                      note: candidate.name,
+                    })),
+                  )}
+                  value={editing.sourceAddress ?? ""}
+                  onChange={(sourceAddress) => patch({ sourceAddress })}
+                  className="w-[268px]"
+                  testId={testIds.field("source")}
+                />
               ),
             },
           },

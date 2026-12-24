@@ -1736,7 +1736,28 @@ impl Database {
             .map(Self::with_writer)
     }
 
+    /// An in-memory database whose script runtime is told whether scripts
+    /// are offered, in place of asking the platform.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_in_memory_offering_scripts(
+        offer: crate::post_processing::offer::ScriptOffer,
+    ) -> Result<Self, StateError> {
+        let connection =
+            SqlDatabase::open_in_memory(crate::schema_migrations::MigrationMode::Apply)?;
+        Ok(Self::with_writer_and_scripts(
+            connection,
+            crate::post_processing::events::ScriptRuntime::offering(offer),
+        ))
+    }
+
     fn with_writer(connection: SqlDatabase) -> Self {
+        Self::with_writer_and_scripts(connection, Default::default())
+    }
+
+    fn with_writer_and_scripts(
+        connection: SqlDatabase,
+        script_runtime: crate::post_processing::events::ScriptRuntime,
+    ) -> Self {
         let (writer_tx, writer_rx) = mpsc::channel(SQLITE_WRITE_QUEUE_CAPACITY);
         let db = Self {
             connection,
@@ -1751,7 +1772,7 @@ impl Database {
             torrent_history_writes: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             nzb_parses: Arc::default(),
-            script_runtime: Arc::new(crate::post_processing::events::ScriptRuntime::default()),
+            script_runtime: Arc::new(script_runtime),
             writer_tx,
             checkpoint_shutdown: watch::channel(false).0,
             checkpoint_failures: Arc::new(watch::channel(BTreeMap::new()).0),

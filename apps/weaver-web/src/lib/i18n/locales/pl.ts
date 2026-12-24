@@ -58,6 +58,7 @@ const pl: LocaleDictionary = {
   "status.postProcessing": "Przetwarzanie końcowe",
   "status.awaitingQueueScripts": "Oczekiwanie na skrypty kolejki",
   "status.moving": "Przenoszenie",
+  "status.sending": "Wysyłanie do udziału",
   "status.complete": "Ukończone",
   "status.failed": "Nieudane",
   "status.paused": "Wstrzymane",
@@ -67,6 +68,7 @@ const pl: LocaleDictionary = {
   "phase.repairing": "Naprawianie",
   "phase.extracting": "Rozpakowywanie",
   "phase.moving": "Przenoszenie",
+  "phase.sending": "Wysyłanie do udziału",
 
   // Actions
   "action.pause": "Wstrzymaj",

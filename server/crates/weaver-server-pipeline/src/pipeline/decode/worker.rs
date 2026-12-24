@@ -78,7 +78,10 @@ impl Pipeline {
             !is_terminal_status(&state.status)
                 && !matches!(
                     state.status,
-                    JobStatus::Moving | JobStatus::QueuedPostProcessing | JobStatus::PostProcessing
+                    JobStatus::Moving
+                        | JobStatus::Sending
+                        | JobStatus::QueuedPostProcessing
+                        | JobStatus::PostProcessing
                 )
         })
     }

@@ -19,14 +19,19 @@ use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
-    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LoginAuthCache, OidcProviderQueries,
-    OidcSignInPage, SignInMethod, derive_browser_csrf_token, generate_browser_session_secret,
-    hash_api_key, verify_password,
+    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, CodeCheck, LAST_SEEN_INTERVAL_SECS,
+    LoginAuthCache, OidcProviderQueries, OidcSignInPage, OneTimeCodeRefusal, OneTimeCodes,
+    PairedDevice, PairedDeviceQueries, Passkeys, SignInMethod, derive_browser_csrf_token,
+    generate_browser_session_secret, hash_api_key, verify_password,
 };
-use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
 pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
 pub(super) const SESSION_COOKIE_NAME: &str = "weaver_session";
+// Set by the Android app on its own web view, never by the server.
+pub(super) const DEVICE_COOKIE_NAME: &str = "weaver_device";
+// Handed to a device when it is paired, and good until it is removed.
+pub(super) const PAIRED_COOKIE_NAME: &str = "weaver_paired";
 pub(super) const LOGIN_MAX_FAILURES: usize = 5;
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_LIMITER_MAX_KEYS: usize = 1024;
@@ -251,7 +256,7 @@ pub(super) fn epoch_seconds() -> i64 {
         .as_secs() as i64
 }
 
-pub(super) fn hash_to_hex(hash: [u8; 32]) -> String {
+pub(crate) fn hash_to_hex(hash: [u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(64);
     for byte in hash {
@@ -279,6 +284,90 @@ pub(super) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> 
         .flat_map(|value| value.split(';'))
         .map(str::trim)
         .find_map(|cookie| cookie.strip_prefix(&prefix).map(|value| value.to_string()))
+}
+
+// The device cookie of a request, when it is the token this server drew at
+// this start.
+fn device_token(security: &RuntimeSecurityConfig, headers: &HeaderMap) -> Option<String> {
+    let verifier = match &security.device_session {
+        DeviceSession::Off | DeviceSession::Unavailable => return None,
+        DeviceSession::Open { verifier } => verifier,
+    };
+    extract_cookie(headers, DEVICE_COOKIE_NAME)
+        .filter(|cookie| jwt::service::verify_browser_csrf_token(cookie, verifier))
+}
+
+// Whether a request comes from the Android app this server runs in.
+fn is_device_request(
+    security: &RuntimeSecurityConfig,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    security.admits_device_from(peer, headers) && device_token(security, headers).is_some()
+}
+
+// The paired device a request's cookie names, and that cookie, while other
+// devices are allowed.
+async fn paired_device(
+    db: &Database,
+    security: &RuntimeSecurityConfig,
+    headers: &HeaderMap,
+) -> Option<(String, PairedDevice)> {
+    if !security.other_devices_allowed() {
+        return None;
+    }
+    let token = extract_cookie(headers, PAIRED_COOKIE_NAME)?;
+    let token_hash = hash_api_key(&token);
+    let db = db.clone();
+    let device = tokio::task::spawn_blocking(move || db.paired_device(&token_hash))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()?;
+    Some((token, device))
+}
+
+// Records that a paired device is in use, at most once per interval.
+fn queue_touch_paired_device(db: &Database, device: &PairedDevice) {
+    let now = epoch_seconds();
+    if now - device.last_seen_at < LAST_SEEN_INTERVAL_SECS {
+        return;
+    }
+    let (db, id) = (db.clone(), device.id);
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = db.touch_paired_device(id, now) {
+            tracing::warn!(%error, "a paired device's last use could not be stored");
+        }
+    });
+}
+
+// Whether a request with the device cookie, or a paired device's, comes from
+// a page of this listener. There is no stored session to name an origin, so an
+// Origin is held to the host the request was sent to.
+fn device_origin_matches(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return device_write_origin_matches(headers);
+    }
+    same_origin_request(headers)
+}
+
+// The same for a change, which has to name its Origin.
+pub(super) fn device_write_origin_matches(headers: &HeaderMap) -> bool {
+    let host = super::routes::host_header_authority(headers).ok().flatten();
+    host.is_some_and(|host| {
+        canonical_browser_origin(headers).is_ok_and(|origin| origin_host_matches(&origin, &host))
+    })
+}
+
+// The device session's proof for changes. One-way, so it does not give the
+// token away.
+fn device_csrf_token(token: &str) -> String {
+    derive_browser_csrf_token(token, &hash_api_key("weaver-device-csrf-v1"))
+}
+
+// The same for a paired device.
+pub(super) fn paired_csrf_token(token: &str) -> String {
+    derive_browser_csrf_token(token, &hash_api_key("weaver-paired-csrf-v1"))
 }
 
 fn explicit_api_key(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
@@ -425,6 +514,36 @@ pub(super) async fn resolve_caller(
             });
         }
         return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    if let BrowserSessionPolicy::TrustedPeer(peer) = browser_session
+        && is_device_request(security, peer, headers)
+    {
+        if !device_origin_matches(headers) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(ResolvedCaller {
+            scope: CallerScope::Admin,
+            identity: CallerIdentity::Device,
+        });
+    }
+
+    if let BrowserSessionPolicy::TrustedPeer(peer) = browser_session {
+        // Nothing a browser can hold counts for another device while the app
+        // takes none.
+        if security.refuses_other_device(peer) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if let Some((_, device)) = paired_device(db, security, headers).await {
+            if !device_origin_matches(headers) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            queue_touch_paired_device(db, &device);
+            return Ok(ResolvedCaller {
+                scope: CallerScope::Admin,
+                identity: CallerIdentity::PairedDevice(device.id),
+            });
+        }
     }
 
     // The authenticated policy uses an opaque, persisted browser credential;
@@ -582,7 +701,12 @@ pub(super) async fn enforce_browser_csrf(
     if !request.method().is_safe()
         && !matches!(
             path,
-            "/api/login" | "/api/auth/setup" | "/auth/oidc/backchannel-logout"
+            "/api/login"
+                | "/api/pair"
+                | "/api/auth/setup"
+                | "/api/auth/passkey/start"
+                | "/api/auth/passkey/finish"
+                | "/auth/oidc/backchannel-logout"
         )
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
@@ -603,10 +727,21 @@ pub(super) async fn validate_browser_csrf(
     security: &RuntimeSecurityConfig,
     headers: &HeaderMap,
 ) -> Result<(), StatusCode> {
-    if !security.authenticated_access_mode() || extract_session_cookie(headers).is_none() {
+    if !security.authenticated_access_mode() {
         return Ok(());
     }
-    let token = extract_session_cookie(headers).ok_or(StatusCode::FORBIDDEN)?;
+    // The proof of a caller with no stored session: the app, or a device
+    // paired with it.
+    let unstored = match device_token(security, headers) {
+        Some(token) => Some(device_csrf_token(&token)),
+        None => paired_device(db, security, headers)
+            .await
+            .map(|(token, _)| paired_csrf_token(&token)),
+    };
+    let session = extract_session_cookie(headers);
+    if unstored.is_none() && session.is_none() {
+        return Ok(());
+    }
     let mut csrf_headers = headers.get_all("x-weaver-csrf").iter();
     let csrf = csrf_headers
         .next()
@@ -616,6 +751,14 @@ pub(super) async fn validate_browser_csrf(
     if csrf_headers.next().is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
+    if let Some(proof) = unstored {
+        let expected = hash_to_hex(hash_api_key(&proof));
+        return (device_write_origin_matches(headers)
+            && jwt::service::verify_browser_csrf_token(csrf, &expected))
+        .then_some(())
+        .ok_or(StatusCode::FORBIDDEN);
+    }
+    let token = session.ok_or(StatusCode::FORBIDDEN)?;
     let hash = hash_to_hex(hash_api_key(&token));
     let db = db.clone();
     let session =
@@ -642,6 +785,9 @@ pub(super) struct LoginRequest {
     password: String,
     #[serde(default)]
     remember: bool,
+    // A one-time code or a recovery code.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 // A browser session to open, whichever way the person signed in.
@@ -687,7 +833,7 @@ pub(super) async fn open_browser_session(
     let stored = tokio::task::spawn_blocking(move || {
         db.create_browser_session(&session)?;
         match session.sign_in {
-            SignInMethod::Password => Ok(true),
+            SignInMethod::Password | SignInMethod::Passkey => Ok(true),
             // Read after the session is stored: removing the provider either
             // ends this session itself, or is seen here.
             SignInMethod::Oidc { .. } => {
@@ -696,6 +842,12 @@ pub(super) async fn open_browser_session(
                     db.revoke_browser_session(&session.token_hash, now)?;
                 }
                 Ok::<_, weaver_server_core::StateError>(kept)
+            }
+            // The app's session is the token it holds, and a paired device's
+            // its own row: neither is a stored session.
+            SignInMethod::Device | SignInMethod::Paired => {
+                db.revoke_browser_session(&session.token_hash, now)?;
+                Ok(false)
             }
         }
     })
@@ -710,6 +862,68 @@ pub(super) async fn open_browser_session(
         Err(error) => {
             tracing::error!(%error, "browser session task failed");
             None
+        }
+    }
+}
+
+// What a browser that signed in gets, whichever way it did.
+pub(super) fn signed_in_answer(opened: OpenedSession, remembered: bool) -> Response {
+    let OpenedSession { cookie, csrf } = opened;
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
+    )
+        .into_response()
+}
+
+// Checks the code sent with a right password. `None` when it could not be
+// checked, which signs nobody in.
+async fn check_one_time_code(
+    db: &Database,
+    one_time_codes: OneTimeCodes,
+    code: Option<String>,
+) -> Option<CodeCheck> {
+    let db = db.clone();
+    let checked =
+        tokio::task::spawn_blocking(move || one_time_codes.check_sign_in(&db, code.as_deref()))
+            .await;
+    match checked {
+        Ok(Ok(check)) => Some(check),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "one-time code could not be checked");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "one-time code task failed");
+            None
+        }
+    }
+}
+
+// Whether a browser on the page that asks has a passkey to sign in with.
+async fn passkey_offered(
+    db: &Database,
+    passkeys: Option<Passkeys>,
+    security: &RuntimeSecurityConfig,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    let Some((passkeys, origin)) =
+        passkeys.zip(peer.and_then(|peer| super::oidc::asking_origin(security, peer, headers)))
+    else {
+        return false;
+    };
+    let db = db.clone();
+    match tokio::task::spawn_blocking(move || passkeys.offered(&db, &origin)).await {
+        Ok(Ok(offered)) => offered,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "passkeys could not be read");
+            false
+        }
+        Err(error) => {
+            tracing::error!(%error, "passkey task failed");
+            false
         }
     }
 }
@@ -738,6 +952,10 @@ enum LoginRefusal {
     NotEnabled,
     PasswordLoginDisabled,
     InvalidPassword,
+    // The password is right. This and the next say that one-time codes are on,
+    // so neither is ever given before that.
+    OneTimeCodeRequired,
+    OneTimeCodeInvalid,
 }
 
 impl LoginRefusal {
@@ -748,6 +966,8 @@ impl LoginRefusal {
             Self::NotEnabled => "LOGIN_NOT_ENABLED",
             Self::PasswordLoginDisabled => "PASSWORD_LOGIN_DISABLED",
             Self::InvalidPassword => "INVALID_PASSWORD",
+            Self::OneTimeCodeRequired => "ONE_TIME_CODE_REQUIRED",
+            Self::OneTimeCodeInvalid => OneTimeCodeRefusal::CodeInvalid.code(),
         }
     }
 
@@ -758,6 +978,8 @@ impl LoginRefusal {
             Self::NotEnabled => "login is not enabled",
             Self::PasswordLoginDisabled => "password sign-in is turned off",
             Self::InvalidPassword => "invalid credentials",
+            Self::OneTimeCodeRequired => "a one-time code is required",
+            Self::OneTimeCodeInvalid => OneTimeCodeRefusal::CodeInvalid.message(),
         }
     }
 
@@ -776,6 +998,8 @@ pub(super) async fn login_handler(
     Extension(db): Extension<Database>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(login_limiter): Extension<LoginRateLimiter>,
+    // Only a test sets its own, for the clock.
+    one_time_codes: Option<Extension<OneTimeCodes>>,
     Extension(security): Extension<RuntimeSecurityConfig>,
     Extension(base_url): Extension<super::assets::BaseUrl>,
     Json(body): Json<LoginRequest>,
@@ -844,11 +1068,30 @@ pub(super) async fn login_handler(
         return LoginRefusal::InvalidPassword.answer(StatusCode::UNAUTHORIZED);
     }
 
+    let one_time_codes = one_time_codes.map_or_default(|Extension(codes)| codes);
+    match check_one_time_code(&db, one_time_codes, body.code).await {
+        Some(CodeCheck::NotNeeded | CodeCheck::Accepted) => {}
+        // No attempt yet: it counts neither as a failure nor as a success.
+        Some(CodeCheck::Missing) => {
+            return LoginRefusal::OneTimeCodeRequired.answer(StatusCode::UNAUTHORIZED);
+        }
+        Some(CodeCheck::Refused) => {
+            login_limiter.record_failure(&body.username, &client_id);
+            return LoginRefusal::OneTimeCodeInvalid.answer(StatusCode::UNAUTHORIZED);
+        }
+        None => {
+            return super::status_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the one-time code could not be checked",
+            );
+        }
+    }
+
     login_limiter.record_success(&body.username, &client_id);
     if let Some((origin, secure)) = browser_binding {
         let remembered =
             body.remember && security.remembered_client_allowed(Some(peer_addr), &headers);
-        let Some(OpenedSession { cookie, csrf }) = open_browser_session(
+        let Some(opened) = open_browser_session(
             &db,
             &creds.jwt_secret,
             &base_url.0,
@@ -867,12 +1110,7 @@ pub(super) async fn login_handler(
                 "could not create browser session",
             );
         };
-        return (
-            StatusCode::OK,
-            [(header::SET_COOKIE, cookie)],
-            Json(serde_json::json!({ "ok": true, "csrfToken": csrf, "remembered": remembered })),
-        )
-            .into_response();
+        return signed_in_answer(opened, remembered);
     }
     let effective_auth = creds.clone();
 
@@ -1581,12 +1819,22 @@ pub(super) async fn logout_handler(
         && let Some(token) = extract_session_cookie(&headers)
     {
         let token_hash = hash_to_hex(hash_api_key(&token));
+        let db = db.clone();
         revoked = matches!(
             tokio::task::spawn_blocking(move || {
                 db.revoke_browser_session(&token_hash, epoch_seconds())
             })
             .await,
             Ok(Ok(()))
+        );
+    }
+    // A paired device that signs out is a paired device no more.
+    let paired = paired_device(&db, &security, &headers).await;
+    let was_paired = paired.is_some();
+    if let Some((_, device)) = paired {
+        revoked &= matches!(
+            tokio::task::spawn_blocking(move || db.delete_paired_device(device.id)).await,
+            Ok(Ok(_))
         );
     }
     let secure = if security.secure_cookies
@@ -1625,6 +1873,15 @@ pub(super) async fn logout_handler(
             .parse()
             .expect("session expiry cookie is valid"),
     );
+    if was_paired {
+        let expired = format!(
+            "{PAIRED_COOKIE_NAME}=; Path={path}; HttpOnly; SameSite=Strict; Max-Age=0{secure}"
+        );
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            expired.parse().expect("paired expiry cookie is valid"),
+        );
+    }
     response
 }
 
@@ -1652,10 +1909,19 @@ pub(super) async fn require_fresh_admin(
     if !caller.scope.is_admin() {
         return Err(super::Refused::Scope);
     }
-    if !request_auth.security.authenticated_access_mode()
-        || matches!(&caller.identity, CallerIdentity::ApiKey(_))
-    {
+    if !request_auth.security.authenticated_access_mode() {
         return Ok(caller);
+    }
+    match &caller.identity {
+        // The app this server runs in has no password to have typed.
+        // Nor has a device paired with it.
+        CallerIdentity::ApiKey(_) | CallerIdentity::Device | CallerIdentity::PairedDevice(_) => {
+            return Ok(caller);
+        }
+        CallerIdentity::Jwt(_)
+        | CallerIdentity::Local(_)
+        | CallerIdentity::ScriptRun(_)
+        | CallerIdentity::OauthGrant(_) => {}
     }
     let Some(token) = extract_session_cookie(headers) else {
         return Err(super::Refused::Caller(StatusCode::UNAUTHORIZED));
@@ -1802,6 +2068,27 @@ pub(super) async fn csrf_handler(
 ) -> Response {
     if !security.authenticated_access_mode() {
         return super::status_error_response(StatusCode::NOT_FOUND, "not available");
+    }
+    let unstored = if is_device_request(&security, Some(peer_addr), &headers) {
+        device_token(&security, &headers).map(|token| device_csrf_token(&token))
+    } else {
+        paired_device(&db, &security, &headers)
+            .await
+            .map(|(token, _)| paired_csrf_token(&token))
+    };
+    if let Some(proof) = unstored {
+        if !device_origin_matches(&headers) {
+            return super::coded_error_response(
+                StatusCode::FORBIDDEN,
+                super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+                "browser verification required",
+            );
+        }
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "csrfToken": proof })),
+        )
+            .into_response();
     }
     let Some(token) = extract_session_cookie(&headers) else {
         return super::coded_error_response(
@@ -2034,7 +2321,7 @@ mod tests {
                 Extension(ApiKeyCache::default()),
                 Extension(cache.clone()),
                 Extension(security.clone()),
-                (None, None),
+                (None, None, None),
                 Some(Extension(ConnectInfo(peer))),
                 headers.clone(),
             )
@@ -2495,22 +2782,28 @@ pub(super) fn legacy_setup_available(security: &RuntimeSecurityConfig) -> bool {
             .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
+// What the status answer reads when the instance has it: the setup
+// challenge, the saved appearance and the passkey service.
+type StatusExtras = (
+    Option<Extension<super::setup_code::SetupChallenge>>,
+    Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
+    Option<Extension<Passkeys>>,
+);
+
 pub(super) async fn auth_status_handler(
     Extension(db): Extension<Database>,
     Extension(api_key_cache): Extension<ApiKeyCache>,
     Extension(auth_cache): Extension<LoginAuthCache>,
     Extension(security): Extension<RuntimeSecurityConfig>,
-    (challenge, appearance): (
-        Option<Extension<super::setup_code::SetupChallenge>>,
-        Option<Extension<weaver_server_api::settings::appearance::AppearanceStore>>,
-    ),
+    (challenge, appearance, passkeys): StatusExtras,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
     let creds = auth_cache.snapshot();
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let mut device_session = false;
     let login_authenticated = if security.authenticated_access_mode() {
-        resolve_caller(
+        let caller = resolve_caller(
             &db,
             &auth_cache,
             &api_key_cache,
@@ -2519,8 +2812,11 @@ pub(super) async fn auth_status_handler(
             BrowserSessionPolicy::TrustedPeer(peer),
             &headers,
         )
-        .await
-        .is_ok()
+        .await;
+        device_session = caller
+            .as_ref()
+            .is_ok_and(|caller| caller.identity == CallerIdentity::Device);
+        caller.is_ok()
     } else if let Some(creds) = creds.as_ref() {
         if let Some(token) = extract_jwt_cookie(&headers) {
             jwt::verify_jwt(&token, &creds.jwt_secret).is_ok()
@@ -2556,11 +2852,16 @@ pub(super) async fn auth_status_handler(
                     .is_some_and(weaver_server_core::security::ip_is_loopback)
         };
 
-    // The provider signs in only where there is a login to stand in for.
-    let sign_in = if security.authenticated_access_mode() && creds.is_some() {
-        sign_in_page(&db).await
+    // The provider and a passkey sign in only where there is a login to stand
+    // in for.
+    let (sign_in, passkey) = if security.authenticated_access_mode() && creds.is_some() {
+        let passkeys = passkeys.map(|Extension(passkeys)| passkeys);
+        tokio::join!(
+            sign_in_page(&db),
+            passkey_offered(&db, passkeys, &security, peer, &headers),
+        )
     } else {
-        None
+        (None, false)
     };
     let password_login = sign_in.as_ref().is_none_or(|page| page.password_login);
     let provider = sign_in.and_then(|page| page.provider);
@@ -2569,10 +2870,16 @@ pub(super) async fn auth_status_handler(
         "enabled": creds.is_some(),
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
+        // The Android app's own window, which has nothing to sign in to or
+        // out of.
+        "deviceSession": device_session,
+        // A browser with no access is shown where to enter the app's code.
+        "pairing": !login_authenticated && security.other_devices_allowed(),
         "setupRequired": setup_required,
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
         "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),
         "passwordLogin": password_login,
+        "passkey": passkey,
     });
     // Only a browser about to run the first-run wizard is told how this
     // deployment is packaged. This endpoint is unauthenticated, so a

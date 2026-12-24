@@ -222,7 +222,7 @@ export const RailShortcuts = memo(function RailShortcuts({
           <span className="truncate">{t("next.shell.social")}</span>
         </button>
         {socialOpen ? (
-          <div className="absolute right-0 bottom-full z-30 w-40 pb-1.5 lg:right-auto lg:bottom-0 lg:left-full lg:pb-0 lg:pl-1.5">
+          <div className="absolute right-0 bottom-full z-30 w-40 pb-1.5 wv-rail:right-auto wv-rail:bottom-0 wv-rail:left-full wv-rail:pb-0 wv-rail:pl-1.5">
             <div
               id={socialId}
               role="menu"

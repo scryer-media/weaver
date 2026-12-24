@@ -419,7 +419,9 @@ impl SpeedTestService {
             | Consumer::Outbound
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
-            | Consumer::Torrent(_) => None,
+            | Consumer::Torrent(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => None,
         };
         let consumer_name = runtime
             .network
@@ -440,6 +442,8 @@ impl SpeedTestService {
                 Consumer::Torrent(TorrentScope::TrackerRule(id)) => {
                     format!("torrent tracker rule {id}")
                 }
+                Consumer::Share(id) => format!("SMB share {id}"),
+                Consumer::ShareDiscovery => "SMB server search".into(),
             });
 
         let policy = match &request.route {
@@ -704,7 +708,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             | Consumer::Outbound
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
-            | Consumer::Torrent(_),
+            | Consumer::Torrent(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery,
         ) => Err(NetworkRefusal::SpeedTestUsenetNeedsServer.into()),
         (
             SpeedTestKind::Torrent { .. },
@@ -713,7 +719,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             | Consumer::Rss(_)
             | Consumer::Outbound
             | Consumer::SignIn
-            | Consumer::CrossSeedSearch,
+            | Consumer::CrossSeedSearch
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery,
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {
@@ -1545,9 +1553,9 @@ async fn execute(
             .await
             .ok();
             let buffer_profile = weaver_nntp::connection::NntpBufferProfile::adaptive(
-                memory
-                    .map(|memory| memory.cgroup_limit.unwrap_or(memory.available_bytes))
-                    .unwrap_or(0),
+                memory.map_or(0, |memory| {
+                    weaver_server_base::runtime::memory_plan::nntp_sizing_memory_bytes(&memory)
+                }),
                 usize::from(connections),
             );
             let runtime = match inner.runtime() {

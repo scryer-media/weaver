@@ -9,6 +9,7 @@ use weaver_server_core::rss::RssQueries;
 use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found};
 use crate::jobs::types::MetadataInput;
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::post_processing::mutation::require_scripts_offered;
 use crate::rss::RssService;
 use crate::rss::types::{
     RssFeed, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
@@ -42,6 +43,13 @@ impl RssMutation {
         validate_feed_input(&input)?;
         check_feed_name(&input.name, None)?;
         check_template_input(&[], input.default_metadata.as_deref())?;
+        if input
+            .scripts
+            .as_deref()
+            .is_some_and(|scripts| !scripts.is_empty())
+        {
+            require_scripts_offered(ctx.data::<Database>()?)?;
+        }
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -118,6 +126,13 @@ impl RssMutation {
                     &existing.default_metadata,
                     input.default_metadata.as_deref(),
                 )?;
+                if input
+                    .scripts
+                    .as_ref()
+                    .is_some_and(|scripts| *scripts != existing.scripts)
+                {
+                    require_scripts_offered(&db)?;
+                }
                 let row = rss_feed_row_from_update(existing, input);
                 weaver_server_core::post_processing::feed::validate_feed_script_selection(
                     &db,

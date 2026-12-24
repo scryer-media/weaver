@@ -720,6 +720,13 @@ pub struct JobInfo {
     pub disk_need_bytes: Option<u64>,
     #[serde(skip)]
     pub disk_free_bytes: Option<u64>,
+    // What the job's send to its share waits for, while it waits. Kept in
+    // memory only, never stored.
+    #[serde(skip)]
+    pub send_wait: Option<crate::jobs::share_send::SendWait>,
+    // Where on a share the job's files are, once they are there.
+    #[serde(default)]
+    pub output_share: Option<crate::jobs::share_send::OutputShare>,
     // Wall-clock creation time (Unix epoch milliseconds).
     pub created_at_epoch_ms: f64,
 }
@@ -765,6 +772,8 @@ impl std::fmt::Debug for JobInfo {
             download_retry_at_epoch_ms,
             disk_need_bytes,
             disk_free_bytes,
+            send_wait,
+            output_share,
             created_at_epoch_ms,
         } = self;
         f.debug_struct("JobInfo")
@@ -820,6 +829,8 @@ impl std::fmt::Debug for JobInfo {
             .field("download_retry_at_epoch_ms", download_retry_at_epoch_ms)
             .field("disk_need_bytes", disk_need_bytes)
             .field("disk_free_bytes", disk_free_bytes)
+            .field("send_wait", send_wait)
+            .field("output_share", output_share)
             .field("created_at_epoch_ms", created_at_epoch_ms)
             .finish()
     }

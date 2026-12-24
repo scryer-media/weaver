@@ -39,6 +39,15 @@ use weaver_server_core::{
     SchedulerError, SchedulerHandle,
 };
 
+#[cfg(test)]
+use super::facade_shared::MAX_SUBMITTED_CATEGORY_BYTES;
+pub(crate) use super::facade_shared::ended_queue_jobs;
+use super::facade_shared::{
+    HISTORY_STAGE_KINDS, HistoryTimings, SUBMITTED_CATEGORY_FOR_KEY, SUBMITTED_CATEGORY_KEY,
+    append_rejection_kind, failure_kind_for, history_timings, implied_failure_kind,
+    record_submitted_category, release_name, reported_category,
+};
+
 #[derive(Clone)]
 pub(super) struct NzbgetFacadeContext {
     db: Database,
@@ -1291,23 +1300,6 @@ fn append_refused(release: &str, error: RpcError) -> RpcError {
     error
 }
 
-fn append_rejection_kind(error: &SubmitNzbError) -> &'static str {
-    match error {
-        SubmitNzbError::Parse(_) => "parse",
-        SubmitNzbError::Empty => "empty",
-        SubmitNzbError::Save(_) => "save",
-        SubmitNzbError::Upload(_) => "upload",
-        SubmitNzbError::Scheduler(_) => "scheduler",
-        SubmitNzbError::State(_) => "state",
-        SubmitNzbError::Fetch(_) => "fetch",
-        SubmitNzbError::NotXml => "not xml",
-        SubmitNzbError::Invalid(_) => "invalid",
-        SubmitNzbError::InvalidCategory(_) => "invalid category",
-        SubmitNzbError::DuplicateBlocked { .. } => "duplicate",
-        SubmitNzbError::IdempotencyConflict { .. } => "idempotency conflict",
-    }
-}
-
 fn append_rejection_result(release: &str, error: SubmitNzbError) -> Result<Value, RpcError> {
     let kind = append_rejection_kind(&error);
     if matches!(error, SubmitNzbError::DuplicateBlocked { .. }) {
@@ -1927,15 +1919,6 @@ async fn post_started_at(ctx: &NzbgetFacadeContext, ids: Vec<u64>) -> HashMap<u6
         .collect()
 }
 
-fn nzbget_release_name<'a>(original_title: &'a str, fallback_name: &'a str) -> &'a str {
-    let original_title = original_title.trim();
-    if original_title.is_empty() {
-        fallback_name
-    } else {
-        original_title
-    }
-}
-
 fn nzbget_group(
     item: &QueueItem,
     category: &str,
@@ -1966,7 +1949,7 @@ fn nzbget_group(
     let output_dir = item.output_dir.clone().unwrap_or_default();
     let post_info = post_progress_info(item, post_started_at);
     let critical_health = critical_health(item);
-    let release_name = nzbget_release_name(&item.original_title, &item.name);
+    let release_name = release_name(&item.original_title, &item.name);
 
     let mut group = json!({
         "FirstID": item.id,
@@ -2068,10 +2051,19 @@ fn post_progress_info(item: &QueueItem, post_started_at: Option<i64>) -> PostPro
             stage_time_sec: 0,
         };
     };
-    let progress = phase.and_then(|phase| {
+    // A send to a share is the last stretch of the move, so its figures
+    // stand for it once there are any.
+    let entry_of = |phase| {
         item.phase_progress
             .iter()
             .find(|entry| entry.phase == phase)
+    };
+    let progress = phase.and_then(|phase| match phase {
+        QueuePhase::Moving => entry_of(QueuePhase::Sending).or_else(|| entry_of(phase)),
+        QueuePhase::Downloading
+        | QueuePhase::Repairing
+        | QueuePhase::Extracting
+        | QueuePhase::Sending => entry_of(phase),
     });
     let stage_progress = progress
         .map(|entry| (entry.progress_percent.clamp(0.0, 100.0) * 10.0) as u64)
@@ -2149,104 +2141,11 @@ fn critical_health_of(total_bytes: u64, optional_recovery_bytes: u64) -> u64 {
     }
 }
 
-// The category string an NZBGet client submitted, kept beside the canonical
-// category it resolved to. NZBGet clients match their downloads by exact,
-// case-sensitive category equality, so the facade reports the string the
-// client sent while routing keeps using the configured category. The second
-// key pins which canonical category the label belongs to: once the job is
-// recategorised by any other path the label no longer speaks for it.
-const SUBMITTED_CATEGORY_KEY: &str = "weaver.nzbget.category";
-const SUBMITTED_CATEGORY_FOR_KEY: &str = "weaver.nzbget.category_for";
-
-// Longest submitted label kept, in bytes. `listfiles` repeats the label once
-// per file, so its size multiplies by the job's file count. Real labels such
-// as `tv` or `movies-uhd` are far shorter.
-const MAX_SUBMITTED_CATEGORY_BYTES: usize = 256;
-
-// Replace the submitted-category label in `metadata` for a job whose
-// canonical category is `canonical`. A label equal to the canonical name
-// needs no entry. A longer label is cut to `MAX_SUBMITTED_CATEGORY_BYTES` on a
-// character boundary.
-fn record_submitted_category(
-    metadata: &mut Vec<(String, String)>,
-    submitted: Option<&str>,
-    canonical: Option<&str>,
-) {
-    metadata.retain(|(key, _)| key != SUBMITTED_CATEGORY_KEY && key != SUBMITTED_CATEGORY_FOR_KEY);
-    let submitted = submitted
-        .map(|value| {
-            let value = value.trim();
-            let mut end = value.len().min(MAX_SUBMITTED_CATEGORY_BYTES);
-            while !value.is_char_boundary(end) {
-                end -= 1;
-            }
-            value[..end].trim_end()
-        })
-        .filter(|value| !value.is_empty());
-    if let (Some(submitted), Some(canonical)) = (submitted, canonical)
-        && submitted != canonical
-    {
-        metadata.push((SUBMITTED_CATEGORY_KEY.to_string(), submitted.to_string()));
-        metadata.push((
-            SUBMITTED_CATEGORY_FOR_KEY.to_string(),
-            canonical.to_string(),
-        ));
-    }
-}
-
-// The category the facade reports for a job: the string the client
-// submitted when it still belongs to the job's category, otherwise the
-// canonical category.
-fn reported_category(category: Option<&str>, metadata: &[(String, String)]) -> String {
-    if weaver_server_core::history::attributes::set_apart(metadata) {
-        return weaver_server_core::torrents::model::reported_category(
-            category.map(Into::into),
-            Some(&weaver_server_core::torrents::model::CrossSeed::SET_APART),
-        )
-        .unwrap_or_default()
-        .into_owned();
-    }
-    let lookup = |wanted: &str| {
-        metadata
-            .iter()
-            .rev()
-            .find(|(key, _)| key == wanted)
-            .map(|(_, value)| value.as_str())
-    };
-    match (
-        category,
-        lookup(SUBMITTED_CATEGORY_KEY),
-        lookup(SUBMITTED_CATEGORY_FOR_KEY),
-    ) {
-        (Some(category), Some(label), Some(owner)) if owner == category => label.to_string(),
-        (category, _, _) => category.unwrap_or_default().to_string(),
-    }
-}
-
 fn attribute_value(attributes: &[Attribute], key: &str) -> Option<String> {
     attributes
         .iter()
         .find(|attribute| attribute.key.eq_ignore_ascii_case(key))
         .map(|attribute| attribute.value.clone())
-}
-
-// The queue's rows that read as completed or failed, in queue order, as a
-// listing copies them. Only the rows the queue keeps as possibly ended are
-// visited, each classified as any row is.
-pub(crate) fn ended_queue_jobs(
-    inner: &weaver_server_core::pipeline::queue::QueueInner,
-) -> Vec<weaver_server_core::JobInfo> {
-    inner
-        .ended_rows()
-        .filter_map(|row| {
-            let view = row.view(&inner.globals);
-            matches!(
-                queue_item_state(QueueStateFacts::of_view(&view)),
-                QueueItemState::Completed | QueueItemState::Failed
-            )
-            .then(|| view.list_info())
-        })
-        .collect()
 }
 
 async fn history(
@@ -2443,79 +2342,6 @@ async fn history(
     Ok(Value::Array(items))
 }
 
-// Stage-boundary event kinds consulted for history duration fields.
-const HISTORY_STAGE_KINDS: &[&str] = &[
-    "DownloadStarted",
-    "DownloadFinished",
-    "JobVerificationStarted",
-    "JobVerificationComplete",
-    "VerificationStarted",
-    "VerificationComplete",
-    "RepairStarted",
-    "RepairComplete",
-    "RepairFailed",
-    "ExtractionReady",
-    "ExtractionComplete",
-    "ExtractionFailed",
-    "MoveToCompleteStarted",
-    "MoveToCompleteFinished",
-];
-
-#[derive(Debug, Clone, Copy, Default)]
-struct HistoryTimings {
-    download_sec: u64,
-    par_sec: u64,
-    repair_sec: u64,
-    unpack_sec: u64,
-    post_total_sec: u64,
-}
-
-// Derive NZBGet-style stage durations from per-kind (min,max) event
-// timestamp bounds. Bounds are epoch milliseconds; results are seconds.
-fn history_timings(bounds: Option<&Vec<(String, i64, i64)>>) -> HistoryTimings {
-    let Some(bounds) = bounds else {
-        return HistoryTimings::default();
-    };
-    let first = |kinds: &[&str]| {
-        bounds
-            .iter()
-            .filter(|(kind, _, _)| kinds.contains(&kind.as_str()))
-            .map(|(_, first_ts, _)| *first_ts)
-            .min()
-    };
-    let last = |kinds: &[&str]| {
-        bounds
-            .iter()
-            .filter(|(kind, _, _)| kinds.contains(&kind.as_str()))
-            .map(|(_, _, last_ts)| *last_ts)
-            .max()
-    };
-    let span = |starts: &[&str], ends: &[&str]| -> u64 {
-        match (first(starts), last(ends)) {
-            (Some(start), Some(end)) if end > start => (end - start) as u64 / 1000,
-            _ => 0,
-        }
-    };
-    let download_sec = span(&["DownloadStarted"], &["DownloadFinished"]);
-    let par_sec = span(
-        &["JobVerificationStarted", "VerificationStarted"],
-        &["JobVerificationComplete", "VerificationComplete"],
-    );
-    let repair_sec = span(&["RepairStarted"], &["RepairComplete", "RepairFailed"]);
-    let unpack_sec = span(
-        &["ExtractionReady"],
-        &["ExtractionComplete", "ExtractionFailed"],
-    );
-    let move_sec = span(&["MoveToCompleteStarted"], &["MoveToCompleteFinished"]);
-    HistoryTimings {
-        download_sec,
-        par_sec,
-        repair_sec,
-        unpack_sec,
-        post_total_sec: par_sec + repair_sec + unpack_sec + move_sec,
-    }
-}
-
 struct HistoryStatuses {
     par: &'static str,
     unpack: &'static str,
@@ -2608,26 +2434,6 @@ fn history_statuses(cancelled: bool, failure: Option<HistoryFailureKind>) -> His
     }
 }
 
-// The failure kind for a failed job: the kept kind when there is one,
-// otherwise read from the error text (jobs that failed before weaver kept the
-// kind, and terminal jobs whose history row is not written yet).
-fn failure_kind_for(
-    failed: bool,
-    kept: Option<HistoryFailureKind>,
-    error: Option<&str>,
-    health: u32,
-) -> Option<HistoryFailureKind> {
-    failed.then(|| kept.unwrap_or_else(|| HistoryFailureKind::derive(None, None, error, health, 0)))
-}
-
-// The kind a terminal job's own status names before its history row holds
-// one: a partial delivery's is the unpack it fell short in.
-fn implied_failure_kind(job: &weaver_server_core::JobInfo) -> Option<HistoryFailureKind> {
-    job.status.shortfall_stage().map(|stage| {
-        HistoryFailureKind::derive(Some(stage), None, job.error.as_deref(), job.health, 0)
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn nzbget_history_entry(
     id: u64,
@@ -2705,7 +2511,7 @@ fn nzbget_history_item(
     let failed = item.state == QueueItemState::Failed && !cancelled;
     nzbget_history_entry(
         item.id,
-        nzbget_release_name(&item.original_title, &item.name),
+        release_name(&item.original_title, &item.name),
         category,
         item.total_bytes,
         &item.output_dir.clone().unwrap_or_default(),
@@ -2740,7 +2546,7 @@ fn nzbget_history_queue_item(
     let failed = item.state == QueueItemState::Failed;
     nzbget_history_entry(
         item.id,
-        nzbget_release_name(&item.original_title, &item.name),
+        release_name(&item.original_title, &item.name),
         category,
         item.total_bytes,
         &item.output_dir.clone().unwrap_or_default(),
@@ -3602,9 +3408,9 @@ async fn sort_groups(
         let (left, left_category, left_priority) = left;
         let (right, right_category, right_priority) = right;
         let ordering = match key {
-            "name" => nzbget_release_name(&left.original_title, &left.name)
+            "name" => release_name(&left.original_title, &left.name)
                 .to_lowercase()
-                .cmp(&nzbget_release_name(&right.original_title, &right.name).to_lowercase()),
+                .cmp(&release_name(&right.original_title, &right.name).to_lowercase()),
             "size" => left.total_bytes.cmp(&right.total_bytes),
             "left" => left.remaining_bytes.cmp(&right.remaining_bytes),
             "priority" => right_priority.cmp(left_priority),

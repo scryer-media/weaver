@@ -84,10 +84,21 @@ import {
   formatDayLabel,
   formatElapsed,
   formatSize,
+  formatWhen,
   splitSpeed,
   startOfDay,
 } from "../data/format";
-import { WV } from "../data/palette";
+import { statusColor, WV } from "../data/palette";
+import { onTv } from "../components/tv";
+import {
+  leaveFromRow,
+  TvEmpty,
+  TvLine,
+  TvList,
+  TvPager,
+  TvTabs,
+  useReturnToRow,
+} from "../components/tv-page";
 import { countLabel } from "../i18n/labels";
 import { useStatusLabel } from "../data/status";
 import { jobIds, testIds } from "@/next/testids";
@@ -99,6 +110,7 @@ import {
   TagFilterBlock,
   type ProtocolFacet,
 } from "../shell/rail-blocks";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown } from "../data/use-torrents-shown";
 import { TagChips } from "../components/Tags";
 import {
@@ -321,6 +333,7 @@ export function HistoryPage() {
   const [facets, setFacets] = useState<ReadonlySet<string>>(NO_FACETS);
   const [tag, setTag] = useState<string | null>(null);
   const torrentsOn = useTorrentsShown();
+  const scripts = useScriptsOffered();
   const [pickedProtocol, setProtocol] = useState<ProtocolFacet>(null);
   // The protocol filter is torrent-only: while it is hidden it filters nothing.
   const protocol = torrentsOn ? pickedProtocol : null;
@@ -337,6 +350,16 @@ export function HistoryPage() {
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const midnight = useStartOfToday();
+  // The TV app's lines open their job, and focus comes back to the line.
+  const tv = onTv();
+  const goTo = useNavigate();
+  const openLine = useCallback(
+    (id: number) => {
+      leaveFromRow(testIds.historyRow(id));
+      void goTo(`/jobs/${id}`);
+    },
+    [goTo],
+  );
   // `?since=<epoch seconds>` keeps only jobs finished from then on; the
   // Overview's finished-today count links here with today's midnight.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -415,10 +438,12 @@ export function HistoryPage() {
         },
       },
       context: TAG_CONTEXT,
+      // The TV app draws none of its figures.
+      pause: tv,
     });
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
-  }>({ query: STORAGE_VOLUMES_QUERY });
+  }>({ query: STORAGE_VOLUMES_QUERY, pause: tv });
 
   const [, redownloadJob] = useMutation(REDOWNLOAD_JOB_MUTATION);
   const [, reprocessJob] = useMutation(REPROCESS_JOB_MUTATION);
@@ -458,6 +483,7 @@ export function HistoryPage() {
     deletesActive: deletes.active,
   });
   const rows = deletes.rows;
+  useReturnToRow(tv && rows.length > 0);
   const lockedIds = useMemo(
     () =>
       new Set(
@@ -686,13 +712,15 @@ export function HistoryPage() {
       >
         {t("next.job.reprocess")}
       </BulkButton>
-      <BulkButton
-        icon="postProcessing"
-        disabled={actionsBusy}
-        onClick={onPicked.rerunScripts}
-      >
-        {t("next.completed.rerunScripts")}
-      </BulkButton>
+      {scripts ? (
+        <BulkButton
+          icon="postProcessing"
+          disabled={actionsBusy}
+          onClick={onPicked.rerunScripts}
+        >
+          {t("next.completed.rerunScripts")}
+        </BulkButton>
+      ) : null}
     </>
   );
   const bulkActions = (
@@ -807,7 +835,7 @@ export function HistoryPage() {
         label: t("bulk.selected", { count: picked.size }),
         heading: t("bulk.selected", { count: picked.size }),
         entries: historySelectionMenu(
-          { archives: archivableIds.length > 0, busy: actionsBusy },
+          { archives: archivableIds.length > 0, scripts, busy: actionsBusy },
           labels,
           onPicked,
         ),
@@ -825,6 +853,7 @@ export function HistoryPage() {
           usenet: (row.protocol ?? "NZB") === "NZB",
           archives: rowArchives(row),
           deletes: rowDeletes(row),
+          scripts,
           busy: actionsBusy,
         },
         labels,
@@ -885,6 +914,43 @@ export function HistoryPage() {
       total={totalCount}
     />
   );
+
+  if (tv) {
+    return (
+      <NextShell
+        title={t("next.nav.history")}
+        beforeContent={
+          <TvTabs
+            testId="history"
+            tabs={tabs}
+            active={tab}
+            onSelect={(next) => reset(() => setTab(next))}
+          />
+        }
+        afterContent={
+          <TvPager
+            pageIndex={clampedPage}
+            pageCount={pageCount}
+            pageSize={pageSize}
+            total={totalCount}
+            onPage={setPageIndex}
+          />
+        }
+        statusNote={report ?? undefined}
+        statusNoteId={reportId}
+      >
+        <TvList>
+          {rows.length === 0 && (fetching || pageError) ? (
+            <TvEmpty>{pageError?.message ?? t("next.common.loading")}</TvEmpty>
+          ) : (
+            rows.map((row) => (
+              <TvHistoryLine key={row.id} row={row} onSelect={openLine} />
+            ))
+          )}
+        </TvList>
+      </NextShell>
+    );
+  }
 
   return (
     <NextShell
@@ -1546,6 +1612,54 @@ export function HistoryPage() {
     </NextShell>
   );
 }
+
+/** One finished job in the TV app: its name, how it ended, its size and when. */
+const TvHistoryLine = memo(function TvHistoryLine({
+  row,
+  onSelect,
+}: {
+  row: HistoryRow;
+  onSelect: (id: number) => void;
+}) {
+  const t = useTranslate();
+  const statusLabel = useStatusLabel();
+  const name = formatJobReleaseName(row);
+  const token = statusToken(row.status);
+  const operation = rowOperationKind(row.deleteOperation);
+  const pending = operation === "deleting" || operation === "archiving";
+  const label =
+    operation === "deleting"
+      ? t("next.completed.deleting")
+      : operation === "archiving"
+        ? t("next.historyArchive.pending")
+        : token === "completed"
+          ? t("next.completed.complete")
+          : token === "failed"
+            ? t("status.failed")
+            : statusLabel(row.status);
+  return (
+    <TvLine
+      testId={testIds.historyRow(row.id)}
+      className="h-15 text-[length:calc(var(--spacing)*4.5)]"
+      aria-label={`${name}, ${label}`}
+      onSelect={() => onSelect(row.id)}
+    >
+      <span className="min-w-0 flex-1 truncate text-wv-strong">{name}</span>
+      <span
+        className="w-32 flex-none truncate text-right font-semibold"
+        style={{ color: pending ? WV.idle : statusColor(row.status) }}
+      >
+        {label}
+      </span>
+      <span className="w-23 flex-none text-right text-[length:calc(var(--spacing)*3.75)] whitespace-nowrap text-wv-muted">
+        {formatSize(row.totalBytes)}
+      </span>
+      <span className="w-33 flex-none text-right text-[length:calc(var(--spacing)*3.75)] whitespace-nowrap text-wv-muted">
+        {formatWhen(millis(row.completedAt))}
+      </span>
+    </TvLine>
+  );
+});
 
 /**
  * One finished job at phone width: its name, its outcome with its size and

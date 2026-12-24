@@ -11,6 +11,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
+use weaver_server_base::runtime::hardware_profile::AndroidMemory;
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -36,7 +37,21 @@ pub trait MigrationRunner {
     -> impl Future<Output = Result<(), StateError>>;
 }
 
-const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 16;
+// The connections the SQLite file pool opens, unless the environment says.
+const fn sqlite_file_connections(android: bool) -> u32 {
+    if android {
+        AndroidMemory::SQLITE_CONNECTIONS
+    } else {
+        16
+    }
+}
+
+const SQLITE_FILE_CONNECTIONS: u32 = sqlite_file_connections(cfg!(target_os = "android"));
+// Each connection's page cache, in KiB: SQLite's own default. A connection
+// drops its whole cache at its next read after another one commits, so on a
+// server that writes all the time a larger cache held memory and bought no
+// speed (measured at 2 to 64 MiB on a 405 MiB database).
+const SQLITE_FILE_CACHE_KIB: u32 = 2 * 1024;
 const MAX_SQLITE_CONNECTIONS_CAP: u32 = 64;
 const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 16;
 const MAX_POSTGRES_CONNECTIONS_CAP: u32 = 128;
@@ -462,13 +477,12 @@ pub fn sqlite_connect_options(
             .pragma("cache_size", "-16000");
     } else {
         // A file database sits on whatever disk the user has, spinning ones
-        // included: a 64 MB page cache keeps the hot tables off the disk, a
-        // 16 MB WAL between checkpoints turns many small commits into fewer
-        // long writes, and the size limit truncates the WAL back after a
-        // checkpoint so one burst does not leave it large for good.
+        // included: a 16 MB WAL between checkpoints turns many small commits
+        // into fewer long writes, and the size limit truncates the WAL back
+        // after a checkpoint so one burst does not leave it large for good.
         connect_opts = connect_opts
             .journal_mode(SqliteJournalMode::Wal)
-            .pragma("cache_size", "-65536")
+            .pragma("cache_size", format!("-{SQLITE_FILE_CACHE_KIB}"))
             // Checkpoints run on their own task; see `wal_checkpoint`.
             .pragma("wal_autocheckpoint", "0")
             .pragma("journal_size_limit", "67108864");
@@ -478,9 +492,8 @@ pub fn sqlite_connect_options(
 
 // A file pool opens every connection up front and keeps it for the life of
 // the process, so no request ever waits on an open: an open reads the
-// header and the schema, which on network storage is slow. Sixteen
-// connections cost sixteen file handles, and each page cache only grows as
-// it is used.
+// header and the schema, which on network storage is slow. Each connection
+// costs a file handle, and its page cache only grows as it is used.
 pub fn sqlite_pool_options(is_memory: bool) -> SqlitePoolOptions {
     let max_connections = if is_memory {
         1
@@ -499,7 +512,7 @@ pub fn sqlite_max_connections_from_env() -> u32 {
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_SQLITE_MAX_CONNECTIONS)
+        .unwrap_or(SQLITE_FILE_CONNECTIONS)
         .clamp(1, MAX_SQLITE_CONNECTIONS_CAP)
 }
 
@@ -541,5 +554,17 @@ pub fn parse_postgres_synchronous_commit(value: Option<&str>) -> String {
             }
         }
         None => DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_opens_fewer_connections_and_every_cache_is_two_mebibytes() {
+        assert_eq!(sqlite_file_connections(true), 8);
+        assert_eq!(sqlite_file_connections(false), 16);
+        assert_eq!(SQLITE_FILE_CACHE_KIB, 2048);
     }
 }

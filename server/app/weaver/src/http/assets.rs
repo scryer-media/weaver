@@ -171,6 +171,9 @@ pub(super) async fn static_handler(
     if security.authenticated_access_mode()
         && auth_cache.snapshot().is_none()
         && setup_challenge.is_none()
+        // The Android app's server is set up without a login: its own window
+        // is the owner, and any other browser gets the sign-in page.
+        && !security.device_session_open()
     {
         return SETUP_RECOVERY_REQUIRED_PAGE.response_for(&security, peer, &headers, deployment);
     }

@@ -1408,8 +1408,8 @@ async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
         move || {
             let settings = db.post_processing_settings()?;
             Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
+                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings)
+                    .is_none()
                     && weaver_server_core::post_processing::listing::list_scripts(
                         &db.post_processing_script_directory()?,
                     )
@@ -1524,6 +1524,8 @@ fn caller_idempotency_scope(caller: &CallerIdentity) -> String {
         CallerIdentity::ApiKey(value) => format!("graphql:api-key:{}", hex::encode(value)),
         CallerIdentity::ScriptRun(run_id) => format!("graphql:script-run:{run_id}"),
         CallerIdentity::OauthGrant(grant_id) => format!("graphql:oauth-grant:{grant_id}"),
+        CallerIdentity::Device => "graphql:device".to_owned(),
+        CallerIdentity::PairedDevice(id) => format!("graphql:paired-device:{id}"),
     }
 }
 
@@ -2113,6 +2115,7 @@ mod tests {
     // directory the pipeline owns.
     fn history_row(job_id: u64, output_dir: &std::path::Path) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

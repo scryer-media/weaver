@@ -1037,6 +1037,7 @@ pub enum QueueEventGql {
     JobDownloaded,
     JobDeleted,
     RouteUp,
+    JobFinished,
 }
 
 impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEventGql {
@@ -1064,6 +1065,7 @@ impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEvent
             QueueEvent::JobDownloaded => Self::JobDownloaded,
             QueueEvent::JobDeleted => Self::JobDeleted,
             QueueEvent::RouteUp => Self::RouteUp,
+            QueueEvent::JobFinished => Self::JobFinished,
         }
     }
 }
@@ -1092,6 +1094,7 @@ impl From<QueueEventGql> for weaver_server_core::post_processing::model::QueueEv
             QueueEventGql::JobDownloaded => Self::JobDownloaded,
             QueueEventGql::JobDeleted => Self::JobDeleted,
             QueueEventGql::RouteUp => Self::RouteUp,
+            QueueEventGql::JobFinished => Self::JobFinished,
         }
     }
 }

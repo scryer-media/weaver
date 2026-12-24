@@ -56,6 +56,7 @@ const tr: LocaleDictionary = {
   "status.postProcessing": "Son işlem",
   "status.awaitingQueueScripts": "Kuyruk betikleri bekleniyor",
   "status.moving": "Taşınıyor",
+  "status.sending": "Paylaşıma gönderiliyor",
   "status.complete": "Tamamlandı",
   "status.failed": "Başarısız",
   "status.paused": "Duraklatıldı",
@@ -65,6 +66,7 @@ const tr: LocaleDictionary = {
   "phase.repairing": "Onarılıyor",
   "phase.extracting": "Çıkarılıyor",
   "phase.moving": "Taşınıyor",
+  "phase.sending": "Paylaşıma gönderiliyor",
 
   // Actions
   "action.pause": "Duraklat",

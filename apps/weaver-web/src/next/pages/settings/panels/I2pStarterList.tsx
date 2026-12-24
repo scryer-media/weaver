@@ -31,6 +31,7 @@ import {
 } from "@/lib/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
+import { onTv } from "@/next/components/tv";
 import {
   CheckBox,
   DangerButton,
@@ -286,26 +287,30 @@ export function I2pStarterList({
         >
           {t("next.i2p.proposedList")}
         </SecondaryButton>
-        <input
-          data-testid={testIds.field("i2p-list")}
-          className="hidden"
-          ref={fileInput}
-          type="file"
-          accept=".json,application/json"
-          disabled={busy}
-          aria-label={t("next.i2p.list")}
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (file) void inspect(() => readI2pList(file));
-          }}
-        />
-        <SecondaryButton
-          disabled={busy}
-          onClick={() => fileInput.current?.click()}
-        >
-          {t("next.files.choose")}
-        </SecondaryButton>
+        {onTv() ? null : (
+          <>
+            <input
+              data-testid={testIds.field("i2p-list")}
+              className="hidden"
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              disabled={busy}
+              aria-label={t("next.i2p.list")}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void inspect(() => readI2pList(file));
+              }}
+            />
+            <SecondaryButton
+              disabled={busy}
+              onClick={() => fileInput.current?.click()}
+            >
+              {t("next.files.choose")}
+            </SecondaryButton>
+          </>
+        )}
       </div>
       {reading && <p role="status">{t("next.common.loading")}</p>}
       {review && (
@@ -348,27 +353,31 @@ export function I2pStarterList({
                 >
                   {t("next.posting.preview")} · HTTPS
                 </SecondaryButton>
-                <input
-                  data-testid={testIds.field("i2p-su3")}
-                  className="hidden"
-                  ref={su3Input}
-                  type="file"
-                  accept=".su3"
-                  disabled={busy}
-                  aria-label="SU3"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (file)
-                      void inspect(() => editI2pSources(review, "", file));
-                  }}
-                />
-                <SecondaryButton
-                  disabled={busy}
-                  onClick={() => su3Input.current?.click()}
-                >
-                  {t("next.files.choose")} · SU3 ≤ 512 KiB
-                </SecondaryButton>
+                {onTv() ? null : (
+                  <>
+                    <input
+                      data-testid={testIds.field("i2p-su3")}
+                      className="hidden"
+                      ref={su3Input}
+                      type="file"
+                      accept=".su3"
+                      disabled={busy}
+                      aria-label="SU3"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file)
+                          void inspect(() => editI2pSources(review, "", file));
+                      }}
+                    />
+                    <SecondaryButton
+                      disabled={busy}
+                      onClick={() => su3Input.current?.click()}
+                    >
+                      {t("next.files.choose")} · SU3 ≤ 512 KiB
+                    </SecondaryButton>
+                  </>
+                )}
               </div>
             </>
           )}

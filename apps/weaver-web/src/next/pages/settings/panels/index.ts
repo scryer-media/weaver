@@ -2,14 +2,18 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ComponentType } from "react";
+import { isDeviceSession } from "@/lib/login-required";
+import { onTv } from "../../../components/tv";
 import {
   availablePanels,
   PANEL_ENTRIES,
   type PanelEntry,
+  type PanelsFor,
   type PanelSlug,
 } from "../panel-list";
 import { BackupPanel } from "./BackupPanel";
 import { CategoriesPanel } from "./CategoriesPanel";
+import { DevicesPanel } from "./DevicesPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { I2pPanel } from "./I2pPanel";
 import {
@@ -25,8 +29,11 @@ import { ScriptRunsPanel } from "./ScriptRunsPanel";
 import { SecretsPanel } from "./SecretsPanel";
 import { SecurityPanel } from "./SecurityPanel";
 import { TorrentImportPanel } from "./TorrentImportPanel";
+import { SharesPanel } from "./SharesPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
+import { WebhookDeliveriesPanel } from "./WebhookDeliveriesPanel";
+import { WebhooksPanel } from "./WebhooksPanel";
 
 export {
   groupOf,
@@ -42,7 +49,9 @@ export {
 const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   general: GeneralPanel,
   servers: ProvidersPanel,
+  shares: SharesPanel,
   security: SecurityPanel,
+  devices: DevicesPanel,
   rss: RssPanel,
   categories: CategoriesPanel,
   "torrents/general": TorrentsPanel,
@@ -60,6 +69,8 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
+  "webhooks/configuration": WebhooksPanel,
+  "webhooks/deliveries": WebhookDeliveriesPanel,
   "watch-folder": WatchFolderPanel,
   backup: BackupPanel,
 };
@@ -74,8 +85,8 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = PANEL_ENTRIES.map(
 );
 
 /** The panels there are, as `availablePanels` says. */
-export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
-  return availablePanels(SETTINGS_PANELS, torrentsAvailable);
+export function settingsPanels(server: PanelsFor): PanelDefinition[] {
+  return availablePanels(SETTINGS_PANELS, server, onTv() && isDeviceSession());
 }
 
 export function findPanel(

@@ -165,6 +165,7 @@ fn nzbget_history_row(
     metadata: Option<Vec<(String, String)>>,
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -427,6 +428,8 @@ fn nzbget_test_job(
     metadata: Vec<(String, String)>,
 ) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -897,6 +900,8 @@ fn populated_metrics_snapshot() -> MetricsSnapshot {
 
 fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -2266,6 +2271,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 }
 
 mod announce_tests;
+mod device_session;
 mod graphql_handler_tests;
 mod graphql_socket_tests;
 mod i2p_router_metrics;
@@ -2274,10 +2280,12 @@ mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;
 pub(in crate::http) mod oauth_linking;
 mod oidc_sign_in;
+mod other_devices;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
+mod sign_in_steps;
 mod torrent_graphql;
 mod torrent_import_tests;
 mod torrent_output_files;

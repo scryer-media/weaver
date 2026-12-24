@@ -8,6 +8,7 @@ use super::*;
 
 fn history(created_at: i64, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
@@ -111,6 +112,12 @@ fn job(status: JobStatus) -> JobInfo {
             weaver_server_core::RunState::Active,
             None,
         ),
+        JobStatus::Sending => (
+            weaver_server_core::DownloadState::Complete,
+            weaver_server_core::PostState::Sending,
+            weaver_server_core::RunState::Active,
+            None,
+        ),
         JobStatus::QueuedPostProcessing => (
             weaver_server_core::DownloadState::Complete,
             weaver_server_core::PostState::QueuedPostProcessing,
@@ -143,6 +150,8 @@ fn job(status: JobStatus) -> JobInfo {
         ),
     };
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,

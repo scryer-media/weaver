@@ -22,8 +22,8 @@ use super::{ActionError, TorrentService, queued, ratelimits_of, take_turn};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldSet;
-use crate::post_processing::events::EventContext;
-use crate::post_processing::model::{QueueEvent, vars};
+use crate::post_processing::handlers::RaisedEvent;
+use crate::post_processing::model::QueueEvent;
 use crate::settings::model::TorrentConfig;
 use crate::settings::{Seeding, SeedingAction};
 use crate::torrents::persistence::TorrentSeedWrites;
@@ -501,7 +501,7 @@ pub(super) struct Gathered {
     standings: Vec<(i64, Queued)>,
     // The torrents whose goal removes them, with their data or not, and
     // the event raised once each is in history.
-    removals: Vec<(JobId, bool, Option<EventContext>)>,
+    removals: Vec<(JobId, bool, Option<RaisedEvent>)>,
     // The looks for disks the walks began, which ask one pass between
     // them as the last ends.
     looks: Option<std::sync::Arc<PlaceBatch>>,
@@ -838,11 +838,9 @@ impl TorrentService {
                 gathered.seed.super_seeding_on.push(job_id);
             }
             Intent::GoalMet(action) => {
-                let finished = self.script_event(
-                    torrent,
-                    QueueEvent::SeedingFinished,
-                    &[(vars::SEEDING_ACTION, action.as_str())],
-                );
+                let finished = self
+                    .script_event(torrent, QueueEvent::SeedingFinished)
+                    .map(|raised| raised.seeding_finished(action));
                 match action {
                     SeedingAction::Stop => {
                         torrent.settle(cx.now);
@@ -1101,7 +1099,7 @@ impl TorrentService {
 
     // A removed torrent's event is queued once its job is in history, where
     // the queue finds it.
-    async fn remove_met(&self, removals: Vec<(JobId, bool, Option<EventContext>)>) {
+    async fn remove_met(&self, removals: Vec<(JobId, bool, Option<RaisedEvent>)>) {
         for (job_id, delete_files, finished) in removals {
             match self
                 .remove_as(job_id, delete_files, true, Ending::Goal)

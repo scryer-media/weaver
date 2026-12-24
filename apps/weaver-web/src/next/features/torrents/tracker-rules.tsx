@@ -21,6 +21,7 @@ import {
   Select,
   TextField,
 } from "../../components/controls";
+import { onTv } from "../../components/tv";
 import { EM_DASH } from "../../data/format";
 import {
   INHERIT,
@@ -383,7 +384,14 @@ export function HostPicker({
             disabled: known.length === 0,
           },
           { value: "custom", label: t("next.torrents.trackerRuleHostCustom") },
-          { value: "file", label: t("next.torrents.trackerRuleHostFile") },
+          ...(onTv()
+            ? []
+            : [
+                {
+                  value: "file" as const,
+                  label: t("next.torrents.trackerRuleHostFile"),
+                },
+              ]),
         ]}
       />
       {source === "known" ? (

@@ -32,6 +32,7 @@ use super::model::{
     PostProcessingResume, PostProcessingSummary, ScriptAdapter, ScriptEventLabel, ScriptResult,
     ScriptStatus, StartedScript, merge_post_processing_summary,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, launch_refusal};
 use super::run_metrics::{self, RunKind};
 use super::runner::{
     ExecutionDisposition, InterpreterConfig, JobExecutionContext, NzbgetScriptStatus, RunIdentity,
@@ -140,6 +141,8 @@ pub enum PostProcessingExecutorError {
 pub struct JobPostProcessingReport {
     pub summary: PostProcessingSummary,
     pub results: Vec<ScriptResult>,
+    // Why the pass started nothing, when scripts may not run.
+    pub refused: Option<ExecutionRefusal>,
 }
 
 // The scripts root and the instances captured when a job enters
@@ -307,7 +310,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         category: Option<&str>,
     ) -> Result<Option<PostProcessingJobAdmission>, StateError> {
         let (settings, script_directory) = db.post_processing_script_admission()?;
-        if !settings.execution_enabled {
+        if !may_run(db, &settings) {
             return Ok(None);
         }
         Ok(Some(PostProcessingJobAdmission {
@@ -317,7 +320,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
     }
 
     pub fn execution_enabled(&self) -> Result<bool, StateError> {
-        Ok(self.db.post_processing_settings()?.execution_enabled)
+        Ok(may_run(&self.db, &self.db.post_processing_settings()?))
     }
 
     // Run `scripts` for one job, sequentially, each on its own slot from the
@@ -442,6 +445,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 return Ok(JobPostProcessingReport {
                     summary,
                     results: vec![],
+                    refused: None,
                 });
             }
             let summary = merge_post_processing_summary(carried_summary, summary);
@@ -450,15 +454,25 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             Ok(JobPostProcessingReport {
                 summary,
                 results: carried.clone(),
+                refused: None,
             })
         };
 
         let settings = self.db.post_processing_settings()?;
-        if let Some(reason) = execution_refusal(&settings, strict_security_enabled()) {
-            tracing::info!(job_id, reason, "post-processing did not run");
+        if let Some(refusal) = launch_refusal(&self.db, &settings) {
+            tracing::info!(job_id, reason = %refusal, "post-processing did not run");
             run_metrics::record_refusal(RunKind::PostProcessing);
-            self.record_job_event(job_id, SCRIPT_EVENT_KIND, reason);
-            return ended_early(PostProcessingSummary::NotRun);
+            match refusal {
+                // A setting stopped it, which the job's timeline says.
+                ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => {
+                    self.record_job_event(job_id, SCRIPT_EVENT_KIND, &refusal.to_string());
+                }
+                ExecutionRefusal::NotOfferedOnPlatform => {}
+            }
+            return Ok(JobPostProcessingReport {
+                refused: Some(refusal),
+                ..ended_early(PostProcessingSummary::NotRun)?
+            });
         }
         let entries = admission
             .scripts
@@ -643,7 +657,11 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             duration_ms = run_started.elapsed().as_millis() as u64,
             "post-processing for job finished"
         );
-        Ok(JobPostProcessingReport { summary, results })
+        Ok(JobPostProcessingReport {
+            summary,
+            results,
+            refused: None,
+        })
     }
 
     // A slot in the shared script pool, or `None` when the job was
@@ -1047,16 +1065,13 @@ impl StartedLog {
     }
 }
 
-pub fn execution_refusal(
-    settings: &super::model::PostProcessingSettings,
-    strict_security: bool,
-) -> Option<&'static str> {
-    if strict_security {
-        // Refused at run time on purpose: a startup refusal would be a time bomb
-        // for an operator who set the variable long after enabling scripts.
-        return Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution");
+// Whether a job's scripts are worth admitting: scripts are offered and turned
+// on. Strict security is left to the run, which says so on the job.
+fn may_run<D: PostprocDatabase>(db: &D, settings: &super::model::PostProcessingSettings) -> bool {
+    match db.script_runtime().offer() {
+        ScriptOffer::Offered => settings.execution_enabled,
+        ScriptOffer::NotOfferedOnPlatform => false,
     }
-    (!settings.execution_enabled).then_some("post-processing script execution is disabled")
 }
 
 pub fn strict_security_enabled() -> bool {

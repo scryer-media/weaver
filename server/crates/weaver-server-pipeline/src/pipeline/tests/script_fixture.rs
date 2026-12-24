@@ -71,7 +71,14 @@ pub async fn receive_arrival_done(
 }
 
 pub fn raise_queue_event(pipeline: &Pipeline, id: JobId, event: QueueEvent, reason: Option<&str>) {
-    pipeline.raise_queue_script_event(id, event, reason);
+    use crate::post_processing::facts::DeletionReason::{Duplicate, Health, Manual};
+    let deleted = reason.map(|word| {
+        [Duplicate, Manual, Health]
+            .into_iter()
+            .find(|reason| reason.script_word() == word)
+            .unwrap()
+    });
+    pipeline.raise_queue_script_event(id, event, deleted);
 }
 
 pub fn queue_context(pipeline: &Pipeline, id: JobId, event: QueueEvent) -> Option<EventContext> {

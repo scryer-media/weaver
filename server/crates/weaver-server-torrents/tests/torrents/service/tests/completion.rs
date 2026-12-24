@@ -220,6 +220,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
     std::fs::write(unpacking.join("set.part1.rar"), b"held").unwrap();
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
+            output_share: None,
             job_id: job_id.0,
             job_hash: None,
             name: "ember".to_owned(),
@@ -439,6 +440,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
     let rig = rig(set_clock());
     let job_id = JobId(7);
     let row = crate::JobHistoryRow {
+        output_share: None,
         job_id: job_id.0,
         job_hash: None,
         name: "many".to_owned(),
@@ -695,6 +697,7 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
     let (job_id, dir) = with_every_piece(&rig).await;
     rig.db
         .insert_job_history(&crate::JobHistoryRow {
+            output_share: None,
             job_id: job_id.0,
             job_hash: None,
             name: "set".to_owned(),
@@ -1191,6 +1194,7 @@ pub(super) fn history_row(
     protocol: crate::jobs::Protocol,
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
+        output_share: None,
         job_id: job_id.0,
         job_hash: None,
         name: "set".to_owned(),
@@ -3459,12 +3463,14 @@ async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
         completed,
         "outputs=[\"small.txt\"] over=true end=Some((Whole, None, None)) ends=1 \
          completed=true history=false state=Seeding work=false placed=Some(290) held=3 \
-         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"URL_COMPLETED\"]"
+         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \
+         \"URL_COMPLETED\"]"
     );
     assert_eq!(
         removed,
         "status=\"complete\" torrent=false small=false events=[\"TORRENT_DOWNLOADED\", \
-         \"JOB_DOWNLOADED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \"URL_COMPLETED\"]"
+         \"JOB_DOWNLOADED\", \"JOB_FINISHED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \
+         \"URL_COMPLETED\"]"
     );
     rig.service.stop().await;
 }

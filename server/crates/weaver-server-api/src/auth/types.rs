@@ -175,6 +175,11 @@ pub struct NetworkRequestSecurityContext {
     pub headers: axum::http::HeaderMap,
 }
 
+// The origin of the browser page a request comes from. `None` for a caller
+// that is no browser.
+#[derive(Clone)]
+pub struct BrowserOrigin(pub Option<String>);
+
 /// The source controlling the trusted-network list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum NetworkAccessSource {
@@ -465,4 +470,8 @@ pub enum CallerIdentity {
     ScriptRun(String),
     // An app the operator linked, named by its link.
     OauthGrant(i64),
+    // The Android app this server runs in, by the token drawn at this start.
+    Device,
+    // A device paired with that app, named by its row.
+    PairedDevice(i64),
 }

@@ -22,6 +22,8 @@ pub mod queries;
 pub mod record;
 pub mod server_attribution;
 mod server_attribution_persistence;
+pub mod share_send;
+pub mod share_send_persistence;
 pub use server_attribution_persistence::JobsServerAttributionPersistenceInternalQueries;
 pub mod stored_passwords;
 pub mod support_facts;
