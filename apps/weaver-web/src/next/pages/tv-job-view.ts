@@ -21,6 +21,7 @@ import {
   formatWhen,
 } from "../data/format";
 import { statusColor, WV } from "../data/palette";
+import { transferNote } from "../features/torrents/general";
 import {
   seedingLead,
   torrentFacts,
@@ -154,6 +155,8 @@ export function tvView({
             }
           : { value: `${Math.floor(percent)}%`, of: size, left },
     cause,
+    reason:
+      torrent === null || finished ? null : (transferNote(t, torrent) ?? null),
     bar:
       finished || !isTorrent
         ? null

@@ -214,6 +214,7 @@ Object.assign(fixture, {
     );
     for (const follower of queueFollowers) follower(queuePage);
   },
+  torrent: (id: number) => tvTorrents.find((torrent) => torrent.id === id),
   editTorrent: (id: number, fields: Partial<TorrentData>) =>
     Object.assign(
       tvTorrents.find((torrent) => torrent.id === id)!,
@@ -526,7 +527,7 @@ function firstUpdate(name: string, { id }: Record<string, unknown>) {
         removedIds: [],
       },
     };
-  if (name === "TorrentUpdates")
+  if (name === "TorrentUpdates" || name === "TorrentReason")
     return {
       torrentUpdates: tvTorrents.find((torrent) => torrent.id === id) ?? null,
     };

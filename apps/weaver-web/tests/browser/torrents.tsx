@@ -176,7 +176,16 @@ const client = new Client({
                     },
                   ],
                 }
-              : {};
+              : name === "TorrentRouteNames"
+                ? {
+                    torrentRoutes: [
+                      {
+                        key: "5e0c",
+                        scopes: [{ scope: "CATEGORY", name: "linux images" }],
+                      },
+                    ],
+                  }
+                : {};
           return fromValue({ operation, data: answer });
         }),
       ),
@@ -681,6 +690,7 @@ function Fixture() {
     const named = {
       ...torrent(5, "GLOBAL", null),
       private: screen === "privateTrackers",
+      routeKey: "5e0c",
       trackers: [
         tracker("http://a.test/announce", "TORRENT"),
         tracker("http://b.test/announce", "OPERATOR"),

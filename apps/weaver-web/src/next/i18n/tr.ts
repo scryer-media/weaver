@@ -803,6 +803,8 @@ export const nextTr: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Tüm ayar panellerinde aranıyor.",
   "next.settings.revert": "Geri al",
+  "next.settings.discard": "Değişiklikleri sil",
+  "next.settings.keepEditing": "Düzenlemeye devam et",
   "next.settings.saveChanges": "Değişiklikleri kaydet",
   "next.settings.saved": "Kaydedildi",
   "next.settings.saveFailed": "Bu ayarlar kaydedilemedi.",
@@ -1091,7 +1093,7 @@ export const nextTr: LocaleDictionary = {
     "Bir dosya değişmeyi bıraktıktan sonra okumadan önce bu kadar bekle; böylece yarım yazılmış bir NZB asla kuyruğa alınmaz.",
   "next.watchFolder.categoryFromSubfolder": "Kategoriyi alt klasörden al",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "`watch/tv` içindeki bir dosya `tv` kategorisiyle kuyruğa alınır.",
+    "watch/tv içindeki bir dosya tv kategorisiyle kuyruğa alınır.",
   "next.watchFolder.pauseScanning": "Taramayı duraklat",
   "next.watchFolder.lastScan": "Son tarama",
   "next.watchFolder.lastScanNote":
@@ -1131,7 +1133,7 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.endpoint": "Uç nokta",
   "next.proxies.host": "Ana makine",
   "next.proxies.endpointHelp":
-    "Yapıştırılan bir `Endpoint = host:port` satırı da burada çalışır.",
+    "Yapıştırılan bir Endpoint = host:port satırı da burada çalışır.",
   "next.proxies.port": "Bağlantı noktası",
   "next.proxies.timeout": "Zaman aşımı",
   "next.proxies.enabled": "Etkin",

@@ -845,6 +845,8 @@ export const nextRu: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Поиск по всем разделам настроек.",
   "next.settings.revert": "Отменить изменения",
+  "next.settings.discard": "Не сохранять",
+  "next.settings.keepEditing": "Продолжить редактирование",
   "next.settings.saveChanges": "Сохранить изменения",
   "next.settings.saved": "Сохранено",
   "next.settings.saveFailed": "Не удалось сохранить эти настройки.",
@@ -1144,7 +1146,7 @@ export const nextRu: LocaleDictionary = {
     "Сколько ждать после того, как файл перестал меняться, прежде чем читать его, чтобы недописанный NZB никогда не попал в очередь.",
   "next.watchFolder.categoryFromSubfolder": "Категория из подпапки",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Файл в `watch/tv` ставится в очередь с категорией `tv`.",
+    "Файл в watch/tv ставится в очередь с категорией tv.",
   "next.watchFolder.pauseScanning": "Приостановить сканирование",
   "next.watchFolder.lastScan": "Последнее сканирование",
   "next.watchFolder.lastScanNote":
@@ -1184,7 +1186,7 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.endpoint": "Конечная точка",
   "next.proxies.host": "Хост",
   "next.proxies.endpointHelp":
-    "Сюда можно вставить и строку `Endpoint = host:port`.",
+    "Сюда можно вставить и строку Endpoint = host:port.",
   "next.proxies.port": "Порт",
   "next.proxies.timeout": "Тайм-аут",
   "next.proxies.enabled": "Включён",

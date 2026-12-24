@@ -788,6 +788,8 @@ export const nextKo: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "모든 설정 패널을 검색하는 중입니다.",
   "next.settings.revert": "되돌리기",
+  "next.settings.discard": "버리기",
+  "next.settings.keepEditing": "계속 편집",
   "next.settings.saveChanges": "변경 사항 저장",
   "next.settings.saved": "저장됨",
   "next.settings.saveFailed": "이 설정을 저장하지 못했습니다.",
@@ -1068,7 +1070,7 @@ export const nextKo: LocaleDictionary = {
     "쓰는 중인 NZB가 대기열에 들어가지 않도록, 파일 변경이 멈춘 뒤 읽기 전에 이만큼 기다립니다.",
   "next.watchFolder.categoryFromSubfolder": "하위 폴더로 카테고리 지정",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "`watch/tv` 안의 파일은 `tv` 카테고리로 대기열에 추가됩니다.",
+    "watch/tv 안의 파일은 tv 카테고리로 대기열에 추가됩니다.",
   "next.watchFolder.pauseScanning": "스캔 일시 중지",
   "next.watchFolder.lastScan": "마지막 스캔",
   "next.watchFolder.lastScanNote": "{{found}}개 중 {{queued}}개 대기열 추가",
@@ -1106,7 +1108,7 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.endpoint": "엔드포인트",
   "next.proxies.host": "호스트",
   "next.proxies.endpointHelp":
-    "`Endpoint = host:port` 줄을 그대로 붙여 넣어도 됩니다.",
+    "Endpoint = host:port 줄을 그대로 붙여 넣어도 됩니다.",
   "next.proxies.port": "포트",
   "next.proxies.timeout": "시간 제한",
   "next.proxies.enabled": "사용",

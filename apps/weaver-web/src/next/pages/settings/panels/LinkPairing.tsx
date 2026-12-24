@@ -76,7 +76,8 @@ export function LinkPairing({
   );
 }
 
-function LinkFacts({ view }: { view: PairingView }) {
+/** Where another device goes and the code it needs there, or why there is none. */
+export function LinkFacts({ view }: { view: PairingView }) {
   const t = useTranslate();
   switch (view.kind) {
     case "waiting":
@@ -96,7 +97,7 @@ function LinkFacts({ view }: { view: PairingView }) {
       return (
         <>
           <Address address={view.address} />
-          <Code code={view.code} expiresAt={view.expiresAt} countdown />
+          <Code code={view.code} expiresAt={view.expiresAt} />
         </>
       );
   }

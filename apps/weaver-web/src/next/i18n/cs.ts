@@ -829,6 +829,8 @@ export const nextCs: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Prohledávání všech panelů nastavení.",
   "next.settings.revert": "Vrátit",
+  "next.settings.discard": "Zahodit",
+  "next.settings.keepEditing": "Pokračovat v úpravách",
   "next.settings.saveChanges": "Uložit změny",
   "next.settings.saved": "Uloženo",
   "next.settings.saveFailed": "Tato nastavení se nepodařilo uložit.",
@@ -1110,7 +1112,7 @@ export const nextCs: LocaleDictionary = {
     "Po poslední změně souboru se před jeho čtením čeká tuto dobu, aby se do fronty nikdy nedostalo napůl zapsané NZB.",
   "next.watchFolder.categoryFromSubfolder": "Kategorie podle podsložky",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Soubor ve `watch/tv` se zařadí do kategorie `tv`.",
+    "Soubor ve watch/tv se zařadí do kategorie tv.",
   "next.watchFolder.pauseScanning": "Pozastavit prohledávání",
   "next.watchFolder.lastScan": "Poslední prohledání",
   "next.watchFolder.lastScanNote": "zařazeno {{queued}} z {{found}} nalezených",
@@ -1149,8 +1151,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.type": "Typ",
   "next.proxies.endpoint": "Koncový bod",
   "next.proxies.host": "Hostitel",
-  "next.proxies.endpointHelp":
-    "Funguje i vložený řádek `Endpoint = host:port`.",
+  "next.proxies.endpointHelp": "Funguje i vložený řádek Endpoint = host:port.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Časový limit",
   "next.proxies.enabled": "Zapnuto",

@@ -9,6 +9,7 @@ import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { trackerHost } from "@/lib/tracker-hosts";
 import {
   torrentErrorText,
+  trackerMessage,
   type TorrentData,
   type TrackerStatus,
 } from "@/lib/torrents";
@@ -128,20 +129,34 @@ export function TvSwarm({
         <span className="w-21.5 text-right">{t("next.torrent.peers")}</span>
       </TvCaption>
       {torrent.trackers.length === 0 ? (
-        <TvEmpty>{t("next.torrentDash.noTracker")}</TvEmpty>
+        <TvEmpty captioned>{t("next.torrentDash.noTracker")}</TvEmpty>
       ) : null}
       {torrent.trackers.map((tracker, index) => {
         const { status, updating } = tracker;
         const next = normalizeGraphqlTimestamp(tracker.nextAnnounceAt);
+        const message = trackerMessage(t, tracker);
         return (
           <TvLine
             // Its address may carry a passkey, so its place names it.
             key={index}
             testId={tvIds.tracker(index)}
-            className="h-12.5"
+            className="h-auto min-h-12.5 py-1.5"
           >
-            <span className="min-w-0 flex-1 truncate">
-              {trackerHost(tracker.url) ?? EM_DASH}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">
+                {trackerHost(tracker.url) ?? EM_DASH}
+              </span>
+              {message ? (
+                <span
+                  data-testid={tvIds.trackerMessage(index)}
+                  className={cn(
+                    "line-clamp-2 [overflow-wrap:anywhere] text-wv-muted",
+                    TEXT_SMALL,
+                  )}
+                >
+                  {message}
+                </span>
+              ) : null}
             </span>
             <span
               className="w-35 flex-none truncate font-semibold"
@@ -200,7 +215,9 @@ export function TvSwarm({
         </span>
       </TvCaption>
       {sorted.length === 0 ? (
-        <TvEmpty>{countLabel(t, "next.torrent.peerCount", 0)}</TvEmpty>
+        <TvEmpty captioned>
+          {countLabel(t, "next.torrent.peerCount", 0)}
+        </TvEmpty>
       ) : null}
       {peersOfPage(sorted, page).map((peer, index) => (
         <TvLine

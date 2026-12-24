@@ -811,10 +811,23 @@ test("an empty queue offers to link a device", async () => {
   });
   const link = page.getByTestId("tv-empty-link");
   await link.waitFor();
-  await page.getByText("K7P 2XQ").waitFor();
+  // The code is drawn as Link a device draws it, with the address to type it at.
+  const code = page.getByTestId("devices-code");
+  await code.waitFor();
+  assert.equal(await code.getAttribute("aria-label"), "K7P-2XQ");
+  assert.deepEqual(await texts(code.locator("span")), [..."K7P2XQ"]);
+  await page.getByRole("progressbar").waitFor();
+  const address = await page.getByTestId("devices-address").textContent();
+  assert.deepEqual(await insetFaults(page), []);
   await link.focus();
   await page.keyboard.press("Enter");
   await page.getByTestId("tv-new-code").waitFor();
+  assert.equal(
+    await page.getByTestId("devices-address").textContent(),
+    address,
+  );
+  await page.getByRole("progressbar").waitFor();
+  assert.deepEqual(await texts(code.locator("span")), [..."K7P2XQ"]);
   await close();
 });
 
@@ -901,6 +914,19 @@ test("a torrent with no tracker and no peer says so in both lists", async () => 
   await page.getByTestId("tv-reannounce").waitFor();
   await page.getByText("No tracker", { exact: true }).waitFor();
   await page.getByText("0 peers", { exact: true }).waitFor();
+  // Both start under their captions.
+  const starts = await page.evaluate(() => {
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const found = {};
+    while (walk.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(walk.currentNode);
+      found[walk.currentNode.data] = range.getBoundingClientRect().x;
+    }
+    return ["Trackers", "No tracker", "0 peers"].map((text) => found[text]);
+  });
+  assert.equal(typeof starts[0], "number");
+  assert.deepEqual(starts, [starts[0], starts[0], starts[0]]);
   await close();
 });
 
@@ -919,6 +945,45 @@ test("a torrent's route is told by its name, and its id is not shown", async () 
   await page.getByText("linux images", { exact: true }).waitFor();
   assert.equal(await page.getByText("5e0c").count(), 0);
   await close();
+});
+
+test("a torrent says why it is held, on its row's panel and its page, and each tracker its message", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() => {
+    const [{ url }] = window.androidFixture.torrent(3).trackers;
+    const tracker = window.androidFixture.torrent(3).trackers[0];
+    window.androidFixture.editTorrent(3, {
+      state: "STALLED",
+      routeReason: "LEG_DOWN",
+      trackers: [
+        { ...tracker, url, status: "TRACKER_ERROR", message: "not registered" },
+        { ...tracker, url, message: null },
+      ],
+    });
+  });
+  const line = row(page, 3).getByRole("button");
+  await line.focus();
+  await page.keyboard.press("Enter");
+  const reason = page.getByTestId("tv-reason");
+  await reason.waitFor();
+  assert.equal(await reason.textContent(), "Leg down");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("tv-lead").waitFor();
+  assert.equal(await reason.textContent(), "Leg down");
+  await page.getByTestId("tv-swarm").focus();
+  await page.keyboard.press("Enter");
+  const message = page.getByTestId("tv-tracker-message-0");
+  await message.waitFor();
+  assert.equal(await message.textContent(), "not registered");
+  assert.equal(await page.getByTestId("tv-tracker-message-1").count(), 0);
+  await close();
+  // One with nothing to say has no line for it.
+  const other = await open();
+  await row(other.page, 4).getByRole("button").focus();
+  await other.page.keyboard.press("Enter");
+  await other.page.getByTestId("context-menu").waitFor();
+  assert.equal(await other.page.getByTestId("tv-reason").count(), 0);
+  await other.close();
 });
 
 test("a file of a download still under way is not offered to other apps", async () => {

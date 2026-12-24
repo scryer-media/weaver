@@ -672,14 +672,28 @@ async function edit(page, id, text) {
   await type(page, text);
 }
 const question = (page) => page.getByTestId("confirm-dismiss");
-/** Back, which is asked about: Cancel is in hand. */
-async function backAsks(page) {
-  await page.goBack();
+/** The question is up, with the way to keep the edits in hand. */
+async function asked(page) {
   await question(page).waitFor();
   await focusOn(page, "confirm-dismiss");
+  assert.equal(await question(page).textContent(), "Keep editing");
+  assert.equal(
+    await page.getByTestId("confirm-accept").textContent(),
+    "Discard",
+  );
 }
+/** Back, which is asked about. */
+async function backAsks(page) {
+  await page.goBack();
+  await asked(page);
+}
+const discard = async (page) => {
+  await press(page, "ArrowRight", "confirm-accept");
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+};
 
-test("Back from an edited form asks first, on Cancel, and leaves an unedited one", async () => {
+test("Back from an edited form asks first, on Keep editing, and leaves an unedited one", async () => {
   const { page, close } = await open();
   await settings(page);
   await panel(page, "rss");
@@ -722,6 +736,165 @@ test("Back from an edited form asks first, on Cancel, and leaves an unedited one
   // Settings has kept its own place in the history.
   await page.goBack();
   await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+test("Back from a panel edited as a draft asks first, and Discard leaves with it", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "watch-folder");
+  const toggle = page.getByTestId("field-categoryFromSubfolders");
+  const flip = async () => {
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+  };
+  const saves = (dirty) =>
+    page.waitForFunction(
+      (dirty) =>
+        document.querySelector('[data-testid="settings-revert"]').disabled !==
+        dirty,
+      dirty,
+    );
+  await toggle.waitFor();
+  const before = await toggle.getAttribute("aria-checked");
+  await flip();
+  await saves(true);
+  await backAsks(page);
+  await page.getByRole("dialog").getByText("Watch folder").waitFor();
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  await focusOn(page, "field-categoryFromSubfolders");
+  assert.notEqual(await toggle.getAttribute("aria-checked"), before);
+  await backAsks(page);
+  await discard(page);
+  await page.getByTestId("queue-tab-all").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() =>
+      window.androidFixture.sent.filter(({ name }) =>
+        name.startsWith("Update"),
+      ),
+    ),
+    [],
+  );
+  // Reverted, one Back leaves.
+  await settings(page);
+  await panel(page, "watch-folder");
+  await flip();
+  await saves(true);
+  await page.getByTestId("settings-revert").focus();
+  await page.keyboard.press("Enter");
+  await saves(false);
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  assert.equal(await question(page).count(), 0);
+  await close();
+});
+
+test("another page chosen over an edited draft asks first, and one Back still leaves Settings", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "watch-folder");
+  const toggle = page.getByTestId("field-categoryFromSubfolders");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => !document.querySelector('[data-testid="settings-revert"]').disabled,
+  );
+  await page.getByTestId("tv-settings-general").focus();
+  await page.keyboard.press("Enter");
+  await asked(page);
+  await page.keyboard.press("Enter");
+  await question(page).waitFor({ state: "detached" });
+  assert.equal(await path(page), "/settings/watch-folder");
+  await page.getByTestId("tv-settings-general").focus();
+  await page.keyboard.press("Enter");
+  await asked(page);
+  await discard(page);
+  await page.getByTestId("field-normalizedName").first().waitFor();
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
+test("a whole screen's draft is asked about, and Discard returns to its row", async () => {
+  const { page, close } = await open();
+  await page.evaluate(() =>
+    window.androidFixture.answer("Bandwidth", {
+      networking: {
+        bandwidth: { downloadBps: 5_000_000, uploadBps: null, split: null },
+      },
+    }),
+  );
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/egress").focus();
+  await page.keyboard.press("Enter");
+  const limit = page.getByTestId("field-downloadBps");
+  for (const back of ["key", "button"]) {
+    if (back === "button") {
+      await page.keyboard.press("Enter");
+      await page.getByTestId("tv-settings-pages-tab-networking/egress").focus();
+      await page.keyboard.press("Enter");
+    }
+    await limit.focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="settings-revert"]').disabled,
+    );
+    if (back === "key") await page.goBack();
+    else {
+      await page.getByTestId("tv-back").focus();
+      await page.keyboard.press("Enter");
+    }
+    await asked(page);
+    await discard(page);
+    await page.getByTestId("settings-nav").waitFor();
+    await focusOn(page, "tv-settings-networking/overview");
+  }
+  await close();
+});
+
+test("the diagram tells when its figures were taken as the TV tells a moment", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  const words = await page
+    .getByTestId("flow-diagram")
+    .getByText(/^Weaver · /)
+    .textContent();
+  assert.match(words, /\d\d:\d\d$/);
+  assert.doesNotMatch(words, /T\d\d:|Z$/);
+  await close();
+});
+
+test("focus that a page drops goes to a control beside the area that scrolls, not to the area", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "watch-folder");
+  await page.evaluate(() => {
+    const content = document.querySelector('[data-remote-region="page"]');
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:200px 0 auto 400px;z-index:1";
+    host.innerHTML = `
+      <button id="beside">beside</button>
+      <div class="overflow-y-auto" id="area" style="height:200px">
+        <div style="height:900px"><p><button id="inside">inside</button></p></div>
+      </div>`;
+    content.append(host);
+    host.querySelector("#inside").focus();
+  });
+  // An arrow is what makes the areas that scroll stops of their own.
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(
+    () => document.getElementById("area").tabIndex === 0,
+  );
+  await page.evaluate(() => {
+    const inside = document.getElementById("inside");
+    inside.focus();
+    inside.parentElement.replaceWith("no longer here");
+  });
+  await page.waitForFunction(() => document.activeElement !== document.body);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "beside");
   await close();
 });
 

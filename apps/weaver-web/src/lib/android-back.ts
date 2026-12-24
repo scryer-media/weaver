@@ -30,6 +30,8 @@ const open: Layer[] = [];
 /** Layers waiting for a history step this page asked for to land before they push. */
 const waiting: Layer[] = [];
 let pendingBacks = 0;
+/** What leaves the page once no layer's entry is on top of it. */
+let leaving: (() => void) | null = null;
 let listening = false;
 
 function layerHere(): number {
@@ -82,8 +84,11 @@ function onPopState() {
     return;
   }
   for (const layer of kept) pushEntry(layer);
-  if (pendingBacks === 0)
-    for (const layer of waiting.splice(0)) pushEntry(layer);
+  if (pendingBacks > 0) return;
+  for (const layer of waiting.splice(0)) pushEntry(layer);
+  const leave = leaving;
+  leaving = null;
+  leave?.();
 }
 
 function openLayer(dismiss: Layer["dismiss"]): Layer {
@@ -108,6 +113,24 @@ function closeLayer(layer: Layer) {
     return;
   }
   if (layerHere() === layer.id) stepBack();
+}
+
+/**
+ * Leaves the page by `leave`, with every layer open on it: their entries come
+ * off the history first, so that `leave` starts from the page's own.
+ */
+export function leaveLayers(leave: () => void) {
+  const entries = open.length - waiting.length;
+  open.splice(0);
+  waiting.splice(0);
+  if (entries === 0 && pendingBacks === 0) {
+    leave();
+    return;
+  }
+  leaving = leave;
+  if (entries === 0) return;
+  pendingBacks += 1;
+  window.history.go(-entries);
 }
 
 /**

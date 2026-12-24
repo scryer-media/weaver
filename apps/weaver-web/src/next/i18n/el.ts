@@ -826,6 +826,8 @@ export const nextEl: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Αναζήτηση σε όλους τους πίνακες ρυθμίσεων.",
   "next.settings.revert": "Επαναφορά",
+  "next.settings.discard": "Απόρριψη",
+  "next.settings.keepEditing": "Συνέχεια επεξεργασίας",
   "next.settings.saveChanges": "Αποθήκευση αλλαγών",
   "next.settings.saved": "Αποθηκεύτηκε",
   "next.settings.saveFailed":
@@ -1123,7 +1125,7 @@ export const nextEl: LocaleDictionary = {
     "Αναμονή τόσου χρόνου αφού σταματήσει να αλλάζει ένα αρχείο πριν διαβαστεί, ώστε να μη μπει ποτέ στην ουρά μισογραμμένο NZB.",
   "next.watchFolder.categoryFromSubfolder": "Κατηγορία από υποφάκελο",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Ένα αρχείο στο `watch/tv` μπαίνει στην ουρά με την κατηγορία `tv`.",
+    "Ένα αρχείο στο watch/tv μπαίνει στην ουρά με την κατηγορία tv.",
   "next.watchFolder.pauseScanning": "Παύση σάρωσης",
   "next.watchFolder.lastScan": "Τελευταία σάρωση",
   "next.watchFolder.lastScanNote":
@@ -1166,7 +1168,7 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.endpoint": "Τελικό σημείο",
   "next.proxies.host": "Κεντρικός υπολογιστής",
   "next.proxies.endpointHelp":
-    "Λειτουργεί εδώ και μια επικολλημένη γραμμή `Endpoint = host:port`.",
+    "Λειτουργεί εδώ και μια επικολλημένη γραμμή Endpoint = host:port.",
   "next.proxies.port": "Θύρα",
   "next.proxies.timeout": "Χρονικό όριο",
   "next.proxies.enabled": "Ενεργό",

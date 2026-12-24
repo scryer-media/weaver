@@ -814,6 +814,8 @@ export const nextEs: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Buscando en todos los paneles de ajustes.",
   "next.settings.revert": "Revertir",
+  "next.settings.discard": "Descartar",
+  "next.settings.keepEditing": "Seguir editando",
   "next.settings.saveChanges": "Guardar cambios",
   "next.settings.saved": "Guardado",
   "next.settings.saveFailed": "No se pudieron guardar estos ajustes.",
@@ -1107,7 +1109,7 @@ export const nextEs: LocaleDictionary = {
     "Esperar este tiempo después de que un archivo deje de cambiar antes de leerlo, para no poner nunca en cola un NZB a medio escribir.",
   "next.watchFolder.categoryFromSubfolder": "Categoría según subcarpeta",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Un archivo en `watch/tv` se pone en cola con la categoría `tv`.",
+    "Un archivo en watch/tv se pone en cola con la categoría tv.",
   "next.watchFolder.pauseScanning": "Pausar el escaneo",
   "next.watchFolder.lastScan": "Último escaneo",
   "next.watchFolder.lastScanNote":
@@ -1148,7 +1150,7 @@ export const nextEs: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Aquí también funciona una línea `Endpoint = host:port` pegada.",
+    "Aquí también funciona una línea Endpoint = host:port pegada.",
   "next.proxies.port": "Puerto",
   "next.proxies.timeout": "Tiempo de espera",
   "next.proxies.enabled": "Activado",

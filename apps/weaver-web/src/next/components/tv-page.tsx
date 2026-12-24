@@ -16,7 +16,7 @@ import { useBackDismiss } from "@/lib/android-back";
 import { remoteTabs, useRemoteFocusScope } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
-import { jobIds, testIds } from "@/next/testids";
+import { jobIds, testIds, tvIds } from "@/next/testids";
 import { formatCount } from "../data/format";
 import type { ContextMenuEntry } from "./ContextMenu";
 import { Icon, type IconName } from "./icons";
@@ -311,8 +311,17 @@ export function TvCaption({ children }: { children: ReactNode }) {
   );
 }
 
-/** What stands in for a list's rows: loading, failed or none. */
-export function TvEmpty({ children }: { children: ReactNode }) {
+/**
+ * What stands in for a list's rows: loading, failed or none. Under a caption
+ * it starts where the caption does.
+ */
+export function TvEmpty({
+  captioned = false,
+  children,
+}: {
+  captioned?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div
       role="status"
@@ -322,7 +331,7 @@ export function TvEmpty({ children }: { children: ReactNode }) {
         STRIP,
       )}
     >
-      {children}
+      {captioned ? <span className="pl-4">{children}</span> : children}
     </div>
   );
 }
@@ -515,6 +524,8 @@ export interface TvPanelRequest {
   title: string;
   /** What the row is, in a line over its name. */
   note: string;
+  /** Why the row is in its state. */
+  reason?: string;
   openLabel: string;
   onOpen: () => void;
   entries: readonly ContextMenuEntry[];
@@ -610,6 +621,17 @@ function OpenPanel({
           <div className="line-clamp-2 text-[length:calc(var(--spacing)*5)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-wv-strong">
             {request.title}
           </div>
+          {request.reason === undefined || options !== null ? null : (
+            <div
+              data-testid={tvIds.reason}
+              className={cn(
+                "line-clamp-3 [overflow-wrap:anywhere] text-wv-fg",
+                TEXT_SMALL,
+              )}
+            >
+              {request.reason}
+            </div>
+          )}
         </div>
         <TvScroll className="gap-1">
           {options !== null ? (

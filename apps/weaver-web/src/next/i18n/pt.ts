@@ -817,6 +817,8 @@ export const nextPt: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Pesquisando em todos os painéis de configurações.",
   "next.settings.revert": "Reverter",
+  "next.settings.discard": "Descartar",
+  "next.settings.keepEditing": "Continuar editando",
   "next.settings.saveChanges": "Salvar alterações",
   "next.settings.saved": "Salvo",
   "next.settings.saveFailed": "Não foi possível salvar estas configurações.",
@@ -1109,7 +1111,7 @@ export const nextPt: LocaleDictionary = {
     "Esperar este tempo depois que um arquivo para de mudar antes de lê-lo, para nunca enfileirar um NZB escrito pela metade.",
   "next.watchFolder.categoryFromSubfolder": "Categoria pela subpasta",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Um arquivo em `watch/tv` é enfileirado na categoria `tv`.",
+    "Um arquivo em watch/tv é enfileirado na categoria tv.",
   "next.watchFolder.pauseScanning": "Pausar a verificação",
   "next.watchFolder.lastScan": "Última verificação",
   "next.watchFolder.lastScanNote":
@@ -1151,7 +1153,7 @@ export const nextPt: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Uma linha `Endpoint = host:port` colada também funciona aqui.",
+    "Uma linha Endpoint = host:port colada também funciona aqui.",
   "next.proxies.port": "Porta",
   "next.proxies.timeout": "Tempo limite",
   "next.proxies.enabled": "Ativado",

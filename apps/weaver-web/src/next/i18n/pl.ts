@@ -873,6 +873,8 @@ export const nextPl: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Przeszukiwanie wszystkich paneli ustawień.",
   "next.settings.revert": "Przywróć",
+  "next.settings.discard": "Odrzuć",
+  "next.settings.keepEditing": "Kontynuuj edycję",
   "next.settings.saveChanges": "Zapisz zmiany",
   "next.settings.saved": "Zapisano",
   "next.settings.saveFailed": "Nie udało się zapisać tych ustawień.",
@@ -1174,7 +1176,7 @@ export const nextPl: LocaleDictionary = {
     "Odczekaj tyle czasu od ostatniej zmiany pliku przed jego odczytaniem, aby nigdy nie dodać do kolejki niedokończonego NZB.",
   "next.watchFolder.categoryFromSubfolder": "Kategoria z podfolderu",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Plik w `watch/tv` trafia do kolejki w kategorii `tv`.",
+    "Plik w watch/tv trafia do kolejki w kategorii tv.",
   "next.watchFolder.pauseScanning": "Wstrzymaj skanowanie",
   "next.watchFolder.lastScan": "Ostatnie skanowanie",
   "next.watchFolder.lastScanNote":
@@ -1216,7 +1218,7 @@ export const nextPl: LocaleDictionary = {
   "next.proxies.endpoint": "Punkt końcowy",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Można tu też wkleić wiersz `Endpoint = host:port`.",
+    "Można tu też wkleić wiersz Endpoint = host:port.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Limit czasu",
   "next.proxies.enabled": "Włączony",

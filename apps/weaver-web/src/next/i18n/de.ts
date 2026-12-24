@@ -828,6 +828,8 @@ export const nextDe: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Alle Einstellungsbereiche werden durchsucht.",
   "next.settings.revert": "Verwerfen",
+  "next.settings.discard": "Verwerfen",
+  "next.settings.keepEditing": "Weiter bearbeiten",
   "next.settings.saveChanges": "Änderungen speichern",
   "next.settings.saved": "Gespeichert",
   "next.settings.saveFailed":
@@ -1126,7 +1128,7 @@ export const nextDe: LocaleDictionary = {
     "So lange warten, nachdem sich eine Datei nicht mehr ändert, bevor sie gelesen wird, damit nie eine halb geschriebene NZB eingereiht wird.",
   "next.watchFolder.categoryFromSubfolder": "Kategorie aus Unterordner",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Eine Datei in `watch/tv` wird unter der Kategorie `tv` eingereiht.",
+    "Eine Datei in watch/tv wird unter der Kategorie tv eingereiht.",
   "next.watchFolder.pauseScanning": "Scannen pausieren",
   "next.watchFolder.lastScan": "Letzter Scan",
   "next.watchFolder.lastScanNote":
@@ -1169,7 +1171,7 @@ export const nextDe: LocaleDictionary = {
   "next.proxies.endpoint": "Endpunkt",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Eine eingefügte Zeile `Endpoint = host:port` funktioniert hier ebenfalls.",
+    "Eine eingefügte Zeile Endpoint = host:port funktioniert hier ebenfalls.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Zeitlimit",
   "next.proxies.enabled": "Aktiv",

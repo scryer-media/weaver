@@ -810,6 +810,8 @@ export const nextIt: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Ricerca in tutti i pannelli delle impostazioni.",
   "next.settings.revert": "Annulla modifiche",
+  "next.settings.discard": "Scarta",
+  "next.settings.keepEditing": "Continua a modificare",
   "next.settings.saveChanges": "Salva modifiche",
   "next.settings.saved": "Salvato",
   "next.settings.saveFailed": "Impossibile salvare queste impostazioni.",
@@ -1108,7 +1110,7 @@ export const nextIt: LocaleDictionary = {
     "Attendere questo tempo dopo che un file smette di cambiare prima di leggerlo, così un NZB scritto a metà non viene mai messo in coda.",
   "next.watchFolder.categoryFromSubfolder": "Categoria dalla sottocartella",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Un file in `watch/tv` viene messo in coda con la categoria `tv`.",
+    "Un file in watch/tv viene messo in coda con la categoria tv.",
   "next.watchFolder.pauseScanning": "Sospendi la scansione",
   "next.watchFolder.lastScan": "Ultima scansione",
   "next.watchFolder.lastScanNote": "{{queued}} in coda su {{found}} trovati",
@@ -1148,7 +1150,7 @@ export const nextIt: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Qui funziona anche una riga `Endpoint = host:port` incollata.",
+    "Qui funziona anche una riga Endpoint = host:port incollata.",
   "next.proxies.port": "Porta",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Attivo",

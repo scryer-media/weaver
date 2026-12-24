@@ -347,8 +347,19 @@ export function applyTorrentChanges<T extends { id: number }>(
   return next;
 }
 
+/** What the server says of why a torrent is in its state. */
+export interface TorrentReason {
+  /** Why it is in its state, when the server states the reason itself. */
+  stateReason: TorrentStatedReason | null;
+  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
+  stateDetail: string | null;
+  /** Why its route holds it, while its state comes from that hold. */
+  routeReason: TorrentRouteReason | null;
+}
+
 /** A torrent as its detail reads it. */
-export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
+export interface TorrentData
+  extends Omit<TorrentSummaryData, "superSeeding">, TorrentReason {
   /** The name it is shown by: the one it was given, else its metainfo's. */
   name: string;
   /** The name its metainfo gives it. */
@@ -356,12 +367,6 @@ export interface TorrentData extends Omit<TorrentSummaryData, "superSeeding"> {
   /** Null when it has no v1 info hash. */
   infohashV1: string | null;
   infohashV2: string | null;
-  /** Why it is in its state, when the server states the reason itself. */
-  stateReason: TorrentStatedReason | null;
-  /** Why it is in its state in the server's free words: an error, a refusal, a route's cause. */
-  stateDetail: string | null;
-  /** Why its route holds it, while its state comes from that hold. */
-  routeReason: TorrentRouteReason | null;
   category: string | null;
   private: boolean;
   progress: number;

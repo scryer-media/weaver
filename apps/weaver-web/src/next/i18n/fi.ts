@@ -810,6 +810,8 @@ export const nextFi: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Haetaan kaikista asetuspaneeleista.",
   "next.settings.revert": "Palauta",
+  "next.settings.discard": "Hylkää",
+  "next.settings.keepEditing": "Jatka muokkausta",
   "next.settings.saveChanges": "Tallenna muutokset",
   "next.settings.saved": "Tallennettu",
   "next.settings.saveFailed": "Näitä asetuksia ei voitu tallentaa.",
@@ -1103,7 +1105,7 @@ export const nextFi: LocaleDictionary = {
     "Odota näin kauan sen jälkeen, kun tiedosto lakkaa muuttumasta, ennen kuin se luetaan, jotta puoliksi kirjoitettua NZB:tä ei koskaan aseteta jonoon.",
   "next.watchFolder.categoryFromSubfolder": "Kategoria alikansiosta",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Kansion `watch/tv` tiedosto asetetaan jonoon kategoriaan `tv`.",
+    "Kansion watch/tv tiedosto asetetaan jonoon kategoriaan tv.",
   "next.watchFolder.pauseScanning": "Keskeytä tarkistus",
   "next.watchFolder.lastScan": "Viimeisin tarkistus",
   "next.watchFolder.lastScanNote": "jonoon {{queued}} / löydetty {{found}}",
@@ -1143,7 +1145,7 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.endpoint": "Päätepiste",
   "next.proxies.host": "Isäntä",
   "next.proxies.endpointHelp":
-    "Myös liitetty `Endpoint = host:port` -rivi toimii tässä.",
+    "Myös liitetty Endpoint = host:port -rivi toimii tässä.",
   "next.proxies.port": "Portti",
   "next.proxies.timeout": "Aikakatkaisu",
   "next.proxies.enabled": "Käytössä",

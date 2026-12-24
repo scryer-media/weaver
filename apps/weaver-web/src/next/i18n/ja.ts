@@ -808,6 +808,8 @@ export const nextJa: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "すべての設定パネルを検索しています。",
   "next.settings.revert": "元に戻す",
+  "next.settings.discard": "破棄",
+  "next.settings.keepEditing": "編集を続ける",
   "next.settings.saveChanges": "変更を保存",
   "next.settings.saved": "保存しました",
   "next.settings.saveFailed": "これらの設定を保存できませんでした。",
@@ -1089,7 +1091,7 @@ export const nextJa: LocaleDictionary = {
     "書きかけの NZB をキューに入れないよう、ファイルの変更が止まってから読み込むまでこの時間待ちます。",
   "next.watchFolder.categoryFromSubfolder": "サブフォルダーからカテゴリを設定",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "`watch/tv` 内のファイルは `tv` カテゴリでキューに追加されます。",
+    "watch/tv 内のファイルは tv カテゴリでキューに追加されます。",
   "next.watchFolder.pauseScanning": "スキャンを一時停止",
   "next.watchFolder.lastScan": "前回のスキャン",
   "next.watchFolder.lastScanNote": "{{found}} 件中 {{queued}} 件をキューに追加",
@@ -1128,7 +1130,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.endpoint": "エンドポイント",
   "next.proxies.host": "ホスト",
   "next.proxies.endpointHelp":
-    "`Endpoint = host:port` の行をそのまま貼り付けても使えます。",
+    "Endpoint = host:port の行をそのまま貼り付けても使えます。",
   "next.proxies.port": "ポート",
   "next.proxies.timeout": "タイムアウト",
   "next.proxies.enabled": "有効",

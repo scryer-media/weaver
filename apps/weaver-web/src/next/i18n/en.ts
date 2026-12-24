@@ -797,6 +797,8 @@ export const nextEn: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Searching every settings panel.",
   "next.settings.revert": "Revert",
+  "next.settings.discard": "Discard",
+  "next.settings.keepEditing": "Keep editing",
   "next.settings.saveChanges": "Save changes",
   "next.settings.saved": "Saved",
   "next.settings.saveFailed": "Could not save these settings.",
@@ -1080,7 +1082,7 @@ export const nextEn: LocaleDictionary = {
     "Wait this long after a file stops changing before reading it, so a half-written NZB is never queued.",
   "next.watchFolder.categoryFromSubfolder": "Category from subfolder",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "A file in `watch/tv` is queued under the `tv` category.",
+    "A file in watch/tv is queued under the tv category.",
   "next.watchFolder.pauseScanning": "Pause scanning",
   "next.watchFolder.lastScan": "Last scan",
   "next.watchFolder.lastScanNote": "{{queued}} queued of {{found}} found",
@@ -1120,7 +1122,7 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "A pasted `Endpoint = host:port` line works here too.",
+    "A pasted Endpoint = host:port line works here too.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Enabled",

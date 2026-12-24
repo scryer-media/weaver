@@ -821,6 +821,8 @@ export const nextNl: LocaleDictionary = {
   "next.settings.searchLoadingBody":
     "Alle instellingenpanelen worden doorzocht.",
   "next.settings.revert": "Terugdraaien",
+  "next.settings.discard": "Weggooien",
+  "next.settings.keepEditing": "Doorgaan met bewerken",
   "next.settings.saveChanges": "Wijzigingen opslaan",
   "next.settings.saved": "Opgeslagen",
   "next.settings.saveFailed": "Kon deze instellingen niet opslaan.",
@@ -1112,7 +1114,7 @@ export const nextNl: LocaleDictionary = {
     "Wacht zo lang nadat een bestand niet meer verandert voordat het wordt gelezen, zodat een half geschreven NZB nooit in de wachtrij komt.",
   "next.watchFolder.categoryFromSubfolder": "Categorie uit submap",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Een bestand in `watch/tv` komt in de wachtrij onder de categorie `tv`.",
+    "Een bestand in watch/tv komt in de wachtrij onder de categorie tv.",
   "next.watchFolder.pauseScanning": "Scannen pauzeren",
   "next.watchFolder.lastScan": "Laatste scan",
   "next.watchFolder.lastScanNote":
@@ -1155,7 +1157,7 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.endpoint": "Eindpunt",
   "next.proxies.host": "Host",
   "next.proxies.endpointHelp":
-    "Een geplakte regel `Endpoint = host:port` werkt hier ook.",
+    "Een geplakte regel Endpoint = host:port werkt hier ook.",
   "next.proxies.port": "Poort",
   "next.proxies.timeout": "Time-out",
   "next.proxies.enabled": "Ingeschakeld",

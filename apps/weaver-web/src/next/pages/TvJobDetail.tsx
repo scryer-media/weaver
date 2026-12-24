@@ -66,6 +66,8 @@ export interface TvJobView {
   lead: TvJobLead | null;
   /** Why the job ended as it did, when it did not end well. */
   cause: string | null;
+  /** Why a torrent is in its state, while there is something to say of it. */
+  reason: string | null;
   /** One bar across the page, for a job with one kind of work. */
   bar: { percent: number; color: string } | null;
   work: readonly TvWork[];
@@ -224,6 +226,17 @@ export function TvJobDetail({
           )}
         >
           <span className="min-w-0 [overflow-wrap:anywhere]">{view.cause}</span>
+        </div>
+      )}
+      {view.reason === null ? null : (
+        <div
+          data-testid={tvIds.reason}
+          className={cn(
+            "flex-none border-b border-wv-card-line bg-wv-card py-3 text-[length:calc(var(--spacing)*4.5)] [overflow-wrap:anywhere] text-wv-fg",
+            STRIP,
+          )}
+        >
+          {view.reason}
         </div>
       )}
       {view.lead === null &&

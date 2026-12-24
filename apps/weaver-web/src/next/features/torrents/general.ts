@@ -6,6 +6,7 @@ import {
   routeReasonText,
   statedReasonText,
   type TorrentData,
+  type TorrentReason,
   type TorrentTrackerData,
 } from "../../../lib/torrents.ts";
 import { normalizeGraphqlTimestamp } from "../../../lib/job-types.ts";
@@ -48,7 +49,7 @@ const date = (value: string | null) =>
 /** Why the torrent is in its state: its route's reason while the route holds it, else the reason the server states, else the server's free words. */
 export function transferNote(
   t: Translate,
-  torrent: TorrentData,
+  torrent: TorrentReason,
 ): string | undefined {
   if (torrent.routeReason !== null)
     return routeReasonText(t, torrent.routeReason);
@@ -157,8 +158,10 @@ export function transferFields(
 export function informationFields(
   t: Translate,
   torrent: TorrentData,
+  /** The name of the route it takes; null while there is none known. */
+  routeName: string | null,
 ): TorrentField[] {
-  return allInformationFields(t, torrent).filter(
+  return allInformationFields(t, torrent, routeName).filter(
     (field) => field.value !== EM_DASH,
   );
 }
@@ -166,6 +169,7 @@ export function informationFields(
 function allInformationFields(
   t: Translate,
   torrent: TorrentData,
+  routeName: string | null,
 ): TorrentField[] {
   const pieces =
     torrent.pieceCount === null || torrent.pieceSize === null
@@ -210,7 +214,7 @@ function allInformationFields(
     {
       key: "route",
       label: t("next.torrent.route"),
-      value: text(torrent.routeKey),
+      value: text(routeName),
     },
     {
       key: "unpack",

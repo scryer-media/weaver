@@ -766,6 +766,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "正在搜尋所有設定面板。",
   "next.settings.revert": "回復",
+  "next.settings.discard": "捨棄",
+  "next.settings.keepEditing": "繼續編輯",
   "next.settings.saveChanges": "儲存變更",
   "next.settings.saved": "已儲存",
   "next.settings.saveFailed": "無法儲存這些設定。",
@@ -1030,7 +1032,7 @@ export const nextZhTw: LocaleDictionary = {
     "檔案停止變動後，先等待這段時間再讀取，確保不會把寫到一半的 NZB 排入佇列。",
   "next.watchFolder.categoryFromSubfolder": "依子資料夾決定類別",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "`watch/tv` 中的檔案會以 `tv` 類別排入佇列。",
+    "watch/tv 中的檔案會以 tv 類別排入佇列。",
   "next.watchFolder.pauseScanning": "暫停掃描",
   "next.watchFolder.lastScan": "上次掃描",
   "next.watchFolder.lastScanNote":
@@ -1067,7 +1069,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.type": "類型",
   "next.proxies.endpoint": "端點",
   "next.proxies.host": "主機",
-  "next.proxies.endpointHelp": "也可以直接貼上 `Endpoint = host:port` 這一行。",
+  "next.proxies.endpointHelp": "也可以直接貼上 Endpoint = host:port 這一行。",
   "next.proxies.port": "連接埠",
   "next.proxies.timeout": "逾時",
   "next.proxies.enabled": "已啟用",

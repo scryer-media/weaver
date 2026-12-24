@@ -43,6 +43,8 @@ import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
+import { onTv } from "../../components/tv";
+import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {
   metered,
@@ -73,6 +75,12 @@ import {
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
+
+/** When the figures were taken: the TV app tells it as its lists tell a moment. */
+function sampledText(sampledAt: number): string {
+  const epochMs = sampledAt * 1000;
+  return onTv() ? formatWhen(epochMs) : new Date(epochMs).toISOString();
+}
 
 /** The flow's colours: the theme's own tokens, as literal values. The accent stays a variable. */
 const INK = {
@@ -3253,7 +3261,7 @@ export const NetworkFlow = memo(function NetworkFlow({
           )}
           {single ? null : (
             <text x="20" y={drawnHeight - 15} fill={INK.faint} fontSize="10">
-              {`Weaver · ${flow.sampledAt ? new Date(flow.sampledAt * 1000).toISOString() : t("next.networking.flow.waiting")}`}
+              {`Weaver · ${flow.sampledAt ? sampledText(flow.sampledAt) : t("next.networking.flow.waiting")}`}
             </text>
           )}
         </svg>

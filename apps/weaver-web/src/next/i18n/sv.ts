@@ -796,6 +796,8 @@ export const nextSv: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Söker i alla inställningspaneler.",
   "next.settings.revert": "Återställ",
+  "next.settings.discard": "Släng",
+  "next.settings.keepEditing": "Fortsätt redigera",
   "next.settings.saveChanges": "Spara ändringar",
   "next.settings.saved": "Sparat",
   "next.settings.saveFailed": "Det gick inte att spara inställningarna.",
@@ -1082,7 +1084,7 @@ export const nextSv: LocaleDictionary = {
     "Vänta så här länge efter att en fil slutat ändras innan den läses, så att en halvskriven NZB aldrig köas.",
   "next.watchFolder.categoryFromSubfolder": "Kategori från undermapp",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "En fil i `watch/tv` köas under kategorin `tv`.",
+    "En fil i watch/tv köas under kategorin tv.",
   "next.watchFolder.pauseScanning": "Pausa skanning",
   "next.watchFolder.lastScan": "Senaste skanning",
   "next.watchFolder.lastScanNote": "{{queued}} köade av {{found}} hittade",
@@ -1122,7 +1124,7 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.endpoint": "Slutpunkt",
   "next.proxies.host": "Värd",
   "next.proxies.endpointHelp":
-    "En inklistrad rad `Endpoint = host:port` fungerar också här.",
+    "En inklistrad rad Endpoint = host:port fungerar också här.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Tidsgräns",
   "next.proxies.enabled": "Aktiverad",

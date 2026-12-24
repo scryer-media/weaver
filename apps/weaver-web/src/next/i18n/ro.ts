@@ -847,6 +847,8 @@ export const nextRo: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Se caută în toate panourile de setări.",
   "next.settings.revert": "Renunță la modificări",
+  "next.settings.discard": "Abandonează",
+  "next.settings.keepEditing": "Continuă editarea",
   "next.settings.saveChanges": "Salvează modificările",
   "next.settings.saved": "Salvat",
   "next.settings.saveFailed": "Aceste setări nu au putut fi salvate.",
@@ -1147,7 +1149,7 @@ export const nextRo: LocaleDictionary = {
     "Așteaptă atât timp după ce un fișier nu se mai schimbă înainte de a-l citi, ca un NZB scris pe jumătate să nu fie pus niciodată în coadă.",
   "next.watchFolder.categoryFromSubfolder": "Categorie din subfolder",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Un fișier din `watch/tv` este pus în coadă în categoria `tv`.",
+    "Un fișier din watch/tv este pus în coadă în categoria tv.",
   "next.watchFolder.pauseScanning": "Întrerupe scanarea",
   "next.watchFolder.lastScan": "Ultima scanare",
   "next.watchFolder.lastScanNote":
@@ -1188,7 +1190,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.endpoint": "Endpoint",
   "next.proxies.host": "Gazdă",
   "next.proxies.endpointHelp":
-    "Aici funcționează și o linie lipită `Endpoint = host:port`.",
+    "Aici funcționează și o linie lipită Endpoint = host:port.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timp limită",
   "next.proxies.enabled": "Activat",

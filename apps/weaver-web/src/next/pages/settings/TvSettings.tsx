@@ -2,18 +2,22 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   type ComponentType,
   type ReactNode,
 } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { Link, useBlocker, useLocation, useNavigate } from "react-router";
+import { leaveLayers, useBackDismiss } from "@/lib/android-back";
 import { remoteColumn, remoteRegion, remoteTabs } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { PAGE_SCALE, TV_SCALE, TvScroll } from "../../components/tv";
 import { STRIP, TvAction, TvTabs } from "../../components/tv-page";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import { useUnsavedQuestion } from "../../components/unsaved-question";
 import type { NextShellProps } from "../../shell/NextShell";
 import { settingsIds, tvIds } from "../../testids";
 import type { PanelFlags } from "./framework";
@@ -80,14 +84,20 @@ export function TvSettings({
 }) {
   const t = useTranslate();
   const open = place.kind === "panel" ? place.entry : undefined;
+  const question = useDraftQuestion(
+    bar,
+    open === undefined ? "" : t(open.label),
+  );
   if (open?.group !== undefined && PANEL_GROUPS[open.group].tvWholeScreen)
     return (
       <WholeScreen group={open.group} panels={panels} open={open} bar={bar}>
         {children}
+        {question}
       </WholeScreen>
     );
   return (
     <Frame title={t("nav.settings")}>
+      {question}
       <PanelColumn panels={panels} place={place} />
       {place.kind === "browserSetup" ? (
         <BrowserSetup />
@@ -109,6 +119,59 @@ export function TvSettings({
       )}
     </Frame>
   );
+}
+
+/**
+ * A panel edited as a draft is left, by Back or for another page, only after
+ * it is asked about, as a form is.
+ */
+function useDraftQuestion(
+  { flags: { dirty }, onRevert }: PanelBar,
+  name: string,
+): ReactNode {
+  const navigate = useNavigate();
+  const root = useRef<HTMLElement>(null);
+  // Where the draft is being left for, when that is not Back.
+  const onward = useRef<(() => void) | null>(null);
+  // Back takes the draft's own layer off, and is no navigation yet.
+  const { state: move, reset } = useBlocker(
+    ({ historyAction, currentLocation, nextLocation }) => {
+      if (
+        !dirty ||
+        historyAction === "POP" ||
+        nextLocation.pathname === currentLocation.pathname
+      )
+        return false;
+      onward.current = () =>
+        void navigate(nextLocation, {
+          replace: historyAction === "REPLACE",
+          state: nextLocation.state,
+        });
+      return true;
+    },
+  );
+  const { leave, question } = useUnsavedQuestion({
+    form: { edited: dirty },
+    open: dirty,
+    root,
+    name,
+    onLeave: () => {
+      onRevert();
+      leaveLayers(onward.current ?? (() => window.history.back()));
+    },
+  });
+  useBackDismiss(dirty, () => {
+    onward.current = null;
+    return leave();
+  });
+  const ask = useEffectEvent(() => {
+    reset?.();
+    leave();
+  });
+  useEffect(() => {
+    if (move === "blocked") ask();
+  }, [move]);
+  return question;
 }
 
 function PanelBody({ children }: { children: ReactNode }) {

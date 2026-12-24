@@ -824,6 +824,8 @@ export const nextSr: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Претраживање свих панела подешавања.",
   "next.settings.revert": "Врати",
+  "next.settings.discard": "Одбаци",
+  "next.settings.keepEditing": "Настави уређивање",
   "next.settings.saveChanges": "Сачувај измене",
   "next.settings.saved": "Сачувано",
   "next.settings.saveFailed": "Ова подешавања нису могла да се сачувају.",
@@ -1117,7 +1119,7 @@ export const nextSr: LocaleDictionary = {
     "Сачекај оволико након што датотека престане да се мења пре читања, да се делимично уписани NZB никада не стави у ред.",
   "next.watchFolder.categoryFromSubfolder": "Категорија из потфасцикле",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Датотека у `watch/tv` ставља се у ред под категоријом `tv`.",
+    "Датотека у watch/tv ставља се у ред под категоријом tv.",
   "next.watchFolder.pauseScanning": "Паузирај скенирање",
   "next.watchFolder.lastScan": "Последње скенирање",
   "next.watchFolder.lastScanNote": "у реду {{queued}} од {{found}} пронађених",
@@ -1157,7 +1159,7 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.endpoint": "Крајња тачка",
   "next.proxies.host": "Хост",
   "next.proxies.endpointHelp":
-    "Налепљена линија `Endpoint = host:port` такође ради овде.",
+    "Налепљена линија Endpoint = host:port такође ради овде.",
   "next.proxies.port": "Порт",
   "next.proxies.timeout": "Временско ограничење",
   "next.proxies.enabled": "Укључено",

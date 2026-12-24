@@ -119,6 +119,15 @@ test("a counted phrase has both its English forms", () => {
   assert.deepEqual(lone, []);
 });
 
+// Nothing on screen draws code apart from the words around it.
+test("no text writes a backtick", () => {
+  for (const [code, dictionary] of dictionaries) {
+    for (const [key, text] of Object.entries(dictionary)) {
+      assert.ok(!text.includes("`"), `${code} ${key}`);
+    }
+  }
+});
+
 // The translator fills `{{name}}` only; `{name}` would show as typed.
 test("no text writes a placeholder in single braces", () => {
   for (const [code, dictionary] of dictionaries) {

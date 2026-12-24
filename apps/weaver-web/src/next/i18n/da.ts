@@ -798,6 +798,8 @@ export const nextDa: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Søger i alle indstillingspaneler.",
   "next.settings.revert": "Fortryd",
+  "next.settings.discard": "Kassér",
+  "next.settings.keepEditing": "Fortsæt redigering",
   "next.settings.saveChanges": "Gem ændringer",
   "next.settings.saved": "Gemt",
   "next.settings.saveFailed": "Disse indstillinger kunne ikke gemmes.",
@@ -1085,7 +1087,7 @@ export const nextDa: LocaleDictionary = {
     "Vent så længe, efter at en fil er holdt op med at ændre sig, før den læses, så en halvt skrevet NZB aldrig sættes i kø.",
   "next.watchFolder.categoryFromSubfolder": "Kategori fra undermappe",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "En fil i `watch/tv` sættes i kø under kategorien `tv`.",
+    "En fil i watch/tv sættes i kø under kategorien tv.",
   "next.watchFolder.pauseScanning": "Sæt scanning på pause",
   "next.watchFolder.lastScan": "Seneste scanning",
   "next.watchFolder.lastScanNote": "{{queued}} sat i kø af {{found}} fundet",
@@ -1125,7 +1127,7 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.endpoint": "Endepunkt",
   "next.proxies.host": "Vært",
   "next.proxies.endpointHelp":
-    "En indsat linje `Endpoint = host:port` virker også her.",
+    "En indsat linje Endpoint = host:port virker også her.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Timeout",
   "next.proxies.enabled": "Aktiveret",

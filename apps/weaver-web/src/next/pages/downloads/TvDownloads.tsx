@@ -5,7 +5,7 @@ import { memo, useContext, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
-import { formatPairCode, pairLink } from "@/lib/pairing";
+import { pairLink } from "@/lib/pairing";
 import { isActiveStatus, statusToken } from "@/lib/status-tokens";
 import type { TorrentSummaryData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
@@ -23,9 +23,10 @@ import {
   useSpeedLimitDialog,
   useSpeedLimitInForce,
 } from "@/next/features/SpeedLimitDialog";
-import { settingsIds, testIds, torrentIds, tvIds } from "@/next/testids";
+import { testIds, torrentIds, tvIds } from "@/next/testids";
 import { BlankTile, QrTile } from "../settings/panels/TvPairing";
 import { AllowOtherDevices } from "../settings/panels/AllowOtherDevices";
+import { LinkFacts } from "../settings/panels/LinkPairing";
 import { useLinkPairing } from "../settings/panels/use-link-pairing";
 import { useHeldRate } from "./DownloadRow";
 import { QueueEtaContext } from "./queue-eta";
@@ -266,19 +267,7 @@ export function TvNoDownloads() {
         <h2 className="font-wv-title text-[length:calc(var(--spacing)*7)] font-semibold text-wv-strong">
           {t("next.downloads.emptyTitle")}
         </h2>
-        {open === null ? null : (
-          <div>
-            <div className={cn("text-wv-muted", TEXT_SMALL)}>
-              {t("next.pair.code")}
-            </div>
-            <div
-              data-testid={settingsIds.devicesCode}
-              className="text-[length:calc(var(--spacing)*8.5)] leading-[1.3] font-semibold tracking-[0.12em] text-wv-strong"
-            >
-              {formatPairCode(open.code).replace("-", " ")}
-            </div>
-          </div>
-        )}
+        {view === null ? null : <LinkFacts view={view} />}
         <AllowOtherDevices access={access} allow={allow} />
         {access === "on" || access === "unknown" ? (
           <TvAction

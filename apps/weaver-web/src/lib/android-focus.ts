@@ -63,7 +63,10 @@ function shown(element: Element): boolean {
   );
 }
 
-/** The focusable element in `scope` nearest the rectangle `near`. */
+/**
+ * The control in `scope` nearest the point `near`. A scrolling area is none,
+ * though it lies over every point in it and may be a stop of its own.
+ */
 export function nearestFocusable(
   scope: ParentNode,
   near: { x: number; y: number },
@@ -71,7 +74,7 @@ export function nearestFocusable(
   let best: Control | null = null;
   let bestDistance = Infinity;
   for (const element of scope.querySelectorAll<Control>(FOCUSABLE)) {
-    if (!shown(element)) continue;
+    if (!shown(element) || element.hasAttribute(SCROLL_MARK)) continue;
     const box = element.getBoundingClientRect();
     const dx = Math.max(box.left - near.x, 0, near.x - box.right);
     const dy = Math.max(box.top - near.y, 0, near.y - box.bottom);

@@ -179,6 +179,7 @@ import {
 } from "../features/torrents/FilesMissingDialog";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { copyMagnetLinks } from "../features/torrents/copy-magnet";
+import { useTorrentReason } from "../features/torrents/use-torrent-reason";
 import { useTorrentSummaries } from "../data/use-torrents";
 import {
   useTorrentAddsOffered,
@@ -1448,13 +1449,16 @@ export function DownloadsPage() {
   );
 
   const showRow = useCallback((id: number) => setPanelId(id), []);
+  const panelJob = jobs.find((job) => job.id === panelId) ?? null;
+  const panelReason = useTorrentReason(
+    panelJob?.protocol === "TORRENT" ? panelJob.id : null,
+  );
   useReturnToRow(tv && jobs.length > 0);
   if (tv) {
     const listed = DOWNLOAD_GROUP_ORDER.flatMap((group) =>
       sortJobs(grouped.get(group)!, sort, etaSort),
     );
     const empty = queue.summary.totalItems === 0 && jobs.length === 0;
-    const panelJob = jobs.find((job) => job.id === panelId) ?? null;
     return (
       <NextShell
         title={t("next.nav.downloads")}
@@ -1544,6 +1548,7 @@ export function DownloadsPage() {
               : {
                   title: formatJobReleaseName(panelJob),
                   note: tvRowNote(t, panelJob, torrents.get(panelJob.id)),
+                  reason: panelReason,
                   openLabel: t("next.job.details"),
                   onOpen: () => {
                     leaveFromRow(torrentTestIds.queueRow(panelJob.id));

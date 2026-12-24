@@ -811,6 +811,8 @@ export const nextHu: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Keresés az összes beállításpanelen.",
   "next.settings.revert": "Visszaállítás",
+  "next.settings.discard": "Elvetés",
+  "next.settings.keepEditing": "Szerkesztés folytatása",
   "next.settings.saveChanges": "Változások mentése",
   "next.settings.saved": "Mentve",
   "next.settings.saveFailed": "Nem sikerült menteni ezeket a beállításokat.",
@@ -1102,7 +1104,7 @@ export const nextHu: LocaleDictionary = {
     "Ennyit vár, miután egy fájl már nem változik, mielőtt beolvassa, így félig megírt NZB soha nem kerül sorba.",
   "next.watchFolder.categoryFromSubfolder": "Kategória az almappából",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "A `watch/tv` mappában lévő fájl a `tv` kategóriába kerül.",
+    "A watch/tv mappában lévő fájl a tv kategóriába kerül.",
   "next.watchFolder.pauseScanning": "Átvizsgálás szüneteltetése",
   "next.watchFolder.lastScan": "Utolsó átvizsgálás",
   "next.watchFolder.lastScanNote":
@@ -1142,7 +1144,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.endpoint": "Végpont",
   "next.proxies.host": "Gazdagép",
   "next.proxies.endpointHelp":
-    "Egy beillesztett `Endpoint = host:port` sor itt is működik.",
+    "Egy beillesztett Endpoint = host:port sor itt is működik.",
   "next.proxies.port": "Port",
   "next.proxies.timeout": "Időtúllépés",
   "next.proxies.enabled": "Engedélyezve",

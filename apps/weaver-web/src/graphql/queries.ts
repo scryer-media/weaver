@@ -2195,6 +2195,18 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
   }
 `;
 
+/** Why a torrent is in its state, and nothing else of it. */
+export const TORRENT_REASON_SUBSCRIPTION = gql`
+  subscription TorrentReason($id: Int!) {
+    torrentUpdates(id: $id) {
+      id
+      stateReason
+      stateDetail
+      routeReason
+    }
+  }
+`;
+
 /** A torrent, pushed as it is and again each time it moves; null once it is gone. */
 export const TORRENT_UPDATES_SUBSCRIPTION = gql`
   subscription TorrentUpdates($id: Int!) {

@@ -874,6 +874,8 @@ export const nextUk: LocaleDictionary = {
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
   "next.settings.searchLoadingBody": "Пошук у всіх панелях налаштувань.",
   "next.settings.revert": "Скасувати зміни",
+  "next.settings.discard": "Відхилити",
+  "next.settings.keepEditing": "Продовжити редагування",
   "next.settings.saveChanges": "Зберегти зміни",
   "next.settings.saved": "Збережено",
   "next.settings.saveFailed": "Не вдалося зберегти ці налаштування.",
@@ -1170,7 +1172,7 @@ export const nextUk: LocaleDictionary = {
     "Чекати стільки часу після того, як файл перестав змінюватися, перш ніж читати його, щоб наполовину записаний NZB ніколи не потрапив у чергу.",
   "next.watchFolder.categoryFromSubfolder": "Категорія з підпапки",
   "next.watchFolder.categoryFromSubfolderHelp":
-    "Файл у `watch/tv` ставиться в чергу з категорією `tv`.",
+    "Файл у watch/tv ставиться в чергу з категорією tv.",
   "next.watchFolder.pauseScanning": "Призупинити сканування",
   "next.watchFolder.lastScan": "Останнє сканування",
   "next.watchFolder.lastScanNote": "у черзі {{queued}} із {{found}} знайдених",
@@ -1209,7 +1211,7 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.endpoint": "Кінцева точка",
   "next.proxies.host": "Хост",
   "next.proxies.endpointHelp":
-    "Тут також можна вставити рядок `Endpoint = host:port`.",
+    "Тут також можна вставити рядок Endpoint = host:port.",
   "next.proxies.port": "Порт",
   "next.proxies.timeout": "Тайм-аут",
   "next.proxies.enabled": "Увімкнено",
