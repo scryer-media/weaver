@@ -1245,6 +1245,39 @@ test("the arrows go down a dialog from its field to its action, not to Close", a
   await close();
 });
 
+test("Back from a webhook's deliveries comes to its row, on the tab it was opened from", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page.evaluate(() => {
+    const { answer } = window.androidFixture;
+    answer("WebhookNames", {
+      webhookNames: [{ id: 1, name: "Notify" }],
+    });
+    answer("WebhookDeliveries", {
+      webhookDeliveries: { deliveries: [], nextBefore: null },
+    });
+  });
+  const row = page.getByTestId("row-webhooks-1");
+  await row.getByRole("button", { name: "More actions" }).focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "webhook-deliveries");
+  await page.keyboard.press("Enter");
+  const tab = (slug) =>
+    page.getByTestId(`tv-settings-pages-tab-webhooks/${slug}`);
+  await page.getByTestId("section-webhookDeliveries").waitFor();
+  assert.equal(await tab("deliveries").getAttribute("aria-pressed"), "true");
+  // A key pressed there does not lose the way back.
+  await tab("deliveries").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.goBack();
+  await focusOn(page, "row-webhooks-1");
+  assert.equal(await tab("configuration").getAttribute("aria-pressed"), "true");
+  // It leads back over nothing more: one more Back leaves Settings.
+  await page.goBack();
+  await page.getByTestId("queue-tab-all").waitFor();
+  await close();
+});
+
 test("a webhook's events and a rule's facts and outputs are told in words", async () => {
   const { page, close } = await open();
   await webhooks(page);
