@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { OutputShare } from "./smb-shares.ts";
+import type { OutputShare, ShareSendFailure } from "./smb-shares.ts";
 
 export interface DeleteOperationData {
   operationId: number;
@@ -84,6 +84,8 @@ export interface JobData {
   createdAt?: number | null;
   completedAt?: number | null;
   error?: string | null;
+  /** Why its files could not be sent to an SMB share, or null for any other end. */
+  failure?: ShareSendFailure | null;
   /** How the job ended, a partial delivery as its own value; selected where it is read: the job page. */
   outcome?: JobOutcome | null;
   /** Failed for a decode window over the memory profile's ceiling; history rows only. */

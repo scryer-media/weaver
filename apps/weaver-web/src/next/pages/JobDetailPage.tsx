@@ -59,7 +59,7 @@ import {
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
-import { shareLocation } from "@/lib/smb-shares";
+import { jobFailureText, shareLocation } from "@/lib/smb-shares";
 import { statusToken } from "@/lib/status-tokens";
 import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
@@ -1004,12 +1004,12 @@ export function JobDetail({
   const statusSentence = partial
     ? t("next.job.deliveredInPart", {
         time: formatClockSeconds(completedAt),
-        reason: job.error || t("next.job.partialReason"),
+        reason: jobFailureText(t, job) || t("next.job.partialReason"),
       })
     : failed
       ? t("next.job.stopped", {
           time: formatClockSeconds(completedAt),
-          reason: job.error || t("next.job.stoppedReason"),
+          reason: jobFailureText(t, job) || t("next.job.stoppedReason"),
         })
       : done && isTorrent
         ? // A torrent finishes when its last piece checks out and then seeds
@@ -2141,7 +2141,7 @@ export function JobDetail({
       },
       cause:
         failed || partial
-          ? job.error ||
+          ? jobFailureText(t, job) ||
             t(partial ? "next.job.partialReason" : "next.job.stoppedReason")
           : null,
       bars: progress.bars,

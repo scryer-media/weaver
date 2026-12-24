@@ -3453,6 +3453,7 @@ mod logical_reader_tests {
         source
             .insert_job_history(&JobHistoryRow {
                 output_share: None,
+                failure: None,
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),

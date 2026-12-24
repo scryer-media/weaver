@@ -5004,4 +5004,63 @@ export const nextPt: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "As respostas do servidor não passam na verificação de assinatura",
   "next.shares.outcome.PROTOCOL_ERROR": "O servidor violou o protocolo SMB",
+  "next.shares.failure.SHARE_GONE":
+    "A categoria não envia mais para este compartilhamento",
+  "next.shares.failure.NAME_INVALID": "O compartilhamento não aceita o nome",
+  "next.shares.failure.VERIFY_FAILED":
+    "O arquivo no compartilhamento é diferente do arquivo da tarefa",
+  "next.shares.failure.LOCAL_READ":
+    "Não foi possível ler um arquivo na máquina do Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "O servidor deu uma resposta inesperada",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Falta um arquivo ou uma pasta no compartilhamento",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Outro arquivo no compartilhamento tem o nome",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "No compartilhamento há um arquivo no lugar de uma pasta",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "No compartilhamento há uma pasta no lugar de um arquivo",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Uma pasta no compartilhamento não está vazia",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "O servidor não oferece suporte a links físicos",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "O servidor não oferece suporte à cópia de arquivos",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Os caminhos estão em volumes diferentes",
+  "next.shares.failure.TOO_LARGE": "O arquivo é grande demais para o servidor",
+  "next.shares.failure.RESUME_REFUSED": "O envio não pode ser retomado",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Não é possível ler a posição salva do envio",
+  "next.shares.failure.IS_A_LINK":
+    "No compartilhamento há um link no lugar de um arquivo",
+  "next.shares.failure.SHORT_WRITE": "O servidor gravou menos do que recebeu",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "O servidor não oferece suporte à gravação forçada de arquivos em disco",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "O compartilhamento não oferece suporte a arquivos esparsos",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "O servidor não oferece suporte à reserva de espaço",
+  "next.refusal.NAME_TAKEN": "O nome já está em uso.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Informe um nome.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Informe um servidor.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Informe apenas o nome ou o endereço do servidor.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "A porta deve estar entre 1 e 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Informe um compartilhamento.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "O nome do compartilhamento não pode ter uma barra.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Informe um nome de usuário.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "O compartilhamento não existe mais.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "A categoria {{category}} envia suas tarefas para este compartilhamento.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Não foi possível salvar a senha.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Não foi possível ler a senha salva.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "A pasta no compartilhamento não é válida.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Escolha um compartilhamento salvo ou um servidor, não ambos.",
 };

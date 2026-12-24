@@ -253,15 +253,16 @@ mod tests {
         let columns: Vec<String> = sqlx::query_scalar(
             // `release_name`, `search_key`, the archive columns, the download
             // summary, the swept stamp, the protocol, the incomplete files'
-            // mark, the completed files' root and the share a job was sent to
-            // are added after 85 and filled by their own steps; `metadata` moves to its own rows at 159.
+            // mark, the completed files' root, the share a job was sent to
+            // and why its send failed are added after 85 and filled by their own steps; `metadata` moves to its own rows at 159.
             "SELECT name FROM pragma_table_info('job_history')
               WHERE name NOT IN ('nzb_zstd', 'metadata', 'release_name', 'search_key', 'archived_at',
                                  'archived_file_count', 'archived_file_bytes',
                                  'download_summary', 'files_swept_at', 'protocol',
                                  'incomplete_files_recorded', 'completed_files_root',
                                  'output_share_id', 'output_share_host',
-                                 'output_share_name', 'output_share_path')
+                                 'output_share_name', 'output_share_path',
+                                 'failure_code', 'failure_file')
               ORDER BY cid",
         )
         .fetch_all(pool)

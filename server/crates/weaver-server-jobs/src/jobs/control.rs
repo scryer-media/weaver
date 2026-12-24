@@ -727,6 +727,9 @@ pub struct JobInfo {
     // Where on a share the job's files are, once they are there.
     #[serde(default)]
     pub output_share: Option<crate::jobs::share_send::OutputShare>,
+    // Why the job's send to its share failed, once it has.
+    #[serde(default)]
+    pub failure: Option<crate::jobs::share_send::ShareSendFailure>,
     // Wall-clock creation time (Unix epoch milliseconds).
     pub created_at_epoch_ms: f64,
 }
@@ -774,6 +777,7 @@ impl std::fmt::Debug for JobInfo {
             disk_free_bytes,
             send_wait,
             output_share,
+            failure,
             created_at_epoch_ms,
         } = self;
         f.debug_struct("JobInfo")
@@ -831,6 +835,7 @@ impl std::fmt::Debug for JobInfo {
             .field("disk_free_bytes", disk_free_bytes)
             .field("send_wait", send_wait)
             .field("output_share", output_share)
+            .field("failure", failure)
             .field("created_at_epoch_ms", created_at_epoch_ms)
             .finish()
     }

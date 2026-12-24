@@ -239,6 +239,7 @@ fn archive_job_moves_to_history() {
 
     let history = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
@@ -472,6 +473,7 @@ fn cancellation_archive_preserves_directives_newer_than_the_runtime_snapshot() {
     db.create_active_job(&sample_job(42)).unwrap();
     let history = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
@@ -519,6 +521,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
 
     let mut history = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
@@ -557,6 +560,7 @@ fn archive_job_conflict_preserves_persisted_nzb_bytes_when_active_row_is_gone() 
 fn finished(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}.nzb"),
@@ -752,6 +756,7 @@ fn max_job_id_all_spans_both_tables() {
 
     let history = JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 10,
         job_hash: None,
@@ -904,6 +909,7 @@ fn archive_job_uses_requested_job_id_for_history_row() {
         JobId(7),
         &JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 999,
             job_hash: None,
@@ -943,6 +949,7 @@ fn late_active_state_writes_noop_after_archive() {
         JobId(1),
         &JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 1,
             job_hash: None,
@@ -1228,6 +1235,7 @@ fn archive_job_records_that_the_job_had_a_submitted_password() {
     for job_id in [1, 2] {
         let history = JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,
@@ -1598,4 +1606,47 @@ fn a_send_is_kept_with_its_job_and_leaves_with_it() {
         db.get_job_history(1).unwrap().unwrap().output_share,
         output_share
     );
+}
+
+#[test]
+fn every_share_send_failure_is_kept_with_its_file() {
+    use crate::history::cache::HistoryCacheQueries;
+    use crate::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let db = Database::open_in_memory().unwrap();
+    // What the database holds, not the rows kept in memory.
+    let stored = |id| {
+        db.invalidate_job_history_cache(id);
+        db.get_job_history(id).unwrap().unwrap()
+    };
+    for (id, code) in (1..).zip(ShareSendFailureCode::ALL) {
+        let failure = Some(ShareSendFailure {
+            code: *code,
+            file: (id % 2 == 0).then(|| format!("extras/{id}.mkv")),
+        });
+        let mut history = finished(id);
+        history.status = "failed".to_string();
+        history.failure = failure.clone();
+        // A job's move to history, and a row written on its own.
+        db.create_active_job(&sample_job(id)).unwrap();
+        db.archive_job(JobId(id), &history).unwrap();
+        history.job_id = 1_000 + id;
+        db.insert_job_history(&history).unwrap();
+        for id in [id, 1_000 + id] {
+            assert_eq!(stored(id).failure, failure);
+        }
+    }
+
+    // A job that ends again keeps nothing of the failure.
+    db.create_active_job(&sample_job(2)).unwrap();
+    db.archive_job(JobId(2), &finished(2)).unwrap();
+    assert_eq!(stored(2).failure, None);
+
+    // A code a later version stored reads as none, and the row still reads.
+    execute_sql(
+        &db,
+        "UPDATE job_history SET failure_code = 'later' WHERE job_id = 4",
+        Vec::new(),
+    );
+    assert_eq!(stored(4).failure, None);
 }

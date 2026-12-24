@@ -125,6 +125,7 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
     weaver_server_core::JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,
@@ -782,6 +783,34 @@ async fn queue_pause_then_resume_return_the_state_the_queue_holds() {
         "{:?}",
         resumed.state
     );
+}
+
+#[test]
+fn a_queue_item_says_why_its_send_failed() {
+    use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let mut job = base_job(JobStatus::Failed {
+        error: "could not send".to_string(),
+    });
+    assert_eq!(queue_item_from_job(&job).failure, None);
+    let mut codes = std::collections::HashSet::new();
+    for code in ShareSendFailureCode::ALL {
+        job.failure = Some(ShareSendFailure {
+            code: *code,
+            file: Some("a/b.mkv".to_string()),
+        });
+        let failure = queue_item_from_job(&job).failure.expect("it failed");
+        assert_eq!(failure.file.as_deref(), Some("a/b.mkv"));
+        codes.insert(failure.code);
+        // A listing copies the queue's row, and says the same.
+        let queue = weaver_server_core::pipeline::queue::Queue::new(vec![job.clone()]);
+        let listed = queue.read(|inner| {
+            let row = inner.jobs.first().unwrap();
+            queue_item_from_job(&row.view(&inner.globals).list_info())
+        });
+        assert_eq!(listed.failure, Some(failure));
+    }
+    assert_eq!(codes.len(), ShareSendFailureCode::ALL.len());
 }
 
 #[test]

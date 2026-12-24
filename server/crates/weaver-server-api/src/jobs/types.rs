@@ -300,6 +300,125 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
+/// Why a job's files could not be sent to its SMB share.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Enum)]
+#[graphql(name = "ShareSendFailureCode")]
+pub enum ShareSendFailureCodeGql {
+    /// The user name or password was refused, or none is saved.
+    SignInRefused,
+    /// The server accepted the account, or does not say, and refused the session.
+    SessionRefused,
+    AccessDenied,
+    /// Encryption is required and the server does not offer it.
+    EncryptionUnavailable,
+    /// The server requires encryption, which a session without an account cannot
+    /// have.
+    EncryptionRequired,
+    /// The server has no share of that name.
+    ShareNotFound,
+    /// The share was deleted, or the job's category no longer names it.
+    ShareGone,
+    /// The share cannot hold the name.
+    NameInvalid,
+    /// A reply failed its integrity check.
+    Tampered,
+    /// The file on the share differs from the job's.
+    VerifyFailed,
+    /// A file of the job could not be read on this machine.
+    LocalRead,
+    /// The server answered with a status that has no meaning here.
+    UnexpectedStatus,
+    /// The server sent a reply that cannot be read.
+    MalformedReply,
+    /// A folder or file is missing on the share.
+    MissingOnShare,
+    /// Another file on the share has the name.
+    AlreadyExists,
+    /// A file on the share is where a folder goes.
+    NotADirectory,
+    /// A folder on the share is where a file goes.
+    IsADirectory,
+    /// A folder on the share is not empty.
+    DirectoryNotEmpty,
+    /// The server does not support hard links.
+    LinksUnsupported,
+    /// The server does not support copying on the server.
+    CopyUnsupported,
+    /// The two paths are on different volumes.
+    DifferentShare,
+    /// The file is over the size the server takes.
+    TooLarge,
+    /// The upload cannot be resumed.
+    ResumeRefused,
+    /// The saved checkpoint cannot be read.
+    CheckpointUnreadable,
+    /// A link on the share is where a file goes.
+    IsALink,
+    /// The server wrote less than it was sent.
+    ShortWrite,
+    /// The server does not support flushing a file.
+    FlushUnsupported,
+    /// The share does not support sparse files.
+    SparseUnsupported,
+    /// The server does not support reserving room for a file.
+    ReserveUnsupported,
+}
+
+impl From<weaver_server_core::jobs::share_send::ShareSendFailureCode> for ShareSendFailureCodeGql {
+    fn from(code: weaver_server_core::jobs::share_send::ShareSendFailureCode) -> Self {
+        use weaver_server_core::jobs::share_send::ShareSendFailureCode as Code;
+        match code {
+            Code::SignInRefused => Self::SignInRefused,
+            Code::SessionRefused => Self::SessionRefused,
+            Code::AccessDenied => Self::AccessDenied,
+            Code::EncryptionUnavailable => Self::EncryptionUnavailable,
+            Code::EncryptionRequired => Self::EncryptionRequired,
+            Code::ShareNotFound => Self::ShareNotFound,
+            Code::ShareGone => Self::ShareGone,
+            Code::NameInvalid => Self::NameInvalid,
+            Code::Tampered => Self::Tampered,
+            Code::VerifyFailed => Self::VerifyFailed,
+            Code::LocalRead => Self::LocalRead,
+            Code::UnexpectedStatus => Self::UnexpectedStatus,
+            Code::MalformedReply => Self::MalformedReply,
+            Code::MissingOnShare => Self::MissingOnShare,
+            Code::AlreadyExists => Self::AlreadyExists,
+            Code::NotADirectory => Self::NotADirectory,
+            Code::IsADirectory => Self::IsADirectory,
+            Code::DirectoryNotEmpty => Self::DirectoryNotEmpty,
+            Code::LinksUnsupported => Self::LinksUnsupported,
+            Code::CopyUnsupported => Self::CopyUnsupported,
+            Code::DifferentShare => Self::DifferentShare,
+            Code::TooLarge => Self::TooLarge,
+            Code::ResumeRefused => Self::ResumeRefused,
+            Code::CheckpointUnreadable => Self::CheckpointUnreadable,
+            Code::IsALink => Self::IsALink,
+            Code::ShortWrite => Self::ShortWrite,
+            Code::FlushUnsupported => Self::FlushUnsupported,
+            Code::SparseUnsupported => Self::SparseUnsupported,
+            Code::ReserveUnsupported => Self::ReserveUnsupported,
+        }
+    }
+}
+
+/// Why a job's send to its SMB share failed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "ShareSendFailure")]
+pub struct ShareSendFailureGql {
+    pub code: ShareSendFailureCodeGql,
+    /// The file or folder it was about; null for a cause that is about none.
+    pub file: Option<String>,
+}
+
+impl From<&weaver_server_core::jobs::share_send::ShareSendFailure> for ShareSendFailureGql {
+    fn from(failure: &weaver_server_core::jobs::share_send::ShareSendFailure) -> Self {
+        Self {
+            code: failure.code.into(),
+            file: failure.file.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct QueueAttention {
     pub code: String,
@@ -474,6 +593,10 @@ pub struct QueueItem {
     /// send has made its folder there.
     #[serde(default)]
     pub output_share: Option<OutputShareGql>,
+    /// Why the job's files could not be sent to its SMB share; null while
+    /// they have not failed to be.
+    #[serde(default)]
+    pub failure: Option<ShareSendFailureGql>,
     pub created_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
     /// Compact durable duplicate state loaded with queue lists. It omits source
@@ -1941,6 +2064,7 @@ fn queue_item_from_display(
         client_request_id,
         output_dir: info.output_dir.clone(),
         output_share: info.output_share.as_ref().map(Into::into),
+        failure: info.failure.as_ref().map(Into::into),
         created_at: ms_to_datetime(info.created_at_epoch_ms as i64),
         attention: attention_for_live_job(info, state),
         duplicate_summary: None,
@@ -1998,6 +2122,7 @@ pub fn queue_item_from_submission(
         client_request_id,
         output_dir: None,
         output_share: None,
+        failure: None,
         created_at: ms_to_datetime(submitted.created_at_epoch_ms as i64),
         attention: None,
         duplicate_summary: None,

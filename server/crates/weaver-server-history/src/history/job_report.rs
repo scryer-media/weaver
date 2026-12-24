@@ -59,6 +59,7 @@ impl JobReport {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             job_id: self.job_id,
             protocol: self.protocol,
             job_hash: None,
@@ -108,6 +109,7 @@ impl JobReport {
     ) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: self.job_id.0,
             job_hash,
             name: self.name.clone(),

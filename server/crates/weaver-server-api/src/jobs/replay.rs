@@ -622,6 +622,7 @@ mod tests {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: JobId(PURGED_JOB_ID),
             job_hash: None,

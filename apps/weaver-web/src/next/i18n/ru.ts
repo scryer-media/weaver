@@ -5021,4 +5021,57 @@ export const nextRu: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "На сервере нет такого ресурса",
   "next.shares.outcome.TAMPERED": "Ответы сервера не проходят проверку подписи",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер нарушил протокол SMB",
+  "next.shares.failure.SHARE_GONE":
+    "Категория больше не отправляет на этот ресурс",
+  "next.shares.failure.NAME_INVALID": "Ресурс не поддерживает это имя",
+  "next.shares.failure.VERIFY_FAILED":
+    "Файл на ресурсе отличается от файла задания",
+  "next.shares.failure.LOCAL_READ":
+    "Не удалось прочитать файл на компьютере Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS": "Сервер дал неожиданный ответ",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "На ресурсе нет нужного файла или папки",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Это имя на ресурсе занято другим файлом",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "На ресурсе на месте папки находится файл",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "На ресурсе на месте файла находится папка",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Папка на ресурсе не пуста",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Сервер не поддерживает жёсткие ссылки",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Сервер не поддерживает копирование файлов",
+  "next.shares.failure.DIFFERENT_SHARE": "Пути находятся на разных томах",
+  "next.shares.failure.TOO_LARGE": "Файл слишком велик для сервера",
+  "next.shares.failure.RESUME_REFUSED": "Отправку нельзя возобновить",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Не удаётся прочитать сохранённую позицию отправки",
+  "next.shares.failure.IS_A_LINK": "На ресурсе на месте файла находится ссылка",
+  "next.shares.failure.SHORT_WRITE": "Сервер записал меньше, чем получил",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Сервер не поддерживает принудительную запись файлов на диск",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Ресурс не поддерживает разрежённые файлы",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Сервер не поддерживает резервирование места",
+  "next.refusal.NAME_TAKEN": "Это имя уже занято.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Введите имя.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Введите сервер.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Введите только имя или адрес сервера.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Порт должен быть от 1 до 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Введите общий ресурс.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "В имени ресурса не может быть косой черты.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Введите имя пользователя.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Этого ресурса больше нет.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Категория {{category}} отправляет свои задания на этот ресурс.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Не удалось сохранить пароль.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Не удалось прочитать сохранённый пароль.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Папка на ресурсе указана неверно.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Выберите сохранённый ресурс или сервер, но не оба.",
 };
