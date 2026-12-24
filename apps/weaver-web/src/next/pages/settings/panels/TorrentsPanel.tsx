@@ -41,7 +41,7 @@ import type { ResolvedBy } from "@/lib/test-via";
 import { patternsOf } from "@/lib/tracker-hosts";
 import { cn, toBase64 } from "@/lib/utils";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
-import { Dialog } from "../../../components/Dialog";
+import { Dialog, DismissButton } from "../../../components/Dialog";
 import {
   asksHowTorrentsEnd,
   stopNowInput,
@@ -62,7 +62,7 @@ import {
 import { RecordEditor } from "../../../components/RecordEditor";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { EM_DASH } from "../../../data/format";
 import { useNextData } from "../../../data/next-data";
 import {
@@ -2849,9 +2849,9 @@ function TorrentsOffDialog({
       testId={testIds.dialog(TORRENTS_OFF_DIALOG)}
       footer={
         <>
-          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
+          <DismissButton onClick={onDismiss} testId={testIds.confirmDismiss}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             onClick={onConfirm}
             disabled={busy}

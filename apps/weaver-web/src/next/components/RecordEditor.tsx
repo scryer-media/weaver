@@ -4,8 +4,8 @@
 import type { ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { intoView } from "@/lib/into-view";
-import { Dialog } from "./Dialog";
-import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
+import { Dialog, DismissButton } from "./Dialog";
+import { DangerButton, PrimaryButton } from "./controls";
 import { SectionHeader } from "./chrome";
 import {
   FieldRows,
@@ -149,9 +149,9 @@ export function RecordEditor({
             </DangerButton>
           )}
           {extraActions}
-          <SecondaryButton onClick={onDismiss} testId={testIds.editorCancel}>
+          <DismissButton onClick={onDismiss} testId={testIds.editorCancel}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             onClick={onSave}
             disabled={busy || saveDisabled}

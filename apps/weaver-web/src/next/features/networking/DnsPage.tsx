@@ -52,7 +52,7 @@ import { routeInput, type NetworkRoute } from "@/lib/networking";
 import { networkIds, testIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import { RecordEditor } from "../../components/RecordEditor";
 import {
   PrimaryButton,
@@ -687,9 +687,9 @@ function DnsCapabilityDialog({
       onDismiss={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose}>
+          <DismissButton onClick={onClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="test"
             disabled={!draft.route || draft.problem !== null}

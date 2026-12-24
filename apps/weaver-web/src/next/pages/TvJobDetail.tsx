@@ -8,9 +8,9 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { seedingGoalProgress, type TorrentData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "../components/icons";
+import { STRIP } from "../components/tv-frame";
 import { PathText } from "../components/PathText";
 import {
-  STRIP,
   TvAction,
   TvBar,
   TvCaption,

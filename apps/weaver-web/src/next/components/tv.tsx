@@ -4,43 +4,28 @@
 import {
   useLayoutEffect,
   useRef,
-  type CSSProperties,
   type ReactNode,
   type Ref,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
 import { useBackDismiss } from "@/lib/android-back";
-import { androidApp } from "@/lib/android-bridge";
 import { remoteHeading, useRemoteFocusScope } from "@/lib/android-focus";
-import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { TextField } from "./controls";
+import { STRIP, TvBack, TvFrame } from "./tv-frame";
 import { useUnsavedQuestion } from "./unsaved-question";
 
 /**
- * The parts of a full screen in the TV app: a title, cards of rows, large
- * fields, and a bar of buttons with Back at its end, all worked with a
- * remote. No other browser draws any of it.
- *
- * The screens are drawn for a width of 1280. `--spacing`, the step every
- * spacing utility counts in, is a share of the width here, so `h-15` is 60 of
- * those 1280 on every TV; type and corners count in the same step.
+ * The parts of a full screen in the TV app: cards of rows, large fields and
+ * buttons, all worked with a remote. No other browser draws any of it. Sizes
+ * count in `--spacing`, as in tv-frame.tsx.
  */
-export const TV_SCALE = { "--spacing": "calc(100vw / 320)" } as CSSProperties;
-
-/** For ordinary controls inside a TV screen, which are drawn at their own size. */
-export const PAGE_SCALE = { "--spacing": "0.25rem" } as CSSProperties;
-
 const TEXT = "text-[length:calc(var(--spacing)*5)]";
 const TEXT_MARK = "text-[length:calc(var(--spacing)*4.5)]";
 const TEXT_LABEL = "text-[length:calc(var(--spacing)*4)]";
 const ROUND_CARD = "rounded-[calc(var(--spacing)*4.5)]";
 const ROUND_FIELD = "rounded-[calc(var(--spacing)*3.5)]";
 const ROUND_BUTTON = "rounded-[calc(var(--spacing)*4)]";
-
-/** Whether this is the TV app, where screens of their own take the place of some panels. */
-export const onTv = (): boolean => androidApp() === "tv";
 
 /**
  * One whole screen over the page, with the remote's focus kept inside it. It
@@ -72,7 +57,6 @@ export function TvScreen({
   form?: boolean;
   children: ReactNode;
 }) {
-  const t = useTranslate();
   const screen = useRef<HTMLDivElement>(null);
   const { leave, question } = useUnsavedQuestion({
     form: form ? "watched" : undefined,
@@ -86,36 +70,27 @@ export function TvScreen({
   useLayoutEffect(() => {
     initialFocus?.current?.focus();
   }, [initialFocus]);
-  return createPortal(
-    <div
-      ref={screen}
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      data-testid={testId}
-      onKeyDownCapture={onKeyDown}
-      style={TV_SCALE}
-      className={cn(
-        "fixed inset-0 z-40 flex flex-col gap-6 bg-wv-app px-[var(--wv-safe-x)] py-[var(--wv-safe-y)] font-wv-ui leading-[1.3] text-wv-fg",
-        TEXT,
-      )}
-    >
-      <div className="flex flex-none items-baseline justify-between gap-6">
-        <h1 className="min-w-0 truncate font-wv-title text-[length:calc(var(--spacing)*10)] font-semibold text-wv-strong">
-          {title}
-        </h1>
-        <div className={cn("flex-none text-wv-muted", TEXT_MARK)}>{crumb}</div>
-      </div>
-      {children}
-      <div className="mt-auto flex flex-none items-center gap-4">
-        {bar}
-        <TvButton className="ml-auto" onClick={leave}>
-          {t("next.firstRun.back")}
-        </TvButton>
-      </div>
+  return (
+    <>
+      <TvFrame
+        ref={screen}
+        title={title}
+        crumb={crumb}
+        testId={testId}
+        onKeyDown={onKeyDown}
+        bar={
+          <>
+            {bar}
+            <TvBack onClick={leave} />
+          </>
+        }
+      >
+        <div className={cn("flex min-h-0 flex-1 flex-col gap-6", STRIP)}>
+          {children}
+        </div>
+      </TvFrame>
       {question}
-    </div>,
-    document.body,
+    </>
   );
 }
 

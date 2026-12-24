@@ -44,7 +44,7 @@ import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {

@@ -89,7 +89,7 @@ import {
   startOfDay,
 } from "../data/format";
 import { statusColor, WV } from "../data/palette";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import {
   isPageIndex,
   leaveFromRow,

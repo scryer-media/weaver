@@ -49,6 +49,14 @@ const TABS = "data-remote-tabs";
 /** Marks a strip of tabs: up and down come into it at the tab that is open. */
 export const remoteTabs = { [TABS]: "" };
 
+const BAR = "data-remote-bar";
+
+/**
+ * Marks the buttons at the foot of a screen: up and down come into them at the
+ * first, or at the one marked `remoteFirst`.
+ */
+export const remoteBar = { [BAR]: "" };
+
 const HEADING = "data-heading";
 
 /** Marks a heading among what scrolls: the arrows never leave it cut in two. */
@@ -61,6 +69,16 @@ export const remoteFirst = { [FIRST]: "" };
 
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** The dialog or menu a control is in, with every one drawn inside it. */
+function overlayOf(control: Control): HTMLElement | null {
+  let outer = control.closest<HTMLElement>(OVERLAY);
+  for (let at = outer; at !== null;) {
+    at = at.parentElement?.closest<HTMLElement>(OVERLAY) ?? null;
+    outer = at ?? outer;
+  }
+  return outer;
+}
 
 function shown(element: Element): boolean {
   const box = element.getBoundingClientRect();
@@ -331,10 +349,22 @@ function acrossRegions(
   return null;
 }
 
-/** The open tab of the strip `control` is in when `from` is outside that strip, else `control`. */
-function openTab(control: Control, from: Control): Control {
-  const strip = control.closest(`[${TABS}]`);
+/**
+ * Where a strip is come into from outside it, when `control` is in one: tabs
+ * at the open one, a screen's buttons at the first.
+ */
+function entryOf(control: Control, from: Control): Control {
+  const strip = control.closest(`[${TABS}], [${BAR}]`);
   if (strip === null || strip.contains(from)) return control;
+  if (strip.hasAttribute(BAR)) {
+    const buttons = controlsOf(strip).filter(shown);
+    return (
+      buttons.find((button) => button.closest(`[${FIRST}]`) !== null) ??
+      buttons.reduce((a, b) =>
+        b.getBoundingClientRect().left < a.getBoundingClientRect().left ? b : a,
+      )
+    );
+  }
   return (
     strip.querySelector<HTMLElement>(
       'button[aria-pressed="true"]:not(:disabled)',
@@ -382,7 +412,9 @@ function wholeHeading(area: HTMLElement, control: Control | null) {
         (box === undefined ||
           (box.top - by >= seen.top && box.bottom - by <= seen.bottom)),
     );
-    if (step !== undefined) area.scrollBy(0, step);
+    // What is drawn larger scrolls in steps of its own size.
+    if (step !== undefined)
+      area.scrollBy(0, (step * area.offsetHeight) / seen.height);
     return;
   }
 }
@@ -395,7 +427,7 @@ function wholeHeading(area: HTMLElement, control: Control | null) {
  */
 function moveFocus(from: Control, direction: Direction): boolean {
   // Inside a dialog or a menu only its own controls are in reach.
-  const limit = from.closest<HTMLElement>(OVERLAY);
+  const limit = overlayOf(from);
   const region =
     limit === null ? from.closest<HTMLElement>(`[${REGION}]`) : null;
   let scope: HTMLElement | null =
@@ -417,7 +449,7 @@ function moveFocus(from: Control, direction: Direction): boolean {
       unseen(scope, direction) >= LINE;
     if (next !== null && !readsOn) {
       goTo(
-        direction === "up" || direction === "down" ? openTab(next, from) : next,
+        direction === "up" || direction === "down" ? entryOf(next, from) : next,
       );
       return true;
     }
@@ -440,7 +472,7 @@ function moveFocus(from: Control, direction: Direction): boolean {
     }
     if (scope === null && region !== null) {
       const beyond = acrossRegions(region, from, direction);
-      if (beyond !== null) goTo(openTab(beyond, from));
+      if (beyond !== null) goTo(entryOf(beyond, from));
       // At an edge the WebView would go across by itself, so the arrow is kept.
       return true;
     }

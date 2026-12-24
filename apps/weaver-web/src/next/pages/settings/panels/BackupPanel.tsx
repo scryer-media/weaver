@@ -24,7 +24,7 @@ import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { DangerButton, SecondaryButton } from "../../../components/controls";
 import { PathText } from "../../../components/PathText";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { formatDate } from "../../../data/format";
 import { aroundSlot } from "../../../i18n/labels";
 import { settingsIds, testIds } from "@/next/testids";

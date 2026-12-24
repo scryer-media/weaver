@@ -55,7 +55,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";

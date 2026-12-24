@@ -149,7 +149,7 @@ import {
 } from "../data/support-report";
 import { useTorrentRouteName } from "../features/torrents/route-name";
 import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import { TvAction, TvEmpty } from "../components/tv-page";
 import { TvJobDetail, TvJobFrame } from "./TvJobDetail";
 import { tvView } from "./tv-job-view";

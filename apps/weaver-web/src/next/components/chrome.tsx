@@ -8,7 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
 import { WV } from "../data/palette";
-import { onTv } from "./tv";
+import { onTv } from "./tv-frame";
 
 /** Uppercase 10.5/600/0.14em label. Rail blocks use `tone="rail"`, headers "header". */
 export const Eyebrow = memo(function Eyebrow({

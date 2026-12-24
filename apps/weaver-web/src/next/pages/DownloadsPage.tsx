@@ -202,7 +202,7 @@ import {
   TvQueueControls,
 } from "./downloads/TvDownloads";
 import { tvRowEntries, tvRowNote } from "./downloads/tv-row";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import {
   isPageIndex,
   leaveFromRow,

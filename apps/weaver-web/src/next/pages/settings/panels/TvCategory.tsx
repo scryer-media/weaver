@@ -10,7 +10,6 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import {
-  PAGE_SCALE,
   TvAlert,
   TvButton,
   TvCard,
@@ -20,7 +19,7 @@ import {
   TvScroll,
   TvSection,
 } from "../../../components/tv";
-import { STRIP } from "../../../components/tv-page";
+import { STRIP, TvFormRows } from "../../../components/tv-frame";
 import { testIds } from "../../../testids";
 
 /** What the screen itself edits of a category. */
@@ -149,7 +148,7 @@ export function TvCategoryScreen({
             />
           )}
         </div>
-        <div style={PAGE_SCALE} className="wv-tv-page flex flex-none flex-col">
+        <TvFormRows>
           <EditorSections
             sections={sections.map((section) => ({
               ...section,
@@ -159,7 +158,7 @@ export function TvCategoryScreen({
               })),
             }))}
           />
-        </div>
+        </TvFormRows>
       </TvScroll>
       {error === null ? null : <TvAlert>{error}</TvAlert>}
     </TvScreen>

@@ -671,14 +671,16 @@ html[data-weaver-android="tv"] .wv-tv-page .sm\:px-\[22px\] {
   padding-inline: var(--wv-safe-x);
 }
 
+/* So do the rows of a form, in lengths that are drawn larger with them. */
+.wv-tv-form .sm\:px-6,
+.wv-tv-form .sm\:px-\[22px\] {
+  padding-inline: calc(var(--wv-safe-x) / var(--wv-form-zoom));
+}
+
 /* A control that takes focus stops with its ring clear of the section heading
  * held at the top and of the inset at the bottom. */
 html[data-weaver-android="tv"] .flex-1.overflow-y-auto {
   scroll-padding-block: 40px calc(var(--wv-safe-y) + 6px);
-}
-
-html[data-weaver-android="tv"] .wv-safe-overlay {
-  padding: var(--wv-safe-y) var(--wv-safe-x);
 }
 
 html[data-weaver-android="tv"] .wv-safe-screen {

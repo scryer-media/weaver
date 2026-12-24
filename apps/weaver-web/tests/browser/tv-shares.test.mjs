@@ -331,7 +331,7 @@ test("an address is typed on the same screen, which takes its name from it", asy
   );
   await back(page);
   await focusOn(page, "confirm-dismiss");
-  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await walk(page, [["ArrowLeft", "confirm-accept"]]);
   await page.keyboard.press("Enter");
   await focusOn(page, "Enter address");
   assert.deepEqual(errors, []);
@@ -441,10 +441,7 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
     ["ArrowDown", "field-shareShare"],
     ["ArrowDown", "field-shareRequireEncryption"],
     ["ArrowDown", "field-shareVerifyUploads"],
-    ["ArrowDown", "Back"],
-    ["ArrowLeft", "editor-delete"],
-    ["ArrowLeft", "share-test"],
-    ["ArrowLeft", "editor-save"],
+    ["ArrowDown", "editor-save"],
     ["ArrowRight", "share-test"],
   ]);
   await page.keyboard.press("Enter");
@@ -489,7 +486,7 @@ test("a saved share is tested, changed and removed with the arrows, and focus st
   await focusOn(page, "field-shareHost");
   await page.getByTestId("editor-delete").focus();
   await page.keyboard.press("Enter");
-  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await walk(page, [["ArrowLeft", "confirm-accept"]]);
   await page.keyboard.press("Enter");
   await page.getByTestId("row-shares-4").waitFor({ state: "detached" });
   assert.deepEqual(await sent(page, "DeleteSmbShare"), [{ id: 4 }]);
@@ -545,9 +542,7 @@ test("a category is sent to this device or to one share, chosen with the arrows"
     ["ArrowDown", "field-categorySeeding-mode-option-ANY"],
     ["ArrowDown", "field-categorySeeding-action"],
     ["ArrowDown", "Unlimited"],
-    ["ArrowDown", "Back"],
-    ["ArrowLeft", "editor-delete"],
-    ["ArrowLeft", "editor-save"],
+    ["ArrowDown", "editor-save"],
   ]);
   await page.keyboard.press("Enter");
   await page.getByTestId("dialog-category").waitFor({ state: "detached" });
@@ -642,7 +637,7 @@ test("a full-screen form that was edited is left only after it is asked about", 
   await form.getByRole("button", { name: "Back", exact: true }).focus();
   await page.keyboard.press("Enter");
   await focusOn(page, "confirm-dismiss");
-  await walk(page, [["ArrowRight", "confirm-accept"]]);
+  await walk(page, [["ArrowLeft", "confirm-accept"]]);
   await page.keyboard.press("Enter");
   await form.waitFor({ state: "detached" });
   assert.deepEqual(await sent(page, "UpdateCategory"), []);

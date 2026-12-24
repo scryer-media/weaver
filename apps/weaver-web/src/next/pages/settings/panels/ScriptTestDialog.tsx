@@ -16,7 +16,7 @@ import {
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { settingsIds, testIds } from "@/next/testids";
-import { Dialog } from "../../../components/Dialog";
+import { Dialog, DismissButton } from "../../../components/Dialog";
 import {
   ScriptStatusMark,
   TruncatedTag,
@@ -295,9 +295,9 @@ export function ScriptTestDialog({
               {t("next.postProcessing.testAgain")}
             </SecondaryButton>
           )}
-          <SecondaryButton onClick={onClose} testId={settingsIds.ppTestClose}>
+          <DismissButton onClick={onClose} testId={settingsIds.ppTestClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
         </>
       }
     >

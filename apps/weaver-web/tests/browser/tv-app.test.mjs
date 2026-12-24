@@ -353,6 +353,36 @@ test("a press on a line opens its actions, Back closes them onto the line", asyn
   await close();
 });
 
+test("a line's actions and their choices are whole screens inside the inset", async () => {
+  const { page, close } = await open();
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  assert.deepEqual(await insetFaults(page), []);
+  const title = () => page.locator('[role="dialog"] h1').textContent();
+  const name = await title();
+  await page.getByTestId("context-menu-item-category").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("role") === "menuitemradio",
+  );
+  assert.deepEqual(await insetFaults(page), []);
+  assert.equal(await title(), "Category");
+  // The arrows reach the way back, which leads to the actions first.
+  while (
+    await page.evaluate(
+      () => document.activeElement.closest("[data-remote-bar]") === null,
+    )
+  )
+    await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-category");
+  assert.equal(await title(), name);
+  await page.goBack();
+  await focusOn(page, "queue-row-2");
+  await close();
+});
+
 test("Details opens the job from its line, and Back returns to the line", async () => {
   const { page, close } = await open();
   const before = await page.evaluate(() => history.length);

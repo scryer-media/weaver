@@ -14,7 +14,7 @@ import { Navigate, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Tabs } from "../../components/Tabs";
 import { PhoneChips } from "../../components/phone-chips";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { TvTabs } from "../../components/tv-page";
 import { useTouchLayout } from "../../components/use-touch-layout";
 import { withoutTorrentOnly } from "../../data/torrents-shown";

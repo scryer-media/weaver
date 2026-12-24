@@ -38,7 +38,7 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { focusLine } from "../../../components/tv-page";
 import { testIds } from "../../../testids";
 import { useNextData } from "../../../data/next-data";

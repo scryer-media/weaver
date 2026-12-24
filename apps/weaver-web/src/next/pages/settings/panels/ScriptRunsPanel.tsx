@@ -33,7 +33,7 @@ import { PhoneChips } from "../../../components/phone-chips";
 import { useTouchLayout } from "../../../components/use-touch-layout";
 import { SecondaryButton, Select } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { EM_DASH, formatDate } from "../../../data/format";
 import {
   SCRIPT_KINDS,

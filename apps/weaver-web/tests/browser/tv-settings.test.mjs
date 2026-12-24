@@ -115,7 +115,7 @@ async function type(page, text) {
 /** Down an editor's fields to its buttons, and Save. */
 async function save(page) {
   await press(page, "ArrowDown", "editor-", true);
-  await press(page, "ArrowRight", "editor-save");
+  await focusOn(page, "editor-save");
   await page.keyboard.press("Enter");
 }
 
@@ -291,7 +291,7 @@ test("turning torrents on shows the routes they opened, each in full, and offers
     0,
   );
   await page.keyboard.press("Enter");
-  await focusOn(page, "confirm-dismiss");
+  await focusOn(page, "confirm-accept");
   const address = "[2001:db8:85a3:8d3:1319:8a2e:370:7348]:19467";
   await answer("TorrentSettings", { settings: settingsWith(true) });
   await answer("UpdateTorrentSettings", {
@@ -302,7 +302,6 @@ test("turning torrents on shows the routes they opened, each in full, and offers
       { ...route, open: true, reason: null, listenAddress: address },
     ],
   });
-  await press(page, "ArrowRight", "confirm-accept");
   await page.keyboard.press("Enter");
   const shown = page.getByTestId("row-torrentRoutes-96db");
   await shown.getByText(`${address} TCP+uTP`).waitFor();
@@ -780,10 +779,10 @@ test("an RSS feed and a rule are added, edited, polled and removed with the remo
     await page.keyboard.press("Enter");
     await focusOn(page, editor);
     await press(page, "ArrowDown", "editor-", true);
-    await press(page, "ArrowLeft", "editor-delete");
+    await press(page, "ArrowRight", "editor-delete");
     await page.keyboard.press("Enter");
     await focusOn(page, question);
-    await press(page, "ArrowRight", "confirm-accept");
+    await press(page, "ArrowLeft", "confirm-accept");
     await page.keyboard.press("Enter");
     await page.getByTestId(question).waitFor({ state: "detached" });
     await page.getByTestId(editor).waitFor({ state: "detached" });
@@ -794,6 +793,95 @@ test("an RSS feed and a rule are added, edited, polled and removed with the remo
   await press(page, "ArrowUp", "rss-poll-all");
   await remove("row-feeds-11", "dialog-feed", "dialog-feed-remove");
   assert.deepEqual(await change(page, "DeleteRssFeed"), { id: 11 });
+  await close();
+});
+
+/** Where the open screen has its title, and its buttons from left to right. */
+const screenParts = (page) =>
+  page.evaluate(() => {
+    const over = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+    const left = (element) => element.getBoundingClientRect().left;
+    const bar = [...over.querySelectorAll("[data-remote-bar] button")].sort(
+      (a, b) => left(a) - left(b),
+    );
+    return {
+      title: over.querySelector("h1").textContent,
+      buttons: bar.map((button) => button.dataset.testid),
+      ends: [
+        left(bar[0]),
+        innerWidth - bar.at(-1).getBoundingClientRect().right,
+      ],
+      foot: innerHeight - bar[0].getBoundingClientRect().bottom,
+    };
+  });
+
+test("an editor, its question and its choices are whole screens laid out as the TV's own", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "rss");
+  await press(page, "ArrowRight", "add-feeds");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "field-name");
+  await type(page, "Images");
+  await press(page, "ArrowDown", "field-url");
+  await type(page, "https://feed.fixture.invalid/rss");
+  await save(page);
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  await press(page, "ArrowUp", "row-feeds-11");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed");
+  assert.deepEqual(await insetFaults(page), []);
+  assert.deepEqual(
+    await screenParts(page).then(({ buttons, ends, foot }) => ({
+      buttons,
+      ends,
+      foot,
+    })),
+    {
+      buttons: ["editor-save", "editor-delete", "editor-cancel"],
+      ends: [32, 32],
+      foot: 18,
+    },
+  );
+
+  // The question: the way out has focus, and is where every screen has it.
+  await press(page, "ArrowDown", "editor-save");
+  await press(page, "ArrowRight", "editor-delete");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "dialog-feed-remove");
+  await focusOn(page, "confirm-dismiss");
+  assert.deepEqual(await insetFaults(page), []);
+  const question = await screenParts(page);
+  assert.deepEqual(question.buttons, ["confirm-accept", "confirm-dismiss"]);
+  assert.deepEqual(question.ends, [32, 32]);
+  await page.goBack();
+  await page.getByTestId("dialog-feed-remove").waitFor({ state: "detached" });
+  await focusOn(page, "editor-delete");
+
+  // A choice: a screen of its options, on the one it holds.
+  await press(page, "ArrowUp", "field-defaultCategory");
+  await page.keyboard.press("Enter");
+  const menu = page.getByTestId("field-defaultCategory-menu");
+  await menu.waitFor();
+  assert.deepEqual(
+    await menu.evaluate((menu) => {
+      const { left, top, right, bottom } = menu.getBoundingClientRect();
+      const held = document.activeElement;
+      return [
+        [left, top, right, bottom],
+        held.getAttribute("aria-checked"),
+        held.getBoundingClientRect().height >= 44,
+      ];
+    }),
+    [[0, 0, 1280, 720], "true", true],
+  );
+  await page.goBack();
+  await menu.waitFor({ state: "detached" });
+  await focusOn(page, "field-defaultCategory");
+
+  await page.goBack();
+  await page.getByTestId("dialog-feed").waitFor({ state: "detached" });
+  await focusOn(page, "row-feeds-11");
   await close();
 });
 
@@ -835,7 +923,7 @@ async function backAsks(page) {
   await asked(page);
 }
 const discard = async (page) => {
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await question(page).waitFor({ state: "detached" });
 };
@@ -908,7 +996,7 @@ test("the I2P router's settings, with a Save of their own, are not left edited w
   await question(page).waitFor({ state: "detached" });
   assert.equal(await ipv6.getAttribute("aria-checked"), "true");
   await backAsks(page);
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await question(page).waitFor({ state: "detached" });
   await page.waitForFunction(
@@ -1024,7 +1112,7 @@ test("Back from an edited form asks first, on Keep editing, and leaves an unedit
   await focusOn(page, "field-name");
   // The question's other button drops the edit and the form with it.
   await backAsks(page);
-  await press(page, "ArrowRight", "confirm-accept");
+  await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");
   await form.waitFor({ state: "detached" });
   await focusOn(page, "add-feeds");

@@ -16,7 +16,7 @@ import { saveResponseAsDownload } from "@/lib/download";
 import { SecondaryButton, DangerButton } from "../../../components/controls";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { RecordStatus } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";

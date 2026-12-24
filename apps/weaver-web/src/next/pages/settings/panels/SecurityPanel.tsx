@@ -40,7 +40,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { settingsIds, testIds } from "../../../testids";
 import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";

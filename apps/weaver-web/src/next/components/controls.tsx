@@ -771,21 +771,24 @@ export function placeMenu(trigger: HTMLElement): MenuPlacement {
   );
   const below = bottom - rect.bottom - MENU_GAP - margin;
   const above = rect.top - top - MENU_GAP - margin;
+  // Beside what is drawn larger, a menu is placed in pixels as large.
+  const own = 1 / (trigger.currentCSSZoom ?? 1);
+  const sides = {
+    right: right * own,
+    minWidth: rect.width * own,
+    maxWidth: maxWidth * own,
+  };
   if (below < 160 && above > below) {
     return {
-      bottom: viewport.clientHeight - rect.top + MENU_GAP,
-      right,
-      minWidth: rect.width,
-      maxWidth,
-      maxHeight: Math.min(MENU_MAX_HEIGHT, above),
+      ...sides,
+      bottom: (viewport.clientHeight - rect.top + MENU_GAP) * own,
+      maxHeight: Math.min(MENU_MAX_HEIGHT, above * own),
     };
   }
   return {
-    top: rect.bottom + MENU_GAP,
-    right,
-    minWidth: rect.width,
-    maxWidth,
-    maxHeight: Math.min(MENU_MAX_HEIGHT, below),
+    ...sides,
+    top: (rect.bottom + MENU_GAP) * own,
+    maxHeight: Math.min(MENU_MAX_HEIGHT, below * own),
   };
 }
 

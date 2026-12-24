@@ -21,7 +21,7 @@ import {
   Select,
   TextField,
 } from "../../components/controls";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { EM_DASH } from "../../data/format";
 import {
   INHERIT,

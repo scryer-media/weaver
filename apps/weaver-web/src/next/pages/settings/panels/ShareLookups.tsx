@@ -11,7 +11,7 @@ import {
   type SmbServerFound,
 } from "@/lib/smb-shares";
 import { SecondaryButton } from "../../../components/controls";
-import { Dialog } from "../../../components/Dialog";
+import { Dialog, DismissButton } from "../../../components/Dialog";
 import { Cell, GridHeader, GridRow } from "../../../components/rows";
 import { settingsIds, testIds } from "../../../testids";
 import { useHostShares, useServerSearch } from "./share-operations";
@@ -58,9 +58,9 @@ export function FindServersDialog({
           >
             {t("next.shares.findServers")}
           </SecondaryButton>
-          <SecondaryButton onClick={onDismiss}>
+          <DismissButton onClick={onDismiss}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
         </>
       }
     >
@@ -137,9 +137,7 @@ export function HostSharesDialog({
       testId={testIds.dialog("share-choose")}
       onDismiss={onDismiss}
       footer={
-        <SecondaryButton onClick={onDismiss}>
-          {t("action.cancel")}
-        </SecondaryButton>
+        <DismissButton onClick={onDismiss}>{t("action.cancel")}</DismissButton>
       }
     >
       {failure !== null ? (

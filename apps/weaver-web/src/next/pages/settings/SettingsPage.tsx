@@ -46,7 +46,7 @@ import {
 } from "./panels";
 import { SearchRegistry, searchOutcome } from "./search";
 import { settingsIds } from "@/next/testids";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { TvSettings } from "./TvSettings";
 
 /**

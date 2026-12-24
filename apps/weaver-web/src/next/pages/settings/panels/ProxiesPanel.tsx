@@ -69,7 +69,7 @@ import {
   TextArea,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { WV } from "../../../data/palette";
 import {
   SettingsBlocks,
