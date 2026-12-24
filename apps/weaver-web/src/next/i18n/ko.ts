@@ -1576,6 +1576,8 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2017,11 +2019,7 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.continue": "계속",
   "next.firstRun.saving": "저장 중…",
   "next.firstRun.provider.title": "Usenet 제공업체 연결",
-  "next.firstRun.provider.body":
-    "Weaver는 제공업체의 뉴스 서버에서 다운로드합니다. 서버 주소, 포트, 로그인 정보는 제공업체의 환영 이메일이나 계정 페이지에 있습니다.",
   "next.firstRun.provider.tls": "암호화 연결 (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "거의 모든 제공업체가 지원합니다. 일반적인 포트는 TLS 사용 시 563, 미사용 시 119입니다.",
   "next.providers.certFingerprint": "SHA-256 지문: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "이 서버의 인증서는 {{host}}을(를) 포함하지 않습니다. 발급 대상: {{names}}. 제공업체의 서버가 확실할 때만 신뢰하세요.",
@@ -2054,6 +2052,8 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

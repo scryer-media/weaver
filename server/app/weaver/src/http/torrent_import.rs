@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
@@ -27,6 +27,7 @@ use weaver_server_core::torrents::service::import::{
     ImportAdd, ImportContent, ImportFinal, ImportFolder, ImportLook, ImportName, ImportPriority,
     ImportRefusal,
 };
+use weaver_server_import::path_map::{PathMap, PathPair, SourcePath, root_of};
 use weaver_server_import_torrents::{
     FilePriority, ImportedTorrent, MAX_QUEUE_BYTES, MAX_RESUME_BYTES, MAX_TORRENT_BYTES, Metadata,
     Ratio, ShareLimit, ShareLimitAction, ShareLimitsMode, TorrentImportError, TorrentState, parse,
@@ -35,7 +36,6 @@ use weaver_server_import_torrents::{
 
 // The most categories, each with a long path, fit.
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
-const MAX_PATH_PAIRS: usize = 64;
 // As many as are read from qBittorrent's config.
 const MAX_SAVED_CATEGORIES: usize = 512;
 // The longest category name, and the longest path of `savePaths`.
@@ -280,12 +280,6 @@ struct CategoryAsked {
     save_path: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct PathPair {
-    from: String,
-    to: String,
-}
-
 const fn outcome(mode: Mode, verdict: Verdict) -> Option<&'static str> {
     match (mode, verdict) {
         (Mode::Preview, _) | (Mode::Apply, Verdict::Clear) => None,
@@ -307,7 +301,7 @@ const fn path_state(folder: ImportFolder) -> &'static str {
 // Where a torrent's files go once it is finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FinalFolder {
-    // Nowhere: they are there, or the torrent is finished.
+    // Nowhere: they are there.
     Stays,
     // To this path of the other client's.
     Moves(String),
@@ -496,7 +490,7 @@ async fn import_one(
     let resume = resume.ok_or(ImportError::BadRequest)?;
     let asked: ImportRequest =
         serde_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
-    let map = PathMap::read(asked.path_map)?;
+    let map = PathMap::read(asked.path_map).map_err(|_| ImportError::BadRequest)?;
     let save_paths = asked.save_paths.map(SavePaths::read).transpose()?;
     // A caller that goes away does not free the slot of work still under way.
     tokio::spawn(async move {
@@ -592,17 +586,11 @@ async fn brought(
 // they are (qBittorrent `TorrentImpl::adjustStorageLocation`,
 // torrentimpl.cpp:2577). It is the torrent's own, or its category's for one
 // that is managed automatically (torrentimpl.cpp:506).
-//
-// The owed move is made as a download ends (`TorrentService::completed`). One
-// that is finished already has no such end, so it stays where it is.
 fn final_folder(
     torrent: &ImportedTorrent,
     at: Option<&SourcePath>,
     save_paths: Option<&SavePaths>,
 ) -> FinalFolder {
-    if torrent.completed_time.is_some() {
-        return FinalFolder::Stays;
-    }
     let path = match &torrent.save_path {
         Some(path) => Some(path.clone()),
         None => save_paths
@@ -797,138 +785,6 @@ fn disk_name(name: String, windows: bool) -> ImportName {
     }
 }
 
-// What a path starts at, on the system it was saved on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Root {
-    Slash,
-    // A drive, by its letter in lower case.
-    Drive(char),
-    // A Windows share: its server and name are the first parts.
-    Share,
-}
-
-impl Root {
-    const fn windows(&self) -> bool {
-        match self {
-            Self::Slash => false,
-            Self::Drive(_) | Self::Share => true,
-        }
-    }
-}
-
-// An absolute path of the system qBittorrent ran on, which may be another
-// than this one's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SourcePath {
-    root: Root,
-    parts: Vec<String>,
-}
-
-impl SourcePath {
-    // A path as it was saved. On a system with `/` alone, `\` is a character
-    // of a name.
-    fn read(path: &str) -> Option<Self> {
-        let (root, rest) = root_of(path)?;
-        let both = root.windows();
-        Self::parted(root, rest, both)
-    }
-
-    // One the operator wrote, with either separator.
-    fn written(path: &str) -> Option<Self> {
-        let (root, rest) = root_of(path)?;
-        Self::parted(root, rest, true)
-    }
-
-    // None for one that climbs.
-    fn parted(root: Root, rest: &str, both: bool) -> Option<Self> {
-        let parts: Vec<String> = rest
-            .split(|at| at == '/' || (both && at == '\\'))
-            .filter(|part| !part.is_empty() && *part != ".")
-            .map(str::to_owned)
-            .collect();
-        (!parts.iter().any(|part| part == "..")).then_some(Self { root, parts })
-    }
-
-    // Whether both name one folder.
-    fn same(&self, other: &Self) -> bool {
-        self.below(other).is_some_and(<[String]>::is_empty)
-    }
-
-    // What is left of the path below `from`.
-    fn below(&self, from: &Self) -> Option<&[String]> {
-        let same = |a: &String, b: &String| {
-            if self.root.windows() {
-                a.to_lowercase() == b.to_lowercase()
-            } else {
-                a == b
-            }
-        };
-        let (above, below) = self.parts.split_at_checked(from.parts.len())?;
-        (self.root == from.root && above.iter().zip(&from.parts).all(|(a, b)| same(a, b)))
-            .then_some(below)
-    }
-}
-
-fn root_of(path: &str) -> Option<(Root, &str)> {
-    let mut chars = path.chars();
-    match (chars.next()?, chars.next()) {
-        ('/', Some('/')) | ('\\', Some('\\')) => Some((Root::Share, &path[2..])),
-        ('/' | '\\', _) => Some((Root::Slash, &path[1..])),
-        (drive, Some(':')) if drive.is_ascii_alphabetic() => {
-            let rest = &path[2..];
-            (rest.is_empty() || rest.starts_with(['/', '\\']))
-                .then_some((Root::Drive(drive.to_ascii_lowercase()), rest))
-        }
-        (_, _) => None,
-    }
-}
-
-// Where the folders of the other system are here.
-struct PathMap(Vec<(SourcePath, PathBuf)>);
-
-impl PathMap {
-    fn read(pairs: Vec<PathPair>) -> Result<Self, ImportError> {
-        if pairs.len() > MAX_PATH_PAIRS {
-            return Err(ImportError::BadRequest);
-        }
-        pairs
-            .into_iter()
-            .map(|pair| {
-                let from = SourcePath::written(&pair.from)?;
-                let to = PathBuf::from(pair.to);
-                let climbs = to
-                    .components()
-                    .any(|part| matches!(part, Component::ParentDir));
-                (to.is_absolute() && !climbs).then_some((from, to))
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(Self)
-            .ok_or(ImportError::BadRequest)
-    }
-
-    // By the pair that names the most of it.
-    fn of(&self, path: &SourcePath) -> Option<PathBuf> {
-        self.0
-            .iter()
-            .filter_map(|(from, to)| Some((from.parts.len(), to, path.below(from)?)))
-            .max_by_key(|(named, _, _)| *named)
-            .and_then(|(_, to, below)| {
-                // A name of the other system may be more than a name here.
-                below
-                    .iter()
-                    .all(|part| {
-                        let mut parts = Path::new(part).components();
-                        matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none()
-                    })
-                    .then(|| {
-                        to.components()
-                            .chain(below.iter().map(|part| Component::Normal(part.as_ref())))
-                            .collect()
-                    })
-            })
-    }
-}
-
 // qBittorrent's default save path and its categories, each with its save path
 // when it has one.
 struct SavePaths {
@@ -1050,54 +906,6 @@ fn is_device(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn mapped(pairs: &[(&str, &str)], path: &str) -> Option<PathBuf> {
-        let pairs = pairs
-            .iter()
-            .map(|(from, to)| PathPair {
-                from: (*from).to_owned(),
-                to: (*to).to_owned(),
-            })
-            .collect();
-        PathMap::read(pairs)
-            .unwrap()
-            .of(&SourcePath::read(path).unwrap())
-    }
-
-    // An absolute path of the system the test runs on.
-    fn here(path: &str) -> String {
-        if cfg!(windows) {
-            format!("C:{path}")
-        } else {
-            path.to_owned()
-        }
-    }
-
-    #[test]
-    fn the_pair_that_names_the_most_of_a_path_maps_it() {
-        let (all, tv) = (here("/data"), here("/tv"));
-        let pairs = [
-            ("/downloads", all.as_str()),
-            ("/downloads/tv/", tv.as_str()),
-        ];
-        let map = |path| mapped(&pairs, path);
-        assert_eq!(map("/downloads/tv/show"), Some(Path::new(&tv).join("show")));
-        assert_eq!(map("/downloads/tvs"), Some(Path::new(&all).join("tvs")));
-        assert_eq!(map("/downloads"), Some(PathBuf::from(&all)));
-        assert_eq!(map("/Downloads/tv"), None);
-        assert_eq!(map("/other"), None);
-    }
-
-    #[test]
-    fn a_windows_path_maps_in_any_case_and_with_either_separator() {
-        let data = here("/data");
-        let to = data.as_str();
-        let want = Some(Path::new(to).join("Show"));
-        assert_eq!(mapped(&[("d:\\Torrents", to)], "D:/torrents/Show"), want);
-        assert_eq!(mapped(&[("D:/torrents", to)], "d:\\Torrents\\Show"), want);
-        assert_eq!(mapped(&[("//nas/media", to)], "\\\\NAS\\media\\Show"), want);
-        assert_eq!(mapped(&[("/torrents", to)], "D:/torrents/Show"), None);
-    }
-
     fn save_paths(
         default: Option<&str>,
         categories: &[(&str, &str)],
@@ -1177,30 +985,6 @@ mod tests {
             save_paths(None, &[("tv", &over)]),
         ] {
             assert_eq!(refused.err(), Some(ImportError::BadRequest));
-        }
-    }
-
-    #[test]
-    fn a_pair_that_is_no_pair_of_folders_is_refused() {
-        let data = here("/data");
-        let climbs = here("/data/../etc");
-        for (from, to) in [
-            ("", data.as_str()),
-            ("downloads", data.as_str()),
-            ("/downloads/../etc", data.as_str()),
-            ("/downloads", "data"),
-            ("/downloads", ""),
-            ("/downloads", climbs.as_str()),
-        ] {
-            let pair = PathPair {
-                from: from.to_owned(),
-                to: to.to_owned(),
-            };
-            assert_eq!(
-                PathMap::read(vec![pair]).err(),
-                Some(ImportError::BadRequest),
-                "{from} to {to}"
-            );
         }
     }
 }

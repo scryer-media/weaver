@@ -74,6 +74,9 @@ Each file's leading comment gives its purpose and a variables example.
   takes `sabnzbd.ini`, `nzbget.conf` or `qBittorrent.conf`, shows what it found
   and saves the sections the operator picks. The file holds passwords: the
   operator uploads it there. Never upload, encode or send it yourself.
+  When the old client ran in a container, its config names the container's
+  paths: list each mount for the operator to enter under "Path mapping" there,
+  as the container's path and the Weaver host's.
 - **No queue, history or in-flight migration.** Say once: "Weaver imports no
   queue or history: finish those in the old client or re-add them in Weaver."
 - Every response to a file; read with jq.

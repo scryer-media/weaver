@@ -507,6 +507,37 @@ test("new save paths preview again the torrents they place", async () => {
   await again;
 });
 
+test("an import begins with the pairs it is given, and an edit replaces them", async () => {
+  const { sender, requests, next } = heldSender();
+  const first = [{ from: "/downloads", to: "/data" }];
+  const torrents = createTorrentImport({
+    sender,
+    visibility: visible,
+    pathMap: first,
+  });
+  await torrents.load(folder("a"));
+  const previewed = torrents.preview();
+  assert.deepEqual(
+    requests.map(({ pathMap }) => pathMap),
+    [first],
+  );
+  await next();
+  await previewed;
+  // A row left as it was asks nothing again.
+  await torrents.setPathMap(
+    first.map((pair, key) => ({ ...pair, key })),
+    "POSIX",
+  );
+  assert.equal(requests.length, 0);
+  const again = torrents.setPathMap([], "POSIX");
+  assert.deepEqual(
+    requests.map(({ pathMap }) => pathMap),
+    [[]],
+  );
+  await next();
+  await again;
+});
+
 test("the second line says where the files go, or that it is not known", () => {
   const line = (over: Partial<TorrentAnswer>) =>
     finalPathLine(englishTranslate, answer("a", over));

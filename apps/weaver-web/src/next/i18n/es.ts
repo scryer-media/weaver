@@ -1636,6 +1636,8 @@ export const nextEs: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2088,11 +2090,7 @@ export const nextEs: LocaleDictionary = {
   "next.firstRun.continue": "Continuar",
   "next.firstRun.saving": "Guardando…",
   "next.firstRun.provider.title": "Conecta tu proveedor de Usenet",
-  "next.firstRun.provider.body":
-    "Weaver descarga de los servidores de noticias de tu proveedor. La dirección del servidor, el puerto y el inicio de sesión están en el correo de bienvenida o en la página de tu cuenta.",
   "next.firstRun.provider.tls": "Conexión cifrada (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Casi todos los proveedores lo ofrecen. El puerto habitual es 563 con TLS y 119 sin él.",
   "next.providers.certFingerprint": "Huella SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "El certificado de este servidor no cubre {{host}}. Está emitido para {{names}}. Confía en él solo si sabes con certeza que es el servidor de tu proveedor.",
@@ -2127,6 +2125,8 @@ export const nextEs: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

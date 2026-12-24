@@ -1628,6 +1628,8 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2078,11 +2080,7 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.continue": "Jatka",
   "next.firstRun.saving": "Tallennetaan…",
   "next.firstRun.provider.title": "Yhdistä Usenet-palveluntarjoajaasi",
-  "next.firstRun.provider.body":
-    "Weaver lataa palveluntarjoajasi uutispalvelimilta. Palvelimen osoite, portti ja kirjautumistiedot löytyvät palveluntarjoajan tervetuloviestistä tai tilisivulta.",
   "next.firstRun.provider.tls": "Salattu yhteys (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Lähes jokainen palveluntarjoaja tukee sitä. Tavallinen portti on 563 TLS:n kanssa ja 119 ilman.",
   "next.providers.certFingerprint": "SHA-256-sormenjälki: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Tämän palvelimen varmenne ei kata isäntää {{host}}. Se on myönnetty nimille {{names}}. Luota siihen vain, jos olet varma, että tämä on palveluntarjoajasi palvelin.",
@@ -2117,6 +2115,8 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

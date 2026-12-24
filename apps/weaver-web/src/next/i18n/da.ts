@@ -1604,6 +1604,8 @@ export const nextDa: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2047,11 +2049,7 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.continue": "Fortsæt",
   "next.firstRun.saving": "Gemmer…",
   "next.firstRun.provider.title": "Forbind din Usenet-udbyder",
-  "next.firstRun.provider.body":
-    "Weaver downloader fra din udbyders newsservere. Serveradresse, port og login står i udbyderens velkomstmail eller på din kontoside.",
   "next.firstRun.provider.tls": "Krypteret forbindelse (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Næsten alle udbydere tilbyder det. Den sædvanlige port er 563 med TLS og 119 uden.",
   "next.providers.certFingerprint": "SHA-256-fingeraftryk: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Serverens certifikat dækker ikke {{host}}. Det er udstedt til {{names}}. Stol kun på det, hvis du er sikker på, at det er din udbyders server.",
@@ -2085,6 +2083,8 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

@@ -226,6 +226,7 @@ export const firstRunIds = {
   connectionAddAnother: "first-run-connection-add-another",
   connectionsBack: "first-run-connections-back",
   connectionsContinue: "first-run-connections-continue",
+  connectionsRetry: "first-run-connections-retry",
   /** The connection chosen for a consumer, by the product's key for it. */
   route: (consumer: string) => `first-run-route-${consumer}`,
   routesBack: "first-run-routes-back",

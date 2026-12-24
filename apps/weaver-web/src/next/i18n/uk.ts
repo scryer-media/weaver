@@ -1704,6 +1704,8 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2178,11 +2180,7 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.continue": "Продовжити",
   "next.firstRun.saving": "Збереження…",
   "next.firstRun.provider.title": "Підключіть свого постачальника Usenet",
-  "next.firstRun.provider.body":
-    "Weaver завантажує з серверів новин вашого постачальника. Адреса сервера, порт і дані для входу є у вітальному листі постачальника або на сторінці облікового запису.",
   "next.firstRun.provider.tls": "Зашифроване з'єднання (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Його пропонує майже кожен постачальник. Зазвичай порт 563 з TLS і 119 без нього.",
   "next.providers.certFingerprint": "Відбиток SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Сертифікат цього сервера не охоплює {{host}}. Його видано для {{names}}. Довіряйте йому, лише якщо впевнені, що це сервер вашого постачальника.",
@@ -2216,6 +2214,8 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

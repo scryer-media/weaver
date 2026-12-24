@@ -1628,6 +1628,8 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2080,11 +2082,7 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.continue": "Tovább",
   "next.firstRun.saving": "Mentés…",
   "next.firstRun.provider.title": "Usenet-szolgáltató csatlakoztatása",
-  "next.firstRun.provider.body":
-    "A Weaver a szolgáltatója hírszervereiről tölt le. A szerver címét, portját és a bejelentkezési adatokat a szolgáltató üdvözlő e-mailjében vagy fiókoldalán találja.",
   "next.firstRun.provider.tls": "Titkosított kapcsolat (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Szinte minden szolgáltató kínálja. A szokásos port TLS-sel 563, anélkül 119.",
   "next.providers.certFingerprint": "SHA-256 ujjlenyomat: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Ennek a szervernek a tanúsítványa nem fedi le ezt: {{host}}. Erre szól: {{names}}. Csak akkor fogadja el, ha biztos benne, hogy ez a szolgáltatója szervere.",
@@ -2119,6 +2117,8 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

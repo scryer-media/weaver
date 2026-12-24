@@ -603,17 +603,19 @@ export function createTorrentImport({
   sender,
   visibility,
   savePaths = null,
+  pathMap = [],
 }: {
   sender: ImportSender;
   visibility: PageVisibility;
   savePaths?: SavePaths | null;
+  /** The pairs to begin with, as `sentPairs` gives them. */
+  pathMap?: readonly PathPair[];
 }): TorrentImport {
   const listeners = new Set<() => void>();
   const rows = new Map<string, ImportRow>();
   const sending = new Set<string>();
   let order: string[] = [];
   let queue: readonly string[] = [];
-  let pathMap: readonly PathPair[] = [];
   let totals = noTotals();
   let picked = false;
   let pageIndex = 0;

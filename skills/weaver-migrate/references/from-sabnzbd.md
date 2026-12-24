@@ -22,6 +22,12 @@ without one. A category's priority,
 post-processing level and `None` script do not carry over. SABnzbd's queue and
 history are not imported.
 
+When SABnzbd ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete, watched and scripts folders and the category folders are then
+looked for, and saved, where the mapping puts them.
+
 A schedule arrives on or off as it was in SABnzbd. A speed limit in percent is
 worked out from the config's own line speed. A server schedule is saved only
 when that server is in Weaver. Not imported: watched-folder scans, RSS fetches,

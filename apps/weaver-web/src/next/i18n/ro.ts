@@ -1681,6 +1681,8 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2141,11 +2143,7 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.continue": "Continuă",
   "next.firstRun.saving": "Se salvează…",
   "next.firstRun.provider.title": "Conectați furnizorul Usenet",
-  "next.firstRun.provider.body":
-    "Weaver descarcă de pe serverele de știri ale furnizorului dvs. Adresa serverului, portul și datele de autentificare se găsesc în e-mailul de bun venit sau în pagina contului de la furnizor.",
   "next.firstRun.provider.tls": "Conexiune criptată (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Aproape toți furnizorii o oferă. Portul obișnuit este 563 cu TLS și 119 fără.",
   "next.providers.certFingerprint": "Amprentă SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Certificatul acestui server nu acoperă {{host}}. Este emis pentru {{names}}. Aveți încredere în el doar dacă sunteți sigur că este serverul furnizorului dvs.",
@@ -2180,6 +2178,8 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

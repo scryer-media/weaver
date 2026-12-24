@@ -203,7 +203,7 @@ fn assert_placed(dir: &Path) {
 }
 
 // Every announce heard, each answered with no peers once it is kept.
-async fn hearing_tracker() -> (String, watch::Receiver<Vec<String>>) {
+pub(super) async fn hearing_tracker() -> (String, watch::Receiver<Vec<String>>) {
     hearing_tracker_naming(None).await
 }
 

@@ -81,8 +81,9 @@ pub struct ImportAdd {
 pub enum ImportFinal {
     /// They stay in [`ImportAdd::files_dir`].
     InPlace,
-    /// To this folder, which that move makes when it is not there. The torrent
-    /// is unfinished: its move is made as its download ends.
+    /// To this folder, which that move makes when it is not there: as its
+    /// first check finds a finished torrent whole, or as the download of any
+    /// other ends.
     MovesTo(PathBuf),
     /// To a folder it is not known where that is here.
     NotMapped,

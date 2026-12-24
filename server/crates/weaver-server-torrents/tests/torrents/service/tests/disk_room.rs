@@ -1745,7 +1745,7 @@ async fn a_queue_pass_during_a_recheck_holds_only_its_download() {
         let mut live = service.inner.live.lock().await;
         let torrent = live.get_mut(&job_id).unwrap();
         service.end_disk_room(torrent);
-        service.rejudge_after_check(torrent, &session, &handle);
+        service.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
     }
     service.apply_queue().await;
     assert_eq!(

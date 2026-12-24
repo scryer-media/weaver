@@ -1505,6 +1505,8 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -1925,11 +1927,7 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.continue": "继续",
   "next.firstRun.saving": "正在保存…",
   "next.firstRun.provider.title": "连接你的 Usenet 服务商",
-  "next.firstRun.provider.body":
-    "Weaver 从服务商的新闻服务器下载。服务器地址、端口和登录信息可以在服务商的欢迎邮件或账户页面中找到。",
   "next.firstRun.provider.tls": "加密连接 (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "几乎所有服务商都支持。通常使用 TLS 时端口为 563，不使用时为 119。",
   "next.providers.certFingerprint": "SHA-256 指纹：{{fingerprint}}",
   "next.providers.certIssuedFor":
     "此服务器的证书不适用于 {{host}}，它签发给 {{names}}。只有在确定这是你的服务商服务器时才信任它。",
@@ -1960,6 +1958,8 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

@@ -1673,6 +1673,8 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2130,11 +2132,7 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.continue": "Продолжить",
   "next.firstRun.saving": "Сохранение…",
   "next.firstRun.provider.title": "Подключите Usenet-провайдера",
-  "next.firstRun.provider.body":
-    "Weaver загружает с Usenet-серверов вашего провайдера. Адрес сервера, порт и данные для входа указаны в приветственном письме провайдера или в личном кабинете.",
   "next.firstRun.provider.tls": "Зашифрованное соединение (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Его предлагает почти каждый провайдер. Обычный порт — 563 с TLS и 119 без него.",
   "next.providers.certFingerprint": "Отпечаток SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Сертификат этого сервера не распространяется на {{host}}. Он выдан для {{names}}. Доверяйте ему, только если уверены, что это сервер вашего провайдера.",
@@ -2168,6 +2166,8 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

@@ -1631,6 +1631,8 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2086,11 +2088,7 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.continue": "Pokračovat",
   "next.firstRun.saving": "Ukládání…",
   "next.firstRun.provider.title": "Připojte svého poskytovatele Usenetu",
-  "next.firstRun.provider.body":
-    "Weaver stahuje z news serverů vašeho poskytovatele. Adresu serveru, port a přihlašovací údaje najdete v uvítacím e-mailu nebo na stránce účtu u poskytovatele.",
   "next.firstRun.provider.tls": "Šifrované připojení (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Nabízí ho téměř každý poskytovatel. Obvyklý port je 563 s TLS a 119 bez něj.",
   "next.providers.certFingerprint": "Otisk SHA-256: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Certifikát tohoto serveru nepokrývá {{host}}. Je vydán pro {{names}}. Důvěřujte mu jen tehdy, když jste si jisti, že jde o server vašeho poskytovatele.",
@@ -2125,6 +2123,8 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

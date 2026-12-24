@@ -1553,3 +1553,228 @@ script_dir = ~
         ]
     );
 }
+
+// A config as a client in a container writes it.
+const CONTAINER_NZBGET: &str = "MainDir=/data
+DestDir=${MainDir}/complete
+InterDir=/data/incomplete
+NzbDir=/drop
+ScriptDir=/config/scripts
+Category1.Name=Films
+Category1.DestDir=films
+Category2.Name=Series
+Category2.DestDir=/tv
+Extensions=Report.py
+";
+
+const MAPPED: &str = "mutation($input: ClientConfigInput!) { previewClientConfig(input: $input) {
+    folders { path mappedPath state }
+    categories { folder mappedFolder folderState }
+    scripts { fileName state }
+    torrentSettings { setting value mappedPath }
+} }";
+
+async fn previewed_mapped(harness: &TestHarness, config: &str, map: &[(&str, &str)]) -> Value {
+    let input = json!({ "configBase64": encode(config), "pathMap": path_map(map) });
+    let response = execute(harness, None, MAPPED, json!({ "input": input })).await;
+    assert_no_errors(&response);
+    response_data(&response)["previewClientConfig"].clone()
+}
+
+fn path_map(pairs: &[(&str, &str)]) -> Value {
+    pairs
+        .iter()
+        .map(|(from, to)| json!({ "from": from, "to": to }))
+        .collect()
+}
+
+#[tokio::test]
+async fn client_import_saves_folders_where_the_path_map_puts_them() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let data = folder(&root, "data");
+    let complete = folder(&root, "data/complete");
+    let films = folder(&root, "movies");
+    let incomplete = folder(&root, "data/incomplete");
+    let watch = folder(&root, "watch");
+    let config = folder(&root, "config");
+    let scripts = folder(&root, "config/scripts");
+    std::fs::write(Path::new(&scripts).join("Report.py"), "").unwrap();
+    // The pair that names the most of a path wins, wherever it is in the list.
+    let map = [
+        ("/data/complete/films", films.as_str()),
+        ("/data", data.as_str()),
+        ("/drop", watch.as_str()),
+        ("/config/", config.as_str()),
+    ];
+
+    let answer = previewed_mapped(&harness, CONTAINER_NZBGET, &map).await;
+    assert_eq!(
+        answer["folders"],
+        json!([
+            { "path": "/data/complete", "mappedPath": complete, "state": "USABLE" },
+            { "path": "/data/incomplete", "mappedPath": incomplete, "state": "USABLE" },
+            { "path": "/drop", "mappedPath": watch, "state": "USABLE" },
+            { "path": "/config/scripts", "mappedPath": scripts, "state": "USABLE" },
+        ])
+    );
+    assert_eq!(
+        answer["categories"],
+        json!([
+            { "folder": "/data/complete/films", "mappedFolder": films, "folderState": "USABLE" },
+            { "folder": "/tv", "mappedFolder": null, "folderState": "MISSING" },
+        ])
+    );
+    assert_eq!(
+        answer["scripts"],
+        json!([{ "fileName": "Report.py", "state": "FOUND" }])
+    );
+
+    let response = execute(
+        &harness,
+        None,
+        APPLY,
+        json!({
+            "input": { "configBase64": encode(CONTAINER_NZBGET), "pathMap": path_map(&map) },
+            "sections": ["FOLDERS", "CATEGORIES"],
+        }),
+    )
+    .await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["applyClientConfig"]["sections"],
+        json!([
+            section("FOLDERS", 4, 0, json!([])),
+            section(
+                "CATEGORIES",
+                2,
+                0,
+                json!([{ "name": "/tv", "code": "FOLDER_MISSING" }]),
+            ),
+        ])
+    );
+    {
+        let saved = harness.config.read().await;
+        assert_eq!(saved.complete_dir.as_deref(), Some(complete.as_str()));
+        assert_eq!(saved.intermediate_dir.as_deref(), Some(incomplete.as_str()));
+        assert_eq!(saved.watch_folder.path.as_deref(), Some(watch.as_str()));
+        let categories: Vec<_> = saved
+            .categories
+            .iter()
+            .map(|category| (category.name.as_str(), category.dest_dir.as_deref()))
+            .collect();
+        assert_eq!(
+            categories,
+            [("Films", Some(films.as_str())), ("Series", None)]
+        );
+    }
+    assert_eq!(
+        harness.db.post_processing_script_directory().unwrap(),
+        Path::new(&scripts)
+    );
+
+    // What was saved is told by where it is here.
+    let answer = previewed_mapped(&harness, CONTAINER_NZBGET, &map).await;
+    for row in answer["folders"].as_array().unwrap() {
+        assert_eq!(row["state"], "USABLE", "{row}");
+    }
+}
+
+#[tokio::test]
+async fn client_import_maps_no_folder_that_no_pair_is_for() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let here = folder(&root, "here");
+    let config = format!(
+        "[misc]\ncomplete_dir = {here}\ndownload_dir = /database/incomplete\n[categories]\n[[films]]\ndir = /database/films\n"
+    );
+    // `/data` is not the start of `/database`.
+    let answer = previewed_mapped(&harness, &config, &[("/data", &here)]).await;
+    assert_eq!(
+        answer["folders"],
+        json!([
+            { "path": here, "mappedPath": null, "state": "USABLE" },
+            { "path": "/database/incomplete", "mappedPath": null, "state": "MISSING" },
+        ])
+    );
+    assert_eq!(
+        answer["categories"],
+        json!([{ "folder": "/database/films", "mappedFolder": null, "folderState": "MISSING" }])
+    );
+}
+
+#[tokio::test]
+async fn client_import_maps_the_torrent_folder_of_a_qbittorrent_config() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let data = folder(&root, "data");
+    let part = folder(&root, "data/part");
+    let config = "[BitTorrent]
+Session\\DefaultSavePath=/downloads
+Session\\TempPath=/downloads/part
+Session\\TempPathEnabled=true
+";
+    let map = [("/downloads", data.as_str())];
+    let answer = previewed_mapped(&harness, config, &map).await;
+    assert_eq!(
+        answer["folders"][0],
+        json!({ "path": "/downloads", "mappedPath": data, "state": "USABLE" })
+    );
+    assert_eq!(
+        answer["torrentSettings"],
+        json!([{ "setting": "TEMP_PATH", "value": "/downloads/part", "mappedPath": part }])
+    );
+
+    let input = json!({ "configBase64": encode(config), "pathMap": path_map(&map) });
+    let variables = json!({ "input": input, "sections": ["TORRENT_SETTINGS"] });
+    for (applied, already_saved) in [(1, 0), (0, 1)] {
+        let response = execute(&harness, None, APPLY, variables.clone()).await;
+        assert_no_errors(&response);
+        assert_eq!(
+            response_data(&response)["applyClientConfig"]["sections"],
+            json!([section(
+                "TORRENT_SETTINGS",
+                applied,
+                already_saved,
+                json!([])
+            )])
+        );
+    }
+    let saved = harness.config.read().await;
+    assert_eq!(
+        saved.torrent.incomplete_dir.as_deref(),
+        Some(Path::new(&part))
+    );
+}
+
+#[tokio::test]
+async fn client_import_refuses_a_path_map_that_is_not_valid() {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let here = folder(&root, "here");
+    let climbs = format!("{here}/../elsewhere");
+    let long = format!("/{}", "a".repeat(5000));
+    let many = vec![("/data", here.as_str()); 65];
+    for (map, reason) in [
+        (&[("/data", climbs.as_str())][..], "TO"),
+        (&[("/data", "here")], "TO"),
+        (&[("/data/../etc", &here)], "FROM"),
+        (&[("data", &here)], "FROM"),
+        (&[(&long, &here)], "PATH_TOO_LONG"),
+        (&many, "TOO_MANY_PAIRS"),
+    ] {
+        let input = json!({
+            "configBase64": encode(CONTAINER_NZBGET),
+            "pathMap": path_map(map),
+        });
+        let variables = json!({ "input": input, "sections": ["FOLDERS"] });
+        for query in [PREVIEW, APPLY] {
+            let response = execute(&harness, None, query, variables.clone()).await;
+            assert_eq!(
+                extension(&response, "code"),
+                "CLIENT_CONFIG_PATH_MAP_INVALID"
+            );
+            assert_eq!(extension(&response, "reason"), reason);
+        }
+    }
+}

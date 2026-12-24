@@ -5,7 +5,6 @@ import { useState } from "react";
 import { useQuery } from "urql";
 import { FIRST_RUN_ROUTES_QUERY } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
-import type { ConsumerKind } from "@/lib/networking";
 import { firstRunIds } from "@/next/testids";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import {
@@ -14,29 +13,11 @@ import {
   type ChosenConnection,
   type ConnectionChoice,
 } from "../../data/first-run-routes";
-import type { Interests } from "../../data/first-run-steps";
+import { routeRows, type Interests } from "../../data/first-run-steps";
 import { consumerName, type Consumer } from "../networking/data";
 import { saveRoute, useNetworkingAction } from "../networking/save-route";
 import { ErrorLine, FormField, StepBody } from "../FirstRunStepParts";
 import { ConnectionSelect } from "./ConnectionSelect";
-
-/** The routes the setup offers: each usenet server's, and the torrents' default. */
-function routeShown(kind: ConsumerKind, interests: Interests): boolean {
-  switch (kind) {
-    case "SERVER":
-      return interests.usenet;
-    case "TORRENT_DEFAULT":
-      return interests.torrents;
-    case "SERVER_POSTING":
-    case "RSS":
-    case "OUTBOUND":
-    case "SIGN_IN":
-    case "CROSS_SEED_SEARCH":
-    case "TORRENT_CATEGORY":
-    case "TORRENT_TRACKER":
-      return false;
-  }
-}
 
 /** Chooses the saved connection each kind of traffic leaves on. */
 export function NetworkRoutesStep({
@@ -62,11 +43,10 @@ export function NetworkRoutesStep({
   const [failures, setFailures] = useState<string[]>([]);
 
   const proxies = data?.proxyProfiles ?? [];
-  const rows = proxies.some(({ enabled }) => enabled)
-    ? (data?.networkFlow.consumers ?? []).filter(({ kind }) =>
-        routeShown(kind, interests),
-      )
-    : [];
+  const rows = routeRows(
+    { proxies, consumers: data?.networkFlow.consumers ?? [] },
+    interests,
+  );
 
   const save = async () => {
     setSaving(true);

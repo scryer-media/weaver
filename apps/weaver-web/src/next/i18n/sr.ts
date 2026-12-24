@@ -1635,6 +1635,8 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
     "The config file belongs to another client.",
   "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.CLIENT_CONFIG_PATH_MAP_INVALID":
+    "The path mapping is not valid.",
   "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
   "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
   "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
@@ -2087,11 +2089,7 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.continue": "Настави",
   "next.firstRun.saving": "Чување…",
   "next.firstRun.provider.title": "Повежите свог Usenet провајдера",
-  "next.firstRun.provider.body":
-    "Weaver преузима са news сервера вашег провајдера. Адреса сервера, порт и подаци за пријаву налазе се у поруци добродошлице или на страници налога код провајдера.",
   "next.firstRun.provider.tls": "Шифрована веза (TLS)",
-  "next.firstRun.provider.tlsHint":
-    "Нуди је скоро сваки провајдер. Уобичајени порт је 563 са TLS-ом и 119 без њега.",
   "next.providers.certFingerprint": "SHA-256 отисак: {{fingerprint}}",
   "next.providers.certIssuedFor":
     "Сертификат овог сервера не покрива {{host}}. Издат је за {{names}}. Верујте му само ако сте сигурни да је ово сервер вашег провајдера.",
@@ -2126,6 +2124,8 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.import.notAFolder": "Not a folder",
   "next.firstRun.import.scriptNotValid": "Not valid",
   "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.pathMapFrom":
+    'Enter the client\'s folder as a full path without "..".',
   "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",

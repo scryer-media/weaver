@@ -169,7 +169,7 @@ async fn save_folders(
     let mut watch_path = MaybeUndefined::Undefined;
     for ConfigFolder { kind, at } in folders {
         if let Some(code) = at.state.refusal() {
-            result.refuse(at.path, code);
+            result.refuse(at.into_here(), code);
             continue;
         }
         let (saved, update) = match kind {
@@ -178,9 +178,9 @@ async fn save_folders(
             ImportFolderKind::Watch => (&saved.watch, &mut watch_path),
             ImportFolderKind::Scripts => {
                 if scripts.is_none() {
-                    scripts = Some(at.path);
+                    scripts = Some(at.into_here());
                 } else {
-                    result.refuse(at.path, ImportRefusalCode::OneScriptsFolder);
+                    result.refuse(at.into_here(), ImportRefusalCode::OneScriptsFolder);
                 }
                 continue;
             }
@@ -189,7 +189,7 @@ async fn save_folders(
         if saved.is_some() {
             result.already_saved += 1;
         } else {
-            *update = MaybeUndefined::Value(at.path);
+            *update = MaybeUndefined::Value(at.into_here());
             result.applied += 1;
         }
     }
@@ -246,8 +246,8 @@ async fn save_categories(
     for ConfigCategory { name, folder } in categories {
         let (folder, unusable) = match folder {
             Some(at) => match at.state.refusal() {
-                Some(code) => (None, Some((at.path, code))),
-                None => (Some(at.path), None),
+                Some(code) => (None, Some((at.into_here(), code))),
+                None => (Some(at.into_here()), None),
             },
             None => (None, None),
         };
@@ -625,17 +625,17 @@ fn put(
             let kept = saved
                 .incomplete_dir
                 .as_deref()
-                .is_some_and(|saved| saved != Path::new(&folder.path));
+                .is_some_and(|saved| saved != Path::new(folder.here()));
             let refusal = folder
                 .state
                 .refusal()
                 .or(kept.then_some(ImportRefusalCode::FolderAlreadySet));
             match refusal {
-                Some(code) => Taken::Refused(folder.path, code),
+                Some(code) => Taken::Refused(folder.into_here(), code),
                 None => Taken::when_new(
                     saved.incomplete_dir.clone(),
-                    Some(PathBuf::from(&folder.path)),
-                    |_| torrent.incomplete_dir = MaybeUndefined::Value(folder.path),
+                    Some(PathBuf::from(folder.here())),
+                    |_| torrent.incomplete_dir = MaybeUndefined::Value(folder.into_here()),
                 ),
             }
         }

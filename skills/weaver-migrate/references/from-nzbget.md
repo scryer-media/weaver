@@ -21,6 +21,12 @@ own first scripts folder. A category whose folder does not exist is saved
 without one. Weaver takes scripts from one folder: the first of NZBGet's
 that exists. NZBGet's queue and history are not imported.
 
+When NZBGet ran in a container, its config names the container's paths. The
+operator enters each mount under "Path mapping" on the import step: the
+container's path, and the same folder as Weaver sees it. The complete,
+incomplete, watched and scripts folders and the category folders are then
+looked for, and saved, where the mapping puts them.
+
 A task becomes a schedule that is on. A server task is saved only when that
 server is in Weaver. A script task becomes a **disabled** job with the task's
 days and times, when the script is in Weaver's scripts directory. Not imported:

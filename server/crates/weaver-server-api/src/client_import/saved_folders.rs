@@ -38,11 +38,8 @@ impl SavedFolders {
             if at.state != ImportFolderState::Usable {
                 continue;
             }
-            let another = |saved: &Option<String>| {
-                saved
-                    .as_deref()
-                    .is_some_and(|saved| saved != at.path.as_str())
-            };
+            let another =
+                |saved: &Option<String>| saved.as_deref().is_some_and(|saved| saved != at.here());
             let kept = match kind {
                 ImportFolderKind::Complete => another(&self.complete),
                 ImportFolderKind::Incomplete => another(&self.incomplete),
@@ -52,7 +49,7 @@ impl SavedFolders {
                     // Weaver starts with a scripts folder of its own, which
                     // is no choice to keep.
                     !same_folder(&saved, &self.data_dir.join("scripts"))
-                        && !same_folder(&saved, Path::new(&at.path))
+                        && !same_folder(&saved, Path::new(at.here()))
                 }
             };
             if kept {
