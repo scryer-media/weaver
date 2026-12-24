@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+#[cfg(unix)]
 use weaver_server_disk::store::Location;
 
 const REPAIRED_FRONT: &[u8] = &{

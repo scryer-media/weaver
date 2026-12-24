@@ -1983,7 +1983,10 @@ mod tests {
         let right = Path::new("a\\b.rar");
 
         #[cfg(windows)]
-        assert!(paths_equivalent_for_placement(left, right));
+        assert!(paths_equivalent_for_placement(
+            &Location::local(left),
+            &Location::local(right)
+        ));
         #[cfg(not(windows))]
         assert!(!paths_equivalent_for_placement(
             &Location::local(left),

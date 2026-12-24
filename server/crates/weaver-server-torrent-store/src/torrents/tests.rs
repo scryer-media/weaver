@@ -343,6 +343,7 @@ fn a_web_seed_the_metainfo_would_not_hold_is_told() {
 }
 
 // The metainfo of a torrent of `files`, a byte each.
+#[cfg(not(windows))]
 fn listing(files: &[&str]) -> Vec<u8> {
     let mut out = b"d4:infod5:filesl".to_vec();
     for name in files {

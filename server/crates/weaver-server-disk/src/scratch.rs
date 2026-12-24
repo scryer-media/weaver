@@ -760,7 +760,7 @@ mod tests;
 fn a_lease_is_refused_where_it_is_not_supported() {
     let dir = tempfile::tempdir().unwrap();
     let windows = Arc::new(Scratch::new(
-        dir.path().to_path_buf(),
+        &store::Location::local(dir.path()),
         CapacityReader::unknown(),
         ScratchLedger::default(),
         Arc::new(HoldsAccountant::new(weaver_graph::holds::HoldBudgets {

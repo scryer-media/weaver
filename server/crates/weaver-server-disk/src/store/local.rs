@@ -7,7 +7,9 @@
 // disk-guard: the one module that calls the filesystem for the rest.
 
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
-use std::io::{self, IoSlice, IoSliceMut, Read};
+#[cfg(unix)]
+use std::io::IoSlice;
+use std::io::{self, IoSliceMut, Read};
 use std::path::{Path, PathBuf};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};

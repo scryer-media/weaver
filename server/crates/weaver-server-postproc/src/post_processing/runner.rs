@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
-use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
+#[cfg(unix)]
+use weaver_server_disk::store::OpenMode;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 use super::canonical;
 use super::confinement::{
