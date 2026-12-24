@@ -13,7 +13,8 @@
 //
 // - The table is read from the database once, after the package is
 //   collected: the servers, categories, schedules, proxies, SMB shares,
-//   proxy pools, egress interfaces, scripts, rules, feeds, the login, the
+//   proxy pools, egress interfaces, scripts, rules, feeds, webhooks, the
+//   login, the
 //   sign-in provider and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
@@ -110,7 +111,7 @@ const LOG_STEM_STAND_IN: &str = "weaver";
 // What the manifest says about the stand-ins, so a reader knows the names in
 // the package are not real.
 pub(super) const SANITIZED_NOTE: &str = "Provider, proxy, egress, schedule, script, rule, feed, \
-     job, file, title, category, metadata, directory, login, user and host names are stable \
+     webhook, job, file, title, category, metadata, directory, login, user and host names are stable \
      stand-ins: the same name is the same stand-in in every file, and a spelling two names \
      share is the first one's stand-in. Names are read for every active job and the 2,000 most \
      recently finished; history_jobs_total counts the whole history. Every field that carries \
@@ -483,6 +484,7 @@ const STAND_IN_WORDS: &[&str] = &[
     "script",
     "rule",
     "feed",
+    "webhook",
     "name",
     "host",
     "dir",
@@ -3622,6 +3624,15 @@ mod json_log_spellings {
         );
         assert!(!text.to_lowercase().contains("household"), "{text}");
         assert!(text.contains("webhook-3"), "{text}");
+    }
+
+    // The guard takes a webhook's stand-in for one the pass wrote, not for a
+    // name read from the operator.
+    #[test]
+    fn a_webhooks_stand_in_is_known_as_one() {
+        assert!(is_stand_in_stem(b"webhook-3"));
+        assert!(!holds_unknown_dotted_name(b"wrote webhook-3.json"));
+        assert!(holds_unknown_dotted_name(b"wrote household-3.json"));
     }
 
     // A volume's label names the disk it is mounted from. Wherever the
