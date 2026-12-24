@@ -4,56 +4,92 @@
 import SwiftUI
 
 /// Shows the web screen while the server runs, and the server's state otherwise.
+/// The splash covers both until there is something to see.
 struct RootView: View {
     @ObservedObject var host: ServerHost
+    @State private var page: PageLoad = .loading
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        switch host.state {
-        case .starting:
-            StateScreen(status: .starting)
-        case .running(let origin):
-            running(origin)
-        case .failed(let failure):
-            StateScreen(status: .failed(failure))
-        case .stopped:
-            StateScreen(status: .stopped)
+        let screen = screen
+        let covered = isCovered(screen)
+        ZStack {
+            content(screen)
+            // The animation reaches the splash only, not the screen under it.
+            ZStack {
+                if covered { SplashScreen().transition(.opacity) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: covered)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.ground, ignoresSafeAreaEdges: .all)
     }
 
     @ViewBuilder
-    private func running(_ origin: Origin) -> some View {
-        switch access(to: origin) {
-        case .pending:
-            StateScreen(status: .starting)
-        case .open(let cookie):
+    private func content(_ screen: Screen) -> some View {
+        switch screen {
+        case .starting:
+            Color.ground.ignoresSafeArea()
+        case .web(let origin, let cookie):
             // The page reaches every edge; a setup code keeps the top one.
             VStack(spacing: 0) {
                 if let code = host.setupCode { SetupCodeBar(code: code) }
-                WebScreen(origin: origin, cookie: cookie)
+                WebScreen(origin: origin, cookie: cookie, page: $page)
                     .ignoresSafeArea(edges: host.setupCode == nil ? .all : [.horizontal, .bottom])
             }
-            .background(Color(uiColor: .systemBackground))
+        case .stopped:
+            StateScreen(status: .stopped)
         case .failed(let failure):
             StateScreen(status: .failed(failure))
         }
     }
 
-    /// How the web screen gets in, once the server has said.
-    private enum Access {
-        case pending
-        case open(HTTPCookie?)
+    /// What is under the splash.
+    private enum Screen {
+        /// The server is not up, or has not said how the web screen gets in.
+        case starting
+        case web(Origin, HTTPCookie?)
+        case stopped
         case failed(ServerFailure)
     }
 
-    private func access(to origin: Origin) -> Access {
+    private var screen: Screen {
+        switch host.state {
+        case .starting:
+            return .starting
+        case .running(let origin):
+            return web(at: origin)
+        case .stopped:
+            return .stopped
+        case .failed(let failure):
+            return .failed(failure)
+        }
+    }
+
+    private func web(at origin: Origin) -> Screen {
         switch host.session {
         case .pending:
-            return .pending
+            return .starting
         case .held(let token):
             guard let cookie = DeviceCookie.make(token, for: origin) else { return .failed(.deviceCookie) }
-            return .open(cookie)
+            return .web(origin, cookie)
         case .unavailable:
-            return .open(nil)
+            return .web(origin, nil)
+        }
+    }
+
+    private func isCovered(_ screen: Screen) -> Bool {
+        switch screen {
+        case .starting:
+            return true
+        case .web:
+            switch page {
+            case .loading: return true
+            case .shown: return false
+            }
+        case .stopped, .failed:
+            return false
         }
     }
 }
@@ -70,16 +106,17 @@ private struct SetupCodeBar: View {
                 .font(.body.monospaced())
                 .textSelection(.enabled)
         }
+        .foregroundStyle(Color.ink)
         .padding()
-        .background(Color(uiColor: .secondarySystemBackground))
+        // The tint runs on under the status bar; the text stays below it.
+        .background(Color.ink.opacity(0.08), ignoresSafeAreaEdges: [.top, .horizontal])
         .accessibilityElement(children: .combine)
     }
 }
 
-/// The app name and the state of the server.
+/// The app name and why the server is not running.
 private struct StateScreen: View {
     enum Status {
-        case starting
         case stopped
         case failed(ServerFailure)
     }
@@ -88,20 +125,22 @@ private struct StateScreen: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text(verbatim: "Weaver").font(.title)
+            Image.lockup
+                .accessibilityHidden(true)
+                .padding(.bottom, 16)
             switch status {
-            case .starting:
-                Text("Starting")
             case .stopped:
                 Text("Stopped")
             case .failed(let failure):
                 Text("Stopped after a problem")
-                Text(verbatim: failure.text).foregroundStyle(.secondary)
+                Text(verbatim: failure.text).foregroundStyle(Color.ink.opacity(0.7))
             }
         }
+        .foregroundStyle(Color.ink)
         .multilineTextAlignment(.center)
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.ground, ignoresSafeAreaEdges: .all)
     }
 }
 

@@ -68,6 +68,14 @@ build_app() {
         -framework SwiftUI -framework UIKit -framework WebKit \
         -o "$APP/Weaver"
 
+    xcrun actool "$IOS_DIR/Assets.xcassets" \
+        --compile "$APP" \
+        --platform iphonesimulator --minimum-deployment-target "$MIN_IOS" \
+        --target-device iphone --target-device ipad \
+        --output-format human-readable-text --errors --warnings --notices
+    # actool can report a problem and still exit with success.
+    [[ -f "$APP/Assets.car" ]] || die "actool made no Assets.car"
+
     cp "$IOS_DIR/Info.plist" "$APP/Info.plist"
     plutil -replace CFBundleShortVersionString -string "$version" "$APP/Info.plist"
     plutil -replace CFBundleVersion -string "$version" "$APP/Info.plist"

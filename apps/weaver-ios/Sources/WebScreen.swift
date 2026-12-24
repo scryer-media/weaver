@@ -4,16 +4,23 @@
 import SwiftUI
 import WebKit
 
+/// Whether the web view's first page load has ended.
+enum PageLoad {
+    case loading
+    case shown
+}
+
 /// The web view showing the local server.
 struct WebScreen: UIViewRepresentable {
     let origin: Origin
     /// Nil when the server opened no device session.
     let cookie: HTTPCookie?
+    @Binding var page: PageLoad
 
     /// The system's own name for a web view, then this app's.
     private static let agentName = "Mobile/15E148 WeaverIOS/1"
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(page: $page) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -46,6 +53,11 @@ struct WebScreen: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         private var origin: Origin?
         private var cookie: HTTPCookie?
+        private let page: Binding<PageLoad>
+
+        init(page: Binding<PageLoad>) {
+            self.page = page
+        }
 
         /// Puts the cookie in place, then loads the server's page if it is not the one shown.
         func show(_ origin: Origin, cookie: HTTPCookie?, in view: WKWebView) {
@@ -93,6 +105,42 @@ struct WebScreen: UIViewRepresentable {
                 return .cancel
             case .refused:
                 return .cancel
+            }
+        }
+
+        /// The load ends before the page has drawn itself: the wait ends when it has.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor [weak self] in
+                _ = try? await webView.callAsyncJavaScript(Self.drawn, arguments: [:], in: nil, contentWorld: .page)
+                self?.endFirstLoad()
+            }
+        }
+
+        /// Returns once the page's root holds something and two frames have gone by.
+        private static let drawn = """
+            const root = document.getElementById("root");
+            await new Promise((done) => {
+              const look = () =>
+                !root || root.childElementCount > 0
+                  ? requestAnimationFrame(() => requestAnimationFrame(done))
+                  : requestAnimationFrame(look);
+              look();
+            });
+            """
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            endFirstLoad()
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            endFirstLoad()
+        }
+
+        /// These calls come for the main frame only. A failed load ends the wait too.
+        private func endFirstLoad() {
+            switch page.wrappedValue {
+            case .loading: page.wrappedValue = .shown
+            case .shown: break
             }
         }
     }
