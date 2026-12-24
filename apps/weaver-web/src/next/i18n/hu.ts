@@ -867,6 +867,8 @@ export const nextHu: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "A céllemez lassú",
   "next.general.seconds": "másodperc",
   "next.general.srrdb": "SRRDB-kiadáskeresés",
+  "next.general.srrdbWarning":
+    "Álcázott archívumtagok esetén csak a CRC32-ellenőrzőösszegüket küldi el a nyilvános SRRDB-indexnek, hogy visszanyerje a kiadás nevét.",
   "next.general.unacceptableExtensions": "Nem elfogadható kiterjesztések",
   "next.general.unwantedExtensionAction": "Nem kívánt kiterjesztés esetén",
   "next.general.unwantedExtensionAction.fail": "Feladat sikertelenné tétele",
@@ -888,6 +890,7 @@ export const nextHu: LocaleDictionary = {
     "Sikertelen feladatok hiányos fájljainak törlése a karbantartás során",
   "next.general.historyRetentionDays": "Előzmények megőrzése (nap)",
   "next.general.days": "nap",
+  "next.general.forever": "örökre",
   "next.historyArchive.action": "Archiválás",
   "next.historyArchive.title": "Archiválás",
   "next.historyArchive.body":
@@ -1386,6 +1389,8 @@ export const nextHu: LocaleDictionary = {
   "next.backup.noFile": "nincs kiválasztott fájl",
   "next.backup.chooseFile": "Fájl kiválasztása",
   "next.backup.password": "Jelszó",
+  "next.backup.passwordWarning":
+    "Az archívum ezzel van titkosítva. A Weaver nem tudja helyreállítani.",
   "next.backup.intermediateDir": "Köztes könyvtár",
   "next.backup.readTheArchive": "Az archívum beolvasása",
   "next.backup.checking": "ellenőrzés…",

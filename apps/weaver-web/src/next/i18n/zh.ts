@@ -822,6 +822,8 @@ export const nextZh: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "目标磁盘较慢",
   "next.general.seconds": "秒",
   "next.general.srrdb": "SRRDB 发布查询",
+  "next.general.srrdbWarning":
+    "对于混淆的归档成员,只将其 CRC32 校验和发送到公共 SRRDB 索引,以恢复发布名称。",
   "next.general.unacceptableExtensions": "不接受的扩展名",
   "next.general.unwantedExtensionAction": "不接受扩展名的处理方式",
   "next.general.unwantedExtensionAction.fail": "使任务失败",
@@ -840,6 +842,7 @@ export const nextZh: LocaleDictionary = {
   "next.general.deleteFailedJobFiles": "维护时删除失败任务的不完整文件",
   "next.general.historyRetentionDays": "历史保留天数",
   "next.general.days": "天",
+  "next.general.forever": "永久",
   "next.historyArchive.action": "封存",
   "next.historyArchive.title": "封存",
   "next.historyArchive.body":
@@ -1306,6 +1309,7 @@ export const nextZh: LocaleDictionary = {
   "next.backup.noFile": "未选择文件",
   "next.backup.chooseFile": "选择文件",
   "next.backup.password": "密码",
+  "next.backup.passwordWarning": "归档将用此密码加密。Weaver 无法替你找回。",
   "next.backup.intermediateDir": "中间目录",
   "next.backup.readTheArchive": "读取归档",
   "next.backup.checking": "检查中…",

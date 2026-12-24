@@ -902,6 +902,8 @@ export const nextRu: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Диск назначения медленный",
   "next.general.seconds": "секунд",
   "next.general.srrdb": "Поиск релизов в SRRDB",
+  "next.general.srrdbWarning":
+    "Для обфусцированных элементов архива отправлять в публичный индекс SRRDB только их контрольную сумму CRC32, чтобы восстановить название релиза.",
   "next.general.unacceptableExtensions": "Недопустимые расширения",
   "next.general.unwantedExtensionAction":
     "Действие при нежелательном расширении",
@@ -924,6 +926,7 @@ export const nextRu: LocaleDictionary = {
     "Удалять незавершённые файлы заданий с ошибкой при обслуживании",
   "next.general.historyRetentionDays": "Хранение истории (дни)",
   "next.general.days": "дней",
+  "next.general.forever": "вечно",
   "next.historyArchive.action": "Архивировать",
   "next.historyArchive.title": "Архивирование",
   "next.historyArchive.body":
@@ -1436,6 +1439,8 @@ export const nextRu: LocaleDictionary = {
   "next.backup.noFile": "файл не выбран",
   "next.backup.chooseFile": "Выбрать файл",
   "next.backup.password": "Пароль",
+  "next.backup.passwordWarning":
+    "Архив шифруется этим паролем. Weaver не сможет восстановить его для вас.",
   "next.backup.intermediateDir": "Промежуточный каталог",
   "next.backup.readTheArchive": "Прочитать архив",
   "next.backup.checking": "проверка…",

@@ -860,6 +860,8 @@ export const nextNb: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Måldisken er treg",
   "next.general.seconds": "sekunder",
   "next.general.srrdb": "SRRDB-oppslag av utgivelser",
+  "next.general.srrdbWarning":
+    "For tilslørte arkivmedlemmer sendes bare CRC32-kontrollsummen til den offentlige SRRDB-indeksen for å finne igjen utgivelsesnavnet.",
   "next.general.unacceptableExtensions": "Uakseptable filtyper",
   "next.general.unwantedExtensionAction": "Handling ved uønsket filtype",
   "next.general.unwantedExtensionAction.fail": "La jobben mislykkes",
@@ -880,6 +882,7 @@ export const nextNb: LocaleDictionary = {
     "Slett ufullstendige filer for mislykkede jobber under opprydding",
   "next.general.historyRetentionDays": "Oppbevaringstid for historikk (dager)",
   "next.general.days": "dager",
+  "next.general.forever": "for alltid",
   "next.historyArchive.action": "Arkiver",
   "next.historyArchive.title": "Arkiver",
   "next.historyArchive.body":
@@ -1370,6 +1373,8 @@ export const nextNb: LocaleDictionary = {
   "next.backup.noFile": "ingen fil valgt",
   "next.backup.chooseFile": "Velg fil",
   "next.backup.password": "Passord",
+  "next.backup.passwordWarning":
+    "Arkivet krypteres med det. Weaver kan ikke gjenopprette det for deg.",
   "next.backup.intermediateDir": "Mellomlagringsmappe",
   "next.backup.readTheArchive": "Les arkivet",
   "next.backup.checking": "kontrollerer…",

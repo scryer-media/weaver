@@ -28,6 +28,7 @@ export const testIds = {
   sectionNote: (blockId: string) => `note-${blockId}`,
   /** A settings field's help line, by the field id. */
   fieldHelp: (fieldId: string) => `help-${fieldId}`,
+  fieldWarning: (fieldId: string) => `warning-${fieldId}`,
   /** At phone width, the row that opens a field's sheet. */
   fieldRow: (fieldId: string) => `field-row-${fieldId}`,
   /** The number of a settings field whose control is a value beside its switch or its state, by the field id. */

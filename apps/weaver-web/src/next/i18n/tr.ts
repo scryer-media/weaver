@@ -860,6 +860,8 @@ export const nextTr: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Hedef disk yavaş",
   "next.general.seconds": "saniye",
   "next.general.srrdb": "SRRDB sürüm araması",
+  "next.general.srrdbWarning":
+    "Adı gizlenmiş arşiv üyeleri için bir sürüm adını kurtarmak üzere herkese açık SRRDB dizinine yalnızca CRC32 sağlama toplamlarını gönderir.",
   "next.general.unacceptableExtensions": "Kabul edilmeyen uzantılar",
   "next.general.unwantedExtensionAction": "İstenmeyen uzantı işlemi",
   "next.general.unwantedExtensionAction.fail": "İşi başarısız say",
@@ -881,6 +883,7 @@ export const nextTr: LocaleDictionary = {
     "Bakım sırasında başarısız işlerin eksik dosyalarını sil",
   "next.general.historyRetentionDays": "Geçmiş saklama süresi (gün)",
   "next.general.days": "gün",
+  "next.general.forever": "sonsuza dek",
   "next.historyArchive.action": "Arşivle",
   "next.historyArchive.title": "Arşivle",
   "next.historyArchive.body":
@@ -1372,6 +1375,8 @@ export const nextTr: LocaleDictionary = {
   "next.backup.noFile": "dosya seçilmedi",
   "next.backup.chooseFile": "Dosya seç",
   "next.backup.password": "Parola",
+  "next.backup.passwordWarning":
+    "Arşiv bununla şifrelenir. Weaver bunu sizin için kurtaramaz.",
   "next.backup.intermediateDir": "Ara dizin",
   "next.backup.readTheArchive": "Arşivi oku",
   "next.backup.checking": "denetleniyor…",

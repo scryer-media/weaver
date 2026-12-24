@@ -880,6 +880,8 @@ export const nextSr: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Одредишни диск је спор",
   "next.general.seconds": "секунди",
   "next.general.srrdb": "SRRDB претрага издања",
+  "next.general.srrdbWarning":
+    "За замагљене чланове архиве, јавном SRRDB индексу шаље се само њихов CRC32 контролни збир, да би се вратио назив издања.",
   "next.general.unacceptableExtensions": "Неприхватљиве екстензије",
   "next.general.unwantedExtensionAction": "Радња за нежељене екстензије",
   "next.general.unwantedExtensionAction.fail": "Посао неуспешан",
@@ -901,6 +903,7 @@ export const nextSr: LocaleDictionary = {
     "Обриши непотпуне датотеке неуспешних послова током одржавања",
   "next.general.historyRetentionDays": "Чување историје (дана)",
   "next.general.days": "дана",
+  "next.general.forever": "заувек",
   "next.historyArchive.action": "Архивирај",
   "next.historyArchive.title": "Архивирање",
   "next.historyArchive.body":
@@ -1395,6 +1398,8 @@ export const nextSr: LocaleDictionary = {
   "next.backup.noFile": "датотека није изабрана",
   "next.backup.chooseFile": "Изабери датотеку",
   "next.backup.password": "Лозинка",
+  "next.backup.passwordWarning":
+    "Архива је шифрована њоме. Weaver не може да вам је поврати.",
   "next.backup.intermediateDir": "Привремена фасцикла",
   "next.backup.readTheArchive": "Прочитај архиву",
   "next.backup.checking": "провера…",

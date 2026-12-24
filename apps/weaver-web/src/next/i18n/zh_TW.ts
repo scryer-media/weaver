@@ -825,6 +825,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "目的地磁碟速度緩慢",
   "next.general.seconds": "秒",
   "next.general.srrdb": "SRRDB 發行查詢",
+  "next.general.srrdbWarning":
+    "對於混淆過的壓縮檔成員，只將其 CRC32 校驗碼傳送到公開的 SRRDB 索引，以找回發行名稱。",
   "next.general.unacceptableExtensions": "不接受的副檔名",
   "next.general.unwantedExtensionAction": "不需要的副檔名處理方式",
   "next.general.unwantedExtensionAction.fail": "使工作失敗",
@@ -844,6 +846,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.general.deleteFailedJobFiles": "例行維護時刪除失敗工作的不完整檔案",
   "next.general.historyRetentionDays": "歷史記錄保留天數",
   "next.general.days": "天",
+  "next.general.forever": "永久",
   "next.historyArchive.action": "封存",
   "next.historyArchive.title": "封存",
   "next.historyArchive.body":
@@ -1315,6 +1318,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.backup.noFile": "未選擇檔案",
   "next.backup.chooseFile": "選擇檔案",
   "next.backup.password": "密碼",
+  "next.backup.passwordWarning":
+    "備份檔會以此密碼加密。Weaver 無法替您找回密碼。",
   "next.backup.intermediateDir": "中繼目錄",
   "next.backup.readTheArchive": "讀取備份檔",
   "next.backup.checking": "檢查中…",

@@ -843,6 +843,8 @@ export const nextKo: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "대상 디스크가 느립니다",
   "next.general.seconds": "초",
   "next.general.srrdb": "SRRDB 릴리스 조회",
+  "next.general.srrdbWarning":
+    "난독화된 아카이브 멤버의 경우 CRC32 체크섬만 공개 SRRDB 색인에 보내 릴리스 이름을 복원합니다.",
   "next.general.unacceptableExtensions": "허용하지 않는 확장자",
   "next.general.unwantedExtensionAction": "허용하지 않는 확장자 처리",
   "next.general.unwantedExtensionAction.fail": "작업 실패",
@@ -863,6 +865,7 @@ export const nextKo: LocaleDictionary = {
     "유지 관리 중 실패한 작업의 불완전한 파일 삭제",
   "next.general.historyRetentionDays": "기록 보관 기간(일)",
   "next.general.days": "일",
+  "next.general.forever": "영구",
   "next.historyArchive.action": "기록만 남기기",
   "next.historyArchive.title": "기록만 남기기",
   "next.historyArchive.body":
@@ -1346,6 +1349,8 @@ export const nextKo: LocaleDictionary = {
   "next.backup.noFile": "선택한 파일 없음",
   "next.backup.chooseFile": "파일 선택",
   "next.backup.password": "비밀번호",
+  "next.backup.passwordWarning":
+    "아카이브는 이 비밀번호로 암호화됩니다. Weaver는 비밀번호를 복구해 줄 수 없습니다.",
   "next.backup.intermediateDir": "중간 디렉터리",
   "next.backup.readTheArchive": "아카이브 확인",
   "next.backup.checking": "확인 중…",

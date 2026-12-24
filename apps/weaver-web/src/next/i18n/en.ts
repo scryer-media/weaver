@@ -855,6 +855,8 @@ export const nextEn: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Destination disk is slow",
   "next.general.seconds": "seconds",
   "next.general.srrdb": "SRRDB release lookup",
+  "next.general.srrdbWarning":
+    "For obfuscated archive members, send only their CRC32 checksum to the public SRRDB index to recover a release name.",
   "next.general.unacceptableExtensions": "Unacceptable extensions",
   "next.general.unwantedExtensionAction": "Unwanted extension action",
   "next.general.unwantedExtensionAction.fail": "Fail job",
@@ -875,6 +877,7 @@ export const nextEn: LocaleDictionary = {
     "Delete incomplete files for failed jobs during housekeeping",
   "next.general.historyRetentionDays": "History retention (days)",
   "next.general.days": "days",
+  "next.general.forever": "forever",
   "next.historyArchive.action": "Archive",
   "next.historyArchive.title": "Archive",
   "next.historyArchive.body":
@@ -1357,6 +1360,8 @@ export const nextEn: LocaleDictionary = {
   "next.backup.noFile": "no file chosen",
   "next.backup.chooseFile": "Choose file",
   "next.backup.password": "Password",
+  "next.backup.passwordWarning":
+    "The archive is encrypted with it. Weaver cannot recover it for you.",
   "next.backup.intermediateDir": "Intermediate directory",
   "next.backup.readTheArchive": "Read the archive",
   "next.backup.checking": "checking…",

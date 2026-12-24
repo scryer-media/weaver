@@ -880,6 +880,8 @@ export const nextEl: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Ο δίσκος προορισμού είναι αργός",
   "next.general.seconds": "δευτερόλεπτα",
   "next.general.srrdb": "Αναζήτηση κυκλοφορίας στο SRRDB",
+  "next.general.srrdbWarning":
+    "Για συσκοτισμένα μέλη αρχειοθηκών, αποστέλλεται μόνο το άθροισμα ελέγχου CRC32 στο δημόσιο ευρετήριο SRRDB για ανάκτηση του ονόματος της κυκλοφορίας.",
   "next.general.unacceptableExtensions": "Μη αποδεκτές επεκτάσεις",
   "next.general.unwantedExtensionAction":
     "Ενέργεια για ανεπιθύμητες επεκτάσεις",
@@ -902,6 +904,7 @@ export const nextEl: LocaleDictionary = {
     "Διαγραφή ημιτελών αρχείων αποτυχημένων εργασιών κατά τη συντήρηση",
   "next.general.historyRetentionDays": "Διατήρηση ιστορικού (ημέρες)",
   "next.general.days": "ημέρες",
+  "next.general.forever": "για πάντα",
   "next.historyArchive.action": "Αρχειοθέτηση",
   "next.historyArchive.title": "Αρχειοθέτηση",
   "next.historyArchive.body":
@@ -1407,6 +1410,8 @@ export const nextEl: LocaleDictionary = {
   "next.backup.noFile": "δεν επιλέχθηκε αρχείο",
   "next.backup.chooseFile": "Επιλογή αρχείου",
   "next.backup.password": "Κωδικός πρόσβασης",
+  "next.backup.passwordWarning":
+    "Η αρχειοθήκη κρυπτογραφείται με αυτόν. Το Weaver δεν μπορεί να τον ανακτήσει για εσάς.",
   "next.backup.intermediateDir": "Ενδιάμεσος κατάλογος",
   "next.backup.readTheArchive": "Ανάγνωση της αρχειοθήκης",
   "next.backup.checking": "έλεγχος…",

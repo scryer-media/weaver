@@ -930,6 +930,8 @@ export const nextUk: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Диск призначення повільний",
   "next.general.seconds": "секунд",
   "next.general.srrdb": "Пошук релізу в SRRDB",
+  "next.general.srrdbWarning":
+    "Для обфускованих членів архіву надсилати до публічного індексу SRRDB лише їхню контрольну суму CRC32, щоб відновити назву релізу.",
   "next.general.unacceptableExtensions": "Неприйнятні розширення",
   "next.general.unwantedExtensionAction": "Дія для небажаних розширень",
   "next.general.unwantedExtensionAction.fail": "Позначити завдання невдалим",
@@ -950,6 +952,7 @@ export const nextUk: LocaleDictionary = {
     "Видаляти неповні файли невдалих завдань під час обслуговування",
   "next.general.historyRetentionDays": "Зберігання історії (днів)",
   "next.general.days": "днів",
+  "next.general.forever": "назавжди",
   "next.historyArchive.action": "Архівувати",
   "next.historyArchive.title": "Архівування",
   "next.historyArchive.body":
@@ -1465,6 +1468,8 @@ export const nextUk: LocaleDictionary = {
   "next.backup.noFile": "файл не вибрано",
   "next.backup.chooseFile": "Вибрати файл",
   "next.backup.password": "Пароль",
+  "next.backup.passwordWarning":
+    "Ним шифрується архів. Weaver не зможе відновити його для вас.",
   "next.backup.intermediateDir": "Проміжна папка",
   "next.backup.readTheArchive": "Прочитати архів",
   "next.backup.checking": "перевірка…",

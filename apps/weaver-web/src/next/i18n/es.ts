@@ -870,6 +870,8 @@ export const nextEs: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "El disco de destino es lento",
   "next.general.seconds": "segundos",
   "next.general.srrdb": "Búsqueda de publicaciones en SRRDB",
+  "next.general.srrdbWarning":
+    "Para miembros de archivo ofuscados, enviar solo su suma CRC32 al índice público de SRRDB para recuperar el nombre de la publicación.",
   "next.general.unacceptableExtensions": "Extensiones no aceptadas",
   "next.general.unwantedExtensionAction":
     "Acción ante extensiones no aceptadas",
@@ -892,6 +894,7 @@ export const nextEs: LocaleDictionary = {
     "Eliminar archivos incompletos de trabajos fallidos durante el mantenimiento",
   "next.general.historyRetentionDays": "Conservar historial (días)",
   "next.general.days": "días",
+  "next.general.forever": "para siempre",
   "next.historyArchive.action": "Archivar",
   "next.historyArchive.title": "Archivar",
   "next.historyArchive.body":
@@ -1390,6 +1393,8 @@ export const nextEs: LocaleDictionary = {
   "next.backup.noFile": "ningún archivo elegido",
   "next.backup.chooseFile": "Elegir archivo",
   "next.backup.password": "Contraseña",
+  "next.backup.passwordWarning":
+    "El archivo se cifra con ella. Weaver no puede recuperarla por ti.",
   "next.backup.intermediateDir": "Directorio intermedio",
   "next.backup.readTheArchive": "Leer el archivo",
   "next.backup.checking": "comprobando…",

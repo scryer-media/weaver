@@ -742,3 +742,48 @@ test("on a phone a setting is a row that opens a sheet holding its control, and 
     await page.close();
   }
 });
+
+test("the lookup's warning stands beside its switch, and 0 days of history reads as forever", async () => {
+  for (const viewport of [
+    { width: 1400, height: 1000 },
+    { width: 412, height: 892 },
+  ]) {
+    const phone = viewport.width < 600;
+    const { page, errors } = await open({ viewport });
+    try {
+      const lookup = page.getByRole("switch", {
+        name: "SRRDB release lookup",
+        exact: true,
+      });
+      await lookup.waitFor();
+      const warning = page.getByTestId("warning-srrdb");
+      assert.equal(await warning.count(), 1);
+      assert.equal(await warning.isVisible(), true);
+      assert.match(await warning.innerText(), /checksum/);
+
+      const row = page.getByTestId("field-row-historyRetentionDays");
+      if (phone) {
+        await row.filter({ hasText: "90 days" }).waitFor();
+        await row.click();
+      }
+      const days = page.getByRole("spinbutton", {
+        name: "History retention (days)",
+        exact: true,
+      });
+      const box = page.locator("label").filter({ has: days });
+      await box.filter({ hasText: "days" }).waitFor();
+      // The unit follows what is typed, before it is saved.
+      await days.fill("0");
+      await box.filter({ hasText: "forever" }).waitFor();
+      await days.press("Enter");
+      await sentCount(page, "UpdateSettings", 1);
+      assert.deepEqual(await sent(page, "UpdateSettings"), [
+        { input: { historyRetentionDays: 0 } },
+      ]);
+      if (phone) await row.filter({ hasText: "0 forever" }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});

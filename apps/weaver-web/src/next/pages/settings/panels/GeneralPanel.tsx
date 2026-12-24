@@ -615,6 +615,7 @@ export function GeneralPanel() {
             {
               id: "srrdb",
               label: t("next.general.srrdb"),
+              warning: t("next.general.srrdbWarning"),
               keywords: "obfuscated rename",
               control: {
                 kind: "toggle",
@@ -811,6 +812,7 @@ export function GeneralPanel() {
                 step: 1,
                 onChange: (next) => commit("historyRetentionDays", next),
                 suffix: t("next.general.days"),
+                zeroSuffix: t("next.general.forever"),
               },
             },
           ],

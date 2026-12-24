@@ -871,6 +871,8 @@ export const nextFr: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Le disque de destination est lent",
   "next.general.seconds": "secondes",
   "next.general.srrdb": "Recherche de publication SRRDB",
+  "next.general.srrdbWarning":
+    "Pour les membres d'archive obfusqués, envoyer uniquement leur somme CRC32 à l'index public SRRDB afin de retrouver le nom de la publication.",
   "next.general.unacceptableExtensions": "Extensions refusées",
   "next.general.unwantedExtensionAction": "Action sur les extensions refusées",
   "next.general.unwantedExtensionAction.fail": "Faire échouer la tâche",
@@ -892,6 +894,7 @@ export const nextFr: LocaleDictionary = {
     "Supprimer les fichiers incomplets des tâches échouées lors de l'entretien",
   "next.general.historyRetentionDays": "Conservation de l’historique (jours)",
   "next.general.days": "jours",
+  "next.general.forever": "pour toujours",
   "next.historyArchive.action": "Archiver",
   "next.historyArchive.title": "Archiver",
   "next.historyArchive.body":
@@ -1392,6 +1395,8 @@ export const nextFr: LocaleDictionary = {
   "next.backup.noFile": "aucun fichier choisi",
   "next.backup.chooseFile": "Choisir un fichier",
   "next.backup.password": "Mot de passe",
+  "next.backup.passwordWarning":
+    "L'archive est chiffrée avec. Weaver ne peut pas le retrouver pour vous.",
   "next.backup.intermediateDir": "Répertoire intermédiaire",
   "next.backup.readTheArchive": "Lire l'archive",
   "next.backup.checking": "vérification…",

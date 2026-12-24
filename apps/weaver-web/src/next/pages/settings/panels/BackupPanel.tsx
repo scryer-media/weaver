@@ -622,6 +622,7 @@ export function BackupPanel() {
         {
           id: "password",
           label: t("next.backup.password"),
+          warning: t("next.backup.passwordWarning"),
           control: {
             kind: "text",
             type: "password",

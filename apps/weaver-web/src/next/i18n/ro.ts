@@ -905,6 +905,8 @@ export const nextRo: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Discul de destinație este lent",
   "next.general.seconds": "secunde",
   "next.general.srrdb": "Căutare de lansări în SRRDB",
+  "next.general.srrdbWarning":
+    "Pentru membrii de arhivă obfuscați, trimite doar suma lor de control CRC32 la indexul public SRRDB pentru a recupera numele lansării.",
   "next.general.unacceptableExtensions": "Extensii inacceptabile",
   "next.general.unwantedExtensionAction": "Acțiune pentru extensii nedorite",
   "next.general.unwantedExtensionAction.fail": "Marchează sarcina ca eșuată",
@@ -926,6 +928,7 @@ export const nextRo: LocaleDictionary = {
     "Șterge fișierele incomplete ale sarcinilor eșuate la întreținere",
   "next.general.historyRetentionDays": "Păstrarea istoricului (zile)",
   "next.general.days": "zile",
+  "next.general.forever": "pentru totdeauna",
   "next.historyArchive.action": "Arhivează",
   "next.historyArchive.title": "Arhivează",
   "next.historyArchive.body":
@@ -1439,6 +1442,8 @@ export const nextRo: LocaleDictionary = {
   "next.backup.noFile": "niciun fișier ales",
   "next.backup.chooseFile": "Alege fișierul",
   "next.backup.password": "Parolă",
+  "next.backup.passwordWarning":
+    "Arhiva este criptată cu ea. Weaver nu o poate recupera pentru dvs.",
   "next.backup.intermediateDir": "Director intermediar",
   "next.backup.readTheArchive": "Citiți arhiva",
   "next.backup.checking": "se verifică…",

@@ -855,3 +855,17 @@ test("expired REST backup creation verifies the account password and retries onc
     await page.close();
   }
 });
+
+test("the backup password says that it cannot be recovered", async () => {
+  const page = await open();
+  try {
+    const manual = page.getByRole("region", { name: "Backup", exact: true });
+    await manual.getByLabel("Password", { exact: true }).waitFor();
+    const warning = manual.getByTestId("warning-password");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /recover/);
+  } finally {
+    await page.close();
+  }
+});

@@ -862,6 +862,8 @@ export const nextJa: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "保存先ディスクが低速です",
   "next.general.seconds": "秒",
   "next.general.srrdb": "SRRDB リリース検索",
+  "next.general.srrdbWarning":
+    "難読化されたアーカイブメンバーについて、CRC32 チェックサムだけを公開 SRRDB インデックスに送り、リリース名を復元します。",
   "next.general.unacceptableExtensions": "許可しない拡張子",
   "next.general.unwantedExtensionAction": "許可しない拡張子の処理",
   "next.general.unwantedExtensionAction.fail": "ジョブを失敗にする",
@@ -882,6 +884,7 @@ export const nextJa: LocaleDictionary = {
     "メンテナンス時に失敗したジョブの不完全なファイルを削除",
   "next.general.historyRetentionDays": "履歴の保持期間（日）",
   "next.general.days": "日",
+  "next.general.forever": "無期限",
   "next.historyArchive.action": "アーカイブ",
   "next.historyArchive.title": "アーカイブ",
   "next.historyArchive.body":
@@ -1374,6 +1377,8 @@ export const nextJa: LocaleDictionary = {
   "next.backup.noFile": "ファイル未選択",
   "next.backup.chooseFile": "ファイルを選択",
   "next.backup.password": "パスワード",
+  "next.backup.passwordWarning":
+    "アーカイブはこのパスワードで暗号化されます。Weaver では復旧できません。",
   "next.backup.intermediateDir": "中間ディレクトリ",
   "next.backup.readTheArchive": "アーカイブを確認",
   "next.backup.checking": "確認中…",

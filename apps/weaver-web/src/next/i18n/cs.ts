@@ -882,6 +882,8 @@ export const nextCs: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Cílový disk je pomalý",
   "next.general.seconds": "sekund",
   "next.general.srrdb": "Vyhledání vydání v SRRDB",
+  "next.general.srrdbWarning":
+    "U obfuskovaných položek archivu odešle do veřejného indexu SRRDB jen jejich kontrolní součet CRC32, aby zjistil název vydání.",
   "next.general.unacceptableExtensions": "Nepřijatelné přípony",
   "next.general.unwantedExtensionAction": "Akce při nechtěné příponě",
   "next.general.unwantedExtensionAction.fail": "Označit úlohu jako selhanou",
@@ -902,6 +904,7 @@ export const nextCs: LocaleDictionary = {
     "Při údržbě mazat neúplné soubory neúspěšných úloh",
   "next.general.historyRetentionDays": "Uchovávání historie (dny)",
   "next.general.days": "dní",
+  "next.general.forever": "navždy",
   "next.historyArchive.action": "Archivovat",
   "next.historyArchive.title": "Archivovat",
   "next.historyArchive.body":
@@ -1396,6 +1399,8 @@ export const nextCs: LocaleDictionary = {
   "next.backup.noFile": "není vybrán žádný soubor",
   "next.backup.chooseFile": "Vybrat soubor",
   "next.backup.password": "Heslo",
+  "next.backup.passwordWarning":
+    "Archiv je jím zašifrován. Weaver ho za vás obnovit nedokáže.",
   "next.backup.intermediateDir": "Mezilehlá složka",
   "next.backup.readTheArchive": "Přečíst archiv",
   "next.backup.checking": "kontrola…",

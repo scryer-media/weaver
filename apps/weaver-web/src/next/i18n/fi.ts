@@ -865,6 +865,8 @@ export const nextFi: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Kohdelevy on hidas",
   "next.general.seconds": "sekuntia",
   "next.general.srrdb": "SRRDB-julkaisuhaku",
+  "next.general.srrdbWarning":
+    "Hämärrettyjen arkiston jäsenten osalta lähetetään vain niiden CRC32-tarkistussumma julkiseen SRRDB-hakemistoon julkaisun nimen selvittämiseksi.",
   "next.general.unacceptableExtensions": "Ei-hyväksyttävät tiedostopäätteet",
   "next.general.unwantedExtensionAction": "Ei-toivotun päätteen toiminto",
   "next.general.unwantedExtensionAction.fail": "Hylkää työ",
@@ -886,6 +888,7 @@ export const nextFi: LocaleDictionary = {
     "Poista epäonnistuneiden töiden keskeneräiset tiedostot ylläpidon yhteydessä",
   "next.general.historyRetentionDays": "Historian säilytysaika (päivää)",
   "next.general.days": "päivää",
+  "next.general.forever": "ikuisesti",
   "next.historyArchive.action": "Arkistoi",
   "next.historyArchive.title": "Arkistoi",
   "next.historyArchive.body":
@@ -1382,6 +1385,8 @@ export const nextFi: LocaleDictionary = {
   "next.backup.noFile": "tiedostoa ei valittu",
   "next.backup.chooseFile": "Valitse tiedosto",
   "next.backup.password": "Salasana",
+  "next.backup.passwordWarning":
+    "Arkisto salataan sillä. Weaver ei voi palauttaa sitä puolestasi.",
   "next.backup.intermediateDir": "Välihakemisto",
   "next.backup.readTheArchive": "Lue arkisto",
   "next.backup.checking": "tarkistetaan…",

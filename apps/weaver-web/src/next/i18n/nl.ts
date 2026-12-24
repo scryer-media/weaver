@@ -874,6 +874,8 @@ export const nextNl: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Doelschijf is traag",
   "next.general.seconds": "seconden",
   "next.general.srrdb": "Release opzoeken in SRRDB",
+  "next.general.srrdbWarning":
+    "Stuur voor versluierde archiefonderdelen alleen hun CRC32-checksum naar de openbare SRRDB-index om een releasenaam terug te vinden.",
   "next.general.unacceptableExtensions": "Ongewenste extensies",
   "next.general.unwantedExtensionAction": "Actie bij ongewenste extensie",
   "next.general.unwantedExtensionAction.fail": "Taak laten mislukken",
@@ -895,6 +897,7 @@ export const nextNl: LocaleDictionary = {
     "Onvolledige bestanden van mislukte taken verwijderen bij onderhoud",
   "next.general.historyRetentionDays": "Geschiedenis bewaren (dagen)",
   "next.general.days": "dagen",
+  "next.general.forever": "voor altijd",
   "next.historyArchive.action": "Archiveren",
   "next.historyArchive.title": "Archiveren",
   "next.historyArchive.body":
@@ -1393,6 +1396,8 @@ export const nextNl: LocaleDictionary = {
   "next.backup.noFile": "geen bestand gekozen",
   "next.backup.chooseFile": "Bestand kiezen",
   "next.backup.password": "Wachtwoord",
+  "next.backup.passwordWarning":
+    "Het archief wordt hiermee versleuteld. Weaver kan het niet voor je terughalen.",
   "next.backup.intermediateDir": "Tussenmap",
   "next.backup.readTheArchive": "Het archief lezen",
   "next.backup.checking": "controleren…",

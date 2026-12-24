@@ -939,6 +939,13 @@ export function Slider({
 
 /* --------------------------------------------------------------- number box */
 
+/** The unit beside a number, or `zeroUnit` for a 0 that means no limit. */
+export const numberUnit = (
+  value: number,
+  unit: string,
+  zeroUnit: string | undefined,
+): string => (value === 0 && zeroUnit !== undefined ? zeroUnit : unit);
+
 /**
  * A number box, whole unless `precision` asks for decimal places.
  *
@@ -958,6 +965,7 @@ export function NumberField({
   max,
   step = 1,
   suffix,
+  zeroSuffix,
   className,
   disabled,
   precision = 0,
@@ -971,6 +979,8 @@ export function NumberField({
   max?: number;
   step?: number;
   suffix?: string;
+  /** What stands for the unit while the box holds 0. */
+  zeroSuffix?: string;
   className?: string;
   disabled?: boolean;
   /** Decimal places the committed value keeps. */
@@ -1046,7 +1056,9 @@ export function NumberField({
             narrow ? "pl-0.5" : "pl-2",
           )}
         >
-          {suffix}
+          {draft?.trim() === ""
+            ? suffix
+            : numberUnit(Number(draft ?? value), suffix, zeroSuffix)}
         </span>
       )}
     </label>

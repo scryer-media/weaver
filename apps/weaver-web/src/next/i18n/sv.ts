@@ -854,6 +854,8 @@ export const nextSv: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Måldisken är långsam",
   "next.general.seconds": "sekunder",
   "next.general.srrdb": "Uppslag av utgåvor i SRRDB",
+  "next.general.srrdbWarning":
+    "För obfuskerade arkivdelar skickas bara deras CRC32-kontrollsumma till det offentliga SRRDB-indexet för att få fram utgåvans namn.",
   "next.general.unacceptableExtensions": "Otillåtna filändelser",
   "next.general.unwantedExtensionAction": "Åtgärd för oönskade filändelser",
   "next.general.unwantedExtensionAction.fail": "Låt jobbet misslyckas",
@@ -874,6 +876,7 @@ export const nextSv: LocaleDictionary = {
     "Radera ofullständiga filer för misslyckade jobb vid städning",
   "next.general.historyRetentionDays": "Historikens lagringstid (dagar)",
   "next.general.days": "dagar",
+  "next.general.forever": "för alltid",
   "next.historyArchive.action": "Arkivera",
   "next.historyArchive.title": "Arkivera",
   "next.historyArchive.body":
@@ -1364,6 +1367,8 @@ export const nextSv: LocaleDictionary = {
   "next.backup.noFile": "ingen fil vald",
   "next.backup.chooseFile": "Välj fil",
   "next.backup.password": "Lösenord",
+  "next.backup.passwordWarning":
+    "Arkivet krypteras med det. Weaver kan inte återskapa det åt dig.",
   "next.backup.intermediateDir": "Mellanlagringskatalog",
   "next.backup.readTheArchive": "Läs arkivet",
   "next.backup.checking": "kontrollerar…",

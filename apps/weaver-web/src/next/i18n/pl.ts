@@ -933,6 +933,8 @@ export const nextPl: LocaleDictionary = {
   "next.attention.slowDiskUnmeasured": "Dysk docelowy jest wolny",
   "next.general.seconds": "sekund",
   "next.general.srrdb": "Wyszukiwanie wydań w SRRDB",
+  "next.general.srrdbWarning":
+    "Dla zaciemnionych elementów archiwum wysyła do publicznego indeksu SRRDB tylko ich sumę kontrolną CRC32, aby odzyskać nazwę wydania.",
   "next.general.unacceptableExtensions": "Niedozwolone rozszerzenia",
   "next.general.unwantedExtensionAction": "Akcja dla niechcianych rozszerzeń",
   "next.general.unwantedExtensionAction.fail": "Oznacz zadanie jako nieudane",
@@ -953,6 +955,7 @@ export const nextPl: LocaleDictionary = {
     "Usuwaj niekompletne pliki nieudanych zadań podczas porządkowania",
   "next.general.historyRetentionDays": "Przechowywanie historii (dni)",
   "next.general.days": "dni",
+  "next.general.forever": "bezterminowo",
   "next.historyArchive.action": "Archiwizuj",
   "next.historyArchive.title": "Archiwizacja",
   "next.historyArchive.body":
@@ -1471,6 +1474,8 @@ export const nextPl: LocaleDictionary = {
   "next.backup.noFile": "nie wybrano pliku",
   "next.backup.chooseFile": "Wybierz plik",
   "next.backup.password": "Hasło",
+  "next.backup.passwordWarning":
+    "Archiwum jest nim zaszyfrowane. Weaver nie odzyska go za ciebie.",
   "next.backup.intermediateDir": "Katalog pośredni",
   "next.backup.readTheArchive": "Odczytaj archiwum",
   "next.backup.checking": "sprawdzanie…",
