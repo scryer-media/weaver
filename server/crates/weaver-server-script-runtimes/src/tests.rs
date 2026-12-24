@@ -69,7 +69,7 @@ fn go_listing(releases: &[(&str, &[u8])]) -> Vec<u8> {
     let releases: Vec<_> = releases
         .iter()
         .map(|(version, archive)| {
-            serde_json::json!({
+            weaver_json::json!({
                 "version": format!("go{version}"),
                 "stable": true,
                 "files": [{
@@ -84,7 +84,7 @@ fn go_listing(releases: &[(&str, &[u8])]) -> Vec<u8> {
             })
         })
         .collect();
-    serde_json::to_vec(&releases).unwrap()
+    weaver_json::to_vec(&releases).unwrap()
 }
 
 struct Served {

@@ -411,7 +411,7 @@ fn seal_urls<T: serde::Serialize>(
     key: Option<&EncryptionKey>,
     urls: &[T],
 ) -> Result<String, StoreError> {
-    let json = serde_json::to_string(urls)
+    let json = weaver_json::to_string(urls)
         .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
     if urls.is_empty() {
         return Ok(json);
@@ -437,7 +437,7 @@ fn open_urls<T: serde::de::DeserializeOwned>(
         Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error))?,
         None => stored,
     };
-    serde_json::from_str(&json).map_err(|error| corrupt(what, error))
+    weaver_json::from_str(&json).map_err(|error| corrupt(what, error))
 }
 
 fn texts_from_row(
@@ -471,9 +471,9 @@ fn texts_read_from_row(
     let source = row.opt_text("source")?;
     let decoded = (|| {
         Ok(TorrentTexts {
-            trackers: serde_json::from_str(&trackers)
+            trackers: weaver_json::from_str(&trackers)
                 .map_err(|error| format!("stored posting trackers is not valid: {error}"))?,
-            web_seeds: serde_json::from_str(&web_seeds)
+            web_seeds: weaver_json::from_str(&web_seeds)
                 .map_err(|error| format!("stored posting web seeds is not valid: {error}"))?,
             comment,
             source,
@@ -493,12 +493,12 @@ fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
 // A job's chosen servers as stored: a JSON array of ids, or none for every
 // server that may post.
 fn encode_servers(servers: &[u32]) -> Option<String> {
-    (!servers.is_empty()).then(|| serde_json::to_string(servers).unwrap_or_default())
+    (!servers.is_empty()).then(|| weaver_json::to_string(servers).unwrap_or_default())
 }
 
 fn decode_servers(text: &str) -> Result<Vec<u32>, StateError> {
     let servers: Vec<u32> =
-        serde_json::from_str(text).map_err(|error| corrupt("servers", error))?;
+        weaver_json::from_str(text).map_err(|error| corrupt("servers", error))?;
     check_servers(&servers).map_err(|error| corrupt("servers", error))?;
     Ok(servers)
 }
@@ -2107,5 +2107,23 @@ mod column_tests {
             columns(TORRENT_TEXT_COLUMNS),
             ["job_id", "trackers", "web_seeds", "comment", "source"]
         );
+    }
+}
+
+#[cfg(test)]
+mod stored_list_tests {
+    use super::{decode_servers, open_urls};
+
+    // A tracker's URL carries the account's passkey.
+    #[test]
+    fn a_stored_list_that_does_not_parse_is_refused_without_its_text() {
+        let stored = r#"["https://tracker.invalid/passkey/announce", "https://passkey]"#;
+        let error = open_urls::<String>(None, "trackers", stored.into()).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("passkey"));
+        let wrong_shape = r#"["passkey"]"#;
+        let error = open_urls::<u32>(None, "trackers", wrong_shape.into()).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("passkey"));
+        let error = decode_servers(wrong_shape).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("passkey"));
     }
 }

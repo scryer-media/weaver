@@ -176,7 +176,7 @@ impl Write for LogRingBuffer {
 // is already a quoted string, as a `?` field's Debug text of a string is, is
 // written as it stands. A line that is not a record is returned as it is.
 pub fn text_line(record: &str) -> String {
-    let Ok(record) = serde_json::from_str::<TextRecord>(record) else {
+    let Ok(record) = weaver_json::from_str::<TextRecord>(record) else {
         return record.to_owned();
     };
     let mut line = format!("{} {:>5} ", record.timestamp, record.level);
@@ -213,10 +213,10 @@ pub fn text_line(record: &str) -> String {
     line
 }
 
-fn text_value(value: &serde_json::Value) -> String {
+fn text_value(value: &weaver_json::Value) -> String {
     match value {
-        serde_json::Value::String(text) if is_quoted(text) => text.clone(),
-        serde_json::Value::String(text) => {
+        weaver_json::Value::String(text) if is_quoted(text) => text.clone(),
+        weaver_json::Value::String(text) => {
             let quote = text.is_empty()
                 || text
                     .chars()
@@ -270,7 +270,7 @@ struct TextRecord {
 
 // A JSON object's entries in the order they were written.
 #[derive(Default)]
-struct InOrder(Vec<(String, serde_json::Value)>);
+struct InOrder(Vec<(String, weaver_json::Value)>);
 
 impl<'de> serde::Deserialize<'de> for InOrder {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

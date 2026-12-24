@@ -7337,9 +7337,9 @@ dependencies = [
  "html-escape",
  "quick-xml",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "weaver-json",
  "weaver-model",
 ]
 
@@ -7479,12 +7479,12 @@ dependencies = [
  "rayon",
  "reedsolomon-rs",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
+ "weaver-json",
  "weaver-model",
  "weaver-tunnel",
  "weaver-yenc",
@@ -7545,6 +7545,7 @@ dependencies = [
  "tracing",
  "unrar-rs",
  "weaver-graph",
+ "weaver-json",
  "weaver-model",
  "weaver-nntp",
  "weaver-nzb",
@@ -7673,6 +7674,7 @@ dependencies = [
  "tracing",
  "url",
  "weaver-i2p-router",
+ "weaver-json",
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-disk",
@@ -7690,13 +7692,13 @@ dependencies = [
  "libc",
  "rustix",
  "serde",
- "serde_json",
  "sevenz-turbo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "weaver-graph",
+ "weaver-json",
  "weaver-server-base",
  "windows-sys 0.101.0",
 ]
@@ -7722,8 +7724,8 @@ name = "weaver-server-import"
 version = "0.18.2"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
+ "weaver-json",
 ]
 
 [[package]]
@@ -8046,8 +8048,8 @@ name = "weaver-server-posting-store"
 version = "0.18.2"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
+ "weaver-json",
  "weaver-posting",
  "weaver-server-db",
  "weaver-server-jobs",
@@ -8094,9 +8096,9 @@ version = "0.18.2"
 dependencies = [
  "blake3",
  "hex",
- "serde_json",
  "sha2",
  "tokio",
+ "weaver-json",
  "weaver-server-db",
 ]
 
@@ -8154,13 +8156,13 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "serde",
- "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-net-runtime",
@@ -8208,6 +8210,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+ "weaver-json",
  "weaver-server-base",
 ]
 
@@ -8245,12 +8248,12 @@ dependencies = [
  "libc",
  "memmap2",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "weaver-graph",
+ "weaver-json",
  "weaver-model",
  "weaver-nzb",
  "weaver-server-base",
@@ -8322,9 +8325,9 @@ dependencies = [
  "hex",
  "hmac",
  "percent-encoding",
- "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "weaver-json",
 ]
 
 [[package]]

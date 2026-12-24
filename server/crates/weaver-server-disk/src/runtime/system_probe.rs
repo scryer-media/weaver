@@ -741,7 +741,7 @@ fn unix_seconds(at: SystemTime) -> u64 {
 
 fn read_stored_disk_measurement(path: &Path) -> Option<StoredDiskMeasurement> {
     let bytes = std::fs::read(path).ok()?;
-    let stored: StoredDiskMeasurement = serde_json::from_slice(&bytes).ok()?;
+    let stored: StoredDiskMeasurement = weaver_json::from_slice(&bytes).ok()?;
     (stored.random_read_iops.is_finite() && stored.random_read_iops > 0.0).then_some(stored)
 }
 
@@ -749,7 +749,7 @@ fn write_stored_disk_measurement(
     path: &Path,
     stored: &StoredDiskMeasurement,
 ) -> std::io::Result<()> {
-    let json = serde_json::to_vec(stored).map_err(std::io::Error::other)?;
+    let json = weaver_json::to_vec(stored).map_err(std::io::Error::other)?;
     std::fs::write(path, json)
 }
 

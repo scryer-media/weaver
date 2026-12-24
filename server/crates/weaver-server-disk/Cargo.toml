@@ -19,7 +19,7 @@ thiserror = { workspace = true }
 bytes = { workspace = true }
 tokio = { workspace = true }
 libc = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 tracing = { workspace = true }
 cap-std = { workspace = true }
 tempfile = { workspace = true }
@@ -37,4 +37,3 @@ weaver-server-base = { path = "../weaver-server-base", features = ["test-support
 # `test-util` for the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
-serde_json = { workspace = true }

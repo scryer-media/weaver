@@ -201,7 +201,7 @@ fn render_xml(xml: &[u8], json: bool, now_epoch_secs: u64) -> Result<String, Str
     let report = weaver_nzb::analysis::analyze(&nzb, &diagnostics, now_epoch_secs)
         .with_weaver_version(env!("CARGO_PKG_VERSION"));
     Ok(if json {
-        report.to_json()
+        report.to_json().map_err(|error| error.to_string())?
     } else {
         report.to_text().trim_end().to_string()
     })

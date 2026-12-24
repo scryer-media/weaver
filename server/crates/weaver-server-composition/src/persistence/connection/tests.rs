@@ -1075,7 +1075,7 @@ fn assert_json_arg_binds_as_text(db: &Database) {
         "CREATE TABLE json_text_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
         vec![],
     );
-    let value = serde_json::json!({
+    let value = weaver_json::json!({
         "kind": "probe",
         "nested": [true, null, 7],
     });

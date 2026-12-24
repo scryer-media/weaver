@@ -201,7 +201,7 @@ pub struct ProviderServer {
 
 #[derive(serde::Deserialize)]
 struct LibreSpeedEntry {
-    id: serde_json::Value,
+    id: weaver_json::Value,
     name: String,
     server: String,
     #[serde(rename = "dlURL")]
@@ -217,7 +217,7 @@ struct LibreSpeedEntry {
 // Parse the LibreSpeed server list. Entries that do not name an HTTPS
 // endpoint are left out: a run only fetches over HTTPS.
 pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, String> {
-    let entries: Vec<LibreSpeedEntry> = serde_json::from_slice(body)
+    let entries: Vec<LibreSpeedEntry> = weaver_json::from_slice(body)
         .map_err(|error| format!("LibreSpeed server list is not readable: {error}"))?;
     Ok(entries
         .into_iter()
@@ -258,7 +258,7 @@ pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, Stri
             let ping = beside(entry.ping_url.as_deref());
             let upload = beside(entry.ul_url.as_deref());
             let id = match entry.id {
-                serde_json::Value::String(id) => id,
+                weaver_json::Value::String(id) => id,
                 other => other.to_string(),
             };
             Some(ProviderServer {
@@ -351,7 +351,7 @@ struct FastComTarget {
 // The targets fast.com handed out. Each is pulled from and posted to; one
 // that is not HTTPS is left out.
 pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, String> {
-    let answer: FastComAnswer = serde_json::from_slice(body)
+    let answer: FastComAnswer = weaver_json::from_slice(body)
         .map_err(|error| format!("the fast.com answer is not readable: {error}"))?;
     let download: Vec<url::Url> = answer
         .targets

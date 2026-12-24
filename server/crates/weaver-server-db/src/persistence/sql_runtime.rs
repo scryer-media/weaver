@@ -8,11 +8,9 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use serde_json::Value as JsonValue;
 use sqlx::postgres::{PgArguments, PgPool, PgRow};
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqlitePool, SqliteRow};
-use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, Postgres, Row, Sqlite, Transaction};
 
 use crate::persistence::StateError;
@@ -127,8 +125,7 @@ pub enum SqlArg {
     OptBool(Option<bool>),
     Timestamp(DateTime<Utc>),
     OptTimestamp(Option<DateTime<Utc>>),
-    Json(JsonValue),
-    OptJson(Option<JsonValue>),
+    Json(weaver_json::Value),
     Bytes(Vec<u8>),
     OptBytes(Option<Vec<u8>>),
 }
@@ -1035,29 +1032,6 @@ impl SqlRow {
         }
     }
 
-    pub fn opt_json(&self, column: &str) -> SqlResult<Option<JsonValue>> {
-        match self {
-            SqlRow::Sqlite(row) => {
-                let raw: Option<String> = row.try_get(column).map_err(db_err)?;
-                match raw {
-                    Some(raw) if !raw.trim().is_empty() => {
-                        serde_json::from_str(&raw).map(Some).map_err(db_err)
-                    }
-                    Some(_) | None => Ok(None),
-                }
-            }
-            SqlRow::Postgres(row) => {
-                if let Ok(raw) = row.try_get::<Option<Json<JsonValue>>, _>(column) {
-                    return Ok(raw.map(|value| value.0));
-                }
-                let raw: Option<String> = row.try_get(column).map_err(db_err)?;
-                raw.filter(|value| !value.trim().is_empty())
-                    .map(|value| serde_json::from_str(&value).map_err(db_err))
-                    .transpose()
-            }
-        }
-    }
-
     pub fn opt_bytes(&self, column: &str) -> SqlResult<Option<Vec<u8>>> {
         match self {
             SqlRow::Sqlite(row) => row.try_get(column).map_err(db_err),
@@ -1094,7 +1068,6 @@ fn bind_sqlite<'q>(mut query: SqliteQuery<'q>, values: &'q [SqlArg]) -> SqliteQu
             SqlArg::Timestamp(value) => query.bind(value.to_rfc3339()),
             SqlArg::OptTimestamp(value) => query.bind(value.map(|value| value.to_rfc3339())),
             SqlArg::Json(value) => query.bind(value.to_string()),
-            SqlArg::OptJson(value) => query.bind(value.as_ref().map(JsonValue::to_string)),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
         };
@@ -1118,7 +1091,6 @@ fn bind_postgres<'q>(mut query: PostgresQuery<'q>, values: &'q [SqlArg]) -> Post
             SqlArg::Timestamp(value) => query.bind(*value),
             SqlArg::OptTimestamp(value) => query.bind(*value),
             SqlArg::Json(value) => query.bind(value.to_string()),
-            SqlArg::OptJson(value) => query.bind(value.as_ref().map(JsonValue::to_string)),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
         };

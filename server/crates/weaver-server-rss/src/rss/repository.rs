@@ -11,12 +11,12 @@ pub fn encode_categories(values: &[String]) -> Result<Option<String>, StateError
     if values.is_empty() {
         Ok(None)
     } else {
-        serde_json::to_string(values).map(Some).map_err(db_err)
+        weaver_json::to_string(values).map(Some).map_err(db_err)
     }
 }
 
 pub fn decode_categories(raw: Option<String>) -> Vec<String> {
-    raw.and_then(|value| serde_json::from_str(&value).ok())
+    raw.and_then(|value| weaver_json::from_str(&value).ok())
         .unwrap_or_default()
 }
 
