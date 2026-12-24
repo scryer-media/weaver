@@ -52,7 +52,7 @@ fn http3_credentials_are_validated_and_persisted_through_existing_secret_storage
     assert_eq!(saved.kind, ProxyKind::Http3Connect);
     assert_eq!(saved.secrets.password.as_deref(), Some("fixture-password"));
     assert!(
-        !serde_json::to_string(&saved)
+        !weaver_json::to_string(&saved)
             .unwrap()
             .contains("fixture-password")
     );

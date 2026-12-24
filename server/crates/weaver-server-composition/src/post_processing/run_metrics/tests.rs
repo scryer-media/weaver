@@ -6,7 +6,7 @@ use super::*;
 // A name no other test records under, so the shared registry cannot
 // leak another test's runs into these counts.
 fn result(name: &str, status: &str, exit: i32) -> ScriptResult {
-    let mut result: ScriptResult = serde_json::from_str(&format!(
+    let mut result: ScriptResult = weaver_json::from_str(&format!(
         r#"{{"script":"notify.sh","adapter":"nzbget","status":"{status}","exitCode":{exit},"durationMs":1500,"finishedAtEpochMs":1700000000000}}"#
     ))
     .unwrap();

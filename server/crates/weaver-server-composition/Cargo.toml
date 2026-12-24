@@ -88,6 +88,7 @@ rayon = { workspace = true, default-features = false }
 libc = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 tracing = { workspace = true }
 sha2 = { workspace = true }
 reqwest = { workspace = true }
@@ -139,7 +140,6 @@ weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false,
 weaver-graph = { path = "../../../engines/weaver-graph", features = ["test-support"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
 serde_json = { workspace = true }
-weaver-json = { workspace = true }
 # `test-util` for the paused clock: the health-probe reclaim tests assert on
 # multi-second timeout budgets, which only a mocked clock can settle without
 # either sleeping for real or trading determinism for speed.

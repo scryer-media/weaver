@@ -868,7 +868,7 @@ mod tests {
     async fn a_server_list_past_the_limit_builds_no_pool() {
         let sixty: Vec<crate::servers::ServerConfig> = (1..=60u32)
             .map(|id| {
-                serde_json::from_value(serde_json::json!({
+                weaver_json::from_value(weaver_json::json!({
                     "id": id, "host": format!("news-{id}.example.test"), "port": 119,
                     "tls": false, "connections": 1, "active": id.is_multiple_of(2)
                 }))

@@ -16,7 +16,7 @@ use crate::persistence::sql_runtime::SqlRuntime;
 use crate::servers::ServerConfig;
 
 fn placed(id: u32, priority: u32, backfill: bool, active: bool) -> ServerConfig {
-    serde_json::from_value(serde_json::json!({
+    weaver_json::from_value(weaver_json::json!({
         "id": id, "host": format!("news-{id}.example.test"), "port": 119, "tls": false,
         "connections": 1, "active": active, "priority": priority, "backfill": backfill
     }))

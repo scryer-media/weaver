@@ -85,7 +85,7 @@ fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
                     "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
                     &[
                         SqlArg::Text(consumer.key()),
-                        SqlArg::Text(serde_json::to_string(&route).unwrap()),
+                        SqlArg::Text(weaver_json::to_string(&route).unwrap()),
                     ],
                 )
                 .await?;

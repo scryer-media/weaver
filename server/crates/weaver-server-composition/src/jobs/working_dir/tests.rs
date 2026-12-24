@@ -424,7 +424,7 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
         std::fs::write(old.join("payload"), b"kept").unwrap();
         db.set_setting(
             &rename_journal_key(id),
-            &serde_json::to_string(&(&old, &new)).unwrap(),
+            &weaver_json::to_string(&(&old, &new)).unwrap(),
         )
         .unwrap();
         if moved {

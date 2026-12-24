@@ -4,7 +4,7 @@
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::settings::service::SettingsServiceQueries;
 fn server(id: u32) -> crate::servers::ServerConfig {
-    serde_json::from_value(serde_json::json!({
+    weaver_json::from_value(weaver_json::json!({
         "id": id, "host": format!("news-{id}.example.test"), "port": 119, "tls": false,
         "connections": 1, "active": id.is_multiple_of(2)
     }))

@@ -312,7 +312,7 @@ mod tests {
                 .collect();
             pair(
                 FULL_FILE_NAMES_METADATA_KEY,
-                &serde_json::to_string(&entries).unwrap(),
+                &weaver_json::to_string(&entries).unwrap(),
             )
         };
         let set = |list: &[(String, String)]| {

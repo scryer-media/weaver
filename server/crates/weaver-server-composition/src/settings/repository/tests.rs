@@ -1724,7 +1724,7 @@ fn store_route_rows(db: &Database, consumers: &[&str]) {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let store = db.datastore();
     let keys: Vec<String> = consumers.iter().map(|key| (*key).to_owned()).collect();
-    let policy = serde_json::to_string(&crate::proxies::RoutingPolicy::default()).unwrap();
+    let policy = weaver_json::to_string(&crate::proxies::RoutingPolicy::default()).unwrap();
     db.run_sql_blocking(async move {
         SqlRuntime::run_in_transaction(&store, "route_rows", |tx| {
             let (keys, policy) = (keys.clone(), policy.clone());
