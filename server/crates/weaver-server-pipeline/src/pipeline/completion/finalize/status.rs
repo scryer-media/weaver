@@ -138,6 +138,11 @@ impl Pipeline {
         let output_dir = output_dir
             .or_else(|| match values.status {
                 "moving" => self.reserved_complete_destinations.get(&job_id).cloned(),
+                // A restart sends from the folder the scripts left it in.
+                "sending" => self
+                    .jobs
+                    .get(&job_id)
+                    .map(|state| state.working_dir.clone()),
                 _ => None,
             })
             .map(|dir| dir.to_string());
@@ -250,6 +255,7 @@ impl Pipeline {
             JobStatus::Paused
                 | JobStatus::Checking
                 | JobStatus::Moving
+                | JobStatus::Sending
                 | JobStatus::Complete
                 | JobStatus::Partial
                 | JobStatus::Failed { .. }
@@ -283,6 +289,7 @@ impl Pipeline {
             JobStatus::QueuedExtract => "queued_extract",
             JobStatus::Extracting => "extracting",
             JobStatus::Moving => "moving",
+            JobStatus::Sending => "sending",
             JobStatus::QueuedPostProcessing => "queued_post_processing",
             JobStatus::PostProcessing => "post_processing",
             JobStatus::Complete => "complete",
@@ -321,6 +328,7 @@ impl Pipeline {
                     | JobStatus::Failed { .. }
                     | JobStatus::Paused
                     | JobStatus::Moving
+                    | JobStatus::Sending
             ) || matches!(
                 (old_run_state, new_run_state),
                 (
@@ -471,14 +479,7 @@ impl Pipeline {
     }
 
     pub(crate) fn transition_completed_runtime(&mut self, job_id: JobId) {
-        // The job rules on what it delivered: its graph while it has one,
-        // else what the graph ruled before a restart.
-        let status = self.graph_terminal_status(job_id).unwrap_or_else(|| {
-            match self.delivered_verdict(job_id) {
-                Some(verdict) if verdict.partial => JobStatus::Partial,
-                _ => JobStatus::Complete,
-            }
-        });
+        let status = self.ruled_status(job_id);
         // A partial job keeps the verdict that words what it lacks, for its
         // report to say while it stays in the queue.
         if status == JobStatus::Partial {
@@ -489,6 +490,16 @@ impl Pipeline {
         }
         let persisted = status.persisted_status();
         self.transition_postprocessing_status(job_id, status, Some(persisted));
+    }
+
+    // The job rules on what it delivered: its graph while it has one, else
+    // what the graph ruled before a restart.
+    pub(crate) fn ruled_status(&self, job_id: JobId) -> JobStatus {
+        self.graph_terminal_status(job_id)
+            .unwrap_or_else(|| match self.delivered_verdict(job_id) {
+                Some(verdict) if verdict.partial => JobStatus::Partial,
+                _ => JobStatus::Complete,
+            })
     }
 
     pub fn pause_job_runtime(&mut self, job_id: JobId) -> Result<(), crate::SchedulerError> {
@@ -520,7 +531,8 @@ impl Pipeline {
             crate::jobs::model::PostState::Extracting
         ) && self
             .job_has_pending_download_pipeline_work(job_id);
-        if !(pauseable_download_lane || extracting_with_download_work) {
+        let sending = previous_status == JobStatus::Sending;
+        if !(pauseable_download_lane || extracting_with_download_work || sending) {
             return Err(crate::SchedulerError::Conflict(format!(
                 "pause is only supported in queued or downloading states (current: {:?})",
                 previous_status
@@ -540,6 +552,10 @@ impl Pipeline {
         }
         self.remove_pending_completion_check(job_id);
         self.transition_postprocessing_status(job_id, JobStatus::Paused, Some("paused"));
+        if sending {
+            self.pause_share_send(job_id);
+            return Ok(());
+        }
         self.download_restart_durable_lead_retry_after
             .remove(&job_id);
         self.full_disk_paused(job_id);
@@ -623,6 +639,10 @@ impl Pipeline {
             crate::jobs::model::RunState::Active,
             Some(persist_status),
         );
+        if resume_status == JobStatus::Sending {
+            self.resume_share_send(job_id);
+            return Ok(());
+        }
         self.resume_graph_work(job_id);
         if matches!(
             resume_download_state,

@@ -23,6 +23,11 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 
 ## Execution switch
 
+- `scriptOffer` `NOT_OFFERED_ON_PLATFORM` (Weaver on Android): nothing runs,
+  whatever the settings say. Adding or changing a script job, a secret or a
+  script setting, a test run and running a job's scripts again are refused
+  (`SCRIPTS_NOT_OFFERED`). What is stored still reads. The web UI has no
+  Scripts settings. Stop.
 - `executionEnabled` is off on a new install. Off: scripts are listed, never
   run, and test runs are refused (`CONFLICT`). Web label: **Run scripts**.
 - `strictSecurityRefusesExecution` true (`WEAVER_STRICT_SECURITY=1` on the
@@ -41,15 +46,22 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 | `RULE` | a rule names it, for one job; nothing else starts it | none |
 
 Torrents never run `POST_PROCESSING`. A finished torrent raises
-`TORRENT_DOWNLOADED` and `JOB_DOWNLOADED`; nothing waits for a torrent's
-scripts.
+`TORRENT_DOWNLOADED`, `JOB_DOWNLOADED` and `JOB_FINISHED`; nothing waits for a
+torrent's scripts.
 
 Queue events: `NZB_ADDED` `NZB_DOWNLOADED` `NZB_DELETED` `NZB_MARKED`
 `FILE_DOWNLOADED` `URL_COMPLETED`; `TORRENT_ADDED` `TORRENT_DOWNLOADED`
 `TORRENT_DELETED` `TORRENT_MARKED`; `JOB_ADDED` `JOB_DOWNLOADED` `JOB_DELETED`
-(every job, beside the NZB or torrent event); `SEEDING_FINISHED`
-`SEEDING_STOPPED`; `QUOTA_NORMAL` `QUOTA_TRICKLE` `QUOTA_STOPPED`;
-`ROUTE_DOWN` `ROUTE_UP`. `NZB_NAMED` is accepted but never raised.
+(every job, beside the NZB or torrent event); `JOB_FINISHED` (every job, at its
+end); `SEEDING_FINISHED` `SEEDING_STOPPED`; `QUOTA_NORMAL` `QUOTA_TRICKLE`
+`QUOTA_STOPPED`; `ROUTE_DOWN` `ROUTE_UP`. `NZB_NAMED` is accepted but never
+raised.
+
+`JOB_FINISHED`: an NZB job once it is in history, complete, partial or failed;
+a torrent once its download is over, its unpacking (when it unpacks) has ended
+and its files are in place, or when it fails before that. A torrent whose
+download is over is complete whatever its unpacking did; what that delivered is
+among its files. Never for a job deleted by hand.
 
 One job per trigger. A header that declares several triggers or queue events
 becomes several jobs.
@@ -177,7 +189,11 @@ Arguments (SABnzbd order): `1` final folder, `2` NZB file name, `3` job name,
   DUPESCORE DUPEMODE TAGS` (each `NZBNA_`-prefixed). Torrent events add
   `WEAVER_PROTOCOL` (`torrent`), `WEAVER_INFOHASH_V1`, `WEAVER_INFOHASH_V2`,
   `WEAVER_TRACKER`. `SEEDING_FINISHED`: `WEAVER_SEEDING_ACTION`.
-  `SEEDING_STOPPED`: `WEAVER_SEEDING_STOPPED_REASON`. Quota and route events:
+  `SEEDING_STOPPED`: `WEAVER_SEEDING_STOPPED_REASON`. `JOB_FINISHED`:
+  `WEAVER_JOB_STATUS` (`complete`, `partial`, `failed`), `WEAVER_JOB_STAGE`
+  (`download`, `verify`, `repair`, `extract`, `move`, or empty),
+  `WEAVER_JOB_MESSAGE`, `WEAVER_JOB_SIZE` (bytes), `WEAVER_JOB_DURATION`
+  (seconds). Quota and route events:
   `WEAVER_EGRESS_ID`, `WEAVER_QUOTA_DIRECTION`, `WEAVER_QUOTA_STATE`,
   `WEAVER_ROUTE_KIND`, `WEAVER_ROUTE_NAME`, `WEAVER_ROUTE_REASON`.
 - `SCAN`: `NZBNP_DIRECTORY FILENAME NZBNAME URL CATEGORY PRIORITY TOP PAUSED
@@ -271,7 +287,8 @@ arguments a real run gets, built from a made-up download
 scratch folder under Weaver's data folder, removed afterwards. Inputs and
 secrets are real. Commands are listed in `commands`, never applied. Held to
 the job's timeout. A disabled job can be tested. Refused while execution is
-off (`CONFLICT`). Four already running: `SCRIPT_TEST_BUSY`; try again when
+off (`CONFLICT`), and where scripts are not offered
+(`SCRIPTS_NOT_OFFERED`). Four already running: `SCRIPT_TEST_BUSY`; try again when
 one ends.
 
 `ScriptTestResult`: `running` false → done. `status`: `SUCCEEDED`, `SKIPPED`,

@@ -218,7 +218,7 @@ struct Planned {
 enum Content {
     Read {
         bytes: Bytes,
-        parsed: Parsed,
+        parsed: Box<Parsed>,
         names: Vec<Option<ImportName>>,
         // None when one is unknown.
         levels: Option<Vec<FilePriority>>,
@@ -563,7 +563,7 @@ async fn plan(mut add: ImportAdd) -> Result<Planned, ImportRefusal> {
             .map_err(|error| failed(&error))?;
             Content::Read {
                 bytes,
-                parsed,
+                parsed: Box::new(parsed),
                 names,
                 levels,
             }

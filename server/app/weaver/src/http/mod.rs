@@ -6,6 +6,7 @@ mod assets;
 mod auth;
 mod backup;
 mod diagnostics;
+mod facade_shared;
 mod graphql;
 mod health;
 mod jobs;
@@ -14,8 +15,11 @@ mod metrics;
 mod nzbget;
 mod oauth;
 mod oidc;
+mod pairing;
+mod passkey;
 mod request_metrics;
 mod routes;
+mod sabnzbd;
 mod setup_code;
 mod system;
 mod torrent_facade;
@@ -44,6 +48,7 @@ use weaver_server_core::operations::instrumentation::{DiskSpaceSnapshot, HttpMet
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::model::SharedConfig;
 
+pub(crate) use self::auth::hash_to_hex;
 pub(crate) use self::metrics::PrometheusMetricsExporter;
 pub(crate) use self::request_metrics::HttpMetricsHandle;
 pub(crate) use self::upgrade_splash::UpgradeSplash;
@@ -302,6 +307,8 @@ pub async fn run_server(
     let base_url = runtime.base_url.clone();
     let cors = cors_layer(&runtime.security, &base_url)?;
     let host_security = runtime.security.clone();
+    #[cfg(target_os = "android")]
+    let app_security = runtime.security.clone();
     let app = routes::build_router(runtime)
         .layer(compression_layer())
         .layer(
@@ -318,7 +325,7 @@ pub async fn run_server(
     let addr = listener.local_addr()?;
     // Tell the Android app when this process owns the listening socket.
     #[cfg(target_os = "android")]
-    crate::android_host::ready(addr);
+    crate::android_host::ready(app_security.app_address(addr));
     // The version is on the start line so each run's span of the log, rotated
     // files included, says which build wrote it.
     info!(

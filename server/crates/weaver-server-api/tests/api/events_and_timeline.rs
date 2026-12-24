@@ -155,6 +155,7 @@ async fn job_detail_snapshot_names_the_servers_that_served_an_archived_job() {
     let stale_server_id = server_id + 1_000;
     let job_id = 8_150_u64;
     h.insert_history_row(&JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -401,6 +402,7 @@ async fn job_detail_snapshot_carries_the_newest_100_events_and_the_count() {
     let h = TestHarness::new().await;
     let job_id = 4_444;
     let mut row = JobHistoryRow {
+        output_share: None,
         job_id,
         job_hash: None,
         name: "Windowed".to_string(),

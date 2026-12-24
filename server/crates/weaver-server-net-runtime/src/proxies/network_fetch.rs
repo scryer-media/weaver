@@ -24,6 +24,8 @@ pub struct FetchAttempt {
     // The attempt's latest dial went through its path and was taken on the
     // leg: what a request on it fails of next is the destination's doing.
     carried: std::sync::atomic::AtomicBool,
+    // Told as a dial goes through.
+    connected: tokio::sync::Notify,
     setups: Mutex<Vec<weaver_tunnel::pipe::SetupHandle>>,
     last_member: bool,
     // The leg's final attempt this sync: no later rung, and no direct
@@ -57,6 +59,10 @@ impl FetchAttempt {
     // lookup on it since.
     pub fn carried(&self) -> bool {
         self.carried.load(std::sync::atomic::Ordering::Acquire)
+    }
+    // Waits for a dial of the attempt to go through its path.
+    pub async fn connected(&self) {
+        self.connected.notified().await;
     }
     // The proxy the attempt's path leaves through, when it leaves through
     // one.
@@ -213,6 +219,7 @@ impl TunnelProvider for FetchAttempt {
             .map_err(|error| self.dial_failed(error))?;
         self.carried
             .store(true, std::sync::atomic::Ordering::Release);
+        self.connected.notify_one();
         let outcome = dialed.outcome.clone();
         observed.on_failure(move || outcome.failed());
         let outcome = dialed.outcome.clone();
@@ -321,6 +328,32 @@ impl tokio::io::AsyncWrite for FetchStream {
     }
 }
 impl NetworkRuntime {
+    // A connection a route's dialer opened, for a consumer that keeps the
+    // whole stream: its reads are paced and counted on the egress it leaves
+    // from, and its place on its leg is given back when it is dropped.
+    pub(crate) fn paced_stream(&self, dialed: Dialed) -> Box<dyn TunnelStream> {
+        if let Some(setup) = dialed.setup {
+            setup.complete(true);
+        }
+        Box::new(FetchStream {
+            inner: weaver_tunnel::direct::DirectStream::from_stream(dialed.stream.into_tunnel()),
+            outcome: dialed.outcome,
+            pacing: self
+                .egress_controls
+                .get(weaver_nntp::transfer::StableServerId(dialed.path.egress)),
+            waiting: None,
+            pending: Vec::new(),
+            offset: 0,
+        })
+    }
+    // Counts bytes sent over an egress in its upload total.
+    pub(crate) fn record_sent_bytes(&self, egress_id: u32, sent: u64) {
+        if sent > 0
+            && let Some(policy) = &self.quota_policy
+        {
+            policy.record_egress_upload(egress_id, sent);
+        }
+    }
     // The paths one HTTP fetch for `consumer` may take, in the order it
     // tries them.
     pub fn fetch_attempts(
@@ -330,10 +363,15 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::SignIn | Consumer::CrossSeedSearch => Purpose::Outbound,
+            // The search for SMB servers asks each one that answers what it is.
+            Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::CrossSeedSearch
+            | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err("a server's route does not carry fetches".into());
             }
+            Consumer::Share(_) => return Err("a share's route does not carry fetches".into()),
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self.route(consumer, 1, Duration::from_secs(30))?;
@@ -356,7 +394,9 @@ impl NetworkRuntime {
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
             | Consumer::Server(_)
-            | Consumer::Post(_) => Purpose::Outbound,
+            | Consumer::Post(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self
@@ -445,6 +485,7 @@ impl NetworkRuntime {
                         rung: rung_index,
                         transport_error: Mutex::new(None),
                         carried: Default::default(),
+                        connected: Default::default(),
                         setups: Mutex::new(Vec::new()),
                         last_member: true,
                         last_attempt: false,
@@ -508,6 +549,7 @@ impl NetworkRuntime {
                         rung: rung_index,
                         transport_error: Mutex::new(None),
                         carried: Default::default(),
+                        connected: Default::default(),
                         setups: Mutex::new(Vec::new()),
                         last_member: member_index + 1 == count,
                         last_attempt: false,
@@ -539,6 +581,7 @@ impl NetworkRuntime {
                     rung: direct_rung,
                     transport_error: Mutex::new(None),
                     carried: Default::default(),
+                    connected: Default::default(),
                     setups: Mutex::new(Vec::new()),
                     last_member: true,
                     last_attempt: false,

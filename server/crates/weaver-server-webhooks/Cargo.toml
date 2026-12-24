@@ -1,0 +1,26 @@
+[package]
+name = "weaver-server-webhooks"
+description = "Webhooks: the requests Weaver sends when an event is raised"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+getrandom = { workspace = true }
+http = { workspace = true }
+httpdate = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-history = { path = "../weaver-server-history" }
+weaver-server-jobs = { path = "../weaver-server-jobs" }
+weaver-server-net = { path = "../weaver-server-net" }
+weaver-server-net-runtime = { path = "../weaver-server-net-runtime" }
+weaver-server-postproc = { path = "../weaver-server-postproc" }
+weaver-server-settings = { path = "../weaver-server-settings" }
+weaver-server-webhook-message = { path = "../weaver-server-webhook-message" }

@@ -17,6 +17,9 @@ sealed interface WebMessage {
     /** Show a downloaded file in another app. */
     data class OpenFile(val id: Int, val path: String) : WebMessage
 
+    /** Which address other devices on the local network reach this one at. */
+    data class LanAddress(val id: Int) : WebMessage
+
     /** One part of a file the page made. The first carries its name; `last` ends it. */
     class Save(val id: Int, val name: String?, val mime: String?, val bytes: ByteArray, val last: Boolean) : WebMessage
 }
@@ -55,6 +58,7 @@ object Bridge {
                 "openDevice" -> WebMessage.OpenDevice
                 "appearance" -> appearance(record)
                 "openFile" -> openFile(record)
+                "lanAddress" -> (record.get("id") as? Int)?.let(WebMessage::LanAddress)
                 "save" -> save(record)
                 else -> null
             }
@@ -86,6 +90,10 @@ object Bridge {
 
     /** The answer to a file to open: another app has it, or why none does. */
     fun openFileAnswer(id: Int, failure: String?): String = answer("opened", id, failure)
+
+    /** The local network's address, or null where this device is on none. */
+    fun lanAddressAnswer(id: Int, address: String?): String =
+        JSONObject().put("type", "lanAddress").put("id", id).put("address", address ?: JSONObject.NULL).toString()
 
     private fun answer(type: String, id: Int, failure: String?): String =
         JSONObject().put("type", type).put("id", id).put("ok", failure == null).put("message", failure.orEmpty()).toString()

@@ -388,6 +388,51 @@ async fn delete_owned_output_dir<D: DeleteFilesDatabase>(
     }
 }
 
+// What became of the local folder of a job whose files are all somewhere
+// else now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveredCopy {
+    Removed,
+    Absent,
+    Kept(CopyKept),
+}
+
+// Why such a folder is still here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKept {
+    // It carries no marker naming the job, so it is not known to be its own.
+    NotProvenOwned,
+    // Neither it nor the folder that would hold it can be reached.
+    Unreachable,
+    // A torrent has files in it.
+    Held,
+    // Reading or removing it failed; some of it may be gone.
+    Failed,
+}
+
+// Removes the folder `job_id` delivered into, on the proof a history delete
+// asks for: a marker naming this very job. A folder with any other marker, or
+// none, stays whole, and so does one a torrent has files in.
+pub async fn remove_delivered_copy<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &Location,
+    job_id: JobId,
+) -> DeliveredCopy {
+    match prove_output_dir(dir, job_id, false).await {
+        OutputDirProof::Absent => DeliveredCopy::Absent,
+        OutputDirProof::Unreachable => DeliveredCopy::Kept(CopyKept::Unreachable),
+        OutputDirProof::NotManaged => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
+        OutputDirProof::Failed(_) => DeliveredCopy::Kept(CopyKept::Failed),
+        OutputDirProof::Owned => match remove_proven_output_dir(db, dir, job_id, false).await {
+            Ok(OutputDirRemoval::Removed) => DeliveredCopy::Removed,
+            Ok(OutputDirRemoval::Absent) => DeliveredCopy::Absent,
+            Ok(OutputDirRemoval::NotManaged) => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
+            Ok(OutputDirRemoval::Held) => DeliveredCopy::Kept(CopyKept::Held),
+            Err(_) => DeliveredCopy::Kept(CopyKept::Failed),
+        },
+    }
+}
+
 // Which of the recorded output folders more than one job records: a folder
 // whose marker predates job-named markers is removed only when no other
 // job records it. One read for the whole request.

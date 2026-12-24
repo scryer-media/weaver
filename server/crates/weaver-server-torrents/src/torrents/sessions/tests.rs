@@ -3693,6 +3693,7 @@ async fn a_fetch_for_a_torrent_route_names_by_its_own_route() {
     // torrent route of its own.
     for id in 1..=3 {
         db.insert_category(&weaver_server_settings::categories::CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),

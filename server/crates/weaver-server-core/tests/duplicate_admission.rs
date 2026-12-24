@@ -101,6 +101,7 @@ fn accepted(admission: DuplicateAdmission) -> (weaver_server_core::JobId, Duplic
 
 fn history(job_id: u64, status: &str) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,

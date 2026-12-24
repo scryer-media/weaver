@@ -43,6 +43,19 @@ pub struct CategoryConfig {
     // to its folder, when the add names no folder of its own.
     #[serde(default)]
     pub incomplete: IncompleteFolder,
+    // Where the category's finished Usenet jobs are sent; `None` keeps them
+    // where they land on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_dest: Option<ShareDestination>,
+}
+
+// The SMB share a category's finished jobs are sent to, and the folder there
+// they go in, relative to the share and "/"-separated; empty is the share's
+// own root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareDestination {
+    pub share_id: u32,
+    pub folder: String,
 }
 
 // A category's incomplete folder, as qBittorrent's category download path
@@ -351,6 +364,7 @@ impl CategoryConfig {
             upload_cap: Default::default(),
             content_layout: None,
             incomplete: IncompleteFolder::Inherit,
+            share_dest: None,
         }
     }
 }
@@ -487,6 +501,7 @@ mod tests {
     #[test]
     fn configured_category_resolution_returns_the_canonical_record() {
         let categories = vec![CategoryConfig {
+            share_dest: None,
             incomplete: IncompleteFolder::Inherit,
             content_layout: None,
             upload_cap: Default::default(),
@@ -518,6 +533,7 @@ mod tests {
     fn submission_resolution_canonicalizes_and_rejects_unsafe_fallbacks() {
         let categories = vec![
             CategoryConfig {
+                share_dest: None,
                 incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -530,6 +546,7 @@ mod tests {
                 aliases: "film*".to_string(),
             },
             CategoryConfig {
+                share_dest: None,
                 incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -568,6 +585,7 @@ mod tests {
         assert!(resolve_submission_category(&categories, Some("../../outside")).is_err());
 
         let unsafe_without_override = vec![CategoryConfig {
+            share_dest: None,
             incomplete: IncompleteFolder::Inherit,
             content_layout: None,
             upload_cap: Default::default(),
@@ -596,6 +614,7 @@ mod tests {
         let complete = at("data/complete");
         let categories = [
             CategoryConfig {
+                share_dest: None,
                 incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 id: 1,
@@ -608,6 +627,7 @@ mod tests {
                 upload_cap: Default::default(),
             },
             CategoryConfig {
+                share_dest: None,
                 incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 id: 2,

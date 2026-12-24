@@ -31,6 +31,9 @@ mod script_runtimes;
 mod security_policy;
 mod server_management;
 mod settings;
+mod sign_in_methods;
+mod smb_discovery;
+mod smb_shares;
 mod speed_test;
 mod submit_and_lifecycle;
 mod submit_any;
@@ -41,6 +44,7 @@ mod torrents;
 mod typed_errors;
 mod usage_history;
 mod vpn_providers;
+mod webhooks;
 
 #[cfg(unix)]
 mod tests {

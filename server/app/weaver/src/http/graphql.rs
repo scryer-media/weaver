@@ -287,6 +287,7 @@ impl WebSocketAuthorization {
                 headers: headers.clone(),
             },
         );
+        data.insert(browser_origin(headers));
         data
     }
 }
@@ -560,10 +561,18 @@ pub(super) async fn graphql_handler(
     }
     let mut request = read_request(&headers, body, body_limit(&request_auth.security)).await?;
     request = request
+        .data(browser_origin(&headers))
         .data(resolved.scope)
         .data(resolved.identity)
         .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
     Ok(schema.execute(request).await.into())
+}
+
+// The page a request comes from, which is where a passkey is made.
+fn browser_origin(headers: &HeaderMap) -> weaver_server_api::auth::types::BrowserOrigin {
+    weaver_server_api::auth::types::BrowserOrigin(
+        super::auth::canonical_browser_origin(headers).ok(),
+    )
 }
 
 // Whether the page that opened this socket is this application.
@@ -985,6 +994,57 @@ mod tests {
             !authorization.remains_active(&request_auth, peer).await,
             "the live transport check must close an existing subscription after revocation"
         );
+    }
+
+    // A socket a paired device opened ends when the device is removed, and when
+    // the app stops allowing other devices.
+    #[tokio::test]
+    async fn an_open_paired_device_subscription_loses_access_with_the_device() {
+        use weaver_server_core::auth::{DevicePlatform, PairedDeviceQueries, hash_api_key};
+        use weaver_server_core::security::DeviceSession;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut security = RuntimeSecurityConfig::default();
+        security.device_session = DeviceSession::Open {
+            verifier: hash_to_hex("the app's own token"),
+        };
+        security.apply_stored_access_policy_revision(None, None, false);
+        security.apply_stored_other_devices(Some("true"));
+        let token = "a-paired-devices-token";
+        let id = db
+            .insert_paired_device(
+                &hash_api_key(token),
+                DevicePlatform::Iphone,
+                epoch_seconds(),
+            )
+            .unwrap()
+            .unwrap();
+        let request_auth = request_auth(db.clone(), security.clone());
+        let peer = Some("192.0.2.7:49152".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "192.0.2.1:9090".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://192.0.2.1:9090".parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("weaver_paired={token}").parse().unwrap(),
+        );
+        let csrf = super::super::auth::paired_csrf_token(token);
+        let authorization = WebSocketAuthorization::from_connection_init(
+            &request_auth,
+            peer,
+            &headers,
+            &serde_json::json!({ "csrf": csrf }),
+        )
+        .await
+        .unwrap();
+        assert!(authorization.remains_active(&request_auth, peer).await);
+
+        security.apply_stored_other_devices(Some("false"));
+        assert!(!authorization.remains_active(&request_auth, peer).await);
+        security.apply_stored_other_devices(Some("true"));
+        assert!(authorization.remains_active(&request_auth, peer).await);
+        db.delete_paired_device(id).unwrap();
+        assert!(!authorization.remains_active(&request_auth, peer).await);
     }
 
     #[tokio::test]

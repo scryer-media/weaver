@@ -103,6 +103,9 @@ pub struct SchemaContext {
     // Signing in with an OpenID Connect provider; `None` where there is none
     // (tests).
     pub oidc_sign_in: Option<weaver_server_core::auth::oidc_sign_in::OidcSignIn>,
+    // The webhooks, sent for as long as this is held. `None` where none are
+    // (tests).
+    pub webhooks: Option<Arc<crate::webhooks::WebhookService>>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -216,10 +219,14 @@ pub fn build_schema_with_backup(
     .data(context.script_runtimes)
     .data(weaver_server_core::auth::oauth_server::OauthServer::default())
     .data(context.torrent_availability)
+    .data(weaver_server_core::auth::OneTimeCodes::default())
+    .data(weaver_server_core::auth::Passkeys::default())
     .data(replay)
     .data(history_delete_manager)
     .data(staged_upload_manager)
-    .data(speed_test);
+    .data(speed_test)
+    .data(weaver_server_core::auth::pairing::PairingService::default())
+    .data(crate::smb_discovery::SearchSlot::default());
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {
         schema = schema.data(torrents);
@@ -235,6 +242,9 @@ pub fn build_schema_with_backup(
     }
     if let Some(oidc_sign_in) = context.oidc_sign_in {
         schema = schema.data(oidc_sign_in);
+    }
+    if let Some(webhooks) = context.webhooks {
+        schema = schema.data(webhooks);
     }
     schema.finish()
 }

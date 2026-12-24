@@ -71,6 +71,8 @@ impl Pipeline {
             .map(|(_, epoch)| *epoch as f64);
         let cancellable = self.post_processing_cancellable(job_id);
         let login_refusals = self.login_refusal_view();
+        let send_wait = self.share_sends.wait_of(job_id);
+        let output_share = self.share_sends.output_of(job_id);
         self.shared_state.queue.read(|inner| {
             let Some(row) = inner.job(job_id) else {
                 return false;
@@ -90,6 +92,8 @@ impl Pipeline {
                 && job.download_state == download_state
                 && job.download_wait_reason.as_deref() == reason.as_deref()
                 && job.download_retry_at_epoch_ms == retry_at
+                && job.send_wait == send_wait
+                && job.output_share == output_share
                 && job.finalizing_download == finalizing
                 && job.fetching_repair_data == fetching_repair_data
                 && report.moving == moving
@@ -307,6 +311,8 @@ impl Pipeline {
         let download_wait = self.download_wait_by_job.get(&state.job_id);
         let (disk_need_bytes, disk_free_bytes) = self.disk_figures(state.job_id);
         Some(JobInfo {
+            send_wait: self.share_sends.wait_of(job_id),
+            output_share: self.share_sends.output_of(job_id),
             job_id: state.job_id,
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),

@@ -20,8 +20,10 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use weaver_server_core::auth::{RandomSource, hash_api_key};
 use weaver_server_core::jobs::model::{OPERATOR_CANCELLED_ERROR, job_status_from_persisted_str};
 use weaver_server_core::jobs::{JobStatus, Protocol};
+use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
 #[cfg(unix)]
 mod instance_lock;
@@ -107,11 +109,26 @@ fn finished_status(protocol: Protocol, status: &JobStatus) -> Option<FinishedSta
     }
 }
 
-#[derive(Debug, Serialize)]
+// Why the server started with no device session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DeviceSessionFailure {
+    // The operating system gave no random bytes for a token.
+    RandomUnavailable,
+}
+
+// No Debug: it would print the device token and the setup code.
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Message<'a> {
     Ready {
         address: String,
+    },
+    DeviceSession {
+        token: &'a str,
+    },
+    DeviceSessionUnavailable {
+        reason: DeviceSessionFailure,
     },
     SetupCode {
         code: &'a str,
@@ -212,6 +229,35 @@ impl Outbox {
             }
         }
     }
+}
+
+const DEVICE_TOKEN_BYTES: usize = 32;
+
+// Opens the device session the app asked for: draws its token, tells the app
+// once, and keeps only the token's hash. With no random bytes it stays shut
+// and the app is told so.
+fn open_device_session_with(
+    security: &mut RuntimeSecurityConfig,
+    random: &dyn RandomSource,
+    outbox: &Outbox,
+) {
+    match security.device_session {
+        DeviceSession::Unavailable => {}
+        DeviceSession::Off | DeviceSession::Open { .. } => return,
+    }
+    let mut bytes = [0u8; DEVICE_TOKEN_BYTES];
+    if random.fill(&mut bytes).is_err() {
+        tracing::error!("no random bytes for a device session; the app has to sign in");
+        outbox.send(&Message::DeviceSessionUnavailable {
+            reason: DeviceSessionFailure::RandomUnavailable,
+        });
+        return;
+    }
+    let token = crate::http::hash_to_hex(bytes);
+    security.device_session = DeviceSession::Open {
+        verifier: crate::http::hash_to_hex(hash_api_key(&token)),
+    };
+    outbox.send(&Message::DeviceSession { token: &token });
 }
 
 // Sends activity on change and at most once per interval. It starts from
@@ -714,6 +760,13 @@ mod wiring {
         });
     }
 
+    // Before `ready`, so the app holds the token when it first loads a page.
+    pub(crate) fn open_device_session(security: &mut RuntimeSecurityConfig) {
+        if let Some(outbox) = OUTBOX.get() {
+            open_device_session_with(security, &weaver_server_core::auth::OsRandom, outbox);
+        }
+    }
+
     pub(crate) fn setup_code(code: &str) {
         send(&Message::SetupCode { code });
     }
@@ -1013,6 +1066,8 @@ mod wiring {
 mod tests {
     use std::net::SocketAddr;
 
+    use weaver_server_core::auth::RandomUnavailable;
+
     use super::*;
 
     fn written(outbox: &Outbox) -> Vec<String> {
@@ -1167,6 +1222,73 @@ mod tests {
         // Going idle is news, once.
         assert!(gate.offer(Activity::default(), start + 11 * second));
         assert!(!gate.offer(Activity::default(), start + 20 * second));
+    }
+
+    struct Sevens;
+
+    impl RandomSource for Sevens {
+        fn fill(&self, buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+            buffer.fill(7);
+            Ok(())
+        }
+    }
+
+    struct NoRandom;
+
+    impl RandomSource for NoRandom {
+        fn fill(&self, _: &mut [u8]) -> Result<(), RandomUnavailable> {
+            Err(RandomUnavailable)
+        }
+    }
+
+    fn asked_for() -> RuntimeSecurityConfig {
+        let mut security = RuntimeSecurityConfig::default();
+        security.device_session = DeviceSession::Unavailable;
+        security
+    }
+
+    #[test]
+    fn the_app_gets_the_device_token_once_and_the_server_keeps_its_hash() {
+        let outbox = Outbox::default();
+        let mut security = asked_for();
+        open_device_session_with(&mut security, &Sevens, &outbox);
+        // Asked again in the same run, it draws and says nothing more.
+        open_device_session_with(&mut security, &Sevens, &outbox);
+        let token = "07".repeat(32);
+        assert_eq!(
+            written(&outbox),
+            [format!(
+                "WEAVER_ANDROID {{\"type\":\"device_session\",\"token\":\"{token}\"}}\n"
+            )]
+        );
+        assert!(matches!(
+            security.device_session,
+            DeviceSession::Open { .. }
+        ));
+        assert!(!format!("{security:?}").contains(&token));
+    }
+
+    #[test]
+    fn without_random_bytes_no_device_session_opens_and_the_app_is_told() {
+        let outbox = Outbox::default();
+        let mut security = asked_for();
+        open_device_session_with(&mut security, &NoRandom, &outbox);
+        assert_eq!(security.device_session, DeviceSession::Unavailable);
+        assert_eq!(
+            written(&outbox),
+            [
+                "WEAVER_ANDROID {\"type\":\"device_session_unavailable\",\"reason\":\"random_unavailable\"}\n"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_install_that_did_not_ask_gets_no_device_session() {
+        let outbox = Outbox::default();
+        let mut security = RuntimeSecurityConfig::default();
+        open_device_session_with(&mut security, &Sevens, &outbox);
+        assert_eq!(security.device_session, DeviceSession::Off);
+        assert!(written(&outbox).is_empty());
     }
 
     #[test]

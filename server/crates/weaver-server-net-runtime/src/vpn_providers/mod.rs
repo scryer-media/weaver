@@ -415,15 +415,7 @@ async fn routed_post_with(
         Ok(Ok((_, Err(_)))) => Err(VpnProviderRefusal::BadResponse),
         // The route carried the request, and the provider failed it.
         Ok(Err(error)) => {
-            let kind = if weaver_nntp::tls::is_certificate_error(&error) {
-                FetchFailureKind::Tls
-            } else if error.is_timeout() {
-                FetchFailureKind::TimedOut
-            } else {
-                FetchFailureKind::Connection
-            };
-            let failure =
-                FetchFailure::new(kind, format!("{label} request failed: {}", causes(&error)));
+            let failure = FetchFailure::of_request(label, &error);
             Err(refused(label, url, &failure))
         }
         Err(failure) => Err(refused(label, url, &failure)),
@@ -453,18 +445,6 @@ fn refused(label: &'static str, url: &reqwest::Url, failure: &FetchFailure) -> V
             VpnProviderRefusal::Unreachable { host }
         }
     }
-}
-
-// What a request failed of, below reqwest's own text, which names the URL
-// and its query.
-fn causes(error: &reqwest::Error) -> String {
-    let mut causes = Vec::new();
-    let mut source = std::error::Error::source(error);
-    while let Some(error) = source {
-        causes.push(error.to_string());
-        source = error.source();
-    }
-    causes.join(": ")
 }
 
 // `form` encoded as an HTML form posts it.

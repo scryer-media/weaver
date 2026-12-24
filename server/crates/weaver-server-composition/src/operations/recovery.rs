@@ -432,6 +432,8 @@ pub async fn recover_server_state_with(
         let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
         archive_unfinished_terminal_job(db, job_id, &recovered, &name, history_status, &status);
         initial_history.push(JobInfo {
+            send_wait: None,
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(recovered.nzb_hash),
@@ -636,6 +638,8 @@ pub async fn recover_server_state_with(
                 let (download_state, post_state, run_state) =
                     runtime_lanes_from_status_snapshot(&status);
                 initial_history.push(JobInfo {
+                    send_wait: None,
+                    output_share: row.output_share,
                     protocol: row.protocol,
                     job_id,
                     job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -821,6 +825,7 @@ fn try_archive_unfinished_terminal_job(
     };
     let completed_at = (crate::jobs::epoch_ms_now() / 1_000.0) as i64;
     let row = crate::JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(recovered.nzb_hash.to_vec()),
@@ -1208,6 +1213,7 @@ mod tests {
         );
 
         db.insert_job_history(&JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 2,
             job_hash: None,
@@ -1259,6 +1265,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db = Database::open_in_memory().unwrap();
         db.insert_job_history(&JobHistoryRow {
+            output_share: None,
             job_id: 2,
             protocol: Default::default(),
             job_hash: None,
@@ -1567,6 +1574,7 @@ mod tests {
             .unwrap();
         db.set_nzb_admitted(JobId(12), true).unwrap();
         db.insert_job_history(&JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 12,
             job_hash: None,

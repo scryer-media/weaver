@@ -218,6 +218,7 @@ async fn an_empty_ledger_reads_as_zero() {
 
 fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::jobs::Protocol::Nzb,
         job_id: id,
         job_hash: None,

@@ -14,6 +14,7 @@ blake3 = { workspace = true }
 chrono = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
+rmp-serde = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

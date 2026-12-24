@@ -26,6 +26,17 @@ class BridgeTest {
         assertNull(Bridge.parse("""{"type":"hello","pad":"${"x".repeat(Bridge.MAX_MESSAGE_CHARS)}"}"""))
     }
 
+    @Test fun theLanAddressIsAskedForByIdAndAnswered() {
+        assertEquals(WebMessage.LanAddress(4), Bridge.parse("""{"type":"lanAddress","id":4}"""))
+        assertNull(Bridge.parse("""{"type":"lanAddress"}"""))
+        assertNull(Bridge.parse("""{"type":"lanAddress","id":"4"}"""))
+        val found = JSONObject(Bridge.lanAddressAnswer(4, "192.168.1.42"))
+        assertEquals("lanAddress", found.getString("type"))
+        assertEquals(4, found.getInt("id"))
+        assertEquals("192.168.1.42", found.getString("address"))
+        assertEquals(true, JSONObject(Bridge.lanAddressAnswer(4, null)).isNull("address"))
+    }
+
     @Test fun appearanceRoundTripsThePalette() {
         assertEquals(WebMessage.Appearance(Palette.DARK), Bridge.parse(appearance(true, Palette.DARK)))
         assertEquals(WebMessage.Appearance(Palette.LIGHT), Bridge.parse(appearance(false, Palette.LIGHT)))

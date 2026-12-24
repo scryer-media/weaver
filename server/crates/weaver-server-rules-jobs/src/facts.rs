@@ -164,7 +164,8 @@ pub(crate) fn queue_state(status: &JobStatus) -> &'static str {
         | JobStatus::QueuedExtract
         | JobStatus::Extracting
         | JobStatus::QueuedPostProcessing
-        | JobStatus::PostProcessing => "processing",
+        | JobStatus::PostProcessing
+        | JobStatus::Sending => "processing",
         JobStatus::Complete => "complete",
         JobStatus::Partial => "partial",
         JobStatus::Failed { .. } => "failed",

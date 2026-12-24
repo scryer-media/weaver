@@ -62,6 +62,8 @@ function routeOffered(kind: ConsumerKind, interests: Interests): boolean {
     case "OUTBOUND":
     case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
+    case "SHARE":
+    case "SHARE_DISCOVERY":
     case "TORRENT_CATEGORY":
     case "TORRENT_TRACKER":
       return false;

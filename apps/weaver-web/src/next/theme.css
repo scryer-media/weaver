@@ -36,6 +36,29 @@
   }
 }
 
+/* The rail beside the page, as `ShellLayout.Rail` in shell/shell-layout.ts. */
+@custom-variant wv-rail {
+  @media (width >= 64rem) {
+    @slot;
+  }
+}
+
+/*
+ * How far text and controls stay from the edges of a TV, which may crop them.
+ * Registered so that script reads them in pixels.
+ */
+@property --wv-safe-x {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --wv-safe-y {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @theme static {
   /* Surfaces. */
   --color-wv-app: light-dark(#f4f1e8, #1a1b1e);
@@ -612,6 +635,34 @@
 html[data-weaver-android="tv"] :focus-visible {
   outline: 3px solid var(--color-wv-control-focus) !important;
   outline-offset: -3px !important;
+}
+
+/*
+ * The TV's safe area, 2.5% at each edge. Text, icons and controls keep inside
+ * it. Grounds, rules and lists run on to the edge of the screen, so what
+ * carries one is padded by the inset, never bordered or set in by it.
+ */
+html[data-weaver-android="tv"] {
+  --wv-safe-x: 2.5vw;
+  --wv-safe-y: 2.5vh;
+}
+
+/* A page the TV app shows as any browser does ends where the TV's own do. */
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6 {
+  padding-right: var(--wv-safe-x);
+}
+
+/* With no rail beside it, a page starts at the screen's edge too. */
+html[data-weaver-android="tv"] .wv-tv-whole .sm\:px-6 {
+  padding-left: var(--wv-safe-x);
+}
+
+html[data-weaver-android="tv"] .wv-safe-overlay {
+  padding: var(--wv-safe-y) var(--wv-safe-x);
+}
+
+html[data-weaver-android="tv"] .wv-safe-screen {
+  padding: var(--wv-safe-y) var(--wv-safe-x);
 }
 
 html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {

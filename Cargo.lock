@@ -1273,6 +1273,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "coset"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1eb98d5e9155e2cf7cd942c8b3033097d4563b6fb0a00b9caecb74669555c058"
+dependencies = [
+ "ciborium",
+ "ciborium-io",
+]
+
+[[package]]
 name = "cpubits"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4053,6 +4063,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "passkey-crypto"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b29b97a7633c1847d1f8ba5ffd014c39aa9c669335a91588885442ffbd610a0f"
+dependencies = [
+ "coset",
+ "log",
+]
+
+[[package]]
+name = "passkey-types"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c6e88830f569feb0ed525138c6e41275a4bd951faeb29557cf305abf7c612d2"
+dependencies = [
+ "bitflags 2.13.2",
+ "ciborium",
+ "data-encoding",
+ "indexmap",
+ "passkey-crypto",
+ "serde",
+ "serde_json",
+ "strum",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "password-hash"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5169,6 +5207,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "scryer-media-auth"
+version = "0.1.0"
+source = "git+https://github.com/scryer-media/scryer-media-auth.git?tag=v0.1.0#23a0bcd0d44fbc05ae58c6e4ea2e321b2c168459"
+dependencies = [
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "ciborium",
+ "coset",
+ "getrandom 0.4.4",
+ "jsonwebtoken",
+ "passkey-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5510,6 +5569,7 @@ dependencies = [
 [[package]]
 name = "smb-share"
 version = "0.1.0"
+source = "git+https://github.com/scryer-media/smb-share.git?tag=v0.1.0#b3ff4dacb1534f8fa29d2a9a0ff71ccc829c9446"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -7228,16 +7288,20 @@ name = "weaver-server-auth"
 version = "0.18.2"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "base64 0.23.1",
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "scryer-media-auth",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
+ "uuid",
  "weaver-server-base",
  "weaver-server-db",
  "weaver-server-oidc",
@@ -7415,6 +7479,7 @@ dependencies = [
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
+ "weaver-server-webhooks",
  "weaver-torrent",
  "weaver-tunnel",
  "windows-sys 0.101.0",
@@ -7643,6 +7708,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "smb-share",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -7845,6 +7911,7 @@ dependencies = [
  "hex",
  "landlock",
  "libc",
+ "rmp-serde",
  "rustix",
  "serde",
  "serde_json",
@@ -8093,6 +8160,43 @@ dependencies = [
  "weaver-tunnel",
  "weaver-webrtc",
  "zip",
+]
+
+[[package]]
+name = "weaver-server-webhook-message"
+version = "0.18.2"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "hex",
+ "hmac",
+ "percent-encoding",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "weaver-server-webhooks"
+version = "0.18.2"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "getrandom 0.4.4",
+ "http",
+ "httpdate",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+ "weaver-server-db",
+ "weaver-server-history",
+ "weaver-server-jobs",
+ "weaver-server-net",
+ "weaver-server-net-runtime",
+ "weaver-server-postproc",
+ "weaver-server-settings",
+ "weaver-server-webhook-message",
 ]
 
 [[package]]

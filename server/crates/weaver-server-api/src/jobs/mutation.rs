@@ -1404,10 +1404,17 @@ fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
 // chooses what it becomes.
 async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
     let db = ctx.data::<Database>()?.clone();
-    let settings = spawn_blocking_with(move || db.post_processing_settings(), state_error).await?;
-    if !settings.execution_enabled
-        || weaver_server_core::post_processing::executor::strict_security_enabled()
-    {
+    let refused = spawn_blocking_with(
+        move || {
+            let settings = db.post_processing_settings()?;
+            Ok::<_, weaver_server_core::StateError>(
+                weaver_server_core::post_processing::offer::launch_refusal(&db, &settings),
+            )
+        },
+        state_error,
+    )
+    .await?;
+    if refused.is_some() {
         return Ok(false);
     }
     let listing = crate::post_processing::query::read_scripts(
@@ -1519,6 +1526,8 @@ fn caller_idempotency_scope(caller: &CallerIdentity) -> String {
         CallerIdentity::ApiKey(value) => format!("graphql:api-key:{}", hex::encode(value)),
         CallerIdentity::ScriptRun(run_id) => format!("graphql:script-run:{run_id}"),
         CallerIdentity::OauthGrant(grant_id) => format!("graphql:oauth-grant:{grant_id}"),
+        CallerIdentity::Device => "graphql:device".to_owned(),
+        CallerIdentity::PairedDevice(id) => format!("graphql:paired-device:{id}"),
     }
 }
 
@@ -2097,6 +2106,7 @@ mod tests {
     // directory the pipeline owns.
     fn history_row(job_id: u64, output_dir: &std::path::Path) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

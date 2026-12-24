@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering;
 use tracing::{debug, error, info, warn};
 
 use crate::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
+use crate::jobs::JobsShareSendPersistenceQueries as _;
 use crate::jobs::assembly::{DetectedArchiveIdentity, JobAssembly};
 use crate::jobs::model::{FileSummaries, FileSummary, JobArticles, JobSpec, JobState, JobStatus};
 use crate::jobs::record::{ActiveFileIdentity, FileIdentitySource};
@@ -26,13 +27,20 @@ use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 use weaver_server_disk::store::{Cause, Disk, Location};
 
+// Whether the job is being sent to a share, or was as it was paused.
+fn sending(status: &JobStatus, paused_resume_status: Option<&JobStatus>) -> bool {
+    *status == JobStatus::Sending
+        || (*status == JobStatus::Paused && paused_resume_status == Some(&JobStatus::Sending))
+}
+
 // A row whose delivery began: every article is in hand and the job goes on
 // from its row, never from a checkpoint.
-fn delivering(status: &JobStatus) -> bool {
+// So does a job paused while its delivery was being sent to a share.
+fn delivering(status: &JobStatus, paused_resume_status: Option<&JobStatus>) -> bool {
     matches!(
         status,
         JobStatus::Moving | JobStatus::QueuedPostProcessing | JobStatus::PostProcessing
-    )
+    ) || sending(status, paused_resume_status)
 }
 
 // What a job's queue entry says while a restore that could not go through
@@ -127,7 +135,7 @@ impl Pipeline {
         let download_state = match status {
             JobStatus::Queued => crate::jobs::model::DownloadState::Queued,
             JobStatus::Checking => crate::jobs::model::DownloadState::Checking,
-            JobStatus::Complete | JobStatus::Partial | JobStatus::Moving => {
+            JobStatus::Complete | JobStatus::Partial | JobStatus::Moving | JobStatus::Sending => {
                 crate::jobs::model::DownloadState::Complete
             }
             JobStatus::Failed { .. } => crate::jobs::model::DownloadState::Failed,
@@ -159,6 +167,7 @@ impl Pipeline {
     ) -> Option<JobStatus> {
         paused_resume_status.map(|status| match status {
             JobStatus::Queued => JobStatus::Queued,
+            JobStatus::Sending => JobStatus::Sending,
             _ => JobStatus::Downloading,
         })
     }
@@ -1206,6 +1215,7 @@ impl Pipeline {
             delivery_left_behind,
             delivery_source,
             delivery_recovery_named,
+            share_send,
             post_processing,
         } = restored;
         if self.jobs.contains_key(&job_id) {
@@ -1216,7 +1226,8 @@ impl Pipeline {
         // and goes on from its row, never from a checkpoint: it moves into the
         // destination the row names, or runs its terminal pass on what was
         // delivered. It is never fetched again.
-        let delivering = delivering(&status);
+        let delivering = delivering(&status, paused_resume_status.as_ref());
+        let sending = sending(&status, paused_resume_status.as_ref());
 
         // The identities the row holds; only ones that differ are written.
         let stored_identities = file_identities.clone();
@@ -1363,6 +1374,7 @@ impl Pipeline {
                 JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
                 JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
                 JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
+                JobStatus::Sending => crate::jobs::model::PostState::Sending,
                 JobStatus::QueuedPostProcessing => {
                     crate::jobs::model::PostState::QueuedPostProcessing
                 }
@@ -1404,6 +1416,7 @@ impl Pipeline {
                     JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
                     JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
                     JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
+                    JobStatus::Sending => crate::jobs::model::PostState::Sending,
                     JobStatus::Complete | JobStatus::Partial => {
                         crate::jobs::model::PostState::Completed
                     }
@@ -1499,6 +1512,12 @@ impl Pipeline {
         if matches!(status, JobStatus::Moving) {
             self.moves_to_resume.push(job_id);
         }
+        if sending {
+            self.share_sends.restore(job_id, share_send);
+            if matches!(status, JobStatus::Sending) {
+                self.sends_to_resume.push(job_id);
+            }
+        }
         let restored_terminal_post_processing =
             self.recover_restored_terminal_post_processing(job_id, post_processing);
 
@@ -1554,6 +1573,7 @@ impl Pipeline {
                     state.status,
                     JobStatus::Paused
                         | JobStatus::Moving
+                        | JobStatus::Sending
                         | JobStatus::Complete
                         | JobStatus::Partial
                         | JobStatus::Failed { .. }
@@ -1630,6 +1650,9 @@ pub(crate) struct RestoredFacts {
     delivery_source: Option<Location>,
     // The delivered file that move's rename pass keeps by its recovery set.
     delivery_recovery_named: Option<String>,
+    // How far a job restored mid-send had come, or `None` with no folder on
+    // its share yet.
+    share_send: Option<crate::jobs::share_send::ShareSendRow>,
     // What a job restored in post-processing is finished or resumed from.
     post_processing: Option<crate::pipeline::RestoredPostProcessing>,
 }
@@ -1937,7 +1960,7 @@ async fn read_restored(
         .map_err(restore_blocked)?
     };
     let internal = |error: String| restore_blocked(crate::SchedulerError::Internal(error));
-    let delivering = delivering(&request.status);
+    let delivering = delivering(&request.status, request.paused_resume_status.as_ref());
     let fresh =
         crate::pipeline::waits_its_turn(&request.status, request.paused_resume_status.as_ref());
     let mut spec = request.spec.clone();
@@ -2104,6 +2127,13 @@ async fn read_restored(
     } else {
         (None, Vec::new(), None, None)
     };
+    let share_send = if sending(&request.status, request.paused_resume_status.as_ref()) {
+        off_thread(db, move |db| db.load_share_send(job_id))
+            .await
+            .map_err(restore_blocked)?
+    } else {
+        None
+    };
     let post_processing = if matches!(
         request.status,
         JobStatus::QueuedPostProcessing | JobStatus::PostProcessing
@@ -2130,6 +2160,7 @@ async fn read_restored(
         delivery_left_behind,
         delivery_source,
         delivery_recovery_named,
+        share_send,
         post_processing,
     })
 }

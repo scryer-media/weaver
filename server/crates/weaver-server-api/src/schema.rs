@@ -68,11 +68,14 @@ pub struct QueryRoot(
     system_query::SystemQuery,
     crate::torrents::TorrentsQuery,
     crate::torrents::CrossSeedIndexersQuery,
+    crate::webhooks::WebhooksQuery,
     crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
     rules_query::RulesQuery,
     crate::script_runtimes::ScriptRuntimesQuery,
+    crate::smb_shares::SmbSharesQuery,
+    crate::smb_discovery::SmbDiscoveryQuery,
 );
 
 #[derive(Default, MergedObject)]
@@ -92,6 +95,8 @@ struct ConnectivityMutations(
     crate::posting::PostingMutation,
     crate::tags::TagsMutation,
     crate::vpn_providers::VpnProvidersMutation,
+    crate::smb_shares::SmbSharesMutation,
+    crate::smb_discovery::SmbDiscoveryMutation,
 );
 
 #[derive(Default, MergedObject)]
@@ -107,6 +112,7 @@ struct ApplicationMutations(
     crate::torrents::CrossSeedIndexersMutation,
     rules_mutation::RulesMutation,
     crate::script_runtimes::ScriptRuntimesMutation,
+    crate::webhooks::WebhooksMutation,
 );
 
 #[derive(Default, MergedSubscription)]

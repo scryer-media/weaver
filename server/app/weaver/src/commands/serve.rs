@@ -102,6 +102,13 @@ pub(crate) async fn run(
         db.get_setting(weaver_server_core::security::SETTING_MCP_ENABLED)?
             .as_deref(),
     );
+    #[cfg(target_os = "android")]
+    crate::android_host::open_device_session(&mut security);
+    security.apply_stored_other_devices(
+        db.get_setting(weaver_server_core::security::SETTING_OTHER_DEVICES)?
+            .as_deref(),
+    );
+    security.listen_for_other_devices();
     if let Some(reason) = security.bind_fallback.as_deref() {
         warn!(reason, "stored bind address could not be honored");
     }
@@ -199,6 +206,14 @@ pub(crate) async fn run(
     })
     .await??;
     proxies.set_allow_private_network(security.rss_allow_private_network);
+    // Before anything raises an event, so that none goes by unsent.
+    let webhooks = {
+        let (db, proxies) = (db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::webhooks::WebhookService::start(db, proxies)
+        })
+        .await??
+    };
     let route_events = proxies.network.route_health().map(|health| {
         weaver_server_core::post_processing::route_events::spawn_route_events(
             &health,
@@ -521,10 +536,7 @@ pub(crate) async fn run(
         // `::ffff:127.0.0.1` that this host cannot bind should degrade to plain
         // loopback, which canonicalizing here would turn into a fatal start.
         Err(error) if !security.http_bind_address.is_loopback() => {
-            let fallback_addr = SocketAddr::new(
-                weaver_server_core::security::DEFAULT_HTTP_BIND_ADDRESS,
-                port,
-            );
+            let fallback_addr = SocketAddr::new(security.fallback_bind_address(), port);
             warn!(
                 %desired_addr,
                 %error,
@@ -705,6 +717,7 @@ pub(crate) async fn run(
             oidc_sign_in: Some(weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(
                 proxies.clone(),
             )),
+            webhooks: Some(Arc::new(webhooks)),
         },
         backup.clone(),
     );

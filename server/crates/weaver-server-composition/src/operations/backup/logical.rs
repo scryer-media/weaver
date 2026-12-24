@@ -2711,6 +2711,34 @@ mod logical_reader_tests {
         assert!(target.list_proxy_profiles().unwrap().is_empty());
     }
 
+    // A share comes back whole, its password sealed in the bundle.
+    #[test]
+    fn a_share_and_its_password_survive_a_logical_backup() {
+        use crate::shares::{ShareConfig, SharesPersistenceQueries};
+        let key = EncryptionKey::generate();
+        let mut source = Database::open_in_memory().unwrap();
+        source.set_encryption_key(key.clone());
+        source
+            .insert_share(&ShareConfig {
+                name: "nas".into(),
+                host: "nas.invalid".into(),
+                share: "media".into(),
+                username: "media-writer".into(),
+                password: Some("private-password".into()),
+                ..ShareConfig::default()
+            })
+            .unwrap();
+        let archive = source.export_logical_backup().unwrap();
+        let tables = archive.staging.path().join("tables");
+        let mut target = Database::open_in_memory().unwrap();
+        target.set_encryption_key(key);
+        target
+            .import_logical_backup(&tables, &archive.tables, archive.schema_version)
+            .unwrap();
+        assert_eq!(target.list_shares().unwrap(), source.list_shares().unwrap());
+        assert_eq!(target.list_shares().unwrap().len(), 1);
+    }
+
     // Ten listed servers, the most a save takes, over each wire.
     fn ten_servers() -> crate::proxies::DnsServerList {
         use crate::proxies::{DnsServerList, ListedServer, ListedWire};
@@ -3442,6 +3470,7 @@ mod logical_reader_tests {
         let source = Database::open_in_memory().unwrap();
         source
             .insert_job_history(&JobHistoryRow {
+                output_share: None,
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),

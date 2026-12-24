@@ -1245,6 +1245,7 @@ async fn a_route_seen_up_and_then_down_raises_route_down_once() {
             up: true,
             addresses: vec![InterfaceAddress {
                 address: "10.20.30.40".parse().unwrap(),
+                prefix: Some(24),
                 deprecated: false,
                 tentative: false,
             }],

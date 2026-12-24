@@ -224,6 +224,8 @@ pub struct CancelledJobCleanup {
     post_processing_done: Option<tokio::sync::watch::Receiver<bool>>,
     working_dir: Location,
     staging_dir: Option<Location>,
+    // Takes what a send put on a share back off it.
+    share_send: Option<super::super::share_send::SendUndo>,
     // The destination folder a final move held for a full disk had claimed
     // for this job and part filled.
     destination: Option<Location>,
@@ -339,7 +341,7 @@ impl Pipeline {
                 self.pending_graph_terminals.insert(
                     job_id,
                     super::super::health::PendingGraphTerminal::Cancelled {
-                        cleanup,
+                        cleanup: Box::new(cleanup),
                         keep_files,
                     },
                 );
@@ -441,7 +443,14 @@ impl Pipeline {
             tokio::spawn(async move {
                 // A move of the job's folder that is still out ends first:
                 // the folder has one remover at a time.
+                let mut cleanup = cleanup;
                 queue.wait_for_moves(job_id).await;
+                // What a send put on the share is told by the local files,
+                // so that is settled before they go.
+                let remains = match cleanup.share_send.take() {
+                    Some(send) => send.settle().await,
+                    None => None,
+                };
                 let removed = Self::cleanup_cancelled_job(cleanup_db, &queue, cleanup).await;
                 queue.write(|inner| {
                     inner
@@ -455,6 +464,9 @@ impl Pipeline {
                     info!(job_id = job_id.0, "cancelled job folders released");
                 } else {
                     tracing::warn!(job_id = job_id.0, "cancelled job folders retained");
+                }
+                if let Some(remains) = remains {
+                    remains.remove().await;
                 }
             });
         }
@@ -497,6 +509,7 @@ impl Pipeline {
         if checkpoint_order_drained {
             self.recover_cancelled_graph_checkpoint(job_id);
         }
+        self.restore_share_send(job_id);
         self.schedule_job_completion_check(job_id);
     }
 
@@ -528,9 +541,9 @@ impl Pipeline {
                 crate::post_processing::model::QueueEvent::NzbDeleted,
                 Some(
                     if origin == crate::jobs::handle::CancellationOrigin::UserDuplicate {
-                        "DUPE"
+                        crate::post_processing::facts::DeletionReason::Duplicate
                     } else {
-                        "MANUAL"
+                        crate::post_processing::facts::DeletionReason::Manual
                     },
                 ),
             );
@@ -558,6 +571,7 @@ impl Pipeline {
         // write that the batch's archive, queued after it, waits out.
         self.persist_download_summary_before_archive(job_id);
         self.persist_support_facts_before_archive(job_id);
+        let share_send = self.remove_share_send(job_id);
         let state = self
             .jobs
             .get(&job_id)
@@ -570,6 +584,7 @@ impl Pipeline {
             self.optional_recovery_bytes(state);
         let health = health_milli(total, state.failed_bytes);
         let row = crate::JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
@@ -607,6 +622,7 @@ impl Pipeline {
                 post_processing_done,
                 working_dir: state.working_dir.clone(),
                 staging_dir: state.staging_dir.clone(),
+                share_send,
                 destination: None,
                 destination_unruled: false,
             },
@@ -638,6 +654,7 @@ impl Pipeline {
             .ok_or(crate::SchedulerError::JobNotFound(job_id))?;
         self.db.cancel_event_scripts(job_id.0);
         let row = crate::JobHistoryRow {
+            output_share: None,
             job_id: job_id.0,
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,
@@ -670,6 +687,7 @@ impl Pipeline {
                 post_processing_done: None,
                 working_dir,
                 staging_dir: None,
+                share_send: None,
                 destination: None,
                 destination_unruled: false,
             },
@@ -699,6 +717,7 @@ impl Pipeline {
         self.active_decode_bytes
             .retain(|segment_id, _| segment_id.file_id.job_id != job_id);
         self.download_wait_by_job.remove(&job_id);
+        self.share_sends.forget(job_id);
         self.segment_terminal_states
             .retain(|segment_id, _| segment_id.file_id.job_id != job_id);
         self.given_up.remove(&job_id);

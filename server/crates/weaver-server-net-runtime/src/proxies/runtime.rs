@@ -5,6 +5,7 @@ use super::*;
 use crate::database::NetDb;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use crate::shares::{SHARE_CONNECTIONS, SharesPersistenceQueries};
 use std::mem::DropGuard;
 use std::{
     collections::HashMap,
@@ -281,9 +282,10 @@ impl ProxyRuntime {
     // Everyone who owns a route, each with its name and how many connections
     // it holds: every server and feed, each server's posting route when one
     // is saved, default outbound, cross-seed search, the default torrent
-    // route, and each category and tracker rule that routes its torrents
-    // itself. A category or rule without its own route is no consumer, nor is
-    // a server's posting without one.
+    // route, each category and tracker rule that routes its torrents itself,
+    // each SMB share, and the search for SMB servers. A category or rule
+    // without its own route is no consumer, nor is a server's posting without
+    // one.
     pub fn consumer_labels(
         db: &weaver_server_db::persistence::connection::Database,
     ) -> Result<Vec<(Consumer, String, u16)>, weaver_server_db::persistence::StateError> {
@@ -344,6 +346,16 @@ impl ProxyRuntime {
                     .into_iter()
                     .map(|(id, name)| (Consumer::Torrent(TorrentScope::TrackerRule(id)), name, 1)),
             )
+            .chain(
+                db.share_names()?
+                    .into_iter()
+                    .map(|(id, name)| (Consumer::Share(id), name, SHARE_CONNECTIONS)),
+            )
+            .chain(std::iter::once((
+                Consumer::ShareDiscovery,
+                "SMB server search".to_owned(),
+                SHARE_CONNECTIONS,
+            )))
             .collect())
     }
     pub(super) fn load_consumers(

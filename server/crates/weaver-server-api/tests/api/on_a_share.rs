@@ -27,6 +27,7 @@ fn finished(job_id: u64, name: &str, output_dir: &Location) -> JobHistoryRow {
         failed_bytes: 0,
         health: 1000,
         category: None,
+        output_share: None,
         output_dir: Some(output_dir.to_string()),
         nzb_path: None,
         created_at: 1_700_000_000,

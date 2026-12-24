@@ -34,6 +34,33 @@ impl AuthQuery {
         crate::auth::oidc::settings(ctx).await
     }
 
+    /// Whether password sign-in asks for a one-time code.
+    #[graphql(guard = "AdminGuard")]
+    async fn one_time_code_status(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<crate::auth::one_time_codes::OneTimeCodeStatus> {
+        crate::auth::one_time_codes::status(ctx).await
+    }
+
+    /// The passkeys that sign in, newest first.
+    #[graphql(guard = "AdminGuard")]
+    async fn passkeys(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(desc = "Passkeys per page: 50 when absent, at most 200.")] limit: Option<u32>,
+        #[graphql(desc = "Passkeys to skip.")] offset: Option<u32>,
+    ) -> Result<Vec<crate::auth::passkeys::Passkey>> {
+        crate::auth::passkeys::list(ctx, limit, offset).await
+    }
+
+    /// Whether the page that asks can add a passkey: passkeys need `https` on
+    /// a host name, or `localhost`.
+    #[graphql(guard = "AdminGuard")]
+    async fn passkeys_available(&self, ctx: &Context<'_>) -> bool {
+        crate::auth::passkeys::available(ctx)
+    }
+
     /// The apps linked with OAuth, newest first.
     #[graphql(guard = "AdminGuard")]
     async fn oauth_connected_apps(
@@ -43,6 +70,15 @@ impl AuthQuery {
         #[graphql(desc = "Apps to skip.")] offset: Option<u32>,
     ) -> Result<Vec<crate::auth::oauth::OauthConnectedApp>> {
         crate::auth::oauth::connected_apps(ctx, limit, offset).await
+    }
+
+    /// Whether other devices may use this server, and the ones paired with it.
+    #[graphql(guard = "AdminGuard")]
+    async fn other_devices(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<crate::auth::other_devices::OtherDevices> {
+        crate::auth::other_devices::list(ctx).await
     }
 
     /// The registered app that asks to be linked. Refused unless

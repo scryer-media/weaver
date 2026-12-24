@@ -12,9 +12,9 @@
 // One table, one rule, one pass:
 //
 // - The table is read from the database once, after the package is
-//   collected: the servers, categories, schedules, proxies, proxy pools,
-//   egress interfaces, scripts, rules, feeds, the login, the sign-in provider
-//   and every account; every
+//   collected: the servers, categories, schedules, proxies, SMB shares,
+//   proxy pools, egress interfaces, scripts, rules, feeds, the login, the
+//   sign-in provider and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
 //   derives from each name; and the host's directories, user and host name.
@@ -88,6 +88,7 @@ use weaver_server_core::proxies::{
 };
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
+use weaver_server_core::shares::ShareConfig;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_rules_store::RuleId;
 
@@ -269,11 +270,13 @@ pub(super) struct StoredNames {
     pub(super) servers: Vec<ServerConfig>,
     pub(super) schedules: Vec<ScheduleEntry>,
     pub(super) proxies: Vec<ProxyProfile>,
+    pub(super) shares: Vec<ShareConfig>,
     pub(super) egress: Vec<EgressInterface>,
     pub(super) pools: Vec<ProxyPool>,
     pub(super) dns_lists: Vec<DnsServerList>,
     pub(super) dns_profiles: Vec<DnsProfile>,
     pub(super) feeds: Vec<RssFeedRow>,
+    pub(super) webhooks: Vec<weaver_server_core::webhooks::WebhookIdentity>,
     pub(super) script_dirs: Vec<String>,
     // Every script file in the scripts directory, every script an instance
     // runs, and every instance's own name.
@@ -797,7 +800,8 @@ const NAME_HEADS: &[&str] = &[
 ];
 
 // Whole field names that carry names without saying so: a recovery record's
-// `as`, `over` and the member lists of a repair verdict.
+// `as`, `over` and the member lists of a repair verdict; and the name of the
+// SMB share a job was sent to, which may be deleted since.
 const NAME_KEYS: &[&str] = &[
     "as",
     "over",
@@ -808,6 +812,7 @@ const NAME_KEYS: &[&str] = &[
     "unrepaired",
     "withheld",
     "normalizedkey",
+    "share",
 ];
 
 const HOST_HEADS: &[&str] = &["host", "hostname", "address", "addr", "peer", "server"];
@@ -1264,6 +1269,9 @@ impl StandIns {
             if let Some(dest_dir) = &category.dest_dir {
                 table.numbered_dir(Path::new(dest_dir));
             }
+            if let Some(dest) = &category.share_dest {
+                table.name(&dest.folder, &format!("{stand_in}/folder"));
+            }
         }
 
         // Jobs, by id. Jobs that share a name share its stand-in, and it
@@ -1405,7 +1413,8 @@ impl StandIns {
             }
         }
 
-        // Schedules, egress interfaces, proxies, pools, scripts and feeds.
+        // Schedules, egress interfaces, proxies, SMB shares, pools, scripts and
+        // feeds.
         let mut count = 0;
         for schedule in &stored.schedules {
             count += usize::from(table.name(&schedule.label, &format!("schedule-{}", count + 1)));
@@ -1443,6 +1452,14 @@ impl StandIns {
                 table.identity(key, &format!("{stand_in}/key"));
             }
         }
+        for share in &stored.shares {
+            let stand_in = format!("share-{}", share.id);
+            table.name(&share.name, &stand_in);
+            table.name(&share.share, &format!("{stand_in}/folder"));
+            table.name(&share.domain, &format!("{stand_in}/domain"));
+            table.identity(&share.host, &stand_in);
+            table.identity(&share.username, &format!("{stand_in}/account"));
+        }
         for pool in &stored.pools {
             table.name(&pool.name, &format!("proxy-pool-{}", pool.id));
         }
@@ -1479,6 +1496,20 @@ impl StandIns {
             }
             if let Some(host) = feed
                 .url
+                .split_once("://")
+                .and_then(|(_, rest)| url_host(rest.as_bytes()))
+            {
+                table.name(&host, &format!("{stand_in}-host"));
+            }
+        }
+        for webhook in &stored.webhooks {
+            let stand_in = format!("webhook-{}", webhook.id.0);
+            table.name(&webhook.name, &stand_in);
+            if let Some(username) = &webhook.username {
+                table.identity(username, &format!("{stand_in}/account"));
+            }
+            if let Some(host) = webhook
+                .destination
                 .split_once("://")
                 .and_then(|(_, rest)| url_host(rest.as_bytes()))
             {
@@ -3326,6 +3357,55 @@ mod json_log_spellings {
     // package holds none of them: the keys and the host become the proxy's
     // stand-ins, the address its shape.
     #[test]
+    fn a_share_line_names_no_host_account_or_share() {
+        let stored = StoredNames {
+            shares: vec![ShareConfig {
+                id: 3,
+                name: "Attic storage".into(),
+                host: "vault.home.example".into(),
+                share: "family-media".into(),
+                username: "media-writer".into(),
+                domain: "HOME-LAB".into(),
+                ..ShareConfig::default()
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        assert_eq!(
+            table.sanitize_str(
+                "INFO Attic storage: HOME-LAB media-writer signed in to vault.home.example, family-media"
+            ),
+            "INFO share-3: share-3/domain share-3/account signed in to share-3, share-3/folder"
+        );
+    }
+
+    // Where a job was sent outlives the share it was sent to, and a
+    // category's folder on a share is as private as its folder here.
+    #[test]
+    fn a_sent_jobs_share_is_named_nowhere_once_the_share_is_deleted() {
+        let stored = StoredNames {
+            categories: vec![CategoryConfig {
+                share_dest: Some(weaver_server_core::categories::ShareDestination {
+                    share_id: 3,
+                    folder: "Family/Holidays".into(),
+                }),
+                ..CategoryConfig::named("tv".into())
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let document = table
+            .sanitize_json(
+                br#"{"outputShare":{"shareId":3,"host":"vault.home.example","share":"family-media","path":"Family/Holidays/Lake.2024"}}"#,
+            )
+            .expect("json");
+        let text = String::from_utf8(document).expect("text");
+        for value in ["vault", "family-media", "Family/Holidays", "Lake.2024"] {
+            assert!(!text.contains(value), "{value} in {text}");
+        }
+    }
+
+    #[test]
     fn a_wireguard_tunnel_line_names_no_key_host_or_address() {
         use base64::Engine as _;
         use base64::engine::general_purpose::STANDARD;
@@ -3519,6 +3599,27 @@ mod json_log_spellings {
         let text = table.sanitize_str(&failed_handshake(&own_key));
         assert!(!text.contains(&own_key), "{text}");
         assert!(text.contains("public key proxy-1/key."), "{text}");
+    }
+
+    // A webhook is told from the others by its number: not by its name, the
+    // host it is sent to or the user it is sent as.
+    #[test]
+    fn a_webhook_is_named_by_its_number() {
+        let stored = StoredNames {
+            webhooks: vec![weaver_server_core::webhooks::WebhookIdentity {
+                id: weaver_server_core::webhooks::WebhookId(3),
+                name: "Household chat".into(),
+                destination: "https://chat.household.example:8443".into(),
+                username: Some("household-user".into()),
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let text = table.sanitize_str(
+            "webhook Household chat as household-user to https://chat.household.example:8443",
+        );
+        assert!(!text.to_lowercase().contains("household"), "{text}");
+        assert!(text.contains("webhook-3"), "{text}");
     }
 
     // A volume's label names the disk it is mounted from. Wherever the

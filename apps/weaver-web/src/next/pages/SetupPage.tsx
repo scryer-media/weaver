@@ -26,6 +26,7 @@ import {
   useSetupForm,
   type SetupEnvironment,
 } from "@/lib/setup-flow";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "../components/chrome";
 import { useTouchLayout } from "../components/use-touch-layout";
@@ -254,6 +255,7 @@ export function SetupFrame({
       className={cn(
         "h-dvh overflow-y-auto bg-wv-app text-wv-fg",
         intro && "wv-setup-intro",
+        tvSafe("screen"),
       )}
     >
       <div className="mx-auto flex w-full max-w-[560px] flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16">

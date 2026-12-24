@@ -25,6 +25,7 @@ async fn categorised(rig: &Rig) {
         seeding: None,
         torrent_route: true,
         unpack: None,
+        share_dest: None,
     };
     let settings = TorrentSettings {
         upload_cap: None,

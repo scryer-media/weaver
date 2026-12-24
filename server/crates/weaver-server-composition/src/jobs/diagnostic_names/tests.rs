@@ -186,6 +186,7 @@ fn every_name_table_reaches_its_job() {
     db.archive_job(
         JobId(8),
         &crate::JobHistoryRow {
+            output_share: None,
             job_id: 8,
             protocol: Default::default(),
             job_hash: None,

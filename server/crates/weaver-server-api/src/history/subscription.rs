@@ -287,6 +287,7 @@ mod tests {
 
     fn history_row(job_id: u64) -> weaver_server_core::JobHistoryRow {
         weaver_server_core::JobHistoryRow {
+            output_share: None,
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),

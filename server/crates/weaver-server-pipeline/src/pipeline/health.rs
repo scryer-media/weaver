@@ -24,7 +24,7 @@ pub struct PendingGraphFailure {
 pub enum PendingGraphTerminal {
     Failed(PendingGraphFailure),
     Cancelled {
-        cleanup: super::orchestrator::CancelledJobCleanup,
+        cleanup: Box<super::orchestrator::CancelledJobCleanup>,
         keep_files: bool,
     },
 }
@@ -70,7 +70,7 @@ impl Pipeline {
         self.raise_queue_script_event(
             job_id,
             crate::post_processing::model::QueueEvent::NzbDeleted,
-            Some("HEALTH"),
+            Some(crate::post_processing::facts::DeletionReason::Health),
         );
         // Only here, where the job fails for want of articles: when a server
         // refusing the login left articles of it unasked for, the reason
@@ -109,7 +109,9 @@ impl Pipeline {
                 JobStatus::QueuedExtract | JobStatus::Extracting => {
                     crate::post_processing::model::PipelineFailureStage::Extract
                 }
-                JobStatus::Moving => crate::post_processing::model::PipelineFailureStage::Move,
+                JobStatus::Moving | JobStatus::Sending => {
+                    crate::post_processing::model::PipelineFailureStage::Move
+                }
                 _ => crate::post_processing::model::PipelineFailureStage::Download,
             })
             .unwrap_or(crate::post_processing::model::PipelineFailureStage::Download);

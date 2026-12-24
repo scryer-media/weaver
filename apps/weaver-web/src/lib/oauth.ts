@@ -45,6 +45,12 @@ const ACCESS_LABELS = {
   admin: "next.security.scope.admin",
 } as const;
 
+const ACCESS_NAMES = {
+  read: "next.devices.scope.read",
+  control: "next.devices.scope.control",
+  admin: "next.devices.scope.admin",
+} as const;
+
 function isAccessLevel(scope: string): scope is keyof typeof ACCESS_LABELS {
   return Object.hasOwn(ACCESS_LABELS, scope);
 }
@@ -54,6 +60,12 @@ export function accessLabel(t: Translate, scope: string | null): string {
   if (scope === null) return "—";
   const level = scope.toLowerCase();
   return isAccessLevel(level) ? t(ACCESS_LABELS[level]) : scope;
+}
+
+/** The same access in one word, where a row has no room for more. */
+export function accessName(t: Translate, scope: string): string {
+  const level = scope.toLowerCase();
+  return isAccessLevel(level) ? t(ACCESS_NAMES[level]) : scope;
 }
 
 const PROBLEMS = {

@@ -527,6 +527,7 @@ mod tests {
 
     fn history(job_id: u64) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,

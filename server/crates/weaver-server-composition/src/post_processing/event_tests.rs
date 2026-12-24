@@ -18,7 +18,10 @@ fn post_processing_supervisor_child() {
 }
 
 fn configured() -> (Database, tempfile::TempDir) {
-    let db = Database::open_in_memory().unwrap();
+    configured_on(Database::open_in_memory().unwrap())
+}
+
+fn configured_on(db: Database) -> (Database, tempfile::TempDir) {
     let data = tempfile::tempdir().unwrap();
     let scripts = db
         .initialize_post_processing_script_directory(data.path(), None)
@@ -270,6 +273,7 @@ fn history(db: &Database, job_id: u64) {
 
 fn history_at(db: &Database, job_id: u64, output_dir: Option<String>) {
     db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -489,6 +493,34 @@ fn a_held_script_instance_admission_hint_is_not_worked_out_again() {
     db.invalidate_queue_script_admission();
     refresh_admission_hint(&db).unwrap();
     assert!(!db.queue_scripts_possible());
+}
+
+#[test]
+fn no_script_event_is_queued_where_scripts_are_not_offered() {
+    use crate::post_processing::offer::ScriptOffer;
+    let open = |offer| configured_on(Database::open_in_memory_offering_scripts(offer).unwrap());
+    let (offered, _data) = open(ScriptOffer::Offered);
+    let (db, _data) = open(ScriptOffer::NotOfferedOnPlatform);
+    // Not even before the settings are first looked at.
+    assert!(offered.queue_scripts_possible());
+    assert!(!db.queue_scripts_possible());
+    for (index, kind) in QueueEvent::ALL.into_iter().enumerate() {
+        let at = i64::try_from(index).unwrap();
+        let context = event(40, kind);
+        assert!(
+            offered
+                .enqueue_script_event(&context, at)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!has_subscriber(&db, &context).unwrap());
+        assert!(db.enqueue_script_event(&context, at).unwrap().is_none());
+    }
+    assert!(offered.queue_script_count().unwrap() > 0);
+    assert_eq!(db.queue_script_count().unwrap(), 0);
+    // What was set up is kept as it was.
+    assert_eq!(db.script_instances().unwrap().len(), QueueEvent::ALL.len());
+    assert!(db.post_processing_settings().unwrap().execution_enabled);
 }
 
 #[test]
@@ -1128,6 +1160,7 @@ async fn a_mark_raises_the_marked_event_of_its_jobs_kind() {
         (81, crate::jobs::Protocol::Torrent),
     ] {
         db.insert_job_history(&crate::JobHistoryRow {
+            output_share: None,
             job_id,
             job_hash: None,
             name: format!("marked-{job_id}"),

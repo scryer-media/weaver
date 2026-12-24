@@ -78,6 +78,7 @@ const LEGACY_V1_CLEAR_IMPORT_TABLES: &[&str] = &[
     "categories",
     "server_download_usage",
     "servers",
+    "smb_shares",
     "settings",
 ];
 

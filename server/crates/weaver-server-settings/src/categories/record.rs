@@ -2,14 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::categories::CategoryConfig;
-use crate::categories::model::IncompleteFolder;
+use crate::categories::model::{IncompleteFolder, ShareDestination};
 use crate::settings::model::ContentLayout;
 use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
 
 pub const CATEGORY_COLUMNS: &str = "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
-     incomplete_dir, incomplete_off";
+     incomplete_dir, incomplete_off, share_id, share_folder";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategoryRecord {
@@ -24,6 +24,7 @@ pub struct CategoryRecord {
     pub content_layout: Option<ContentLayout>,
     pub incomplete_dir: Option<String>,
     pub incomplete_off: bool,
+    pub share_dest: Option<ShareDestination>,
 }
 
 impl CategoryRecord {
@@ -39,6 +40,7 @@ impl CategoryRecord {
             upload_cap: self.upload_cap,
             content_layout: self.content_layout,
             incomplete: IncompleteFolder::stored(self.incomplete_dir, self.incomplete_off),
+            share_dest: self.share_dest,
         }
     }
 
@@ -55,6 +57,7 @@ impl CategoryRecord {
             content_layout: category.content_layout,
             incomplete_dir: category.incomplete.dir().map(str::to_owned),
             incomplete_off: category.incomplete.is_off(),
+            share_dest: category.share_dest.clone(),
         }
     }
 
@@ -94,6 +97,22 @@ impl CategoryRecord {
                 .transpose()?,
             incomplete_dir: row.opt_text("incomplete_dir")?,
             incomplete_off: row.bool("incomplete_off")?,
+            share_dest: match (row.opt_i64("share_id")?, row.opt_text("share_folder")?) {
+                (Some(share_id), Some(folder)) => Some(ShareDestination {
+                    share_id: u32::try_from(share_id).map_err(|_| {
+                        StateError::Database(
+                            "category share id is outside the supported range".into(),
+                        )
+                    })?,
+                    folder,
+                }),
+                (None, None) => None,
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(StateError::Database(
+                        "category share destination names only a share or only a folder".into(),
+                    ));
+                }
+            },
         })
     }
 
@@ -103,6 +122,10 @@ impl CategoryRecord {
             .map(|policy| serde_json::to_string(&policy))
             .transpose()
             .map_err(|error| StateError::Database(error.to_string()))?;
+        let (share_id, share_folder) = self
+            .share_dest
+            .map(|dest| (i64::from(dest.share_id), dest.folder))
+            .unzip();
         Ok(vec![
             SqlArg::I64(i64::from(self.id)),
             SqlArg::Text(self.name),
@@ -115,6 +138,8 @@ impl CategoryRecord {
             SqlArg::OptText(self.content_layout.map(|layout| layout.as_str().to_owned())),
             SqlArg::OptText(self.incomplete_dir),
             SqlArg::Bool(self.incomplete_off),
+            SqlArg::OptI64(share_id),
+            SqlArg::OptText(share_folder),
         ])
     }
 }

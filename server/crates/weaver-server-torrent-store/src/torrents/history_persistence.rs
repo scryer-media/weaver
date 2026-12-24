@@ -353,6 +353,7 @@ fn retiring_row(
     let storage_dir = row.opt_text("storage_dir")?;
     let files_dir = row.opt_text("files_dir")?;
     let history = JobHistoryRow {
+        output_share: None,
         job_id: job_id.0,
         job_hash: hash,
         // The name it was shown by.

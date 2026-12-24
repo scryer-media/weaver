@@ -1,0 +1,18 @@
+# Every saved SMB share: server, share, account name and options. Scope: ADMIN.
+# Never a password: hasPassword says whether one is saved. The base for
+# UpdateSmbShare's input.
+# Variables: none.
+query ListSmbShares {
+  smbShares {
+    id
+    name
+    host
+    port
+    share
+    username
+    domain
+    hasPassword
+    requireEncryption
+    verifyUploads
+  }
+}

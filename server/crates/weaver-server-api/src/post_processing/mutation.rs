@@ -29,6 +29,7 @@ use weaver_server_core::post_processing::listing::resolve_script;
 use weaver_server_core::post_processing::model::{
     DirectoryKind, PipelineOutcome, PostProcessingSettings, ScriptName,
 };
+use weaver_server_core::post_processing::offer::{ExecutionRefusal, require_offered};
 use weaver_server_core::post_processing::preset::HeaderSetupError;
 use weaver_server_core::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 use weaver_server_core::post_processing::secrets::SecretError;
@@ -100,6 +101,22 @@ fn header_error(error: HeaderSetupError) -> async_graphql::Error {
     }
 }
 
+// Scripts that are not offered here are told apart from scripts that a
+// setting holds back.
+fn refusal_error(refusal: ExecutionRefusal) -> async_graphql::Error {
+    let code = match refusal {
+        ExecutionRefusal::NotOfferedOnPlatform => "SCRIPTS_NOT_OFFERED",
+        ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => "CONFLICT",
+    };
+    graphql_error(code, refusal.to_string())
+}
+
+// Asked before anything is added to or edited in the script settings, and
+// before a script is run by hand.
+pub(crate) fn require_scripts_offered(db: &Database) -> Result<()> {
+    require_offered(db).map_err(refusal_error)
+}
+
 // A test the settings refuse is a conflict, one that cannot run here or
 // could not be set up is a fault, and one past the limit of runs is busy.
 fn script_test_error(error: ScriptTestError) -> async_graphql::Error {
@@ -107,7 +124,7 @@ fn script_test_error(error: ScriptTestError) -> async_graphql::Error {
     match error {
         ScriptTestError::NotFound => not_found(message),
         ScriptTestError::Setup(_) => graphql_error("INTERNAL", message),
-        ScriptTestError::Refused(_) => graphql_error("CONFLICT", message),
+        ScriptTestError::Refused(refusal) => refusal_error(refusal),
         ScriptTestError::Unavailable(_) => graphql_error("INTERNAL", message),
         ScriptTestError::Busy => graphql_error("SCRIPT_TEST_BUSY", message),
     }
@@ -233,6 +250,7 @@ impl PostProcessingMutation {
         ctx: &Context<'_>,
         input: PostProcessingSettingsInput,
     ) -> Result<PostProcessingSettingsGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let PostProcessingSettingsInput {
             event_script_timeout_seconds,
             file_downloaded_event_interval,
@@ -397,6 +415,7 @@ impl PostProcessingMutation {
         directory: String,
     ) -> Result<PostProcessingSettingsGql> {
         let db = ctx.data::<Database>()?.clone();
+        require_scripts_offered(&db)?;
         let requested = directory.trim().to_owned();
         let saved = blocking({
             let db = db.clone();
@@ -436,6 +455,7 @@ impl PostProcessingMutation {
         ctx: &Context<'_>,
         input: ScriptInstanceInput,
     ) -> Result<ScriptInstanceGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let draft = input.into_draft().map_err(invalid_input)?;
         let db = ctx.data::<Database>()?.clone();
         require_script(ctx, &draft.script).await?;
@@ -455,6 +475,7 @@ impl PostProcessingMutation {
         name: String,
         value: String,
     ) -> Result<SecretGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(move || db.create_secret(&name, &value), secret_error)
             .await
@@ -471,6 +492,7 @@ impl PostProcessingMutation {
         name: Option<String>,
         value: Option<String>,
     ) -> Result<SecretGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || db.update_secret(&id, name.as_deref(), value.as_deref()),
@@ -501,6 +523,7 @@ impl PostProcessingMutation {
         id: String,
         input: ScriptInstanceInput,
     ) -> Result<ScriptInstanceGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let keep_schedule = input.schedule.is_none();
         let mut draft = input.into_draft().map_err(invalid_input)?;
         let db = ctx.data::<Database>()?.clone();
@@ -541,6 +564,7 @@ impl PostProcessingMutation {
         trigger: ScriptKindGql,
         ids: Vec<String>,
     ) -> Result<Vec<ScriptInstanceGql>> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         let instances = blocking(move || {
             let all = db.script_instances().map_err(state_error)?;
@@ -596,6 +620,7 @@ impl PostProcessingMutation {
         ctx: &Context<'_>,
         script: String,
     ) -> Result<Vec<ScriptInstanceGql>> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let script = parse_script_name(script)?;
         let db = ctx.data::<Database>()?.clone();
         let setup =
@@ -617,6 +642,7 @@ impl PostProcessingMutation {
         ctx: &Context<'_>,
         id: String,
     ) -> Result<ScriptInstanceGql> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         let instance =
             blocking(move || db.reapply_script_header(&id).map_err(header_error)).await?;
@@ -667,6 +693,7 @@ impl PostProcessingMutation {
     /// output directory.
     #[graphql(guard = "ControlGuard")]
     async fn rerun_post_processing(&self, ctx: &Context<'_>, job_id: u64) -> Result<bool> {
+        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         let executor = ctx.data::<PostProcessingExecutor>()?.clone();
         let db_for_load = db.clone();
@@ -830,8 +857,16 @@ mod code_tests {
             (ScriptTestError::NotFound, "NOT_FOUND"),
             (ScriptTestError::Setup("no room".into()), "INTERNAL"),
             (
-                ScriptTestError::Refused("script execution is off"),
+                ScriptTestError::Refused(ExecutionRefusal::Disabled),
                 "CONFLICT",
+            ),
+            (
+                ScriptTestError::Refused(ExecutionRefusal::StrictSecurity),
+                "CONFLICT",
+            ),
+            (
+                ScriptTestError::Refused(ExecutionRefusal::NotOfferedOnPlatform),
+                "SCRIPTS_NOT_OFFERED",
             ),
             (ScriptTestError::Unavailable("no shell".into()), "INTERNAL"),
             (ScriptTestError::Busy, "SCRIPT_TEST_BUSY"),

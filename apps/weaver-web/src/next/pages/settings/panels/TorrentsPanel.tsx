@@ -55,6 +55,7 @@ import {
 } from "../../../components/controls";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { EM_DASH } from "../../../data/format";
 import { useNextData } from "../../../data/next-data";
 import {
@@ -1037,7 +1038,7 @@ function useTrackerRules(
       label: t("next.torrents.trackerRuleAdd"),
       onClick: () => open(null),
     },
-    footer: (
+    footer: onTv() ? undefined : (
       <SecondaryButton
         icon="chooseFile"
         onClick={() => {

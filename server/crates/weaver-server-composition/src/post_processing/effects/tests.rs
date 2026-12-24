@@ -22,6 +22,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
     let db = Database::open_in_memory().unwrap();
     for category in [
         CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),
@@ -34,6 +35,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
             aliases: String::new(),
         },
         CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),
@@ -46,6 +48,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
             aliases: String::new(),
         },
         CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),

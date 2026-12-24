@@ -9,8 +9,8 @@ use crate::system::metrics_history::{build_metrics_history, tier_for_range};
 use crate::system::types::{
     ApplicationUpgradeStatus, ConfiguredStorage, DatabaseEngineGql, DecoderTierGql,
     DeploymentEnvironmentGql, DiskCapacity, KernelComponentGql, KernelSelectionInfo,
-    MetricsHistoryRangeGql, OperatingSystemGql, ServerRestartCapability, StorageCapacityCaveat,
-    SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
+    MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
+    StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
@@ -26,6 +26,14 @@ impl SystemQuery {
     /// The running weaver binary version.
     async fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+    /// Whether this server offers scripts. Fixed for as long as it runs.
+    #[graphql(guard = "ReadGuard")]
+    async fn script_offer(&self, ctx: &Context<'_>) -> Result<ScriptOfferGql> {
+        Ok(
+            weaver_server_core::post_processing::offer::script_offer(ctx.data::<Database>()?)
+                .into(),
+        )
     }
     /// Latest stable Weaver release information observed by the background checker.
     #[graphql(guard = "ReadGuard")]

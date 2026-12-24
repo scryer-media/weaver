@@ -12,7 +12,15 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCategory`, `UpdateCategory`: `destDir` starts with `/smb/` and names no share folder, or its share is not set up or does not answer | Nothing saved. Report the message; the share is the operator's to fix. |
 | `NAME_TAKEN` | `AddCategory`, `UpdateCategory`: the name exists, ignoring letter case | Pick another, or update the existing one. |
 | `INVALID_INPUT` | `AddCrossSeedIndexer`, `UpdateCrossSeedIndexer`: empty or long name, a URL that is not http or https or holds a login or a query, a long API key, over 200 categories | Fix what the message names. A key in the URL goes in `apiKey` instead. |
+| `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |
 | `NOT_FOUND` | A server, category or indexer id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedIndexers`. |
+| `NAME_TAKEN` | `AddSmbShare`, `UpdateSmbShare`: another share has the name | Pick another. |
+| `SMB_SHARE_NAME_REQUIRED`, `SMB_SHARE_HOST_REQUIRED`, `SMB_SHARE_SHARE_REQUIRED`, `SMB_SHARE_USERNAME_REQUIRED` | `AddSmbShare`, `UpdateSmbShare`: that field is empty | Ask for it. |
+| `SMB_SHARE_HOST_INVALID`, `SMB_SHARE_PORT_INVALID`, `SMB_SHARE_SHARE_INVALID` | `AddSmbShare`, `UpdateSmbShare`: the host has a scheme, a path or a space; the port is 0; the share name has a `/` or `\` | Fix the field (`shares.md`). |
+| `SMB_SHARE_PASSWORD_NOT_SAVED`, `SMB_SHARE_PASSWORD_UNREADABLE` | An SMB share operation: the password could not be encrypted, or the saved one not decrypted | Report it. An unreadable one is replaced by an update with a new password. |
+| `SMB_SHARE_NOT_FOUND` | An SMB share or category operation: no share has this id | Re-read `ListSmbShares`. |
+| `SMB_SHARE_IN_USE` | `DeleteSmbShare`: a category sends its jobs there; `params.category` names it | Change that category first, with its own yes. |
+| `SMB_SHARE_FOLDER_INVALID` | `AddCategory`, `UpdateCategory`: `shareDest.folder` has a part no SMB server takes | Fix the folder (`shares.md`). |
 | `SERVER_TEST_FAILED` | `AddServer`, `UpdateServer` on an active server, `TestServerConnection`: the provider refused or could not be reached, or the route has no legs | Nothing saved. Show the reason (login, host, port, TLS). Change only with a new yes. |
 | `TLS_NAME_MISMATCH` | `AddServer`, `UpdateServer`: the provider's certificate names another host | Nothing saved. Report it; trusting a certificate is the operator's call in the web UI (`servers.md`). |
 | Route codes | `AddServer`, `UpdateServer`, `TestServerConnection`: the saved route cannot be used | Report the code and message. Routes are fixed in the web UI. |
@@ -82,3 +90,44 @@ in use.
 | `ARCHIVE_UNSAFE`, `TOO_LARGE`, `LISTING_UNREADABLE` | What came is not something Weaver takes | Report the message. |
 | `NO_RELEASE`, `LINE_NOT_LISTED` | No such version for this machine | Check again, and take a line from `offered`. |
 | `DISK_FAILED` | The data folder could not be written | The operator checks its free space and its owner. |
+
+## Webhooks
+
+Nothing is saved on any of these. No refusal repeats an address, a header's
+value or a secret.
+
+| `extensions.code` | Meaning | Do |
+|---|---|---|
+| `WEBHOOK_NOT_FOUND` | It is gone | Re-read `Webhooks`. |
+| `WEBHOOK_LIMIT_REACHED` | `limit` webhooks are kept already | The operator removes one. |
+| `WEBHOOK_NAME_REQUIRED`, `WEBHOOK_NAME_LENGTH` | No name, or one over `limit` characters | Ask for a name. |
+| `WEBHOOK_NO_EVENTS` | No event was chosen | Ask which; `WebhookOptions` lists them. |
+| `WEBHOOK_EVENT_NOT_OFFERED` | Weaver never raises `event` | Pick one `WebhookOptions` lists. |
+| `WEBHOOK_ROUTE_UNKNOWN` | The feed whose route was named is gone, or `feedId` does not go with `kind` | Pick one `WebhookOptions` lists. |
+| `WEBHOOK_ADDRESS_INVALID` | Not an http or https address, or a template stands in its host | Fix the address. Facts go past the host only. |
+| `WEBHOOK_TEMPLATE_INVALID` | `field` has `code` at byte `offset`, with `limit`, `filter` or `name` where one goes with it | Fix it, and check with `PreviewWebhookTemplate`. |
+| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: its value is blank, or left out with none stored under that name, so give one. Else fix the name or value. |
+| `WEBHOOK_USERNAME_INVALID` | The user name holds a colon or a control character | Ask for another. |
+| `WEBHOOK_BASIC_LENGTH` | `field` is over `limit` bytes | Ask for a shorter one. |
+| `WEBHOOK_SECRET_LENGTH` | The signing secret decodes to fewer than `minimum` or more than `maximum` bytes | Ask for another, or make one with `NewWebhookSecret`. |
+| `WEBHOOK_SECRET_NOT_BASE64` | The signing secret, past `whsec_` where it has that, is not base64 | Ask for it again, copied whole, or make one with `NewWebhookSecret`. |
+| `WEBHOOK_KEY_NOT_KEPT` | Weaver holds its encryption key in memory only | The operator configures a key store or sets `WEAVER_ENCRYPTION_KEY`. |
+
+`FEED_ROUTE_IN_USE` refuses to delete an RSS feed while `webhook` is sent on
+its route: give the webhook another route first.
+
+`TestWebhook` and `WebhookDeliveries` give a `cause` as data, with exit 0:
+
+| `cause` | Meaning | Do |
+|---|---|---|
+| `HTTP_STATUS` | The receiver answered `httpStatus` | 401 or 403: check the credentials. 404: check the address. A redirect is not followed: use the address it leads to. |
+| `NO_ROUTE` | The route is closed or down | The operator repairs it under **Settings → Networking → Routes**. |
+| `ROUTES_CHANGING` | The routes are being saved | Test again. |
+| `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
+| `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
+| `BAD_ADDRESS` | With the event's facts in it, the address is not one | Check with `PreviewWebhookTemplate`. |
+| `MESSAGE_TOO_LONG` | With the facts in it, the address or body is too long | Shorten the template. |
+| `SECRET_SEALED` | A stored secret does not open with this instance's key | Set the address and secrets again. |
+| `QUEUE_FULL` | 1,000 deliveries were owed already | Repair what holds the others up. |
+| `EXPIRED` | It was owed for over 24 hours | Repair what held it up. |
+| `INTERNAL` | The message could not be written | Report it. |

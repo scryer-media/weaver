@@ -35,6 +35,8 @@ members = [
     "server/crates/weaver-server-posting",
     "server/crates/weaver-server-torrent-create",
     "server/crates/weaver-server-cross-seed",
+    "server/crates/weaver-server-webhook-message",
+    "server/crates/weaver-server-webhooks",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
     "engines/weaver-tunnel",
@@ -82,9 +84,6 @@ sha1 = { version = "0.11", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 aws-lc-rs = { version = "1.20", default-features = false, features = ["non-fips"] }
-# The SMB client behind the disk owner. A local folder, on this branch only:
-# a published or forked version is pinned here before any release.
-smb-share = { path = "../../../smb-share/.worktrees/write-at", default-features = false }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "sha1"] }
 blowfish = { version = "0.10", default-features = false, features = ["bcrypt", "zeroize"] }
 crypto-bigint = { version = "0.7.12", default-features = false, features = ["zeroize"] }
@@ -114,6 +113,9 @@ weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
+# SMB shares. An unpublished crate, on a development branch only: a pinned
+# published version replaces the path before any release.
+smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.0", default-features = false }
 anyhow = "1"
 arc-swap = "1.9"
 arrayvec = "0.7"
@@ -121,6 +123,7 @@ async-compression = "0.4"
 async-stream = "0.3"
 async-trait = "0.1"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+scryer-media-auth = { git = "https://github.com/scryer-media/scryer-media-auth.git", tag = "v0.1.0", features = ["passkey", "otp"] }
 atoi = "3"
 backon = "1.7"
 bstr = "1"
@@ -141,6 +144,7 @@ percent-encoding = "2"
 serde_derive = "1"
 tokio-stream = "0.1"
 url = { version = "2", default-features = false }
+uuid = { version = "1.29", default-features = false, features = ["std"] }
 walkdir = "3"
 windows = "0.62"
 rmp-serde = { version = "1.3", default-features = false }

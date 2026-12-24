@@ -17,6 +17,7 @@ use weaver_server_core::rss::RssQueries;
 use weaver_server_core::servers::queries::ServersQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
+use weaver_server_core::shares::SharesPersistenceQueries;
 use weaver_server_core::{
     Database,
     proxies::{self as core, NetworkRefusal, ProxyRuntime},
@@ -1095,6 +1096,11 @@ pub enum NetworkConsumerKind {
     ServerPosting,
     // The sign-in provider's requests. There is one, so its id is ignored.
     SignIn,
+    // A saved SMB share's route; the id is the share's.
+    Share,
+    // The route of the search for SMB servers. There is one, so its id is
+    // ignored.
+    ShareDiscovery,
 }
 impl NetworkConsumerKind {
     pub(crate) fn consumer(self, id: u32) -> core::Consumer {
@@ -1108,6 +1114,28 @@ impl NetworkConsumerKind {
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
+            Self::Share => core::Consumer::Share(id),
+            Self::ShareDiscovery => core::Consumer::ShareDiscovery,
+        }
+    }
+    // The kind and id the schema names a consumer by.
+    fn of(consumer: core::Consumer) -> (Self, u32) {
+        match consumer {
+            core::Consumer::Server(id) => (Self::Server, id),
+            core::Consumer::Post(id) => (Self::ServerPosting, id),
+            core::Consumer::Rss(id) => (Self::Rss, id),
+            core::Consumer::Outbound => (Self::Outbound, 0),
+            core::Consumer::SignIn => (Self::SignIn, 0),
+            core::Consumer::CrossSeedSearch => (Self::CrossSeedSearch, 0),
+            core::Consumer::Torrent(core::TorrentScope::Default) => (Self::TorrentDefault, 0),
+            core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
+                (Self::TorrentCategory, id)
+            }
+            core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
+                (Self::TorrentTracker, id)
+            }
+            core::Consumer::Share(id) => (Self::Share, id),
+            core::Consumer::ShareDiscovery => (Self::ShareDiscovery, 0),
         }
     }
 }
@@ -1567,23 +1595,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         .consumer_snapshot()
         .into_iter()
         .map(|(consumer, name, cap, route)| {
-            let (kind, id) = match consumer {
-                core::Consumer::Server(id) => (NetworkConsumerKind::Server, id),
-                core::Consumer::Post(id) => (NetworkConsumerKind::ServerPosting, id),
-                core::Consumer::Rss(id) => (NetworkConsumerKind::Rss, id),
-                core::Consumer::Outbound => (NetworkConsumerKind::Outbound, 0),
-                core::Consumer::SignIn => (NetworkConsumerKind::SignIn, 0),
-                core::Consumer::CrossSeedSearch => (NetworkConsumerKind::CrossSeedSearch, 0),
-                core::Consumer::Torrent(core::TorrentScope::Default) => {
-                    (NetworkConsumerKind::TorrentDefault, 0)
-                }
-                core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
-                    (NetworkConsumerKind::TorrentCategory, id)
-                }
-                core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
-                    (NetworkConsumerKind::TorrentTracker, id)
-                }
-            };
+            let (kind, id) = NetworkConsumerKind::of(consumer);
             NetworkConsumerFlow {
                 key: consumer.key(),
                 id,
@@ -1969,7 +1981,8 @@ impl NetworkingMutation {
                 core::Consumer::Outbound
                 | core::Consumer::SignIn
                 | core::Consumer::CrossSeedSearch
-                | core::Consumer::Torrent(core::TorrentScope::Default) => true,
+                | core::Consumer::Torrent(core::TorrentScope::Default)
+                | core::Consumer::ShareDiscovery => true,
                 core::Consumer::Torrent(core::TorrentScope::Category(id)) => db
                     .list_categories()?
                     .iter()
@@ -1977,6 +1990,7 @@ impl NetworkingMutation {
                 core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
                     db.tracker_rule_exists(id)?
                 }
+                core::Consumer::Share(id) => db.share_exists(id)?,
             };
             if !exists {
                 return Err(NetworkRefusal::RouteConsumerGone.into());

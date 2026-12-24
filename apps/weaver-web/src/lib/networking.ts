@@ -169,8 +169,8 @@ export type PoolFlow = {
 /**
  * What owns a route: a server, a server's posting, a feed, the sign-in
  * provider, the search for cross-seeds, Default outbound, which carries every
- * other fetch, or torrent traffic: the default route, or
- * one category's or one tracker rule's own.
+ * other fetch, an SMB share, the search for SMB servers, or torrent traffic:
+ * the default route, or one category's or one tracker rule's own.
  */
 export type ConsumerKind =
   | "SERVER"
@@ -179,6 +179,8 @@ export type ConsumerKind =
   | "OUTBOUND"
   | "SIGN_IN"
   | "CROSS_SEED_SEARCH"
+  | "SHARE"
+  | "SHARE_DISCOVERY"
   | "TORRENT_DEFAULT"
   | "TORRENT_CATEGORY"
   | "TORRENT_TRACKER";
@@ -204,6 +206,10 @@ export const SIGN_IN_CONSUMER = "sign-in";
 export const CROSS_SEED_SEARCH_CONSUMER = "cross_seed_search";
 /** The default torrent route's key: there is one, like Default outbound. */
 export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
+/** The key of the search for SMB servers: there is one, like Default outbound. */
+export const SHARE_DISCOVERY_CONSUMER = "share-discovery";
+/** What the key of an SMB share's route starts with, before the share's id. */
+export const SHARE_CONSUMER_PREFIX = "share:";
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,
