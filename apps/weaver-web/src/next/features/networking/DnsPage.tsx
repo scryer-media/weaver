@@ -71,7 +71,6 @@ import {
   useSearchReport,
   type SettingsBlock,
 } from "../../pages/settings/framework";
-import { Hint } from "./presentation";
 import { useNamedRefusal } from "./refusal-names";
 import { DraftRouteEditor, useDraftRoute } from "./TestViaDialog";
 import { useNextData } from "../../data/next-data";
@@ -342,7 +341,6 @@ export function DnsPage() {
 
   return (
     <>
-      <Hint>{t("next.dns.note")}</Hint>
       <SettingsBlocks blocks={blocks} />
       {editingProfile ? (
         <DnsProfileEditor
@@ -807,11 +805,6 @@ function DnsProfileEditor({
               {
                 id: "dnsWho",
                 label: t("next.dns.who"),
-                help: t(
-                  proxyName
-                    ? `next.dns.nameWhoHelp.${form.who}`
-                    : `next.dns.whoHelp.${form.who}`,
-                ),
                 control: {
                   kind: "segmented",
                   value: form.who,
@@ -867,7 +860,6 @@ function DnsProfileEditor({
                           {
                             id: "dnsTransit",
                             label: t("next.dns.transit"),
-                            help: t("next.dns.transitHelp"),
                             control: {
                               kind: "segmented" as const,
                               value: form.transit,
@@ -887,7 +879,6 @@ function DnsProfileEditor({
                     {
                       id: "dnsSystemFallback",
                       label: t("next.dns.systemFallback"),
-                      help: t("next.dns.systemFallbackHelp"),
                       control: {
                         kind: "toggle" as const,
                         value: form.systemFallback,

@@ -68,21 +68,10 @@ function SearchOutcomeState({
     () => searchOutcome(slugs, (slug) => registry.panel(slug)).state,
   );
   if (state === "loading") {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.searchLoadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
   if (state === "empty") {
-    return (
-      <EmptyState
-        title={t("next.settings.noMatch", { search })}
-        body={t("next.settings.noMatchBody")}
-      />
-    );
+    return <EmptyState title={t("next.settings.noMatch", { search })} />;
   }
   return null;
 }
@@ -306,10 +295,7 @@ export function SettingsScreen({
         />
       ) : null}
       {!searching && !panel && !awaited ? (
-        <EmptyState
-          title={t("next.settings.noPanel")}
-          body={t("next.settings.noPanelBody")}
-        />
+        <EmptyState title={t("next.settings.noPanel")} />
       ) : null}
     </SettingsShellProvider>
   );
@@ -396,7 +382,6 @@ export function SettingsScreen({
         ) : undefined
       }
       titleTag={titleTag}
-      note={panel?.note ? t(panel.note) : undefined}
       railMiddle={
         <PanelListBlock
           eyebrow={t("nav.settings")}

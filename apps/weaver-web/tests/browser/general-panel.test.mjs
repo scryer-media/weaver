@@ -673,7 +673,7 @@ test("the unacceptable extension list is a Downloads row, and saves on its own a
   }
 });
 
-test("the hardware profile is a row like the others: its timing under the label, and no note in the band", async () => {
+test("the hardware profile is a row like the others: its label, and nothing explained under it or in the band", async () => {
   const { page, errors } = await open();
   try {
     const section = page.getByRole("region", {
@@ -684,12 +684,7 @@ test("the hardware profile is a row like the others: its timing under the label,
       .getByRole("button", { name: "Hardware profile", exact: true })
       .waitFor();
     await section.getByText("Hardware profile", { exact: true }).waitFor();
-    await section
-      .getByText(
-        "Changes apply to the next download or extraction that starts; work already running finishes with the settings it started with.",
-        { exact: true },
-      )
-      .waitFor();
+    assert.equal(await section.getByText(/Changes apply to/).count(), 0);
     assert.equal(
       await page
         .getByText("Choose your performance profile.", { exact: true })

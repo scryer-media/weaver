@@ -152,8 +152,6 @@ export function RoutesPage({
       id: "routes",
       title: t("next.networking.routes.title"),
       touchCards: true,
-      noteIsHelp: true,
-      note: t("next.networking.routes.note"),
       columns: "minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 1fr) 208px",
       headers: [
         <SortHeader

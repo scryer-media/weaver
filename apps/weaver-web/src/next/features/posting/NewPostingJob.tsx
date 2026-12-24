@@ -263,7 +263,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     );
   }
   if (!layers) {
-    return <EmptyState loading title={t("next.common.loading")} body="" />;
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;

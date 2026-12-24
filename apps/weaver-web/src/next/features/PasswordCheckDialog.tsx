@@ -103,7 +103,6 @@ export function usePasswordCheck(): {
     <Dialog
       open={open}
       title={t("next.security.checkTitle")}
-      note={t("next.security.checkNote")}
       width={520}
       onDismiss={dismiss}
       footer={

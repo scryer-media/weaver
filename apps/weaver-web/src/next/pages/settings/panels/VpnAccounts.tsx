@@ -15,7 +15,7 @@ import {
   VPN_SERVER_COUNTRIES_QUERY,
   VPN_SERVER_VALUES_QUERY,
 } from "@/graphql/vpn-accounts";
-import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { useTranslate } from "@/lib/context/translate-context";
 import {
   EMPTY_PICKER_FILTER,
   FLAG_FILTERS,
@@ -83,10 +83,6 @@ const FLAG_LABELS: Record<VpnFlagFilter, string> = {
   OWNED: "next.vpn.flagOwned",
   DEDICATED: "next.vpn.flagDedicated",
 };
-
-/** Where to find the configuration to paste, in each provider's own terms. */
-const providerHelp = (t: Translate, provider: VpnProvider["id"]) =>
-  t(`next.vpn.providerHelp.${provider}`);
 
 function useProviders(): VpnProvider[] {
   const [{ data }] = useQuery<{ vpnProviders: VpnProvider[] }>({
@@ -156,8 +152,6 @@ export function useProviderAccountsBlock({
     id: PROVIDER_ACCOUNTS_BLOCK,
     title: t("next.vpn.accounts"),
     touchCards: true,
-    noteIsHelp: true,
-    note: t("next.vpn.accountsNote"),
     columns: "minmax(0, 1fr) 160px 170px 330px",
     headers: [
       t("next.vpn.account"),
@@ -239,11 +233,6 @@ export function useProviderAccountsBlock({
               account.state === "LINKED"
                 ? "text-wv-secondary"
                 : "text-wv-error-text"
-            }
-            title={
-              account.state === "NEEDS_SIGN_IN"
-                ? t("next.vpn.needsSignInHelp")
-                : undefined
             }
           >
             {account.state === "LINKED"
@@ -347,17 +336,13 @@ export function LinkAccountDialog({
   account,
   onClose,
   onDone,
-  helperLines = true,
 }: {
   /** The account to sign in again, or null to link a new one. */
   account: VpnAccount | null;
   onClose: () => void;
   onDone: () => void;
-  /** Whether the fields carry the sentences that explain them. */
-  helperLines?: boolean;
 }) {
   const t = useTranslate();
-  const helper = (line: string) => (helperLines ? line : undefined);
   const namedRefusal = useNamedRefusal();
   const providers = useProviders();
   const [, link] = useMutation(LINK_VPN_ACCOUNT_MUTATION);
@@ -496,7 +481,6 @@ export function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          help: provider ? helper(providerHelp(t, provider.id)) : undefined,
           control: {
             kind: "select",
             value: providerId,
@@ -527,7 +511,6 @@ export function LinkAccountDialog({
           {
             id: "vpnLabel",
             label: t("next.vpn.label"),
-            help: helper(t("next.vpn.labelHelp")),
             control: {
               kind: "text" as const,
               mono: false,
@@ -539,7 +522,6 @@ export function LinkAccountDialog({
           {
             id: "vpnConfig",
             label: t("next.vpn.config"),
-            help: helper(t("next.vpn.configHelp")),
             stacked: true,
             control: {
               kind: "custom" as const,
@@ -707,7 +689,6 @@ export function LinkAccountDialog({
           {
             id: "vpnSignIn",
             title: t("next.vpn.signIn"),
-            note: helper(t("next.vpn.signInNote")),
             fields: signInFields,
           },
         ]

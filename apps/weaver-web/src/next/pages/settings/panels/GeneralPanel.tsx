@@ -189,37 +189,30 @@ const DUPLICATE_ACTION_LABEL: Record<DuplicateAction, string> = {
 const DUPLICATE_FIELDS: {
   key: keyof DuplicatePolicy;
   label: string;
-  help: string;
 }[] = [
   {
     key: "strictActiveOrSuccess",
     label: "next.general.duplicate.strictActive",
-    help: "next.general.duplicate.strictActiveHelp",
   },
   {
     key: "strictFailedOrCancelled",
     label: "next.general.duplicate.strictFailed",
-    help: "next.general.duplicate.strictFailedHelp",
   },
   {
     key: "articleLayoutActiveOrSuccess",
     label: "next.general.duplicate.layoutActive",
-    help: "next.general.duplicate.layoutActiveHelp",
   },
   {
     key: "articleLayoutFailedOrCancelled",
     label: "next.general.duplicate.layoutFailed",
-    help: "next.general.duplicate.layoutFailedHelp",
   },
   {
     key: "articleSet",
     label: "next.general.duplicate.articleSet",
-    help: "next.general.duplicate.articleSetHelp",
   },
   {
     key: "normalizedName",
     label: "next.general.duplicate.normalizedName",
-    help: "next.general.duplicate.normalizedNameHelp",
   },
 ];
 
@@ -514,7 +507,6 @@ export function GeneralPanel() {
     {
       id: "language",
       label: t("next.general.language"),
-      help: t("next.general.languageHelp"),
       keywords: "locale translation",
       control: {
         kind: "select",
@@ -570,7 +562,6 @@ export function GeneralPanel() {
             {
               id: "checkForUpdates",
               label: t("next.general.checkForUpdates"),
-              help: t("next.general.checkForUpdatesHelp"),
               keywords: "update upgrade release version",
               control: { kind: "custom", control: <UpdateCheck /> },
             },
@@ -598,7 +589,6 @@ export function GeneralPanel() {
             {
               id: "maxConcurrentNzbs",
               label: t("next.general.maxConcurrentNzbs"),
-              help: t("next.general.maxConcurrentNzbsHelp"),
               keywords: "usenet concurrent nzb limit",
               control: {
                 kind: "number",
@@ -612,7 +602,6 @@ export function GeneralPanel() {
             {
               id: "propagationDelaySecs",
               label: t("next.general.propagationDelay"),
-              help: t("next.general.propagationDelayHelp"),
               keywords: "wait posting delay seconds",
               control: {
                 kind: "number",
@@ -626,7 +615,6 @@ export function GeneralPanel() {
             {
               id: "srrdb",
               label: t("next.general.srrdb"),
-              help: t("next.general.srrdbHelp"),
               keywords: "obfuscated rename",
               control: {
                 kind: "toggle",
@@ -637,7 +625,6 @@ export function GeneralPanel() {
             {
               id: "unacceptableExtensions",
               label: t("next.general.unacceptableExtensions"),
-              help: t("next.general.unacceptableExtensionsHelp"),
               keywords: values.unacceptableExtensions,
               control: {
                 kind: "text",
@@ -651,7 +638,6 @@ export function GeneralPanel() {
             {
               id: "unwantedExtensionAction",
               label: t("next.general.unwantedExtensionAction"),
-              help: t("next.general.unwantedExtensionActionHelp"),
               keywords: "unwanted extension fail delete partial",
               control: {
                 kind: "select",
@@ -744,7 +730,6 @@ export function GeneralPanel() {
             {
               id: "hardwareProfile",
               label: t("next.performance.profile"),
-              help: t("next.performance.timing"),
               keywords:
                 "performance profile hardware memory threads efficient balanced",
               control: {
@@ -764,7 +749,6 @@ export function GeneralPanel() {
             {
               id: "dataDir",
               label: t("next.settings.dataDirectory"),
-              help: t("next.general.dataDirHelp"),
               keywords: dataDir,
               control: {
                 kind: "static",
@@ -774,7 +758,6 @@ export function GeneralPanel() {
             {
               id: "intermediateDir",
               label: t("next.general.workingDir"),
-              help: t("next.general.workingDirHelp"),
               keywords: `${values.intermediateDir} incomplete temporary`,
               control: {
                 kind: "path",
@@ -787,7 +770,6 @@ export function GeneralPanel() {
             {
               id: "completeDir",
               label: t("next.general.completeDir"),
-              help: t("next.general.completeDirHelp"),
               keywords: `${values.completeDir} destination`,
               control: {
                 kind: "path",
@@ -800,7 +782,6 @@ export function GeneralPanel() {
             {
               id: "cleanupAfterExtract",
               label: t("next.general.cleanup"),
-              help: t("next.general.cleanupHelp"),
               keywords: "delete rar par2 housekeeping",
               control: {
                 kind: "toggle",
@@ -821,7 +802,6 @@ export function GeneralPanel() {
             {
               id: "historyRetentionDays",
               label: t("next.general.historyRetentionDays"),
-              help: t("next.general.historyRetentionDaysHelp"),
               keywords: "history retention prune keep days housekeeping",
               control: {
                 kind: "number",
@@ -841,12 +821,9 @@ export function GeneralPanel() {
           kind: "section",
           id: "duplicates",
           title: t("next.general.duplicates"),
-          noteIsHelp: true,
-          note: t("next.general.duplicatesNote"),
-          fields: DUPLICATE_FIELDS.map(({ key, label, help }) => ({
+          fields: DUPLICATE_FIELDS.map(({ key, label }) => ({
             id: key,
             label: t(label),
-            help: t(help),
             keywords: "duplicate",
             control: {
               kind: "select" as const,

@@ -720,7 +720,6 @@ export function ProxyEditor({
   onSaved,
   onShowAccounts,
   onBuiltIn,
-  helperLines = true,
 }: {
   id: number | "new";
   /** The stored profile, or null for a proxy that has not been saved yet. */
@@ -735,11 +734,8 @@ export function ProxyEditor({
   /** Leave the editor for the Provider accounts section, where none is linked yet. */
   onShowAccounts?: () => void;
   onBuiltIn?: () => void;
-  /** Whether the fields carry the sentences that explain them. */
-  helperLines?: boolean;
 }) {
   const t = useTranslate();
-  const helper = (line: string) => (helperLines ? line : undefined);
   const [, saveProxy] = useMutation<{ saveProxyProfile: { id: number } }>(
     SAVE_PROXY_MUTATION,
   );
@@ -818,10 +814,9 @@ export function ProxyEditor({
       ),
     };
   };
+  /** Says a stored value is going, once it was cleared. */
   const storedHelp = (key: SecretKey) =>
-    form.secrets[key] === null
-      ? t("next.proxies.storedCleared")
-      : t("next.proxies.storedKeep");
+    form.secrets[key] === null ? t("next.proxies.storedCleared") : undefined;
 
   const describeProblem = (problem: WireguardConfigProblem) =>
     problem.kind === "missing"
@@ -1003,7 +998,6 @@ export function ProxyEditor({
     {
       id: "host",
       label: isWireguard ? t("next.proxies.endpoint") : t("next.proxies.host"),
-      help: isWireguard ? helper(t("next.proxies.endpointHelp")) : undefined,
       control: {
         kind: "text",
         value: form.host,
@@ -1024,7 +1018,6 @@ export function ProxyEditor({
     {
       id: "proxyDnsProfile",
       label: builtIn ? "DNS · HTTPS" : t("next.proxies.dnsProfile"),
-      help: builtIn ? undefined : helper(t("next.proxies.dnsProfileHelp")),
       control: {
         kind: "select",
         value: String(form.dnsProfileId),
@@ -1055,7 +1048,6 @@ export function ProxyEditor({
       id: "kind",
       label: t("next.proxies.type"),
       // The daemon keeps a profile's type for life; another type is another profile.
-      help: editing ? t("next.proxies.typeLocked") : undefined,
       control: editing
         ? { kind: "static", value: proxyLabels[form.kind] }
         : {
@@ -1148,9 +1140,6 @@ export function ProxyEditor({
         {
           id: "privateKey",
           label: t("next.proxies.privateKey"),
-          help: editing?.hasPrivateKey
-            ? t("next.proxies.storedKeep")
-            : undefined,
           control: {
             kind: "text",
             type: "password",
@@ -1188,45 +1177,43 @@ export function ProxyEditor({
         {
           id: "addresses",
           label: t("next.proxies.addresses"),
-          help: helper(t("next.proxies.addressesHelp")),
           control: {
             kind: "textarea",
             value: form.addresses,
             rows: 2,
+            placeholder: "10.6.0.2/32",
             onChange: (next) => patch({ addresses: next }),
           },
         },
         {
           id: "dnsServers",
           label: t("next.proxies.tunnelDns"),
-          help: helper(t("next.proxies.tunnelDnsHelp")),
           control: {
             kind: "textarea",
             value: form.dnsServers,
             rows: 2,
+            placeholder: "10.6.0.1",
             onChange: (next) => patch({ dnsServers: next }),
           },
         },
         {
           id: "mtu",
           label: "MTU",
-          help: helper(t("next.proxies.mtuHelp", { value: MTU_DEFAULT })),
           control: {
             kind: "text",
             value: form.mtu,
+            placeholder: String(MTU_DEFAULT),
             className: "w-[110px]",
             onChange: (next) => patch({ mtu: next }),
           },
         },
         {
           id: "keepaliveSeconds",
-          label: t("next.proxies.keepalive"),
-          help: helper(
-            t("next.proxies.keepaliveHelp", { seconds: KEEPALIVE_DEFAULT }),
-          ),
+          label: `${t("next.proxies.keepalive")} (${t("next.general.seconds")})`,
           control: {
             kind: "text",
             value: form.keepaliveSeconds,
+            placeholder: String(KEEPALIVE_DEFAULT),
             className: "w-[110px]",
             onChange: (next) => patch({ keepaliveSeconds: next }),
           },
@@ -1303,8 +1290,8 @@ export function ProxyEditor({
                 id: "privateKey",
                 label: t("next.proxies.privateKey"),
                 help: editing?.hasPrivateKey
-                  ? `${t("next.proxies.sshKeyHelp")} ${storedHelp("privateKey")}`
-                  : helper(t("next.proxies.sshKeyHelp")),
+                  ? storedHelp("privateKey")
+                  : undefined,
                 control: editing?.hasPrivateKey
                   ? storedSecret("privateKey", t("next.proxies.privateKey"), {
                       multiline: true,
@@ -1400,19 +1387,17 @@ export function ProxyEditor({
         ]}
         onChange={(next) => setStart(next as WireguardStart)}
       />
-      {editingId === "new" && linked && linkedAccounts.length === 0 ? (
-        <div className="flex flex-wrap items-center gap-2 text-[12px] leading-[1.45] text-wv-muted">
-          {helperLines ? <span>{t("next.vpn.linkFirst")}</span> : null}
-          {onShowAccounts ? (
-            <SecondaryButton
-              icon="go"
-              className="h-7 px-2"
-              onClick={onShowAccounts}
-            >
-              {t("next.vpn.accounts")}
-            </SecondaryButton>
-          ) : null}
-        </div>
+      {editingId === "new" &&
+      onShowAccounts &&
+      linked &&
+      linkedAccounts.length === 0 ? (
+        <SecondaryButton
+          icon="go"
+          className="h-7 self-start px-2"
+          onClick={onShowAccounts}
+        >
+          {t("next.vpn.accounts")}
+        </SecondaryButton>
       ) : null}
       {start === "account" ? (
         <VpnServerPicker
@@ -1551,8 +1536,6 @@ export function ProxyEditor({
               title: isWireguard
                 ? t("next.proxies.tunnel")
                 : t("next.proxies.credentials"),
-              noteIsHelp: true,
-              note: helper(t("next.proxies.secretsNote")),
               fields: credentialFields,
             },
           ]

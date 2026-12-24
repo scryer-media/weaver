@@ -116,9 +116,6 @@ test("event script limits are a section of the configuration and save with the r
       name: "Event scripts and output retention",
       exact: true,
     });
-    await events
-      .getByText("a download's queue events run one at a time", { exact: true })
-      .waitFor();
     const limit = (name) =>
       events.getByRole("spinbutton", { name, exact: true });
     for (const [name, value] of [
@@ -265,12 +262,6 @@ test("when instances for every category run is a setting saved with the rest of 
       exact: true,
     });
     const choice = action(execution, "Global scripts run");
-    await execution
-      .getByText(
-        "A global script is a job with no category of its own, and runs ahead of a category's own. This decides whether it also runs for a download whose category has scripts.",
-        { exact: true },
-      )
-      .waitFor();
     await choice.getByText(always, { exact: true }).waitFor();
     await choice.click();
     assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
@@ -394,18 +385,6 @@ test("a retention limit lowered below what is saved warns that saving deletes ru
     const warning =
       "Lowering this deletes the older runs of every download as soon as you save.";
     const warnings = events.getByText(warning, { exact: true });
-    await events
-      .getByText(
-        "How many of the newest runs are kept for each download, and for each scan, schedule or feed.",
-        { exact: true },
-      )
-      .waitFor();
-    await events
-      .getByText(
-        "Failed runs kept past that count for each download, so failures stay inspectable.",
-        { exact: true },
-      )
-      .waitFor();
     assert.equal(await warnings.count(), 0);
     const set = async (name, value) => {
       await limit(name).fill(value);
@@ -536,11 +515,6 @@ test("the scripts screen is one table of instances, under a heading for each thi
         header,
       );
     }
-    await table(page)
-      .getByText("jobs for every category run ahead of a category's own", {
-        exact: true,
-      })
-      .waitFor();
     assert.deepEqual(await headings(page), [
       "Post-processing",
       "Queue · NZB_ADDED",
@@ -631,9 +605,6 @@ test("the scripts screen is one table of instances, under a heading for each thi
         );
       }
     }
-    await group(page, "Feed")
-      .getByText("runs on the feeds it is attached to", { exact: true })
-      .waitFor();
     // An instance whose script has gone says so, and one its header has moved away from says that.
     for (const [name, line] of [
       ["Retired", "the script is no longer in the scripts directory"],
@@ -726,28 +697,6 @@ test("a file that could not be read as a script is named where a script is chose
     await editor.waitFor({ state: "detached" });
     // A saved job's editor is about its own script.
     assert.equal(await unreadable(await edit(page, "Notify")).count(), 0);
-  } finally {
-    await page.close();
-  }
-});
-
-test("the table says which way the instances for every category run", async () => {
-  const page = await open("?scripts&cascade");
-  try {
-    await table(page)
-      .getByText(
-        "jobs for every category run only when the category has none of its own",
-        { exact: true },
-      )
-      .waitFor();
-    assert.equal(
-      await table(page)
-        .getByText("jobs for every category run ahead of a category's own", {
-          exact: true,
-        })
-        .count(),
-      0,
-    );
   } finally {
     await page.close();
   }
@@ -881,12 +830,6 @@ test("a new instance starts from what the chosen script's header declares", asyn
     assert.equal(await secretBox(editor, "Key").isChecked(), true);
     // What the header calls plain is a value, with no box to make it a secret.
     assert.equal(await secretBox(editor, "Target").count(), 0);
-    await editor
-      .getByText(
-        "Linked from Settings · Scripts · Secrets. The script is given its value when it runs; it is never shown here.",
-        { exact: true },
-      )
-      .waitFor();
     await action(editor, "Key").click();
     assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
       "Choose a secret",
@@ -1271,12 +1214,6 @@ test("a new job on the schedule is given when it runs, starting from the times i
     ]);
     assert.equal(await days.locator('[aria-pressed="true"]').count(), 0);
     assert.equal(await startup.isChecked(), false);
-    await editor
-      .getByText(
-        "Local time. HH:MM, or *:MM for every hour; separate several with commas.",
-        { exact: true },
-      )
-      .waitFor();
     await shot(page, "create-dialog-schedule");
 
     // What is not a time, and no time at all, are said before anything is created.
@@ -1482,10 +1419,7 @@ test("a secret input shows the secret it links and never its value, and can link
       .getByText("Notify token", { exact: true })
       .waitFor();
     await editor
-      .getByText(
-        "The service's access token. Linked from Settings · Scripts · Secrets. The script is given its value when it runs; it is never shown here.",
-        { exact: true },
-      )
+      .getByText("The service's access token.", { exact: true })
       .waitFor();
     await shot(page, "instance-editor-secret-linked");
     await field(editor, "Label").fill("renamed");
@@ -2501,13 +2435,7 @@ test("testing an instance runs it once against made-up inputs and applies nothin
     const dialog = testDialog(page, "Notify");
     const section = (name) => dialog.getByRole("region", { name, exact: true });
     await dialog.getByText("Running", { exact: true }).waitFor();
-    for (const text of [
-      "notify.py",
-      "The job as saved, run once against made-up inputs. Nothing the script asks for is applied.",
-      "Post-processing",
-      "5m",
-      "NZBGet",
-    ])
+    for (const text of ["notify.py", "Post-processing", "5m", "NZBGet"])
       assert.equal(
         await dialog.getByText(text, { exact: true }).count(),
         1,
@@ -2529,11 +2457,6 @@ test("testing an instance runs it once against made-up inputs and applies nothin
           text,
         );
     }
-    await section("Simulated inputs")
-      .getByText("made up for this run · the job's own inputs are left out", {
-        exact: true,
-      })
-      .waitFor();
     for (const text of [
       "/fixture/scratch/test-1",
       "weaver-test-download.nzb",
@@ -2567,11 +2490,7 @@ test("testing an instance runs it once against made-up inputs and applies nothin
         text,
       );
     await section("Run log").getByText("notified 1 recipient").waitFor();
-    for (const text of [
-      "[NZB] FINALDIR=/fixture/final",
-      "[NZB] MARK=GOOD",
-      "none of it was applied",
-    ]) {
+    for (const text of ["[NZB] FINALDIR=/fixture/final", "[NZB] MARK=GOOD"]) {
       assert.equal(
         await section("What the script asked for")
           .getByText(text, { exact: true })
@@ -2843,7 +2762,6 @@ test("the runs screen is one table of every run, newest first, with no way to cr
         1,
       );
     }
-    await runsTable(page).getByText("newest first", { exact: true }).waitFor();
     // A run is called by its script job, with the script file beside it.
     for (const [index, job, script, trigger, status, exitCode, duration] of [
       [

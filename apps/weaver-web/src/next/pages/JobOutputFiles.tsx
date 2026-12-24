@@ -181,7 +181,7 @@ export function JobOutputFiles({
     >
       {files.length === 0 ? (
         <span className="text-[12.5px] text-wv-muted">
-          {t("next.job.filesAppear")}
+          {t("next.inspector.noFiles")}
         </span>
       ) : (
         <>

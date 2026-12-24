@@ -2061,22 +2061,12 @@ export function DownloadsPage() {
             />
           ) : null}
           {page.isLoading ? (
-            <EmptyState
-              loading
-              title={t("next.common.loading")}
-              body={t("next.downloads.loadingBody")}
-            />
+            <EmptyState loading title={t("next.common.loading")} />
           ) : queue.summary.totalItems === 0 && jobs.length === 0 ? (
             <EmptyState
               centered
               testId={testIds.queueEmpty}
-              help
               title={t("next.downloads.emptyTitle")}
-              body={t(
-                torrentAdds
-                  ? "next.downloads.emptyBody"
-                  : "next.downloads.emptyBodyNzb",
-              )}
               action={
                 <PrimaryButton icon="add" onClick={() => setUploadOpen(true)}>
                   {t("next.addNzb.title")}
@@ -2084,10 +2074,7 @@ export function DownloadsPage() {
               }
             />
           ) : jobs.length === 0 ? (
-            <EmptyState
-              title={t("next.downloads.noMatchTitle")}
-              body={t("next.downloads.noMatchBody")}
-            />
+            <EmptyState title={t("next.downloads.noMatchTitle")} />
           ) : (
             <QueueEtaContext value={etaById}>
               {visibleGroups.map((group) => (

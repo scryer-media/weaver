@@ -259,7 +259,10 @@ test("every page's ground reaches the edges, and its content starts 2.5% inside 
     await page.evaluate((path) => window.androidFixture.navigate(path), path);
     await ready(page).waitFor();
     assert.deepEqual(
-      await insetFaults(page, { short: path === "/link" }),
+      // With no provider there is only the button that adds one, in the middle.
+      await insetFaults(page, {
+        short: path === "/link" || path === "/settings/servers",
+      }),
       [],
       path,
     );

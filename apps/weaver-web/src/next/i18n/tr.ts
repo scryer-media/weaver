@@ -137,8 +137,6 @@ export const nextTr: LocaleDictionary = {
   "next.storage.noneConfigured": "yapılandırılmış depolama yok",
   "next.storage.caveat.dockerDesktop":
     "Docker Desktop paylaşımı: Mac'in ana diski olabilir",
-  "next.storage.caveat.dockerDesktopDetail":
-    "Docker Desktop'ın VirtioFS dosya paylaşımı, klasör hangi diskte olursa olsun her paylaşılan klasör için Mac'in ana diskini bildirir. Bu rakamlar bu klasöre ait olmayabilir. Docker Desktop dosya paylaşımını gRPC FUSE'a geçirmek veya Weaver'ı Docker Desktop dışında çalıştırmak gerçek diski bildirir.",
   "next.waterfall.extractedFiles": "Çıkarılan dosyalar ({{count}})",
   "next.chart.loading": "Yükleniyor: {{title}}",
   "next.common.timeLeft": "Kalan süre",
@@ -182,15 +180,8 @@ export const nextTr: LocaleDictionary = {
   "next.downloads.selectAllMatching": "{{count}} öğenin tümünü seç",
   "next.downloads.selectionChanged": "Seçim değişti",
   "next.downloads.shown": "{{total}} indirmeden {{shown}} tanesi gösteriliyor",
-  "next.downloads.loadingBody": "Kuyruk alınıyor.",
   "next.downloads.emptyTitle": "Etkin indirme yok",
-  "next.downloads.emptyBody":
-    "Bir NZB veya torrent ekleyin ya da bu listenin herhangi bir yerine bırakın.",
-  "next.downloads.emptyBodyNzb":
-    "Bir NZB ekleyin ya da bu listenin herhangi bir yerine bırakın.",
   "next.downloads.noMatchTitle": "Bu görünümle eşleşen bir şey yok",
-  "next.downloads.noMatchBody":
-    "Aramayı temizleyin veya başka bir filtre seçin.",
   "next.downloads.selectGroup": "Gruptaki her indirmeyi seç: {{group}}",
   "next.downloads.dropHint":
     "Bu NZB veya torrent dosyalarını eklemek için bırakın",
@@ -232,8 +223,7 @@ export const nextTr: LocaleDictionary = {
   "next.inspector.rate": "Hız",
   "next.inspector.seedingTime": "Gönderim süresi",
   "next.inspector.destination": "Hedef",
-  "next.inspector.noFiles":
-    "Henüz bir şey yazılmadı — dosyalar indirme hedefine ulaştığında görünür.",
+  "next.inspector.noFiles": "Henüz bir şey yazılmadı.",
   "next.inspector.topOfQueue": "Kuyruğun başına",
   "next.inspector.stopScripts": "Betikleri durdur",
   "next.inspector.removeDownload": "İndirmeyi kaldır",
@@ -457,9 +447,6 @@ export const nextTr: LocaleDictionary = {
   "next.completed.done": "Bitiş",
   "next.completed.freeOn": "{{volume}} üzerinde {{size}} boş",
   "next.completed.freeAcross": "{{count}} birimde toplam {{size}} boş",
-  "next.completed.loadingBody": "Geçmiş sayfası alınıyor.",
-  "next.completed.noMatchBody":
-    "Filtreyi temizleyin veya başka bir sonuç seçin.",
   "next.completed.items.one": "{{count}} öğe",
   "next.completed.items.other": "{{count}} öğe",
   "next.completed.dayTotal": "{{size}} tamamlandı",
@@ -469,10 +456,7 @@ export const nextTr: LocaleDictionary = {
     "“Sil, dosyaları tut” kayıtları kaldırır ve dosyalarını diskte bırakır. “Sil” indirilen dosyaları da kaldırır. İkisi de arka planda çalışır; kayıtlar silinene kadar burada kilitli olarak kalır.",
   "next.job.title": "İş",
   "next.job.missingTitle": "Böyle bir iş yok",
-  "next.job.missingBody":
-    "Geçmişten silinmiş ya da bağlantı Weaver'da bulunmayan bir kimliği gösteriyor.",
   "next.job.backToHistory": "Geçmişe dön",
-  "next.job.loadingBody": "Bu işin anlık görüntüsü alınıyor.",
   "next.job.outcomeFailed": "Başarısız — eksik, hiçbir şey taşınmadı",
   "next.job.outcomePartial":
     "Kısmi — kısmen teslim edildi, tam dosyalar taşındı",
@@ -536,12 +520,10 @@ export const nextTr: LocaleDictionary = {
   "next.job.noSetPosted": "kurtarma kümesi gönderilmemiş",
   "next.job.ofFetched": "/ {{size}} alınan",
   "next.job.setSkipped": "par2 kümesi atlandı",
-  "next.job.noStages":
-    "Henüz hiçbir aşama başlamadı — iş ele alındığında işlem hattı görünür.",
+  "next.job.noStages": "Henüz hiçbir aşama başlamadı.",
   "next.job.nothingWritten": "henüz bir şey yazılmadı",
   "next.job.fileCount.one": "{{count}} dosya",
   "next.job.fileCount.other": "{{count}} dosya",
-  "next.job.filesAppear": "İş hedefine ulaştığında dosyalar burada görünür.",
   "next.job.copyPathTitle": "Tam yolu kopyala",
   "next.job.downloadNzb": "NZB'yi indir",
   "next.job.nzbSaved": "NZB kaydedildi: {{name}}",
@@ -556,8 +538,6 @@ export const nextTr: LocaleDictionary = {
     "Tarayıcı panoyu engelledi. Bunun yerine JSON indir'i kullanın.",
   "next.support.saved": "Destek raporu kaydedildi.",
   "next.support.failed": "Destek raporu oluşturulamadı.",
-  "next.analyzer.note": "Bir NZB veya torrenti kuyruğa eklemeden okuyun",
-  "next.analyzer.noteNzb": "Bir NZB'yi kuyruğa eklemeden okuyun",
   "next.analyzer.source": "NZB, torrent veya magnet",
   "next.analyzer.sourceNzb": "NZB",
   "next.analyzer.dropZone":
@@ -571,10 +551,6 @@ export const nextTr: LocaleDictionary = {
   "next.analyzer.magnetFailed": "Magnet bağlantısı analiz edilemedi.",
   "next.analyzer.tooLarge": "Dosya {{size}} boyutundan büyük.",
   "next.analyzer.emptyTitle": "Henüz bir şey analiz edilmedi",
-  "next.analyzer.emptyBody":
-    "Rapor; yapıyı, izleyicileri ve uyarı işaretlerini adlar, yollar, gruplar, ileti kimlikleri veya passkey'ler olmadan listeler, bu yüzden herkese açık yerlere yapıştırmak güvenlidir.",
-  "next.analyzer.emptyBodyNzb":
-    "Rapor, yapıyı ve uyarı işaretlerini adlar, yollar, gruplar veya ileti kimlikleri olmadan listeler, bu yüzden herkese açık yerlere yapıştırmak güvenlidir.",
   "next.analyzer.report": "Rapor",
   "next.job.download": "İndir",
   "next.job.downloadFileTitle": "İndir: {{name}}",
@@ -608,8 +584,7 @@ export const nextTr: LocaleDictionary = {
   "next.job.originalTitle": "Özgün NZB başlığı",
   "next.job.originalTorrentName": "Özgün torrent adı",
   "next.job.providersUsed": "Kullanılan sağlayıcılar",
-  "next.job.providersEmpty":
-    "Bu iş için kaydedilmedi — ya henüz hiçbir şey gelmedi ya da iş, Weaver sağlayıcı başına sayıları tutmaya başlamadan önce bitti.",
+  "next.job.providersEmpty": "Bu iş için kaydedilmedi.",
   "next.job.serverId": "Sunucu {{id}}",
   "next.job.articles.one": "{{count}} makale",
   "next.job.articles.other": "{{count}} makale",
@@ -629,7 +604,6 @@ export const nextTr: LocaleDictionary = {
     "Weaver bu sürümü, gördüğü herhangi bir şeyin yineleneni olarak tanımayı bırakır. Aynı sürüm ileride yeniden alınırsa yeni sayılır.",
   "next.common.yes": "Evet",
   "next.common.no": "Hayır",
-  "next.monitoring.note": "işlem hattı yükü, sağlayıcılar, hatalar",
   "next.monitoring.range": "Zaman aralığı",
   "next.monitoring.series.downloaded": "İndirilen",
   "next.monitoring.series.committed": "Diske yazılan",
@@ -658,22 +632,14 @@ export const nextTr: LocaleDictionary = {
   "next.monitoring.writeQueue": "Yazma kuyruğu",
   "next.monitoring.buffered": "arabellekte {{unit}}",
   "next.monitoring.sampled": "5 sn'de bir örneklenir · {{window}} pencere",
-  "next.monitoring.throughputNote": "saniyede bayt, indirilen ve diske yazılan",
   "next.monitoring.segments": "Makaleler",
-  "next.monitoring.segmentsNote":
-    "saniyede indirilen, çözülen ve yeniden denenen",
   "next.monitoring.depths": "Kuyruk derinlikleri",
-  "next.monitoring.depthsNote": "indirme, çözme ve diske yazmadaki birikme",
-  "next.monitoring.providersNote":
-    "bağlantı yükü, gidiş-dönüş süresi ve hatalar",
-  "next.monitoring.noProviders":
-    "Yapılandırılmış sağlayıcı yok — Ayarlar → Sağlayıcılar bölümünden ekleyin.",
+  "next.monitoring.noProviders": "Yapılandırılmış sağlayıcı yok.",
   "next.monitoring.roundTrip": "gidiş-dönüş",
   "next.monitoring.pinnedAddress": "yeni bağlantıların kullandığı adres",
   "next.monitoring.failuresSinceStart": "başlangıçtan beri hatalar",
   "next.monitoring.connectionShare": "etkin bağlantılardaki payı",
   "next.monitoring.failures": "Hatalar",
-  "next.monitoring.failuresNote": "sayaçlardan türetilmiş, başlangıçtan beri",
   "next.monitoring.usedPercent": "{{size}} kullanıldı · %{{percent}}",
   "next.monitoring.allowance": "{{size}} kullanım hakkı",
   "next.logs.buffered.one": "canlı izleme · arabellekte {{count}} satır",
@@ -683,13 +649,11 @@ export const nextTr: LocaleDictionary = {
   "next.logs.resumeTail": "Canlı izlemeyi sürdür",
   "next.logs.pauseTail": "Canlı izlemeyi duraklat",
   "next.logs.all": "tümü",
-  "next.logs.pausedNote": "duraklatıldı — serbestçe kaydırın",
+  "next.logs.pausedNote": "duraklatıldı",
   "next.logs.following": "yeni satırlar izleniyor",
   "next.logs.disconnected": "canlı izleme bağlantısı kesildi",
   "next.logs.shown": "{{total}} satırdan {{shown}} tanesi gösteriliyor",
-  "next.logs.loadingBody": "Son günlük satırları alınıyor.",
   "next.logs.noMatch": "Bu filtreyle eşleşen satır yok",
-  "next.logs.noMatchBody": "Aramayı temizleyin veya başka bir düzey seçin.",
   "next.logs.filter.label": "Günlük düzeyi",
   "next.logs.filter.preset.default": "Varsayılan",
   "next.logs.filter.preset.download": "İndirme hata ayıklama",
@@ -700,7 +664,6 @@ export const nextTr: LocaleDictionary = {
   "next.logs.filter.apply": "Uygula",
   "next.logs.filter.note": "Yeniden başlatmaya kadar",
   "next.logs.filter.failed": "Günlük düzeyi değiştirilemedi: {{error}}",
-  "next.system.note": "çalışma ortamı, donanım ve depolama",
   "next.system.usedOf": "{{used}} / {{total}}",
   "next.system.copyFailed": "Panoya kopyalanamadı.",
   "next.system.copied": "Kopyalandı",
@@ -709,7 +672,6 @@ export const nextTr: LocaleDictionary = {
   "next.system.downloadDiagnostics": "Tanılamayı indir",
   "next.system.collectedAt": "toplanma zamanı: {{time}}",
   "next.system.unavailable": "Sistem bilgisi kullanılamıyor",
-  "next.system.loadingBody": "Hizmetin çalışma bilgileri okunuyor.",
   "next.system.software": "Yazılım",
   "next.system.softwareNote": "v{{version}} · {{uptime}} süredir çalışıyor",
   "next.system.version": "Sürüm",
@@ -717,7 +679,6 @@ export const nextTr: LocaleDictionary = {
   "next.system.operatingSystem": "İşletim sistemi",
   "next.system.database": "Veritabanı",
   "next.system.compute": "İşlem gücü",
-  "next.system.computeNote": "çözücü ve CPU",
   "next.system.decoderTier": "Çözücü katmanı",
   "next.system.simd": "Algılanan SIMD",
   "next.system.noneDetected": "hiçbiri algılanmadı",
@@ -726,19 +687,16 @@ export const nextTr: LocaleDictionary = {
   "next.system.cpuQuota": "Konteyner CPU kotası",
   "next.system.notLimited": "Sınırsız",
   "next.system.memory": "Bellek",
-  "next.system.memoryNote": "ana makine ve konteyner",
   "next.system.totalMemory": "Toplam bellek",
   "next.system.availableAtStartup": "Başlangıçta kullanılabilir",
   "next.system.containerLimit": "Konteyner sınırı",
   "next.system.effectiveLimit": "Geçerli sınır",
   "next.system.articleCache": "Kullanılan makale önbelleği",
   "next.system.primaryStorage": "Birincil depolama",
-  "next.system.primaryStorageNote": "başlangıçta ölçüldü",
   "next.system.filesystem": "Dosya sistemi",
   "next.system.storageClass": "Depolama sınıfı",
   "next.system.randomRead": "Rastgele okuma ölçümü",
   "next.system.volumes": "Birimler",
-  "next.system.volumesNote": "bu sayfa yüklendiğindeki yazma hızı",
   "next.system.volumeNotMeasured": "ölçülmedi",
   "next.system.volumeTakes": "kaldırabildiği: {{rate}}",
   "next.system.volumeWriting": "yazılıyor: {{rate}}",
@@ -747,13 +705,10 @@ export const nextTr: LocaleDictionary = {
   "next.system.volumeBufferedOf": "arabellekte {{size}} / {{limit}}",
   "next.system.noVolumes": "Henüz hiçbir şey yazılmadı.",
   "next.system.configuredStorage": "Yapılandırılmış depolama",
-  "next.system.configuredStorageNote":
-    "dışa aktarılan raporlarda yollar gizlenir",
   "next.system.noStorage": "Henüz yapılandırılmış depolama konumu yok.",
   "next.system.storageFallback": "depolama",
   "next.settings.panel.general": "Genel",
   "next.settings.panel.servers": "Sağlayıcılar",
-  "next.settings.panel.serversNote": "öncelik sırasıyla denenir",
   "next.settings.panel.shares": "SMB paylaşımları",
   "next.settings.panel.security": "Güvenlik",
   "next.settings.panel.rss": "RSS",
@@ -765,17 +720,9 @@ export const nextTr: LocaleDictionary = {
   "next.settings.panel.scriptJobs": "İşler",
   "next.settings.panel.secrets": "Gizli değerler",
   "next.secrets.secret": "Gizli değer",
-  "next.secrets.note":
-    "Bir değer kendi adı altında şifreli tutulur ve bir daha asla gösterilmez. Betik girdileri gizli değere adıyla bağlanır; burada değiştirmek, onu bağlayan her işte değiştirir.",
   "next.secrets.name": "Ad",
-  "next.secrets.nameHelp":
-    "Betik girdilerinin bu gizli değeri nasıl seçtiği. Büyük/küçük harf ayrımı olmadan benzersiz.",
   "next.secrets.nameInvalid": "Gizli değere en fazla 128 baytlık bir ad verin.",
   "next.secrets.value": "Değer",
-  "next.secrets.valueHelp":
-    "Şifreli saklanır. Kaydedildikten sonra bir daha asla gösterilmez.",
-  "next.secrets.valueKeepHelp":
-    "Kayıtlı değeri tutmak için boş bırakın ya da değiştirmek için yenisini yazın.",
   "next.secrets.valueSaved": "Kaydedildi · tutmak için boş bırakın",
   "next.secrets.valueRequired": "Tutulacak değeri yazın.",
   "next.secrets.usedBy": "Kullanan",
@@ -792,7 +739,6 @@ export const nextTr: LocaleDictionary = {
   "next.settings.panel.scriptRuns": "Çalıştırmalar",
   "next.settings.panel.watchFolder": "İzlenen klasör",
   "next.settings.panel.torrents": "Torrentler",
-  "next.settings.panel.torrentsNote": "gönderim ve bağlantı",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Yedekleme",
   "next.settings.beta": "Beta",
@@ -803,7 +749,6 @@ export const nextTr: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Aç: {{panel}}",
   "next.settings.searchOpenNow": "Şimdi aç",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
-  "next.settings.searchLoadingBody": "Tüm ayar panellerinde aranıyor.",
   "next.settings.revert": "Geri al",
   "next.settings.discard": "Değişiklikleri sil",
   "next.settings.keepEditing": "Düzenlemeye devam et",
@@ -811,39 +756,21 @@ export const nextTr: LocaleDictionary = {
   "next.settings.saved": "Kaydedildi",
   "next.settings.saveFailed": "Bu ayarlar kaydedilemedi.",
   "next.settings.noPanel": "Böyle bir ayar paneli yok",
-  "next.settings.noPanelBody": "Gezinmedeki ayarlar listesinden birini seçin.",
-  "next.settings.loadingBody": "Bu ayarlar alınıyor.",
   "next.settings.nothingHere": "Burada yapılandırılacak bir şey yok",
   "next.settings.noMatch": "“{{search}}” ile eşleşen ayar yok",
-  "next.settings.nothingHereBody": "Bu panelde henüz ayar yok.",
-  "next.settings.noMatchBody":
-    "Başka bir terim deneyin ya da bu sayfayı görmek için aramayı temizleyin.",
   "next.settings.nothingConfigured": "Henüz bir şey yapılandırılmadı.",
   "next.general.duplicateAction.accept": "Kabul et",
   "next.general.duplicateAction.warn": "Uyar",
   "next.general.duplicateAction.pause": "Duraklat",
   "next.general.duplicateAction.block": "Engelle",
   "next.general.duplicate.strictActive": "Aynı sürüm, zaten burada",
-  "next.general.duplicate.strictActiveHelp":
-    "Şu anda indirilen veya başarıyla bitmiş birebir aynı NZB.",
   "next.general.duplicate.strictFailed": "Aynı sürüm, daha önce başarısız",
-  "next.general.duplicate.strictFailedHelp":
-    "Önceki denemesi başarısız olmuş veya iptal edilmiş birebir aynı NZB.",
   "next.general.duplicate.layoutActive": "Aynı makale düzeni, zaten burada",
-  "next.general.duplicate.layoutActiveHelp":
-    "Etkin veya bitmiş bir işle aynı makaleleri içeren farklı bir NZB.",
   "next.general.duplicate.layoutFailed":
     "Aynı makale düzeni, daha önce başarısız",
-  "next.general.duplicate.layoutFailedHelp":
-    "Başarısız bir denemeyle aynı makaleleri içeren farklı bir NZB.",
   "next.general.duplicate.articleSet": "Örtüşen makale kümesi",
-  "next.general.duplicate.articleSetHelp":
-    "Weaver'ın daha önce gördüğü bir şeyle kısmi örtüşme.",
   "next.general.duplicate.normalizedName": "Aynı normalleştirilmiş ad",
-  "next.general.duplicate.normalizedNameHelp":
-    "Büyük/küçük harf, boşluklar ve etiketler atıldığında adı eşleşen bir sürüm.",
   "next.general.language": "Dil",
-  "next.general.languageHelp": "Yalnızca bu tarayıcıya uygulanır.",
   "next.shell.theme": "Tema",
   "next.shell.docs": "Belgeler",
   "next.shell.social": "Sosyal",
@@ -881,7 +808,6 @@ export const nextTr: LocaleDictionary = {
   "next.general.interface": "Arayüz",
   "next.general.updates": "Güncellemeler",
   "next.general.checkForUpdates": "Güncellemeleri denetle",
-  "next.general.checkForUpdatesHelp": "Weaver altı saatte bir yeni sürüm arar.",
   "next.general.checkNow": "Şimdi denetle",
   "next.general.defaultApp": ".nzb dosyaları için varsayılan uygulama",
   "next.general.defaultAppTorrents":
@@ -897,8 +823,6 @@ export const nextTr: LocaleDictionary = {
   "next.general.attempts": "deneme",
   "next.general.propagationDelay": "Yayılma gecikmesi",
   "next.general.maxConcurrentNzbs": "En fazla eşzamanlı NZB",
-  "next.general.maxConcurrentNzbsHelp":
-    "Başlangıçtan onarım, çıkarma ve son tamamlanmaya kadar Usenet NZB sayısını sınırlar. Tüm sağlayıcılar arasında paylaşılır.",
   "next.status.wait.nzb_slot": "NZB yuvası bekleniyor",
   "next.status.wait.disk_space": "Disk alanı az",
   "next.status.wait.disk_space_need":
@@ -934,18 +858,10 @@ export const nextTr: LocaleDictionary = {
     "Diske yazılıyor: {{volume}} üzerinde yazılacak {{left}} kaldı",
   "next.attention.slowDisk": "Hedef disk yavaş: {{rate}} hızında yazıyor",
   "next.attention.slowDiskUnmeasured": "Hedef disk yavaş",
-  "next.general.propagationDelayHelp":
-    "Her makalenin sunuculara ulaşması için yeni bir NZB'yi başlatmadan önce bu kadar bekletin.",
   "next.general.seconds": "saniye",
   "next.general.srrdb": "SRRDB sürüm araması",
-  "next.general.srrdbHelp":
-    "Adı gizlenmiş arşiv üyeleri için bir sürüm adını kurtarmak üzere herkese açık SRRDB dizinine yalnızca CRC32 sağlama toplamlarını gönderir.",
   "next.general.unacceptableExtensions": "Kabul edilmeyen uzantılar",
-  "next.general.unacceptableExtensionsHelp":
-    "Virgülle ayrılmış. Bunlardan birini içeren bitmiş bir indirmeye ne olacağını aşağıdaki işlem belirler.",
   "next.general.unwantedExtensionAction": "İstenmeyen uzantı işlemi",
-  "next.general.unwantedExtensionActionHelp":
-    "Listedeki bir dosya asla arşiv olarak açılmaz. İşi başarısız say indirmeyi reddeder; yalnızca istenmeyen dosyaları sil bu dosyaları kaldırır ve kalanını kısmi olarak teslim eder.",
   "next.general.unwantedExtensionAction.fail": "İşi başarısız say",
   "next.general.unwantedExtensionAction.delete":
     "Yalnızca istenmeyen dosyaları sil",
@@ -958,22 +874,12 @@ export const nextTr: LocaleDictionary = {
   "next.archivePasswords.file": "Parola dosyası",
   "next.archivePasswords.password": "Arşiv parolası",
   "next.general.storage": "Depolama",
-  "next.general.dataDirHelp":
-    "Hizmet başlarken belirlenir; veritabanı ve varsayılan klasörler buradadır.",
   "next.general.workingDir": "Çalışma dizini",
-  "next.general.workingDirHelp":
-    "İndirmelerin son işlemden önce birleştirildiği yer. Boş bırakılırsa veri dizini kullanılır.",
   "next.general.completeDir": "Tamamlananlar dizini",
-  "next.general.completeDirHelp":
-    "Kendi hedefi olmayan bir kategori burada bir klasör alır.",
   "next.general.cleanup": "Açtıktan sonra temizle",
-  "next.general.cleanupHelp":
-    "Bir sürüm başarıyla açıldıktan sonra arşivleri ve onarım dosyalarını sil.",
   "next.general.deleteFailedJobFiles":
     "Bakım sırasında başarısız işlerin eksik dosyalarını sil",
   "next.general.historyRetentionDays": "Geçmiş saklama süresi (gün)",
-  "next.general.historyRetentionDaysHelp":
-    "Daha eski kayıtlar geçmişten çıkar; dosyaları diskte kalır. 0 geçmişi sonsuza dek tutar.",
   "next.general.days": "gün",
   "next.historyArchive.action": "Arşivle",
   "next.historyArchive.title": "Arşivle",
@@ -1004,8 +910,6 @@ export const nextTr: LocaleDictionary = {
   "next.historyArchive.outcome.FAILED": "Başarısız",
   "next.historyArchive.outcome.NOT_FINISHED": "Bitmedi",
   "next.general.duplicates": "Yinelenenler",
-  "next.general.duplicatesNote":
-    "yeni bir NZB, Weaver'ın gördüğü bir şeyle eşleştiğinde ne olacağı",
   "next.weekday.mon": "Pazartesi",
   "next.weekday.tue": "Salı",
   "next.weekday.wed": "Çarşamba",
@@ -1049,18 +953,12 @@ export const nextTr: LocaleDictionary = {
   "next.schedules.schedule": "Zamanlama",
   "next.schedules.remove": "Zamanlamayı kaldır",
   "next.schedules.when": "Ne zaman",
-  "next.schedules.daysHelp":
-    "Her gün çalışması için hiçbir günü işaretlemeyin.",
   "next.schedules.whatHappens": "Ne olacak",
-  "next.schedules.speedLimitHelp": "Saniyede mebibayt.",
-  "next.schedules.labelHelp":
-    "İsteğe bağlı. Tabloda gösterilir; böylece iki kayıt tek bir zaman aralığı olarak okunur.",
   "next.schedules.labelPlaceholder": "Yoğun olmayan saat başlangıcı",
   "next.schedules.enabled": "Etkin",
   "next.schedules.removeBody":
     "Kuyruk şu anki durumunda kalır; başka hiçbir şey değişmez.",
   "next.categories.nameRequired": "Kategorinin bir adı olmalı.",
-  "next.categories.note": "boş hedef, tamamlananlar klasörü demektir",
   "next.categories.name": "Ad",
   "next.categories.destination": "Hedef",
   "next.categories.aliases": "Diğer adları",
@@ -1068,14 +966,7 @@ export const nextTr: LocaleDictionary = {
   "next.categories.add": "Kategori ekle",
   "next.categories.category": "Kategori",
   "next.categories.remove": "Kategoriyi kaldır",
-  "next.categories.nameHelp":
-    "Kuyruğun, kenar çubuğunun ve indeksleyicinizin bu kategoriye verdiği ad.",
-  "next.categories.destinationHelp":
-    "Şunu kullanmak için boş bırakın: {{path}}.",
-  "next.categories.completedFolder": "tamamlananlar klasörü",
   "next.categories.namePlaceholder": "<ad>",
-  "next.categories.aliasesHelp":
-    "Bir indeksleyicinin bu ad yerine gönderebileceği, virgülle ayrılmış adlar.",
   "next.categories.removeBody":
     "“{{name}}” altında dosyalanmış indirmeler klasörlerini korur; yenileri bunun yerine tamamlananlar klasörüne gider.",
   "next.watchFolder.polling": "Yoklama",
@@ -1084,18 +975,10 @@ export const nextTr: LocaleDictionary = {
     "İzleyiciyi açmadan önce bir klasör seçin.",
   "next.watchFolder.saveFailed": "İzlenen klasör kaydedilemedi.",
   "next.watchFolder.watching": "İzleme",
-  "next.watchFolder.watchingHelp":
-    "Canlı, dosya sistemi olaylarını kullanır; yoklama klasörü bir zamanlayıcıyla yeniden okur. Ağ paylaşımları genellikle yoklama gerektirir.",
   "next.watchFolder.folder": "Klasör",
-  "next.watchFolder.folderHelp":
-    "Buraya bırakılan her .nzb kuyruğa alınır ve sonra kenara taşınır.",
   "next.watchFolder.pollInterval": "Yoklama aralığı",
   "next.watchFolder.settleTime": "Durulma süresi",
-  "next.watchFolder.settleTimeHelp":
-    "Bir dosya değişmeyi bıraktıktan sonra okumadan önce bu kadar bekle; böylece yarım yazılmış bir NZB asla kuyruğa alınmaz.",
   "next.watchFolder.categoryFromSubfolder": "Kategoriyi alt klasörden al",
-  "next.watchFolder.categoryFromSubfolderHelp":
-    "watch/tv içindeki bir dosya tv kategorisiyle kuyruğa alınır.",
   "next.watchFolder.pauseScanning": "Taramayı duraklat",
   "next.watchFolder.lastScan": "Son tarama",
   "next.watchFolder.lastScanNote":
@@ -1134,18 +1017,14 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.type": "Tür",
   "next.proxies.endpoint": "Uç nokta",
   "next.proxies.host": "Ana makine",
-  "next.proxies.endpointHelp":
-    "Yapıştırılan bir Endpoint = host:port satırı da burada çalışır.",
   "next.proxies.port": "Bağlantı noktası",
   "next.proxies.timeout": "Zaman aşımı",
   "next.proxies.enabled": "Etkin",
-  "next.proxies.storedKeep": "Kayıtlı. Korumak için boş bırakın.",
   "next.proxies.optional": "İsteğe bağlı.",
   "next.proxies.privateKey": "Özel anahtar",
   "next.proxies.peerPublicKey": "Eşin ortak anahtarı",
   "next.proxies.presharedKey": "Önceden paylaşılan anahtar",
   "next.proxies.addresses": "Arabirim adresleri",
-  "next.proxies.addressesHelp": "Her satıra bir tane, örneğin 10.6.0.2/32.",
   "next.dns.needsServer": "En az bir DNS sunucusu ekleyin.",
   "next.proxies.resolvedBy": "Çözümleyen",
   "next.dns.who": "Kim yanıtlar",
@@ -1163,8 +1042,6 @@ export const nextTr: LocaleDictionary = {
   "next.dns.trust.AS_SENT": "DNSSEC kapalı",
   "next.dns.trust.VALIDATE": "DNSSEC açık",
   "next.dns.tooMany": "En fazla {{count}} DNS sunucusu tutun.",
-  "next.dns.orderHelp":
-    "Sunuculara bu sırayla, en üstteki önce olmak üzere sorulur. En fazla {{count}}.",
   "next.dns.badAddress":
     "DNS sunucusu {{number}} için bir IP adresi gerekir; bağlantı noktası yalnızca olağan olan değilse yazılır.",
   "next.dns.badUrl":
@@ -1174,20 +1051,10 @@ export const nextTr: LocaleDictionary = {
   "next.dns.badTlsName":
     "DNS sunucusu {{number}} için girilen TLS adı geçerli bir ana makine adı değil.",
   "next.dns.title": "DNS",
-  "next.dns.note":
-    "Kayıtlı DNS sunucu listeleri ve profilleri. Bir proksi adı profili, adresi bir ad olan proksiyi bulur ve proksinin düzenleyicisinde seçilir. Her rota, kendi düzenleyicisinde seçilen bir rota profilini izler. Bir değişiklik sonraki sorgudan itibaren uygulanır.",
   "next.dns.who.SYSTEM": "Sistem",
   "next.dns.who.WEAVER": "Weaver",
   "next.dns.who.HOST": "Ana makine",
-  "next.dns.nameWhoHelp.SYSTEM":
-    "Bu proksiyi ana makine sorgular. Bir zincir içinde, onu taşıyan proksi sorgular.",
   "next.dns.profiles.hostName": "Ana makine",
-  "next.dns.whoHelp.SYSTEM":
-    "Ana makinenin kendi çözümleyicisi, herhangi bir program için yapacağı gibi yanıtlar.",
-  "next.dns.whoHelp.PROXY":
-    "Ad SOCKS5, HTTP ve SSH proksilerine iletilir. WireGuard proksisinin kendi DNS sunucularına tünel üzerinden sorulur.",
-  "next.dns.whoHelp.WEAVER":
-    "Weaver, kayıtlı bir listedeki sunuculara sırayla sorar.",
   "next.dns.list": "Sunucu listesi",
   "next.dns.listChoose": "Bir liste seçin",
   "next.dns.listNew": "Yeni liste",
@@ -1195,11 +1062,7 @@ export const nextTr: LocaleDictionary = {
   "next.dns.transit": "Geçiş yolu",
   "next.dns.transit.EGRESS": "Çıkış üzerinden",
   "next.dns.transit.PROXY": "Proksi üzerinden",
-  "next.dns.transitHelp":
-    "Proksi üzerinden, kolun etkin proksisinin son atlaması üzerinden sorar. Proksisi olmayan bir kol veya basamak kendi çıkışından sorar.",
   "next.dns.systemFallback": "Proksisi olmayan kolda sisteme sor",
-  "next.dns.systemFallbackHelp":
-    "Kapalı: doğrudan kolu veya doğrudan yedeği olan bir rota bu profili kullanamaz.",
   "next.dns.systemFallbackOn": "Proksi kullanılmayan yerde sistem",
   "next.dns.routeNeedsWireGuard":
     "Burada yalnızca bir WireGuard proksisinin yanıtları doğrulanabilir; bu yüzden bu rotanın her kolu bir WireGuard proksisinde bitmeli, doğrudan kol veya doğrudan yedek olmamalı.",
@@ -1244,8 +1107,6 @@ export const nextTr: LocaleDictionary = {
     "“{{name}}” DNS profili silinsin mi? Bir rotanın hâlâ izlediği profil silinemez.",
   "next.dns.profiles.nameRequired": "Profile bir ad verin.",
   "next.dns.profiles.builtIn": "Yerleşik",
-  "next.dns.nameWhoHelp.WEAVER":
-    "Weaver, kayıtlı bir listedeki sunuculara çıkıştan sırayla sorar.",
   "next.dns.nameProfiles.deleteBody":
     "“{{name}}” DNS profili silinsin mi? Bir proksinin hâlâ kullandığı profil silinemez.",
   "next.dns.nameProfiles.add": "Proksi adı profili ekle",
@@ -1268,18 +1129,11 @@ export const nextTr: LocaleDictionary = {
   "next.dns.test.ownWire": "bu satırın kullandığı protokol",
   "next.dns.test.signaturesValidated": "İmzalar doğrulandı",
   "next.proxies.tunnelDns": "DNS sunucuları",
-  "next.proxies.tunnelDnsHelp":
-    "Tünelin kendi DNS sunucuları, her satıra bir IP adresi. Bir rotanın DNS profili yanıtı proksiye bıraktığında bunlar yanıtlar.",
   "next.proxies.tunnelDnsBad": "Tünel DNS sunucuları IP adresi olmalıdır.",
   "next.proxies.dnsProfileNumber": "DNS profili #{{id}}",
   "next.proxies.dnsProfileDetail": "Bulan profil: {{name}}",
-  "next.proxies.dnsProfileHelp":
-    "Bu proksinin adresi bir ad olduğunda adresi sorgulamak için kullanılır.",
   "next.proxies.dnsProfile": "Bu proksiyi bulan profil",
-  "next.proxies.mtuHelp": "Boş bırakılırsa {{value}} kullanılır.",
   "next.proxies.keepalive": "Canlı tutma",
-  "next.proxies.keepaliveHelp":
-    "Boş bırakılırsa {{seconds}} saniye kullanılır; 0 kapatır.",
   "next.proxies.natpmp": "NAT-PMP bağlantı noktası yönlendirme",
   "next.proxies.forwardedPort": "Yönlendirilen bağlantı noktası",
   "next.proxies.i2pMode": "Yönlendirici",
@@ -1356,14 +1210,10 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pOutboundVariance": "Giden atlama sapması",
   "next.proxies.username": "Kullanıcı adı",
   "next.proxies.password": "Parola",
-  "next.proxies.sshKeyHelp":
-    "Ed25519 veya ML-DSA (ssh-mldsa44-ed25519) anahtarları.",
   "next.proxies.passphrase": "Anahtar parolası",
   "next.proxies.connection": "Bağlantı",
   "next.proxies.tunnel": "Tünel",
   "next.proxies.credentials": "Kimlik bilgileri",
-  "next.proxies.secretsNote":
-    "gizli değerler yalnızca yazılabilir olarak saklanır",
   "next.proxies.lastTest": "Son test",
   "next.proxies.empty": "Proksi yok. Sağlayıcılar doğrudan bağlanır.",
   "next.proxies.add": "Proksi ekle",
@@ -1408,22 +1258,14 @@ export const nextTr: LocaleDictionary = {
     "Anahtara, onu kullanacak şeyin adını verin.",
   "next.security.keyCreateFailed": "Anahtar oluşturulamadı.",
   "next.security.listenAddress": "Dinleme adresi",
-  "next.security.listenHelp":
-    "Weaver varsayılan olarak yalnızca bu makinenin ulaşabildiği 127.0.0.1 adresinde yanıt verir. Tüm arabirimler için 0.0.0.0 kullanın. Bir sonraki yeniden başlatmada etkili olur.",
   "next.security.listenPinnedHelp":
     "Weaver ortamındaki {{variable}} tarafından sabitlendi; bunun yerine dağıtımınızda değiştirin.",
   "next.security.listenPlaceholder": "{{address}} (varsayılan)",
   "next.security.browserAccess": "Tarayıcı erişimi",
   "next.security.accessPinnedHelp":
     "Weaver ortamındaki {{variable}} tarafından yönetiliyor.",
-  "next.security.accessHelp":
-    "Web arayüzünü oturum açmadan kimlerin kullanabileceği.",
   "next.security.trustedNetworks": "Güvenilir ağlar",
-  "next.security.trustedNetworksHelp":
-    "Her satıra bir CIDR. Bu aralıklardaki tarayıcılar oturum açmayı atlar.",
   "next.security.mcpEnabled": "MCP sunucusuna izin ver",
-  "next.security.mcpEnabledHelp":
-    "API anahtarı olan ajanların /mcp adresinde operatör becerilerinin işlemlerini çalıştırmasına izin verir.",
   "next.security.signIn": "Oturum açma",
   "next.security.signedInAs": "oturum açan: {{name}}",
   "next.security.notConfigured": "yapılandırılmadı",
@@ -1435,7 +1277,6 @@ export const nextTr: LocaleDictionary = {
   "next.security.setUpLogin": "Oturum açmayı ayarla",
   "next.security.networkAccess": "Ağ erişimi",
   "next.security.apiKeys": "API anahtarları",
-  "next.security.keysNote": "yalnızca oluşturuldukları anda bir kez gösterilir",
   "next.security.name": "Ad",
   "next.security.scope": "Kapsam",
   "next.security.created": "Oluşturulma",
@@ -1457,11 +1298,8 @@ export const nextTr: LocaleDictionary = {
   "next.security.newPassword": "Yeni parola",
   "next.security.repeatNewPassword": "Yeni parolayı tekrarlayın",
   "next.security.newKey": "Yeni API anahtarı",
-  "next.security.newKeyNote": "yalnızca bir kez göreceksiniz",
   "next.security.createKey": "Anahtar oluştur",
   "next.security.key": "Anahtar",
-  "next.security.scopeHelp":
-    "Okuma kuyruğu görür; Denetim iş ekleyip kaldırabilir; Yönetici ayarları değiştirebilir.",
   "next.security.keyCreated": "API anahtarı oluşturuldu",
   "next.security.copied": "Kopyalandı",
   "next.security.copyFailed": "Kopyalanamadı; Ctrl+C veya ⌘C tuşlarına basın",
@@ -1480,7 +1318,6 @@ export const nextTr: LocaleDictionary = {
     "“{{name}}” anahtarını hâlâ kullanan her şey hemen çalışmayı bırakacak.",
   "next.security.thisKey": "bu anahtar",
   "next.security.checkTitle": "Parolanızı onaylayın",
-  "next.security.checkNote": "15 dakikada bir sorulur",
   "next.security.checkCancel": "İptal",
   "next.security.checkContinue": "Devam",
   "next.security.checking": "Denetleniyor…",
@@ -1489,7 +1326,6 @@ export const nextTr: LocaleDictionary = {
   "next.security.checkFailed": "Bu parola doğru değil.",
   "next.security.checkUnreachable":
     "Parolayı denetlemek için Weaver'a ulaşılamadı.",
-  "next.security.passwordHelp": "Parolayı değiştirmek tüm oturumları kapatır.",
   "next.security.signOutEverywhere": "Her yerde oturumu kapat",
   "next.security.signOutEverywhereTitle": "Tüm tarayıcılarda oturumu kapat",
   "next.security.signOutEverywhereBody":
@@ -1500,19 +1336,11 @@ export const nextTr: LocaleDictionary = {
   "next.security.listenPending":
     "Weaver hâlâ bu adreste; kaydedilen adres bir sonraki yeniden başlatmada uygulanır.",
   "next.security.rememberedNetworks": "Hatırlanan oturum ağları",
-  "next.security.rememberedNetworksHelp":
-    "Bu aralıklardaki tarayıcılar oturum açarken Bu tarayıcıyı hatırla seçeneğini işaretleyebilir. Her satıra bir CIDR; herhangi bir istemciye izin vermek için boş bırakın.",
   "next.security.trustedProxies": "Güvenilir proksiler",
-  "next.security.trustedProxiesHelp":
-    "Yönlendirme başlıklarına yalnızca bu adreslerden veya CIDR'lardan gelirse güvenilir. Yalnızca dağıtımınızın çalıştırdığı proksileri listeleyin.",
   "next.security.thisBrowser": "Bu tarayıcı",
-  "next.security.connectionHelp":
-    "Bağlantının karşı uç adresi ve Weaver'ın bundan çözümlediği istemci adresi.",
   "next.security.headersIgnored": "Yönlendirme başlıkları yok sayıldı.",
   "next.security.unknown": "bilinmiyor",
   "next.security.draft": "Taslak",
-  "next.security.draftHelp":
-    "Kaydedilmemiş değişikliklerin sonucu; siz yazarken Weaver tarafından denetlenir.",
   "next.security.draftResolves":
     "Hatırlanan oturumların ağları: {{networks}}; güvenilir proksiler: {{proxies}}.",
   "next.security.anyClient": "herhangi bir istemci",
@@ -1542,37 +1370,22 @@ export const nextTr: LocaleDictionary = {
     "Geri yükleme hazır · geçmişte {{count}} indirme · uygulamak için Weaver'ı yeniden başlatın",
   "next.backup.restored.one": "Geçmişten {{count}} indirme geri yüklendi",
   "next.backup.restored.other": "Geçmişten {{count}} indirme geri yüklendi",
-  "next.backup.theDataDirectory": "veri dizini",
   "next.backup.archive": "Arşiv",
-  "next.backup.archiveHelp":
-    "Bu veya başka bir makinede bir yedeklemenin ürettiği .enc dosyası.",
   "next.backup.noFile": "dosya seçilmedi",
   "next.backup.chooseFile": "Dosya seç",
   "next.backup.password": "Parola",
-  "next.backup.dataDirHelp":
-    "Geri yüklenen veritabanı ve durumun bu makinede yazılacağı yer.",
   "next.backup.intermediateDir": "Ara dizin",
-  "next.backup.blankUses": "Boş bırakılırsa {{path}} kullanılır.",
   "next.backup.readTheArchive": "Arşivi oku",
-  "next.backup.readTheArchiveHelp":
-    "Weaver arşivi denetler ve geri yüklemenin ne yapacağını, yapmadan önce bildirir.",
   "next.backup.checking": "denetleniyor…",
   "next.backup.restoreAvailable": "geri yükleme kullanılabilir",
   "next.backup.restoreUnavailable": "geri yükleme kullanılamıyor",
   "next.backup.readArchive": "Arşivi oku",
   "next.backup.restore": "Geri yükle",
-  "next.backup.restoreHelp":
-    "Bu makinenin ayarlarını, sağlayıcılarını, kategorilerini ve geçmişini arşivdekilerle değiştirir.",
   "next.backup.restoreFromArchive": "Arşivden geri yükle",
-  "next.backup.exportNote":
-    "ayarlar, sağlayıcılar, kategoriler, zamanlamalar ve geçmiş",
-  "next.backup.passwordHelp":
-    "Arşiv bununla şifrelenir. Weaver bunu sizin için kurtaramaz.",
   "next.backup.confirmPassword": "Parolayı onaylayın",
   "next.backup.stagedRestore": "Hazırlanan geri yükleme",
   "next.backup.waitingRestart": "Yeniden başlatma bekleniyor",
   "next.backup.lastAttemptFailed": "Son deneme başarısız oldu",
-  "next.backup.restoreNote": "hizmetin bir sonraki başlangıcında uygulanır",
   "next.backup.holds": "Bu arşivin içeriği",
   "next.backup.keyIncompatibleNote": "anahtar uyumlu değil",
   "next.backup.taken": "Alınma",
@@ -1603,11 +1416,7 @@ export const nextTr: LocaleDictionary = {
   "next.postProcessing.execution": "Çalıştırma",
   "next.postProcessing.strictOn": "sıkı güvenlik açık",
   "next.postProcessing.runScripts": "Betikleri çalıştır",
-  "next.postProcessing.runScriptsHelp":
-    "Bu kapalıyken Weaver betikleri bulur ama hiçbirini çalıştırmaz.",
   "next.postProcessing.concurrency": "Eşzamanlı betikler",
-  "next.postProcessing.concurrencyHelp":
-    "Tüm indirmeler ve olaylar genelinde aynı anda kaç betiğin çalışabileceği. Bir indirmenin kendi betikleri yine de birbiri ardına çalışır.",
   "next.postProcessing.grace": "Sonlandırma bekleme süresi",
   "next.postProcessing.interpreters": "Yorumlayıcılar",
   "next.scriptRuntime.autoUpdate": "Otomatik güncelleme",
@@ -1646,14 +1455,8 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Bu sürüm sunulmuyor.",
   "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
     "Veri dizini okunamadı veya yazılamadı.",
-  "next.postProcessing.interpretersNote":
-    "boş bırakılırsa hizmetin PATH'indeki kullanılır",
   "next.postProcessing.directory": "Betik dizini",
-  "next.postProcessing.directoryNote":
-    "hizmetin kendi dosya sisteminden okunur",
   "next.postProcessing.directoryLabel": "Dizin",
-  "next.postProcessing.directoryHelp":
-    "Betikler burada bulunur. Weaver onları asla yüklemez, düzenlemez veya silmez.",
   "next.postProcessing.change": "Değiştir",
   "next.postProcessing.script": "Betik",
   "next.postProcessing.timeout": "Zaman aşımı",
@@ -1673,20 +1476,10 @@ export const nextTr: LocaleDictionary = {
   "next.postProcessing.changeDirBody":
     "Yeni dizindeki bir ad, bağlanmış olan betik olmayabileceği için tüm betik işleri kapatılır. İçlerinde kayıtlı her şey korunur. Diskteki hiçbir dosyaya dokunulmaz.",
   "next.postProcessing.events": "Olay betikleri ve çıktı saklama",
-  "next.postProcessing.eventsNote":
-    "bir indirmenin kuyruk olayları birer birer çalışır",
   "next.postProcessing.eventTimeout": "Varsayılan olay zaman aşımı",
-  "next.postProcessing.eventTimeoutHelp":
-    "Kuyruk, tarama, zamanlama veya akış için bir betik işinin kendi zaman aşımı yoksa kullanılır.",
   "next.postProcessing.fileEventInterval": "Dosya olayı aralığı",
-  "next.postProcessing.fileEventIntervalHelp":
-    "Bir indirme için dosya olayları arasındaki en kısa süre. 0 sınırlamaz; -1 kapatır. Doğrudan depolanan bir indirmede betiğin inceleyeceği bir arşiv dosyası olmayabilir.",
   "next.postProcessing.outputRuns": "İndirme başına saklanan çalıştırma",
-  "next.postProcessing.outputRunsHelp":
-    "Her indirme ve her tarama, zamanlama veya akış için en yeni çalıştırmalardan kaçının tutulacağı.",
   "next.postProcessing.outputFailedRuns": "Başarısız çalıştırmaları sakla",
-  "next.postProcessing.outputFailedRunsHelp":
-    "Hataların incelenebilir kalması için her indirmede bu sayının ötesinde tutulan başarısız çalıştırmalar.",
   "next.postProcessing.outputLoweringDeletes":
     "Bunu düşürmek, kaydettiğiniz anda tüm indirmelerin eski çalıştırmalarını siler.",
   "next.postProcessing.outputTruncatedChip": "Kırpıldı",
@@ -1696,22 +1489,14 @@ export const nextTr: LocaleDictionary = {
   "next.postProcessing.kindFeed": "Akış",
   "next.postProcessing.kindRule": "Kural",
   "next.postProcessing.instances": "İşler",
-  "next.postProcessing.instancesNote":
-    "tüm kategoriler için olan işler, bir kategorinin kendi işlerinden önce çalışır",
-  "next.postProcessing.instancesNoteOnlyWithout":
-    "tüm kategoriler için olan işler yalnızca kategorinin kendi işi yoksa çalışır",
   "next.postProcessing.noInstances": "Henüz iş yok.",
   "next.postProcessing.createInstance": "İş ekle",
   "next.postProcessing.chooseScript": "Bir betik seçin",
   "next.postProcessing.queueEvent": "Kuyruk olayı",
   "next.postProcessing.instanceName": "İş adı",
-  "next.postProcessing.instanceNameHelp":
-    "Boş bırakılırsa betiğin adı kullanılır.",
   "next.postProcessing.inputs": "Girdiler",
   "next.postProcessing.noInputs": "Bu işin girdisi yok.",
   "next.postProcessing.secret": "Gizli değer",
-  "next.postProcessing.secretLinkHelp":
-    "Ayarlar · Betikler · Gizli değerler bölümünden bağlanır. Betiğe değeri çalışırken verilir; burada asla gösterilmez.",
   "next.postProcessing.chooseSecret": "Bir gizli değer seçin",
   "next.postProcessing.noSecret": "Gizli değer yok",
   "next.postProcessing.createSecret": "Yeni gizli değer oluştur…",
@@ -1729,8 +1514,6 @@ export const nextTr: LocaleDictionary = {
     "Bu işte bu ada sahip bir girdi zaten var.",
   "next.postProcessing.runPolicy": "Nasıl çalışır",
   "next.postProcessing.categories": "Kategoriler",
-  "next.postProcessing.categoriesHelp":
-    "Yalnızca bu kategorilerdeki indirmeler için çalışır. Hiçbiri seçilmezse her kategori için çalışır.",
   "next.postProcessing.everyCategory": "Her kategori",
   "next.postProcessing.noCategories": "Tanımlı kategori yok",
   "next.postProcessing.runTimes": "Çalışma zamanları",
@@ -1738,10 +1521,6 @@ export const nextTr: LocaleDictionary = {
     "Bu işe bir çalışma saati verin ya da başlangıçta çalıştırmayı açın.",
   "next.postProcessing.runTimeInvalid":
     "{{time}} geçerli bir saat değil. SS:DD veya her saat için *:DD kullanın.",
-  "next.postProcessing.runModeHelp":
-    "Engelleyici iş, başka bir şey olmadan önce beklenir. Başlat ve unut işi başlatılır ve kendi kendine bitmeye bırakılır.",
-  "next.postProcessing.timeoutHelp":
-    "0 varsayılanı kullanır: son işlem betiği için bir gün, diğerleri için varsayılan olay zaman aşımı. En uzunu 7 gündür.",
   "next.postProcessing.timeoutDefault": "Varsayılan",
   "next.postProcessing.enabledFor": "{{name}} etkin",
   "next.postProcessing.headerDrift": "Girdiler betiğin başlığından farklı",
@@ -1752,8 +1531,6 @@ export const nextTr: LocaleDictionary = {
     "Kayıtlı değerler korunur, yeni girdiler varsayılan değerleriyle eklenir ve başlığın artık bildirmediği girdiler çıkarılır. Tetikleyici değişmez.",
   "next.postProcessing.reapplied": "Başlıktan yeniden uygulandı: {{name}}",
   "next.postProcessing.setUpFromHeader": "İşleri başlıktan kur",
-  "next.postProcessing.setUpFromHeaderHelp":
-    "Betik başlığında bildirilen ve henüz işi olmayan her tetikleyici için bir iş oluşturur.",
   "next.postProcessing.setUpDone.one": "{{count}} iş oluşturuldu: {{name}}",
   "next.postProcessing.setUpDone.other": "{{count}} iş oluşturuldu: {{name}}",
   "next.postProcessing.instanceCreated": "Oluşturuldu: {{name}}",
@@ -1762,39 +1539,30 @@ export const nextTr: LocaleDictionary = {
   "next.postProcessing.deleteTitle": "İşi sil",
   "next.postProcessing.deleteBody":
     "İş, akışlardaki yeriyle birlikte kaldırılır. Betik dosyasına dokunulmaz.",
-  "next.postProcessing.feedGroupNote": "bağlı olduğu akışlarda çalışır",
   "next.postProcessing.unconfinedChip": "Korumalı alan dışında",
   "next.postProcessing.sandbox": "Korumalı alan",
   "next.postProcessing.sandboxScripts": "Betikleri korumalı alanda çalıştır",
   "next.postProcessing.requireSandbox": "Korumalı alanı zorunlu kıl",
   "next.postProcessing.sandboxFolders": "Ek klasörler",
   "next.postProcessing.globalScriptsRun": "Genel betiklerin çalışması",
-  "next.postProcessing.globalScriptsRunHelp":
-    "Genel betik, kendi kategorisi olmayan bir iştir ve bir kategorinin kendi işlerinden önce çalışır. Bu ayar, kategorisinin betikleri olan bir indirme için de çalışıp çalışmayacağını belirler.",
   "next.postProcessing.globalAlways": "Her indirme için",
   "next.postProcessing.globalOnlyWithout":
     "Yalnızca kategorinin hiç betiği yoksa",
   "next.postProcessing.test": "Test et",
   "next.postProcessing.testTitle": "Test et: {{name}}",
-  "next.postProcessing.testNote":
-    "İş, kayıtlı haliyle uydurma girdilerle bir kez çalıştırılır. Betiğin istediği hiçbir şey uygulanmaz.",
   "next.postProcessing.testStarting": "Test başlatılıyor…",
   "next.postProcessing.testRunning": "Çalışıyor",
   "next.postProcessing.testGone": "Hizmette bu test çalıştırması artık yok.",
   "next.postProcessing.testInputs": "Benzetilmiş girdiler",
-  "next.postProcessing.testInputsNote":
-    "bu çalıştırma için uyduruldu · işin kendi girdileri dışarıda bırakıldı",
   "next.postProcessing.testArguments": "Bağımsız değişkenler",
   "next.postProcessing.testLog": "Çalıştırma günlüğü",
   "next.postProcessing.testLogWaiting": "Betik henüz bir şey yazdırmadı.",
   "next.postProcessing.testLogEmpty": "Betik hiçbir şey yazdırmadı.",
   "next.postProcessing.testCommands": "Betiğin istedikleri",
-  "next.postProcessing.testCommandsNote": "hiçbiri uygulanmadı",
   "next.postProcessing.testCommandsTruncated":
     "Betik burada gösterilenden fazlasını istedi.",
   "next.postProcessing.testAgain": "Yeniden çalıştır",
   "next.postProcessing.cancelTest": "Testi iptal et",
-  "next.scriptRuns.note": "önce en yeni",
   "next.scriptRuns.finished": "Bitiş",
   "next.scriptRuns.trigger": "Tetikleyici",
   "next.scriptRuns.instance": "Betik işi",
@@ -1836,15 +1604,8 @@ export const nextTr: LocaleDictionary = {
   "next.providers.port": "Bağlantı noktası",
   "next.providers.username": "Kullanıcı adı",
   "next.providers.password": "Parola",
-  "next.providers.passwordKeep": "Kayıtlı parolayı korumak için boş bırakın.",
   "next.providers.enabled": "Etkin",
-  "next.providers.killSwitchHelp":
-    "Bu sağlayıcıyı kapalı, test edilmemiş ve dışarı hiçbir şeye izin verilmeden kaydet. Rotasını Ağ altında ayarlayın, sonra burada etkinleştirin.",
-  "next.providers.priority": "Öncelik",
-  "next.providers.priorityHelp":
-    "Düşük sayılar önceliklidir. Aynı sayıdaki sağlayıcılar bant genişliğini paylaşır. Yüksek sayılar yalnızca önceki gruplar o makaleyi sağlayamadığında kullanılır; meşgul bağlantılar yedeğe geçişi tetiklemez.",
-  "next.providers.backfillServerHelp":
-    "Yalnızca ana sunucularda olmayan makaleleri tamamlar. Bir ana sunucu çalışmadığında veya kimlik bilgilerini reddettiğinde asla kullanılmaz.",
+  "next.providers.priority": "Öncelik (en düşük önce)",
   "next.providers.retention": "Saklama süresi",
   "next.providers.days": "gün",
   "next.providers.unlimitedSpeed": "Sınırsız hız",
@@ -1871,7 +1632,6 @@ export const nextTr: LocaleDictionary = {
   "next.rss.accept": "Kabul et",
   "next.rss.reject": "Reddet",
   "next.rss.match": "Eşleştir",
-  "next.rss.sizeHelp": "Bayt cinsinden. Boş, sınır yok demektir.",
   "next.rss.sizeHelpValue": "Bayt cinsinden — {{size}}.",
   "next.rss.everyHours.one": "Her saat.",
   "next.rss.everyHours.other": "{{count}} saatte bir.",
@@ -1912,7 +1672,6 @@ export const nextTr: LocaleDictionary = {
   "next.rss.addFeed": "Akış ekle",
   "next.rss.poll": "Yokla",
   "next.rss.rules": "Akış kuralları",
-  "next.rss.rulesNote": "sırayla uygulanır, ilk eşleşen kazanır",
   "next.rss.feed": "Akış",
   "next.rss.action": "İşlem",
   "next.rss.order": "Sıra",
@@ -1932,43 +1691,23 @@ export const nextTr: LocaleDictionary = {
   "next.rss.seenEmpty":
     "Henüz bir şey görülmedi. Bir akış yoklandığında öğeler burada görünür.",
   "next.rss.clearHistory": "Geçmişi temizle",
-  "next.rss.urlHelp":
-    "İndeksleyicinin API anahtarını içeren RSS veya Newznab araması.",
   "next.rss.enabled": "Etkin",
-  "next.rss.killSwitchHelp":
-    "Bu akışı kapalı ve dışarı hiçbir şeye izin verilmeden kaydet. Rotasını Ağ altında ayarlayın, sonra burada etkinleştirin.",
   "next.rss.pollInterval": "Yoklama aralığı",
   "next.rss.defaultCategory": "Varsayılan kategori",
-  "next.rss.defaultCategoryHelp":
-    "Hiçbir kural geçersiz kılmadığında kabul edilen bir öğenin konulacağı kategori.",
   "next.rss.feedScripts": "Akış betikleri",
-  "next.rss.feedScriptsHelp":
-    "Bu akışın bu sırayla çalıştırdığı akış işleri. Hiçbiri yoksa üzerinde betik çalışmaz.",
   "next.rss.attachScript": "Akış işi bağla",
   "next.rss.noFeedInstances":
     "Henüz akış işi yok. Betikler altında bir tane oluşturun.",
   "next.rss.defaultMetadata": "Varsayılan üst veri",
-  "next.rss.defaultMetadataHelp":
-    "Her satıra bir anahtar = değer; bu akışın kuyruğa aldığı her öğeye eklenir.",
   "next.rss.credentials": "Kimlik bilgileri",
-  "next.rss.credentialsNote": "isteğe bağlı · yalnızca yazılabilir saklanır",
   "next.rss.username": "Kullanıcı adı",
   "next.rss.password": "Parola",
-  "next.rss.passwordStored": "Kayıtlı. Korumak için boş bırakın.",
   "next.rss.forgetPassword": "Kayıtlı parolayı unut",
-  "next.rss.orderHelp": "Düşük sayılar önce denenir.",
-  "next.rss.titleMatchesHelp": "Bir düzenli ifade. Boş, her başlıkla eşleşir.",
   "next.rss.feedCategories": "Akış kategorileri",
-  "next.rss.feedCategoriesHelp":
-    "İndeksleyicinin etiketlediği şekliyle, virgülle ayrılmış kategoriler. Boş, hepsiyle eşleşir.",
   "next.rss.minSize": "En küçük boyut",
   "next.rss.maxSize": "En büyük boyut",
   "next.rss.fileInto": "Konulacak kategori",
-  "next.rss.fileIntoHelp":
-    "Bu kuralın kabul ettiği öğeler için akışın varsayılan kategorisini geçersiz kılar.",
   "next.rss.metadata": "Üst veri",
-  "next.rss.metadataHelp":
-    "Her satıra bir anahtar = değer; bu kuralın kabul ettiği öğelere eklenir.",
   "next.rss.pollAll": "Tümünü yokla",
   "next.rss.newFeed": "yeni akış",
   "next.rss.removeFeed": "Akışı kaldır",
@@ -1993,8 +1732,6 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.clearedPlaceholder": "Kaydedince kaldırılır",
   "next.proxies.storedCleared":
     "Kayıtlı değer kaydettiğinizde kaldırılır. Bunun yerine değiştirmek için yenisini yazın.",
-  "next.proxies.typeLocked":
-    "Bir profil türünü korur. Başka bir tür kullanmak için yeni bir profil ekleyin.",
   "next.inspector.removeFailed": "Bu indirme kaldırılamadı.",
   "next.schedules.pauseWatchFolder": "İzlenen klasör taramasını duraklat",
   "next.schedules.resumeWatchFolder": "İzlenen klasör taramasını sürdür",
@@ -2028,10 +1765,7 @@ export const nextTr: LocaleDictionary = {
     "Bant genişliği paylaşımı: usenet %{{usenet}}, torrentler %{{torrent}}",
   "next.schedules.splitLifted": "Bant genişliği paylaşımı: kaldır",
   "next.schedules.profile": "Donanım profili",
-  "next.schedules.profileHelp":
-    "Bir sonraki profil kuralına kadar geçerli kalır. Yalnızca bu makinenin uygulayabildiği profiller sunulur.",
   "next.system.kernels": "Çekirdek işlevler",
-  "next.system.kernelsNote": "önce en hızlı · vurgulanan kullanımda",
   "next.system.kernelLadder":
     "Bu kitaplığın seçebileceği çekirdek işlevler, önce en hızlı",
   "next.system.kernelPinned": "{{variable}} tarafından sabitlendi",
@@ -2097,8 +1831,6 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.folders.title": "Klasörleri ayarla",
   "next.firstRun.folders.saveFailed": "Klasörler kaydedilemedi: {{message}}",
   "next.firstRun.categories.title": "Kategoriler",
-  "next.firstRun.categories.body":
-    "Kategori, indirmelerine kendi klasörünü verir. Weaver'a indirme gönderen uygulamalar genellikle tv veya movies gibi bir kategori adı belirtir.",
   "next.firstRun.categories.remove": "Kaldır: {{name}}",
   "next.firstRun.categories.saveFailed": "Kategori kaydedilemedi: {{message}}",
   "next.firstRun.import.title": "Import",
@@ -2273,14 +2005,11 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.interests.title": "What are you interested in?",
   "next.firstRun.network.title": "Proxies, VPN and routes",
   "next.firstRun.trackers.title": "Private trackers",
-  "next.firstRun.gate.body": "Set these up now or later in Settings.",
   "next.firstRun.gate.now": "Set up now",
   "next.firstRun.addAnother": "Add another",
   "next.firstRun.torrentImport.title": "Import torrents",
   "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "Hazırsınız",
-  "next.firstRun.done.body":
-    "İlk indirmenizi başlatmak için bir NZB ekleyin. Buradaki her şey daha sonra Ayarlar'dan değiştirilebilir.",
   "next.firstRun.done.providers": "Sağlayıcılar",
   "next.firstRun.done.noProvider":
     "Henüz yok. İndirmeden önce Ayarlar'dan bir tane ekleyin.",
@@ -2290,13 +2019,9 @@ export const nextTr: LocaleDictionary = {
   // Hardware profile
   "next.performance.title": "Performans",
   "next.performance.profile": "Donanım profili",
-  "next.performance.body": "Performans profilinizi seçin.",
   "next.performance.efficient": "Verimli",
   "next.performance.balanced": "Dengeli",
   "next.performance.performance": "Performans",
-  "next.performance.efficientBody": "Kaynakları az kullanır.",
-  "next.performance.balancedBody": "Hız ve kaynak arasında denge.",
-  "next.performance.performanceBody": "Hız için tasarlandı.",
   "next.performance.recommendedTag": "Önerilen",
   "next.performance.factDecodeMemory": "{{size}} 7z çözme belleği",
   "next.performance.factThreads":
@@ -2304,8 +2029,6 @@ export const nextTr: LocaleDictionary = {
   "next.performance.factDownloads": "aynı anda en fazla {{count}} indirme",
   "next.performance.detected":
     "Bu makine için önerilen: {{memory}} RAM, {{cores}} çekirdek.",
-  "next.performance.timing":
-    "Değişiklikler başlayan bir sonraki indirmeye veya çıkarmaya uygulanır; hâlihazırda çalışan işler başladıkları ayarlarla biter.",
   "next.performance.notConfirmed":
     "Önerilen profil çalışıyor, henüz onaylanmadı.",
   "next.performance.scheduled":
@@ -2354,12 +2077,7 @@ export const nextTr: LocaleDictionary = {
   "next.schedules.trackQuota": "Kota ölçümü",
   "next.schedules.trackServers": "Sunucular",
   "next.schedules.trackOneShot": "Tek seferlik işlemler",
-  "next.schedules.scriptTimeHelp":
-    "Yerel saat. SS:DD veya her saat için *:DD; birden fazlasını virgülle ayırın.",
   "next.schedules.runAtStartup": "Başlangıçta da çalıştır",
-  "next.schedules.trackNote":
-    "yerel saat · gruptaki bir sonraki kurala kadar geçerli",
-  "next.schedules.oneShotNote": "yerel saat · her seferinde bir kez çalışır",
   "next.schedules.deleteFilesOf": "{{kind}}: dosyaları da sil",
   "next.schedules.hourly": "Her saat",
   "next.schedules.minute": "Saatin dakikası",
@@ -2371,18 +2089,6 @@ export const nextTr: LocaleDictionary = {
   "next.schedules.pruneCompleted": "Tamamlanan",
   "next.schedules.pruneCancelled": "İptal edilen",
   "next.schedules.deleteFiles": "Dosyaları da sil",
-  "next.schedules.oneShotHelp":
-    "Durdurulmuşken kaçırılan çalıştırmalar atlanır.",
-  "next.schedules.multipleTimesHelp":
-    "İsteğe bağlı, virgülle ayrılmış. Bunlar yukarıdaki tek saatin yerini alır.",
-  "next.schedules.pauseAllHelp":
-    "İndirmeleri, izlenen klasör taramasını ve RSS'i duraklatır. Sürdür bu bekletmeyi bitirir. Son işlem devam eder.",
-  "next.schedules.postHelp":
-    "Çalışan iş biter; yeni doğrulama, onarım, çıkarma, taşıma ve betikler sürdürülene kadar bekler.",
-  "next.schedules.serverHelp":
-    "Etkin bayrağını bağlantı testi yapmadan kaydeder ve tüm sunucuların bağlantılarını yeniden yükler.",
-  "next.schedules.quotaHelp":
-    "Ölçülmeyen trafik istatistiklerde kalır ama sınıra asla sayılmaz. Yapılandırdığınız sınır değişmeden kalır.",
   "next.schedules.pruneWarning":
     "Tamamlanan geçmişi budamak yinelenen korumasını kaldırır.",
   "next.schedules.pruneFilesWarning":
@@ -2391,17 +2097,11 @@ export const nextTr: LocaleDictionary = {
   "next.backup.customPath": "Özel yedek yolu",
   "next.backup.saveStorage": "Depolama yolunu kaydet",
   "next.backup.automatic": "Otomatik yedeklemeler",
-  "next.backup.retention":
-    "Bu sürümden üç, önceki sürümden bir yedek tutar. Elle alınan yedekler silinene kadar tutulur.",
   "next.backup.verifyAccountPassword":
     "Devam etmek için hesap parolanızı onaylayın. Bu, arşiv şifreleme anahtarı değil, oturum açma parolanızdır.",
   "next.backup.autoEnabled": "Otomatik yedeklemeleri etkinleştir",
   "next.backup.dailyTime": "Günlük saat (yerel)",
   "next.backup.autoKey": "Otomatik yedekleme anahtarı",
-  "next.backup.keyPresent":
-    "Bir anahtar kayıtlı. Değiştirmek için yeni bir anahtar girin.",
-  "next.backup.keyAbsent":
-    "Etkinleştirmeden önce boşluk dışında en az 8 karakterlik bir anahtar ayarlayın.",
   "next.backup.clearKey": "Otomatik yedekleme anahtarını temizle",
   "next.backup.nextRun": "Sonraki çalışma",
   "next.backup.notScheduled": "Zamanlanmadı",
@@ -2424,6 +2124,7 @@ export const nextTr: LocaleDictionary = {
   // Networking
   "next.networking.saved": "Kaydedildi",
   "next.networking.killSwitch": "Kill switch",
+  "next.networking.killSwitchNew": "Kapalı olarak kaydet, kill switch açık",
   "next.networking.requestFailed": "İstek başarısız oldu",
   "next.networking.loadFailed": "Ağ ayarları yüklenemedi",
   "next.networking.retry": "Yeniden dene",
@@ -2782,14 +2483,10 @@ export const nextTr: LocaleDictionary = {
   "next.networking.flow.holding.one": "{{count}} bağlantı",
   "next.networking.flow.holding.other": "{{count}} bağlantı",
   "next.networking.flow.parked": "{{count}} park edildi",
-  "next.networking.flow.expandGroup":
-    "Kollarını görmek için bir çıkış grubunu açın.",
   "next.networking.flow.noLegs":
     "Rotasını görmek için bir sunucu veya akış ekleyin.",
   "next.networking.flow.waiting": "Canlı örnek bekleniyor",
   "next.networking.flow.emptyTitle": "Henüz çizilecek bir şey yok",
-  "next.networking.flow.emptyBody":
-    "Bağlantılarının nereden çıktığını görmek için bir sunucu veya RSS akışı ekleyin.",
   "next.networking.flow.detailConnectionsValue":
     "{{open}} açık · {{opening}} açılıyor · hedef {{target}} · {{rate}}",
   "next.networking.flow.detailPin": "Hedef sabitleme",
@@ -2812,13 +2509,10 @@ export const nextTr: LocaleDictionary = {
   "next.networking.egress.deleteBody":
     "“{{name}}” silinsin mi? Onu kullanan rotalar önce değiştirilmelidir.",
   "next.networking.egress.section": "Çıkış",
-  "next.networking.egress.newNote": "bağlantıların bu makineden çıktığı yer",
   "next.networking.egress.empty": "Henüz çıkış arabirimi yok.",
   "next.networking.egress.name": "Ad",
   "next.networking.egress.bindingColumn": "Bağlama / canlı adresler",
   "next.networking.egress.binding": "Bağlama",
-  "next.networking.egress.bindingHelp":
-    "Adı belirtilen bir arabirime veya tek bir kaynak adrese bağlanın.",
   "next.networking.egress.health": "Sağlık",
   "next.networking.egress.limit": "Sınır",
   "next.networking.egress.interface": "Arabirim",
@@ -2857,7 +2551,6 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Bu, tüm torrentleri zorla iptal eder ve özel izleyicilerde hit and run (H&R) ile sonuçlanabilir.",
   "next.torrents.offStopNow": "Tüm torrent etkinliğini şimdi durdur",
-  "next.torrents.offStopNowNote": "Her torrent hemen durur.",
   "next.torrents.stopNow": "Şimdi durdur",
   "next.torrents.finishAllForced":
     "Zorlanmış ya da gönderim sınırı olmayan bir torrent, Şimdi durdur'a kadar gönderilir.",
@@ -2871,14 +2564,8 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.sslPortRandom": "Rastgele",
   "next.torrents.encryption": "Şifreleme",
   "next.torrents.dht": "DHT",
-  "next.torrents.dhtHelp":
-    "DHT üzerinde eş bul. Kapalıyken, izleyici kuralı ne derse desin hiçbir torrent kullanmaz.",
   "next.torrents.pex": "PEX",
-  "next.torrents.pexHelp":
-    "Bağlı eşlerle eş listesi değiş tokuş et. Kapalıyken, izleyici kuralı ne derse desin hiçbir torrent kullanmaz.",
   "next.torrents.lsd": "LSD",
-  "next.torrents.lsdHelp":
-    "Yerel ağda eş bul. Kapalıyken, izleyici kuralı ne derse desin hiçbir torrent kullanmaz.",
   "next.torrents.offGlobally": "Genel olarak kapalı",
   "next.torrents.encryptionOff": "Kapalı",
   "next.torrents.encryptionAllowed": "İzin verilen",
@@ -2894,11 +2581,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
   "next.torrents.webrtc": "WebRTC",
-  "next.torrents.webrtcHelp":
-    "WebSocket izleyicileri üzerinden WebTorrent eşlerine bağlan.",
   "next.torrents.stunServer": "STUN sunucusu",
-  "next.torrents.stunServerHelp":
-    "Sunucu:port girin veya STUN’u devre dışı bırakmak için boş bırakın. Sunucu, rotanın genel IP adresini görür.",
   "next.torrents.preferDownloading": "İndirirken tercih et",
   "next.torrents.preferSeeding": "Gönderirken tercih et",
   "next.torrents.connectionsLimit": "Genel bağlantılar",
@@ -2932,8 +2615,6 @@ export const nextTr: LocaleDictionary = {
     "Bu izleyiciden gelen torrentler kategorilerinin gönderim ilkesine ya da genel ilkeye döner.",
   "next.torrents.trackerRuleName": "Ad",
   "next.torrents.trackerRuleHosts": "Ana makineler",
-  "next.torrents.trackerRuleHostsNote":
-    "Bir torrent, izleyicilerinden biri işaretli bir ana makinedeyse bu kuralı alır. Değişiklikler hemen, hem buradaki torrentlere hem de yenilerine uygulanır.",
   "next.torrents.trackerRuleHostUnder": "ve altındaki her ana makine",
   "next.torrents.trackerRuleHostOnly": "yalnızca bu ana makine",
   "next.torrents.trackerRuleHostLocked":
@@ -2941,10 +2622,6 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.trackerRuleHostAdd": "Ekle",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
   "next.torrents.trackerRuleHostsNone": "En az bir ana makine ekleyin.",
-  "next.torrents.trackerRuleFilePrivate":
-    "Özel torrent: belirttiği her izleyici işaretlendi.",
-  "next.torrents.trackerRuleFilePublic":
-    "Genel torrent: yalnızca ana izleyicisi işaretlendi. Kuralın kapsaması gereken diğerlerini de işaretleyin.",
   "next.torrents.trackerRuleHostKnown": "Bilinen",
   "next.torrents.trackerRuleHostCustom": "Özel",
   "next.torrents.trackerRuleHostFile": "Torrent dosyası",
@@ -2960,8 +2637,6 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.trackerRulePrivate": "Özel izleyici",
   "next.torrents.trackerRulePublic": "Genel izleyici",
   "next.torrents.trackerRuleAdvanced": "Gelişmiş ayarlar",
-  "next.torrents.trackerRuleCovers":
-    "İşaretli bir ana makinede izleyicisi olan her torrente, ardından o torrentin tüm izleyicilerine ve eşlerine uygulanır.",
   "next.torrents.trackerRuleEffective": "Geçerli: {{value}}",
   "next.torrents.trackerRuleGoalInherited": "Genel gönderim ayarlarından",
   "next.torrents.trackerRuleRouteOwn": "Rotalar'da düzenle",
@@ -3135,18 +2810,12 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.renamed": "Yeniden adlandırıldı",
   "next.torrent.useOriginalName": "Özgün adı kullan",
   "next.torrent.originalName": "Özgün: {{name}}",
-  "next.torrent.nameHelp":
-    "Torrentin gösterildiği ad. Hiçbir dosya veya klasör değişmez.",
   "next.torrent.folder": "Klasör",
-  "next.torrent.folderHelp":
-    "Torrentin kendi klasörü, bulunduğu yerde yeniden adlandırılır.",
   "next.torrent.folders": "Klasörler",
   "next.torrent.renameFolder": "Klasörü yeniden adlandır",
   "next.torrent.renameFile": "Yeniden adlandır: {{name}}",
   "next.torrent.renameFileTitle": "Dosyayı yeniden adlandır",
   "next.torrent.path": "Yol",
-  "next.torrent.pathHelp":
-    "Torrentin klasörü altında, parçaları / ile ayrılmış.",
   "next.torrent.originalPath": "Özgün: {{path}}",
   "next.torrent.useOriginalPath": "Özgün yolu kullan",
   "next.torrent.noCategory": "Yok",
@@ -3389,8 +3058,6 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.pasteLink": "Bağlantı yapıştır",
   "next.networking.egress.quota": "Kota",
   "next.networking.egress.enabled": "Etkin",
-  "next.networking.egress.systemHelp":
-    "Sistem çıkışı her zaman açık kalır; işletim sisteminin kendi yönlendirmesidir.",
   "next.networking.egress.nameRequired": "Çıkışa bir ad verin.",
   "next.networking.egress.interfaceRequired": "Bağlanılacak arabirimi seçin.",
   "next.networking.egress.sourceRequired": "Bağlanılacak kaynak adresi girin.",
@@ -3427,14 +3094,8 @@ export const nextTr: LocaleDictionary = {
   "next.networking.pools.title": "Proksi havuzları",
   "next.networking.pools.count.one": "{{count}} havuz",
   "next.networking.pools.count.other": "{{count}} havuz",
-  "next.networking.pools.note.one":
-    "Havuzlar tek türdeki proksileri yarıştırır, sonra teslim kanıtı olan üyeleri tercih eder. WireGuard tüm çıkış yollarında en fazla {{count}} tünele izin verir ve bu tünel {{budget}} MiB ayırır.",
-  "next.networking.pools.note.other":
-    "Havuzlar tek türdeki proksileri yarıştırır, sonra teslim kanıtı olan üyeleri tercih eder. WireGuard tüm çıkış yollarında en fazla {{count}} tünele izin verir ve her biri {{budget}} MiB ayırır.",
   "next.networking.pools.name": "Ad",
   "next.networking.pools.type": "Proksi türü",
-  "next.networking.pools.typeHelp":
-    "Her üye bu türdedir; değiştirmek üyeleri temizler.",
   "next.networking.pools.members": "Üyeler",
   "next.networking.pools.noCandidates": "Henüz bu türde proksi yok: {{kind}}.",
   "next.networking.pools.state": "Durum",
@@ -3451,7 +3112,6 @@ export const nextTr: LocaleDictionary = {
   "next.networking.pools.test": "Havuzu test et",
   "next.networking.pools.testVia": "Test et",
   "next.networking.routes.title": "Uç nokta rotaları",
-  "next.networking.routes.note": "her sunucunun ve akışın kendi rotası vardır",
   "next.networking.routes.consumer": "Uç nokta",
   "next.networking.routes.type": "Tür",
   "next.networking.routes.typeHttp": "HTTP",
@@ -3467,8 +3127,6 @@ export const nextTr: LocaleDictionary = {
   "next.networking.routes.rssFeed": "RSS akışı",
   "next.networking.routes.editorTitle": "Rota: {{name}}",
   "next.networking.routes.save": "Rotayı kaydet",
-  "next.networking.route.intro":
-    "En fazla {{count}} bağlantıyı bağımsız yollara bölün. Ağırlıklar değiştiğinde zaten çalışan aktarımlar bulundukları yerde biter.",
   "next.networking.route.distribution": "Kol ağırlığı dağılımı",
   "next.networking.route.legWeight": "Kol {{position}} ağırlığı",
   "next.networking.route.preview":
@@ -3784,11 +3442,8 @@ export const nextTr: LocaleDictionary = {
   "next.integrity.failed": "Başarısız",
   "next.integrity.repairsPerDay": "Günlük onarılan",
   "next.integrity.noRepairs": "Onarım yok",
-  "next.integrity.noRepairsBody": "Onarım gereken işler burada görünür.",
   "next.integrity.causes": "Nedene göre hatalar",
   "next.integrity.noFailures": "Hata yok",
-  "next.integrity.noFailuresBody":
-    "Başarısız işler burada nedene göre görünür.",
   "next.integrity.cause.repair": "Onarım başarısız",
   "next.integrity.cause.password": "Yanlış veya eksik parola",
   "next.integrity.cause.disk_full": "Disk dolu",
@@ -3799,8 +3454,6 @@ export const nextTr: LocaleDictionary = {
   "next.integrity.cause.other": "Diğer",
   "next.integrity.stages": "Aşama süreleri",
   "next.integrity.noStages": "Aşama süresi yok",
-  "next.integrity.noStagesBody":
-    "Bir iş çalıştığında her aşamanın süresi burada görünür.",
   "next.integrity.stage": "Aşama",
   "next.integrity.runs": "Çalıştırmalar",
   "next.integrity.average": "Ortalama",
@@ -3820,22 +3473,16 @@ export const nextTr: LocaleDictionary = {
     "Gönderenler: {{seeds}} · Torrentler: {{torrents}}",
   "next.torrentDash.perDay": "Günlük",
   "next.torrentDash.trackers": "İzleyiciler",
-  "next.torrentDash.trackersNote":
-    "Bir torrent izleyici kuralı altında, kural yoksa listelediği her izleyici altında sayılır",
   "next.torrentDash.tracker": "İzleyici",
   "next.torrentDash.downloaded": "İndirilen",
   "next.torrentDash.uploaded": "Yüklenen",
   "next.torrentDash.noTracker": "İzleyici yok",
   "next.torrentDash.none": "Torrent yok",
-  "next.torrentDash.noneBody":
-    "Bir torrent eklendiğinde oran, gönderim süresi ve izleyiciler burada görünür.",
   "next.completed.since": "Başlangıç: {{time}}",
   "next.completed.showAll": "Tümünü göster",
   // VPN provider accounts
   "next.vpn.account": "Hesap",
   "next.vpn.accounts": "Sağlayıcı hesapları",
-  "next.vpn.accountsNote":
-    "Sunucu listesinden WireGuard proksileri oluşturmak için bir VPN sağlayıcı hesabı bağlayın. Bağlı bir hesabın listesi günde bir kez yeniden okunur.",
   "next.vpn.any": "Herhangi biri",
   "next.vpn.category": "Kategori",
   "next.vpn.chooseAccount": "Bir hesap seçin",
@@ -3843,8 +3490,6 @@ export const nextTr: LocaleDictionary = {
   "next.vpn.city": "Şehir",
   "next.vpn.config": "WireGuard yapılandırması",
   "next.vpn.chooseConfig": "Dosya seç",
-  "next.vpn.configHelp":
-    "Sağlayıcıdan bir .conf dosyası yapıştırın veya seçin. Özel anahtarı ve ayarları seçtiğiniz her sunucu için kullanılır.",
   "next.vpn.configRequired":
     "Sağlayıcının WireGuard yapılandırmasını yapıştırın.",
   "next.vpn.country": "Ülke",
@@ -3862,17 +3507,12 @@ export const nextTr: LocaleDictionary = {
   "next.vpn.fromAccount": "Bağlı bir hesaptan",
   "next.vpn.isp": "ISS",
   "next.vpn.label": "Ad",
-  "next.vpn.labelHelp": "Varsayılan olarak sağlayıcının adıdır.",
   "next.vpn.lastRefreshed": "Son yenileme",
   "next.vpn.link": "Hesap bağla",
   "next.vpn.linkAction": "Bağla",
-  "next.vpn.linkFirst":
-    "Bir VPN sağlayıcısının sunucularından proksi oluşturmak için Sağlayıcı hesapları altında bir hesap bağlayın.",
   "next.vpn.linked": "Bağlı",
   "next.vpn.name": "Ad veya ana makine adı",
   "next.vpn.needsSignIn": "Oturum açılması gerekiyor",
-  "next.vpn.needsSignInHelp":
-    "Sağlayıcı oturumu reddetti. Yeniden oturum açana kadar listesi yenilenmez; proksileri çalışmaya devam eder.",
   "next.vpn.nextPage": "Sonraki",
   "next.vpn.noServers": "Eşleşen sunucu yok.",
   "next.vpn.notListed": "Sunucu artık listelenmiyor",
@@ -3895,8 +3535,6 @@ export const nextTr: LocaleDictionary = {
   "next.vpn.signIn": "Oturum aç",
   "next.vpn.signInAction": "Oturum aç",
   "next.vpn.signInAgain": "Yeniden oturum aç",
-  "next.vpn.signInNote":
-    "Parola ve kodlar sağlayıcıya bir kez gönderilir ve asla saklanmaz.",
   "next.vpn.state": "Durum",
   "next.vpn.totp": "İki aşamalı doğrulama kodu",
   "next.vpn.totpNeeded":
@@ -3909,22 +3547,6 @@ export const nextTr: LocaleDictionary = {
   "next.vpn.verificationNeeded":
     "Sağlayıcı bir insan olduğunuzu kanıtlamanızı istiyor. Doğrulama sayfasını açın, tamamlayın, sonra yeniden deneyin.",
   "next.vpn.verificationToken": "Doğrulama belirteci",
-  "next.vpn.providerHelp.AIRVPN":
-    "AirVPN Client Area'daki Config Generator ile bir WireGuard yapılandırması oluşturun.",
-  "next.vpn.providerHelp.FASTESTVPN":
-    "FastestVPN hesabınızdaki bir WireGuard yapılandırmasını kullanın.",
-  "next.vpn.providerHelp.IVPN":
-    "IVPN hesap sayfanızda bir WireGuard yapılandırması oluşturun.",
-  "next.vpn.providerHelp.MULLVAD":
-    "Mullvad hesap sayfanızda bir WireGuard yapılandırması oluşturun.",
-  "next.vpn.providerHelp.NORDVPN":
-    "Özel anahtarınızla bir NordLynx (WireGuard) yapılandırması kullanın. Eksik adres doldurulur.",
-  "next.vpn.providerHelp.PROTONVPN":
-    "Proton VPN hesabınızda bir WireGuard yapılandırması oluşturun, sonra Weaver'ın sunucu listesini okuyabilmesi için oturum açın.",
-  "next.vpn.providerHelp.SURFSHARK":
-    "Surfshark hesabınızda Manual setup altında bir WireGuard yapılandırması oluşturun.",
-  "next.vpn.providerHelp.WINDSCRIBE":
-    "Windscribe yapılandırma oluşturucusuyla bir WireGuard yapılandırması oluşturun.",
   "next.refusal.VPN_ACCOUNT_NOT_FOUND": "Sağlayıcı hesabı artık yok.",
   "next.refusal.VPN_ACCOUNT_LIMIT_REACHED":
     "En fazla {{limit}} sağlayıcı hesabı bağlanabilir.",
@@ -4192,11 +3814,7 @@ export const nextTr: LocaleDictionary = {
     "“{{name}}” profili silinsin mi? Önceden oluşturulmuş işler ayarlarını korur.",
   "next.providers.posting": "Yükleme",
   "next.providers.postingAllowed": "Yüklemeye izin ver",
-  "next.providers.postingAllowedHelp":
-    "Yükleme işleri bu sunucuya yükleme yapabilir.",
   "next.providers.postingDownloadRoute": "İndirme rotasını kullan",
-  "next.providers.postingDownloadRouteHelp":
-    "Kapalıyken yüklemeler aşağıda ayarlanan kendi rotalarından çıkar.",
   "next.providers.testPosting": "Yükleme rotasını test et",
   "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF":
     "Sunucuda bağlantı hataları oldu; yeniden bağlanmak için bekleniyor",

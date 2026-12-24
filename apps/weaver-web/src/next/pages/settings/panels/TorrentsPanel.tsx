@@ -1247,7 +1247,6 @@ function useTrackerRules(
                   {
                     id: "hostPatterns",
                     label: t("next.torrents.trackerRuleHosts"),
-                    help: t("next.torrents.trackerRuleHostsNote"),
                     keywords: "tracker host domain announce",
                     stacked: true,
                     control: {
@@ -1260,7 +1259,6 @@ function useTrackerRules(
                           known={known}
                           locked={editing?.bound?.hostPatterns ?? []}
                           lockedBy={editing?.bound?.name ?? null}
-                          helperLines
                           onChange={(hostPatterns) =>
                             setForm((current) =>
                               withHosts(current, hostPatterns),
@@ -2149,13 +2147,6 @@ export function TorrentsPanel() {
                 {
                   id: "stopNow",
                   label: t("next.torrents.offStopNow"),
-                  // Letting every torrent finish never ends one that is forced or has no seeding limit.
-                  help: t(
-                    torrentPresence?.windDown === "FINISH_ALL" ||
-                      torrentPresence?.windDown === "FINISH_SEEDING"
-                      ? "next.torrents.finishAllForced"
-                      : "next.torrents.offStopNowNote",
-                  ),
                   control: {
                     kind: "custom" as const,
                     control: (
@@ -2225,7 +2216,6 @@ export function TorrentsPanel() {
                 {
                   id: "webrtc",
                   label: t("next.torrents.webrtc"),
-                  help: t("next.torrents.webrtcHelp"),
                   keywords: "webrtc webtorrent websocket peers ws wss",
                   control: {
                     kind: "toggle",
@@ -2236,7 +2226,6 @@ export function TorrentsPanel() {
                 {
                   id: "stunServer",
                   label: t("next.torrents.stunServer"),
-                  help: t("next.torrents.stunServerHelp"),
                   keywords: "stun webrtc webtorrent udp",
                   control: {
                     kind: "textarea",
@@ -2496,7 +2485,6 @@ export function TorrentsPanel() {
                 ...PEER_SOURCE_SWITCHES.map(({ key, label, keywords }) => ({
                   id: `torrent-${key}`,
                   label: t(label),
-                  help: t(`${label}Help`),
                   keywords,
                   control: {
                     kind: "toggle" as const,

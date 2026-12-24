@@ -192,21 +192,22 @@ test("the list holds every panel and group, and keeps the row with focus in view
 
 test("every panel's ground reaches the edges, and its content starts 2.5% inside them", async () => {
   const { page, close } = await open();
-  // Each with a control of its own, there once the panel is drawn.
-  for (const [slug, own] of [
-    ["", "tv-new-code"],
+  // Each with a control of its own, there once the panel is drawn. A panel
+  // whose list is empty has only its button, in the middle.
+  for (const [slug, own, short = false] of [
+    ["", "tv-new-code", true],
     ["/general", "field-normalizedName"],
     ["/servers", "add-servers"],
     ["/shares", "share-server-1"],
     ["/rss", "add-rules"],
-    ["/categories", "add-categories"],
+    ["/categories", "add-categories", true],
     ["/torrents/i2p", "action-i2p-refresh"],
     ["/networking/overview", "section-flow"],
     ["/networking/egress", "add-egress"],
     ["/networking/proxies", "add-proxies"],
     ["/networking/routes", "row-routes-server:8"],
     ["/networking/speed", "speed-run"],
-    ["/schedules", "add-schedules"],
+    ["/schedules", "add-schedules", true],
     ["/scripts/runs", "tv-settings-pages-tab-scripts/runs"],
     ["/watch-folder", "field-path-browse"],
     ["/backup", "field-autoTime"],
@@ -215,7 +216,7 @@ test("every panel's ground reaches the edges, and its content starts 2.5% inside
     const path = `/settings${slug}`;
     await page.evaluate((path) => window.androidFixture.navigate(path), path);
     await page.getByTestId(own).first().waitFor();
-    assert.deepEqual(await insetFaults(page, { short: slug === "" }), [], path);
+    assert.deepEqual(await insetFaults(page, { short }), [], path);
   }
   await close();
 });
@@ -352,20 +353,6 @@ test("a host added to a tracker rule leaves focus on the field for the next one"
   await form.getByText("linux.example").first().waitFor();
   assert.ok(await host.evaluate((field) => document.activeElement === field));
   assert.equal(await host.inputValue(), "");
-  await close();
-});
-
-test("a section's note is shown in full, on as many lines as it needs", async () => {
-  const { page, close } = await open();
-  await settings(page);
-  await page.evaluate(() => window.androidFixture.navigate("/settings/backup"));
-  const note = page.getByText("Keeps three backups", { exact: false });
-  await note.first().waitFor();
-  assert.ok(
-    await note
-      .first()
-      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
-  );
   await close();
 });
 
@@ -1891,20 +1878,5 @@ test("the ring on a colour goes around it, where the chosen one has an edge of i
     });
   assert.equal(ring[0], "solid");
   assert.ok(ring[1] > 0, `the ring is ${ring[1]}px outside`);
-  await close();
-});
-
-test("one WireGuard tunnel is told in the singular", async () => {
-  const { page, close } = await open();
-  await page.evaluate(() =>
-    window.androidFixture.navigate("/settings/networking/proxies"),
-  );
-  await page.getByText(/up to 4 tunnels/).waitFor();
-  await page.evaluate(() => window.androidFixture.wireguardTunnels(1));
-  await page.evaluate(() => window.androidFixture.navigate("/history"));
-  await page.evaluate(() =>
-    window.androidFixture.navigate("/settings/networking/proxies"),
-  );
-  await page.getByText(/up to 1 tunnel[^s]/).waitFor();
   await close();
 });

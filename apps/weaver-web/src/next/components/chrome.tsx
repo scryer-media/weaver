@@ -799,14 +799,11 @@ export function EmptyState({
   centered = false,
   action,
   testId,
-  help = false,
   className,
 }: {
   title: string;
-  body: string;
+  body?: string;
   testId?: string;
-  /** The body explains rather than reports, so the touch layout leaves it out. */
-  help?: boolean;
   className?: string;
   loading?: boolean;
   /** Fill the pane and sit in the middle of it: for a screen with nothing at all to show. */
@@ -840,11 +837,9 @@ export function EmptyState({
         <div className="font-wv-title text-[14px] font-semibold text-wv-fg">
           {title}
         </div>
-        <div
-          className={cn("text-[13px] text-wv-muted", help && "wv-touch:hidden")}
-        >
-          {body}
-        </div>
+        {body === undefined ? null : (
+          <div className="text-[13px] text-wv-muted">{body}</div>
+        )}
       </div>
       {action}
     </div>

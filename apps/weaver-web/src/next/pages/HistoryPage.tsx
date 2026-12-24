@@ -1348,11 +1348,6 @@ export function HistoryPage() {
                 ? t("next.common.loading")
                 : t("next.downloads.noMatchTitle")
             }
-            body={
-              fetching
-                ? t("next.completed.loadingBody")
-                : t("next.completed.noMatchBody")
-            }
           />
         ) : (
           days.map((day) =>

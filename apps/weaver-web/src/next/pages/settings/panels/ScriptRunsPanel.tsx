@@ -426,8 +426,6 @@ export function ScriptRunsPanel() {
       kind: "table",
       id: "runs",
       title: t("next.job.scriptRuns"),
-      noteIsHelp: true,
-      note: t("next.scriptRuns.note"),
       columns:
         "152px minmax(124px, 1fr) minmax(118px, 0.8fr) minmax(72px, 1.2fr) 78px 72px 72px",
       columnsSm:

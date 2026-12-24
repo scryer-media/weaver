@@ -555,11 +555,6 @@ Object.assign(fixture, {
   },
 });
 if (TV_SETTINGS) {
-  Object.assign(fixture, {
-    wireguardTunnels: (count: number) => {
-      tvNetworking.platformNetworking.maxWireguardInstances = count;
-    },
-  });
   answers.WebhookEventFacts = {
     webhookEventFacts: [{ event: "JOB_FINISHED", facts: [] }],
   };

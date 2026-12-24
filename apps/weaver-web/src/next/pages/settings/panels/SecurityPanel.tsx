@@ -810,7 +810,7 @@ function SecurityPanelBody({
     id: "bindAddress",
     label: t("next.security.listenAddress"),
     help: bind?.editable
-      ? t("next.security.listenHelp")
+      ? undefined
       : t("next.security.listenPinnedHelp", {
           variable: "WEAVER_HTTP_BIND_ADDRESS",
         }),
@@ -833,7 +833,7 @@ function SecurityPanelBody({
     id: "mcpEnabled",
     label: t("next.security.mcpEnabled"),
     help: mcp?.editable
-      ? t("next.security.mcpEnabledHelp")
+      ? undefined
       : t("next.security.accessPinnedHelp", { variable: "WEAVER_MCP_ENABLED" }),
     keywords: "mcp agent model context protocol skills api key",
     control: {
@@ -855,7 +855,7 @@ function SecurityPanelBody({
         ? t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_CIDRS",
           })
-        : t("next.security.accessHelp"),
+        : undefined,
       keywords: "login policy trusted network cidr",
       control: policy?.envPinned
         ? {
@@ -878,7 +878,6 @@ function SecurityPanelBody({
           {
             id: "trustedNetworks",
             label: t("next.security.trustedNetworks"),
-            help: t("next.security.trustedNetworksHelp"),
             keywords: "cidr subnet lan",
             control: {
               kind: "textarea" as const,
@@ -949,7 +948,7 @@ function SecurityPanelBody({
       id: "rememberedNetworks",
       label: t("next.security.rememberedNetworks"),
       help: network.editable
-        ? t("next.security.rememberedNetworksHelp")
+        ? undefined
         : t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_CIDRS",
           }),
@@ -973,7 +972,7 @@ function SecurityPanelBody({
       id: "trustedProxies",
       label: t("next.security.trustedProxies"),
       help: network.proxiesEditable
-        ? t("next.security.trustedProxiesHelp")
+        ? undefined
         : t("next.security.accessPinnedHelp", {
             variable: "WEAVER_TRUSTED_PROXIES",
           }),
@@ -996,7 +995,6 @@ function SecurityPanelBody({
           {
             id: "draft",
             label: t("next.security.draft"),
-            help: t("next.security.draftHelp"),
             control: { kind: "static" as const, value: draftSummary },
           },
         ]
@@ -1007,8 +1005,8 @@ function SecurityPanelBody({
             id: "thisBrowser",
             label: t("next.security.thisBrowser"),
             help: connection.forwardingHeadersIgnored
-              ? `${t("next.security.connectionHelp")} ${t("next.security.headersIgnored")}`
-              : t("next.security.connectionHelp"),
+              ? t("next.security.headersIgnored")
+              : undefined,
             keywords: "peer client address ip",
             control: {
               kind: "static" as const,
@@ -1029,7 +1027,6 @@ function SecurityPanelBody({
     ? {
         id: "password",
         label: t("next.security.password"),
-        help: t("next.security.passwordHelp"),
         keywords: "password admin authentication sessions sign out",
         control: {
           kind: "custom",
@@ -1129,8 +1126,6 @@ function SecurityPanelBody({
       kind: "table",
       id: "keys",
       title: t("next.security.apiKeys"),
-      noteIsHelp: true,
-      note: t("next.security.keysNote"),
       touchCards: true,
       columns: "minmax(0, 1fr) 160px 150px 150px 92px",
       headers: [
@@ -1388,7 +1383,6 @@ function SecurityPanelBody({
         open={keyOpen}
         testId={testIds.dialog("key-new")}
         title={t("next.security.newKey")}
-        note={t("next.security.newKeyNote")}
         error={keyError}
         busy={busy}
         saveLabel={t("next.security.createKey")}
@@ -1413,7 +1407,6 @@ function SecurityPanelBody({
               {
                 id: "scope",
                 label: t("next.security.scope"),
-                help: t("next.security.scopeHelp"),
                 control: {
                   kind: "select",
                   value: keyForm.scope,

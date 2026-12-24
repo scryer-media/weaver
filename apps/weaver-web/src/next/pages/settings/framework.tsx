@@ -576,8 +576,6 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -606,7 +604,6 @@ export interface SettingsTableRowModel {
 export interface SettingsTableGroupModel {
   id: string;
   title: string;
-  note?: ReactNode;
   rows: SettingsTableRowModel[];
 }
 
@@ -617,8 +614,6 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -673,8 +668,6 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
   /** At touch width the body draws its own cards, so it is not put in one. */
@@ -723,13 +716,7 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   }
 
   if (loading) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.loadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   if (visible.length === 0) {
@@ -739,11 +726,6 @@ export const SettingsBlocks = memo(function SettingsBlocks({
           !searching
             ? t("next.settings.nothingHere")
             : t("next.settings.noMatch", { search: search.trim() })
-        }
-        body={
-          !searching
-            ? t("next.settings.nothingHereBody")
-            : t("next.settings.noMatchBody")
         }
       />
     );
@@ -805,7 +787,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
       >
         {grouped ? null : (
           <GroupHeading
-            aside={block.noteIsHelp ? undefined : block.note}
+            aside={block.note}
             testId={testIds.sectionNote(block.id)}
           >
             <span className="flex items-center gap-2">
@@ -1063,17 +1045,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
                   {touch && block.touchCards ? (
-                    <GroupHeading aside={group.note}>
-                      {group.title}
-                    </GroupHeading>
+                    <GroupHeading>{group.title}</GroupHeading>
                   ) : (
-                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                    <div className="border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
                       <Eyebrow>{group.title}</Eyebrow>
-                      {group.note === undefined ? null : (
-                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                          {group.note}
-                        </span>
-                      )}
                     </div>
                   )}
                   {group.rows.map(row)}

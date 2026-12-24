@@ -488,14 +488,10 @@ export function BackupPanel() {
     0,
   );
 
-  const baseDir =
-    dataDir || currentDataDir || t("next.backup.theDataDirectory");
-
   const restoreFields: FieldSpec[] = [
     {
       id: "file",
       label: t("next.backup.archive"),
-      help: t("next.backup.archiveHelp"),
       control: {
         kind: "custom",
         control: (
@@ -542,15 +538,12 @@ export function BackupPanel() {
     {
       id: "dataDir",
       label: t("next.settings.dataDirectory"),
-      help: t("next.backup.dataDirHelp"),
       keywords: dataDir,
       control: { kind: "path", value: dataDir, onChange: setDataDir },
     },
     {
       id: "intermediateDir",
       label: t("next.backup.intermediateDir"),
-      help: t("next.backup.blankUses", { path: `${baseDir}/intermediate` }),
-      helpPath: `${baseDir}/intermediate`,
       control: {
         kind: "path",
         value: intermediateDir,
@@ -561,8 +554,6 @@ export function BackupPanel() {
     {
       id: "completeDir",
       label: t("next.general.completeDir"),
-      help: t("next.backup.blankUses", { path: `${baseDir}/complete` }),
-      helpPath: `${baseDir}/complete`,
       control: {
         kind: "path",
         value: completeDir,
@@ -573,7 +564,6 @@ export function BackupPanel() {
     {
       id: "inspect",
       label: t("next.backup.readTheArchive"),
-      help: t("next.backup.readTheArchiveHelp"),
       control: {
         kind: "custom",
         control: (
@@ -607,7 +597,6 @@ export function BackupPanel() {
     {
       id: "restore",
       label: t("next.backup.restore"),
-      help: t("next.backup.restoreHelp"),
       control: {
         kind: "custom",
         control: (
@@ -629,13 +618,10 @@ export function BackupPanel() {
       kind: "section",
       id: "export",
       title: t("next.settings.panel.backup"),
-      noteIsHelp: true,
-      note: t("next.backup.exportNote"),
       fields: [
         {
           id: "password",
           label: t("next.backup.password"),
-          help: t("next.backup.passwordHelp"),
           control: {
             kind: "text",
             type: "password",
@@ -690,7 +676,6 @@ export function BackupPanel() {
           kind: "section",
           id: "restore",
           title: t("next.backup.restore"),
-          note: t("next.backup.restoreNote"),
           fields: restoreFields,
         }
       : null,

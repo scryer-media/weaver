@@ -868,9 +868,7 @@ export function JobDetail({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-app">
             <EmptyState
               centered
-              help
               title={t("next.job.missingTitle")}
-              body={t("next.job.missingBody")}
               action={
                 list === null ? undefined : (
                   <SecondaryButton icon="back" onClick={onBack}>
@@ -886,10 +884,7 @@ export function JobDetail({
     return (
       <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-          <EmptyState
-            title={t("next.job.missingTitle")}
-            body={t("next.job.missingBody")}
-          />
+          <EmptyState title={t("next.job.missingTitle")} />
           <div className="px-4 sm:px-6">
             <SecondaryButton icon="back" onClick={() => navigate("/history")}>
               {t("next.job.backToHistory")}
@@ -932,11 +927,7 @@ export function JobDetail({
     return (
       <Frame title={t("next.job.title")} note={`#${jobId}`}>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-          <EmptyState
-            loading
-            title={t("next.common.loading")}
-            body={t("next.job.loadingBody")}
-          />
+          <EmptyState loading title={t("next.common.loading")} />
         </div>
       </Frame>
     );
@@ -2047,7 +2038,6 @@ export function JobDetail({
                     {
                       id: "name",
                       label: t("table.name"),
-                      help: t("next.torrent.nameHelp"),
                       under:
                         renaming.name.trim() === torrent.originalName
                           ? undefined
@@ -2069,7 +2059,6 @@ export function JobDetail({
                           {
                             id: "folder",
                             label: t("next.torrent.folder"),
-                            help: t("next.torrent.folderHelp"),
                             control: {
                               kind: "text" as const,
                               value: renaming.folder,
