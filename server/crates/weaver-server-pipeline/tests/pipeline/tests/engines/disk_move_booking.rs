@@ -408,3 +408,36 @@ async fn a_working_folder_that_cannot_be_read_fails_the_move_and_keeps_its_files
         assert_eq!(file_named(&kept, &name), body.as_slice(), "{name}");
     }
 }
+
+// Two entries find no room, and what one of them still holds cannot be
+// read: the move names no figure for what it needs, rather than the other's
+// alone, so the job waits for the disk to show the reserve more.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_that_cannot_measure_what_is_left_names_no_need() {
+    use std::os::unix::fs::PermissionsExt;
+    for shut in [false, true] {
+        let mut split = split_job(4 * PLENTY).await;
+        let extras = split.working_dir.join("Extras");
+        std::fs::create_dir(&extras).unwrap();
+        std::fs::write(extras.join("cover.jpg"), b"cover").unwrap();
+        no_room_once([extras.clone(), split.working_dir.join("quay00.bin")]);
+        let (mode, folder) = (if shut { 0o000 } else { 0o755 }, extras.clone());
+        when_booked(&split.pipeline, move |_| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        });
+        drive(&mut split.pipeline, &split.scenario, JOB, |pipeline| {
+            disk_held(pipeline, JOB)
+        })
+        .await;
+        std::fs::set_permissions(&extras, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        move_held(&split.pipeline);
+        let needs = (!shut).then_some((ARTICLE + b"cover".len()) as u64);
+        assert_eq!(
+            full_disk_needs(&split.pipeline),
+            needs,
+            "unreadable: {shut}"
+        );
+    }
+}

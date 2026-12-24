@@ -11,13 +11,18 @@ use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
 use crate::pipeline::Pipeline;
 use crate::pipeline::completion::finalize::{
     CLAIM_FULL, COPY_ACROSS, DESTINATION_ROOM, FIXTURE_BOOKED_HOOKS, MOVING_ROW_REFUSED,
-    MOVING_ROWS_WRITTEN, PARTIAL_STAYS,
+    MOVING_ROWS_WRITTEN, NO_ROOM_ONCE, PARTIAL_STAYS,
 };
 use crate::pipeline::full_disk::Stage;
 use crate::post_processing::model::{PipelineOutcome, PostProcessingFacts};
 
 pub fn destination_room(room: Option<u32>) {
     *DESTINATION_ROOM.lock().unwrap() = room;
+}
+
+// The copy of each of `sources` finds no room, once.
+pub fn no_room_once(sources: impl IntoIterator<Item = PathBuf>) {
+    NO_ROOM_ONCE.lock().unwrap().extend(sources);
 }
 
 pub fn claim_full(full: bool) {

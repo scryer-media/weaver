@@ -1013,13 +1013,14 @@ pub enum MoveToCompleteFailure {
     // had no room for an entry. The job waits for room there.
     // `needs` is what the entries whose copy found no room still have to
     // deliver: what is left of each in the working directory, which is what
-    // the move writes when it goes on. `again` are the names in the
+    // the move writes when it goes on; none when nothing of them was copied
+    // or what is left could not be measured. `again` are the names in the
     // destination those copies were writing: a copy removes what it wrote as
-    // it fails, but not on every mount, so the move replaces them.
+    // it fails, but not on every mount, so the move settles what is there.
     OutOfSpace {
         path: PathBuf,
         message: String,
-        needs: u64,
+        needs: Option<u64>,
         again: Vec<PathBuf>,
         // An entry was refused by a quota, not by the disk.
         quota: bool,

@@ -619,6 +619,162 @@ async fn a_copy_cut_short_that_stays_in_the_destination_is_delivered_whole() {
     move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
 }
 
+// What a job with a staged delivery holds before its move: `staged` in its
+// staging directory, `worked` in its working directory beside the file it
+// posts. The move is held, with no room for `refused`, and then let go and
+// run to its end.
+struct StagedMove {
+    _temp_dir: tempfile::TempDir,
+    pipeline: Pipeline,
+    complete_dir: std::path::PathBuf,
+    working_dir: std::path::PathBuf,
+    staging_dir: std::path::PathBuf,
+}
+
+const POSTED: &str = "quay.bin";
+
+async fn staged_move_held_and_let_go(
+    staged: &[(&str, &[u8])],
+    worked: &[(&str, &[u8])],
+    refused: impl Fn(&Path, &Path) -> Vec<std::path::PathBuf>,
+) -> StagedMove {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let scenario = on_disk_posting(&room, vec![Post::plain(POSTED, payload(ARTICLE, 77))]);
+    let (temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
+    let working_dir = working_dir_of(&pipeline, JOB).clone();
+    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
+        .await
+        .unwrap();
+    let staging_dir = stage_on_disk(&mut pipeline, &temp_dir.path().join("staged"));
+    for (root, files) in [(&staging_dir, staged), (&working_dir, worked)] {
+        for (name, body) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+    }
+    no_room_once(refused(&staging_dir, &working_dir));
+    drive(&mut pipeline, &scenario, JOB, |pipeline| {
+        disk_held(pipeline, JOB)
+    })
+    .await;
+    assert_move_held(&pipeline);
+    hears(&mut pipeline, &room, StorageRoot::Complete, 0);
+    hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
+    assert!(!disk_held(&pipeline, JOB), "the job was let go");
+    resume_full_disk_moves(&mut pipeline).await;
+    drive(&mut pipeline, &scenario, JOB, |_| false).await;
+    StagedMove {
+        _temp_dir: temp_dir,
+        pipeline,
+        complete_dir,
+        working_dir,
+        staging_dir,
+    }
+}
+
+// Where a file of `name` holding exactly `body` stands, in any of the
+// folders of the job.
+fn holds(moved: &StagedMove, name: &str, body: &[u8]) -> bool {
+    [&moved.complete_dir, &moved.working_dir, &moved.staging_dir]
+        .into_iter()
+        .filter(|root| root.exists())
+        .any(|root| {
+            delivered(root)
+                .iter()
+                .any(|(path, bytes)| path.ends_with(name) && bytes.as_slice() == body)
+        })
+}
+
+// A staged file finds no room, and a different file of its name in the
+// working directory then takes the name in the destination. The move that
+// goes on puts the staged one over nothing: both files stay, and the job
+// fails with the name. The same holds for a file inside a folder both
+// directories hold.
+#[tokio::test]
+async fn a_held_move_never_puts_a_staged_file_over_the_working_one_that_took_its_name() {
+    for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+        let refused = Path::new(name)
+            .components()
+            .next()
+            .unwrap()
+            .as_os_str()
+            .to_owned();
+        let moved = staged_move_held_and_let_go(
+            &[(name, b"from the staging directory"), ("lantern.mkv", b"film")],
+            &[(name, b"from the working directory")],
+            |staging, _| vec![staging.join(&refused)],
+        )
+        .await;
+        assert!(
+            holds(&moved, name, b"from the working directory"),
+            "{name}: the working directory's file is kept"
+        );
+        assert!(
+            holds(&moved, name, b"from the staging directory"),
+            "{name}: the staged file is kept"
+        );
+        match job_status(&moved.pipeline, JOB) {
+            Some(JobStatus::Failed { error }) => {
+                assert!(error.contains("harbor.nfo") || error.contains("Extras"), "{error}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+// Neither directory's file of a name both hold finds room. The move that
+// goes on delivers the staged one, as a move that never waited does, and
+// the other is not put over it.
+#[tokio::test]
+async fn a_held_move_keeps_the_staged_file_of_a_name_both_directories_hold() {
+    for partial in [false, true] {
+        for name in ["harbor.nfo", "Extras/harbor.nfo"] {
+            let refused = Path::new(name)
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_owned();
+            keep_partial_copy(partial);
+            let moved = staged_move_held_and_let_go(
+                &[(name, b"from the staging directory")],
+                &[(name, b"from the working directory")],
+                |staging, working| vec![staging.join(&refused), working.join(&refused)],
+            )
+            .await;
+            keep_partial_copy(false);
+            assert_eq!(
+                job_status(&moved.pipeline, JOB),
+                Some(JobStatus::Complete),
+                "{name}"
+            );
+            let files = delivered(&moved.complete_dir);
+            assert_eq!(
+                file_named(&files, "harbor.nfo"),
+                b"from the staging directory",
+                "{name}, partial copies kept: {partial}"
+            );
+        }
+    }
+}
+
+// A staged file that found no room, whose working directory twin with the
+// same bytes was delivered: it is there once, and the job completes.
+#[tokio::test]
+async fn a_held_move_drops_a_staged_file_already_delivered_whole() {
+    let moved = staged_move_held_and_let_go(
+        &[("harbor.nfo", b"the same bytes")],
+        &[("harbor.nfo", b"the same bytes")],
+        |staging, _| vec![staging.join("harbor.nfo")],
+    )
+    .await;
+    assert_eq!(job_status(&moved.pipeline, JOB), Some(JobStatus::Complete));
+    let files = delivered(&moved.complete_dir);
+    assert_eq!(files.len(), 2, "{:?}", files.keys());
+    assert_eq!(file_named(&files, "harbor.nfo"), b"the same bytes");
+}
+
 // A job held before it claimed its destination is let go. A cancel taken
 // before its move begins wins: no move starts, and the job is cancelled
 // clean. Once its move has begun, in the one step before anything is

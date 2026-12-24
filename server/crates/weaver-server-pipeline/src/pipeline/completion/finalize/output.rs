@@ -924,6 +924,25 @@ pub enum EntryNotMoved {
     Unread(SourceUnread),
     // The copy cut short that holds its name could not be cleared.
     NameNotCleared(std::io::Error),
+    // Its name in the destination, or one inside it, is held by something
+    // that is no copy of it. Both stay where they are.
+    NameHeld(NameHeld),
+}
+
+// The name another entry holds in the destination.
+#[derive(Debug)]
+pub struct NameHeld {
+    pub name: PathBuf,
+    error: std::io::Error,
+}
+
+impl NameHeld {
+    fn at(name: &Path) -> EntryNotMoved {
+        EntryNotMoved::NameHeld(Self {
+            name: name.to_path_buf(),
+            error: std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        })
+    }
 }
 
 impl EntryNotMoved {
@@ -933,6 +952,7 @@ impl EntryNotMoved {
             Self::Step(error)
             | Self::Copy { copy: error, .. }
             | Self::Unread(SourceUnread { error, .. })
+            | Self::NameHeld(NameHeld { error, .. })
             | Self::NameNotCleared(error) => error,
         }
     }
@@ -942,6 +962,7 @@ impl EntryNotMoved {
             Self::Step(error)
             | Self::Copy { copy: error, .. }
             | Self::Unread(SourceUnread { error, .. })
+            | Self::NameHeld(NameHeld { error, .. })
             | Self::NameNotCleared(error) => error,
         }
     }
@@ -950,7 +971,7 @@ impl EntryNotMoved {
     fn copy_error(&self) -> Option<&std::io::Error> {
         match self {
             Self::Copy { copy, .. } => Some(copy),
-            Self::Step(_) | Self::Unread(_) | Self::NameNotCleared(_) => None,
+            Self::Step(_) | Self::Unread(_) | Self::NameNotCleared(_) | Self::NameHeld(_) => None,
         }
     }
 
@@ -960,6 +981,7 @@ impl EntryNotMoved {
             Self::Copy { step, copy } => is(step) || is(copy),
             Self::Step(error)
             | Self::Unread(SourceUnread { error, .. })
+            | Self::NameHeld(NameHeld { error, .. })
             | Self::NameNotCleared(error) => is(error),
         }
     }
@@ -976,6 +998,11 @@ impl std::fmt::Display for EntryNotMoved {
             Self::NameNotCleared(error) => write!(
                 formatter,
                 "the interrupted copy at the destination was not cleared: {error}"
+            ),
+            Self::NameHeld(held) => write!(
+                formatter,
+                "another file holds its name at the destination: {}",
+                held.name.display()
             ),
         }
     }
@@ -1071,8 +1098,7 @@ where
                 &from,
                 &to,
                 Arc::clone(&counters),
-                &HashSet::new(),
-                &mut Vec::new(),
+                &mut CutShort::default(),
                 NameTaken::SettleCopy,
             )
             .map_err(EntryNotMoved::into_cause)?;
@@ -1211,20 +1237,43 @@ struct Joined {
     left: u32,
 }
 
+// The names in the destination whose copy found no room, and which no entry
+// has taken since.
+#[derive(Debug, Default)]
+struct CutShort {
+    // Before the wait this move goes on from.
+    before: HashSet<PathBuf>,
+    // In this attempt.
+    now: HashSet<PathBuf>,
+}
+
+impl CutShort {
+    // The copy to `name` found no room.
+    fn cut(&mut self, name: &Path) {
+        self.before.remove(name);
+        self.now.insert(name.to_path_buf());
+    }
+
+    // An entry stands whole at `name`.
+    fn landed(&mut self, name: &Path) {
+        self.before.remove(name);
+        self.now.remove(name);
+    }
+}
+
 // Move what `src` holds into `dst` when both are real directories, entry by
 // entry, a directory both hold joined the same way. An entry whose name is
-// already taken in `dst` goes as `taken` says, but one of `again`, a name
-// whose copy found no room before: what stands under it is that copy cut
-// short, and gives way. A name whose copy finds no room now is added to
-// `cut_short`. What moved and what stays, or None when they were no
+// already taken in `dst` goes as `taken` says, but one whose copy found no
+// room before the wait: a copy of it cut short there gives way, and anything
+// else fails the join, so a part left of that copy is never taken for a
+// whole file. What moved and what stays, or None when they were no
 // directories to join.
 fn merge_delivered_dir(
     renames: Option<&Renames>,
     src: &std::path::Path,
     dst: &std::path::Path,
     phase_counters: Arc<PhaseCounters>,
-    again: &HashSet<PathBuf>,
-    cut_short: &mut Vec<PathBuf>,
+    cut_short: &mut CutShort,
     taken: NameTaken,
 ) -> Result<Option<Joined>, EntryNotMoved> {
     let real_dir = |path: &std::path::Path| match std::fs::symlink_metadata(path) {
@@ -1240,14 +1289,12 @@ fn merge_delivered_dir(
     for entry in std::fs::read_dir(src).map_err(unread)? {
         let entry = entry.map_err(unread)?;
         let (from, to) = (entry.path(), dst.join(entry.file_name()));
-        let retried = again.contains(&to);
-        if !retried && std::fs::symlink_metadata(&to).is_ok() {
+        if std::fs::symlink_metadata(&to).is_ok() {
             if let Some(inner) = merge_delivered_dir(
                 renames,
                 &from,
                 &to,
                 Arc::clone(&phase_counters),
-                again,
                 cut_short,
                 taken,
             )? {
@@ -1255,15 +1302,20 @@ fn merge_delivered_dir(
                 joined.left = joined.left.saturating_add(inner.left);
                 continue;
             }
+            let fell_short = cut_short.before.contains(&to);
             let settled = match taken {
-                NameTaken::Stays => CopySettled::NotACopy,
-                NameTaken::SettleCopy => {
+                NameTaken::Stays if !fell_short => CopySettled::NotACopy,
+                NameTaken::Stays | NameTaken::SettleCopy => {
                     settle_copy(&from, &to).map_err(EntryNotMoved::NameNotCleared)?
                 }
             };
             match settled {
                 CopySettled::NameFree => {}
-                CopySettled::Finished => continue,
+                CopySettled::Finished => {
+                    cut_short.landed(&to);
+                    continue;
+                }
+                CopySettled::NotACopy if fell_short => return Err(NameHeld::at(&to)),
                 CopySettled::NotACopy => {
                     joined.left = joined.left.saturating_add(1);
                     continue;
@@ -1274,20 +1326,16 @@ fn merge_delivered_dir(
             .ok()
             .filter(std::fs::Metadata::is_file)
             .map_or(0, |metadata| metadata.len());
-        let counters = Arc::clone(&phase_counters);
-        let moved = if retried {
-            move_delivered_entry(renames, &from, &to, bytes, counters, true)
-        } else {
-            move_path_through(renames, &from, &to, bytes, counters)
-        };
+        let moved = move_path_through(renames, &from, &to, bytes, Arc::clone(&phase_counters));
         joined.tally.add(moved.inspect_err(|failure| {
             if failure
                 .copy_error()
                 .is_some_and(crate::operations::is_out_of_space)
             {
-                cut_short.push(to.clone());
+                cut_short.cut(&to);
             }
         })?);
+        cut_short.landed(&to);
     }
     let _ = std::fs::remove_dir(src);
     Ok(Some(joined))
@@ -1296,38 +1344,102 @@ fn merge_delivered_dir(
 // What an entry whose copy found no room still has to deliver: the bytes
 // left under it, since a copy takes each file out of the source as it
 // lands. An entry whose rename was refused for room copied nothing and took
-// nothing out, so it adds nothing to what the move waits for.
-pub async fn left_to_copy(src: &std::path::Path, copy_err: &std::io::Error) -> u64 {
+// nothing out, so it adds nothing to what the move waits for. What cannot
+// be read cannot be measured, which is never nothing.
+pub async fn left_to_copy(
+    src: &std::path::Path,
+    copy_err: &std::io::Error,
+) -> Result<u64, SourceUnread> {
     if !crate::operations::is_out_of_space(copy_err) {
-        return 0;
+        return Ok(0);
     }
-    fn under(path: &std::path::Path) -> u64 {
-        let Ok(metadata) = std::fs::symlink_metadata(path) else {
-            return 0;
+    fn under(path: &std::path::Path) -> Result<u64, SourceUnread> {
+        let unread = SourceUnread::at(path);
+        let metadata = match std::fs::symlink_metadata(path) {
+            // Gone since it was listed: nothing of it is left.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            result => result.map_err(&unread)?,
         };
         if metadata.is_file() {
-            return metadata.len();
+            return Ok(metadata.len());
         }
         if !metadata.is_dir() {
-            return 0;
+            return Ok(0);
         }
-        std::fs::read_dir(path).map_or(0, |entries| {
-            entries
-                .flatten()
-                .fold(0u64, |sum, entry| sum.saturating_add(under(&entry.path())))
-        })
+        let mut sum = 0u64;
+        for entry in std::fs::read_dir(path).map_err(&unread)? {
+            sum = sum.saturating_add(under(&entry.map_err(&unread)?.path())?);
+        }
+        Ok(sum)
     }
-    let src = src.to_path_buf();
-    weaver_server_base::runtime::panic_trap::spawn_blocking(move || under(&src))
+    let measured = src.to_path_buf();
+    weaver_server_base::runtime::panic_trap::spawn_blocking(move || under(&measured))
         .await
-        .unwrap_or(0)
+        .map_err(|error| SourceUnread::at(src)(error.into()))?
 }
 
-// Moves one entry of the delivered set into the destination. On a resumed
-// move the working directory is authoritative: an entry still present there
-// had not finished moving, so whatever already stands at its destination is
-// an interrupted copy and gives way to it. A destination entry whose source
-// is gone moved whole before the restart, and nothing here reaches it.
+// Moves an entry whose name the destination already holds as a move goes on
+// after a wait for room, or as the working directory meets what the staging
+// directory delivered. Two directories are joined. A `staged` file, or one
+// whose own copy found no room before the wait, takes the name only from a
+// copy of it cut short; one already there whole is dropped; under anything
+// else it fails, and both stay. Any other file leaves the name to what holds
+// it: None.
+fn move_entry_whose_name_is_taken(
+    renames: Option<&Renames>,
+    src: &std::path::Path,
+    dst: &std::path::Path,
+    source_bytes: u64,
+    phase_counters: Arc<PhaseCounters>,
+    cut_short: &mut CutShort,
+    staged: bool,
+) -> Result<Option<MoveTally>, EntryNotMoved> {
+    let settles = staged || cut_short.before.contains(dst);
+    let joined = merge_delivered_dir(
+        renames,
+        src,
+        dst,
+        Arc::clone(&phase_counters),
+        cut_short,
+        if settles {
+            NameTaken::SettleCopy
+        } else {
+            NameTaken::Stays
+        },
+    )?;
+    if let Some(joined) = joined {
+        return if staged && joined.left > 0 {
+            Err(NameHeld::at(dst))
+        } else {
+            Ok(Some(joined.tally))
+        };
+    }
+    if !settles {
+        return Ok(None);
+    }
+    let tally = match settle_copy(src, dst).map_err(EntryNotMoved::NameNotCleared)? {
+        CopySettled::NotACopy => return Err(NameHeld::at(dst)),
+        CopySettled::Finished => MoveTally::default(),
+        CopySettled::NameFree => move_path_through(renames, src, dst, source_bytes, phase_counters)
+            .inspect_err(|failure| {
+                if failure
+                    .copy_error()
+                    .is_some_and(crate::operations::is_out_of_space)
+                {
+                    cut_short.cut(dst);
+                }
+            })?,
+    };
+    cut_short.landed(dst);
+    Ok(Some(tally))
+}
+
+// Moves one entry of the delivered set into the destination. On a move
+// `resumed` after a restart the working directory is authoritative: an entry
+// still present there had not finished moving, so whatever already stands at
+// its destination is an interrupted copy and gives way to it. A destination
+// entry whose source is gone moved whole before the restart, and nothing
+// here reaches it.
 fn move_delivered_entry(
     renames: Option<&Renames>,
     src: &std::path::Path,
@@ -1338,9 +1450,12 @@ fn move_delivered_entry(
 ) -> Result<MoveTally, EntryNotMoved> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     {
+        let refused = NO_ROOM_ONCE.lock().unwrap().remove(src);
         let mut room = DESTINATION_ROOM.lock().unwrap();
         match room.as_mut() {
-            Some(0) => {
+            Some(left) if *left > 0 && !refused => *left -= 1,
+            None if !refused => {}
+            _ => {
                 // The copy writes until the disk is full, then removes what
                 // it wrote, as the copy that stands in for a rename does.
                 if std::fs::symlink_metadata(dst).is_err()
@@ -1356,8 +1471,6 @@ fn move_delivered_entry(
                     copy: std::io::Error::from(std::io::ErrorKind::StorageFull),
                 });
             }
-            Some(left) => *left -= 1,
-            None => {}
         }
     }
     let interrupted = resumed
@@ -1481,6 +1594,13 @@ pub(in crate::pipeline) static FIXTURE_BOOKED_HOOKS: std::sync::LazyLock<
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) static DESTINATION_ROOM: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
 
+// Sources whose copy finds no room, once each, whatever room the
+// destination has: a file too large for what is left where a smaller one
+// fits.
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+pub(crate) static NO_ROOM_ONCE: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 // The copy that finds no room leaves what it wrote in the destination, as a
 // copy stopped before it could remove it does.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -1527,9 +1647,10 @@ pub(in crate::pipeline) static FIXTURE_SPENT_HOOKS: std::sync::LazyLock<
 // Where a final move delivers: a directory it claimed empty, the one the
 // moving row of a job interrupted by a restart names, which already holds
 // what moved before the restart, or the one a move that waited for room
-// goes on into. A move that waited was not cut short: every copy that failed
-// removed what it wrote, so a name the destination holds is whole, and the
-// working directory's entries meet it as a first move's do.
+// goes on into. A move that waited was not cut short: a copy that failed
+// removed what it wrote, but on a mount that refuses that, so what the
+// destination holds is moved over only when its bytes say it is a copy cut
+// short.
 enum MoveInto {
     Claimed(PathBuf),
     Resumed(PathBuf),
@@ -1587,8 +1708,11 @@ struct Unmoved {
     full: bool,
     quota: bool,
     needs: u64,
-    // The names in the destination whose copy found no room this time.
-    cut_short: Vec<PathBuf>,
+    // What one of those entries holds could not be read, so what the move
+    // needs is not known.
+    unmeasured: bool,
+    // Shared with the worker that joins two directories.
+    cut_short: Arc<std::sync::Mutex<CutShort>>,
 }
 
 impl Unmoved {
@@ -1599,11 +1723,21 @@ impl Unmoved {
             self.full = true;
             self.quota |= failure.any(crate::operations::is_quota_exceeded);
             if let Some(copy) = failure.copy_error() {
-                self.needs = self.needs.saturating_add(left_to_copy(src, copy).await);
+                match left_to_copy(src, copy).await {
+                    Ok(bytes) => self.needs = self.needs.saturating_add(bytes),
+                    Err(unread) => {
+                        warn!(
+                            entry = %src.display(),
+                            error = %unread,
+                            "could not measure what is left to move"
+                        );
+                        self.unmeasured = true;
+                    }
+                }
                 if let Some(name) = name
                     && crate::operations::is_out_of_space(copy)
                 {
-                    self.cut_short.push(name.to_path_buf());
+                    self.cut_short().cut(name);
                 }
             }
         }
@@ -1614,12 +1748,22 @@ impl Unmoved {
         }
     }
 
+    fn cut_short(&self) -> std::sync::MutexGuard<'_, CutShort> {
+        lock_cut_short(&self.cut_short)
+    }
+
     fn worker(&mut self, src: &Path, error: &tokio::task::JoinError) {
         self.failures.push(format!(
             "{}: move task failed: {error}",
             entry_name(src).to_string_lossy()
         ));
     }
+}
+
+fn lock_cut_short(names: &std::sync::Mutex<CutShort>) -> std::sync::MutexGuard<'_, CutShort> {
+    names
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 // The name of an entry a folder's listing gave, which always has one.
@@ -1706,20 +1850,17 @@ async fn run_move_to_claimed_destination(
     // it. None for a move made where it is called.
     renames: Option<Renames>,
 ) -> Result<MoveToCompleteResult, MoveToCompleteFailure> {
-    // Whether the destination may already hold entries, and whether an
-    // entry of the working directory replaces one of its name there: only
-    // after a restart, when that one is a copy cut short. The staging
-    // directory goes first into an empty destination, so a name of its own
-    // it meets there is always its own, part moved.
-    // `again` are the names whose copy found no room before a wait: each
-    // is replaced from the working directory whatever the destination holds
-    // under it, since a copy cut short may have left part of itself there.
-    let (dest, resumed, replaces, again) = match dest {
-        MoveInto::Claimed(dest) => (dest, false, false, HashSet::new()),
-        MoveInto::Resumed(dest) => (dest, true, true, HashSet::new()),
-        MoveInto::Held(dest, again) => (dest, true, false, again),
+    // Whether the destination may already hold entries, whether an entry
+    // replaces one of its name there, which only a restart's does, and
+    // whether a staged entry may meet a name an entry of the working
+    // directory took while the move waited. A first move's staging directory
+    // goes into an empty destination.
+    // `again` are the names whose copy found no room before a wait.
+    let (dest, resumed, replaces, held, again) = match dest {
+        MoveInto::Claimed(dest) => (dest, false, false, false, HashSet::new()),
+        MoveInto::Resumed(dest) => (dest, true, true, false, HashSet::new()),
+        MoveInto::Held(dest, again) => (dest, true, false, true, again),
     };
-    let again = Arc::new(again);
     let policy = match policy_source {
         DeliveryPolicySource::Job(policy) => policy,
         DeliveryPolicySource::Persisted(database) => Arc::new(
@@ -1815,8 +1956,8 @@ async fn run_move_to_claimed_destination(
                     // The folder the destination is made in, whose disk the
                     // booking was judged on: the job waits on that root.
                     path: dest.parent().unwrap_or(&dest).to_path_buf(),
-                    needs,
-                    again: again.iter().cloned().collect(),
+                    needs: Some(needs),
+                    again: again.into_iter().collect(),
                     quota: false,
                 });
             }
@@ -1836,7 +1977,13 @@ async fn run_move_to_claimed_destination(
     let mut moved = 0u32;
     // By which step each entry went, but those of an entry that failed.
     let mut tally = MoveTally::default();
-    let mut unmoved = Unmoved::default();
+    let mut unmoved = Unmoved {
+        cut_short: Arc::new(std::sync::Mutex::new(CutShort {
+            before: again,
+            now: HashSet::new(),
+        })),
+        ..Unmoved::default()
+    };
 
     // Both folders are listed before anything leaves either.
     let (staged, worked, validation) = {
@@ -1876,6 +2023,36 @@ async fn run_move_to_claimed_destination(
         }
         let dst = dest.join(file_name);
         let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
+        if held && tokio::fs::symlink_metadata(&dst).await.is_ok() {
+            // Its copy cut short before the wait, or a file of the working
+            // directory that took the name in between.
+            let counters = Arc::clone(&phase_counters);
+            let (src_fb, dst_fb) = (src.clone(), dst.clone());
+            let through = renames.clone();
+            let cut_short = Arc::clone(&unmoved.cut_short);
+            let placed = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                move_entry_whose_name_is_taken(
+                    through.as_ref(),
+                    &src_fb,
+                    &dst_fb,
+                    source_bytes,
+                    counters,
+                    &mut lock_cut_short(&cut_short),
+                    true,
+                )
+            })
+            .await;
+            match placed {
+                Ok(Ok(Some(placed))) => {
+                    moved += 1;
+                    tally.add(placed);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(failure)) => unmoved.entry(&src, None, failure).await,
+                Err(join_err) => unmoved.worker(&src, &join_err),
+            }
+            continue;
+        }
         let src_fb = src.clone();
         let dst_fb = dst.clone();
         let counters = Arc::clone(&phase_counters);
@@ -1887,7 +2064,7 @@ async fn run_move_to_claimed_destination(
                 &dst_fb,
                 source_bytes,
                 counters,
-                resumed,
+                replaces,
             )
         })
         .await
@@ -1895,6 +2072,7 @@ async fn run_move_to_claimed_destination(
             Ok(Ok(placed)) => {
                 moved += 1;
                 tally.add(placed);
+                unmoved.cut_short().landed(&dst);
             }
             Ok(Err(failure)) => unmoved.entry(&src, Some(&dst), failure).await,
             Err(join_err) => unmoved.worker(&src, &join_err),
@@ -1914,50 +2092,40 @@ async fn run_move_to_claimed_destination(
             continue;
         }
         let dst = dest.join(file_name);
-        if !replaces
-            && !again.contains(&dst)
-            && dst.exists()
-            && !runtime_fs::paths_equivalent_for_placement(&src, &dst)
-        {
+        let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
+        if !replaces && dst.exists() && !runtime_fs::paths_equivalent_for_placement(&src, &dst) {
             // A directory the staging directory delivered first, which
             // the working directory also holds delivered files of: they
             // join it, and a name the staging directory already filled
-            // keeps what it holds.
+            // keeps what it holds. After a wait it may also be a part of
+            // this entry's own copy.
             let counters = Arc::clone(&phase_counters);
             let (src_fb, dst_fb) = (src.clone(), dst.clone());
             let through = renames.clone();
-            let again = Arc::clone(&again);
-            let joined = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-                let mut cut_short = Vec::new();
-                let joined = merge_delivered_dir(
+            let cut_short = Arc::clone(&unmoved.cut_short);
+            let placed = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                move_entry_whose_name_is_taken(
                     through.as_ref(),
                     &src_fb,
                     &dst_fb,
+                    source_bytes,
                     counters,
-                    &again,
-                    &mut cut_short,
-                    NameTaken::Stays,
-                );
-                (joined, cut_short)
+                    &mut lock_cut_short(&cut_short),
+                    false,
+                )
             })
             .await;
-            match joined {
-                Ok((joined, names)) => {
-                    unmoved.cut_short.extend(names);
-                    match joined {
-                        Ok(Some(joined)) => {
-                            moved += 1;
-                            tally.add(joined.tally);
-                        }
-                        Ok(None) => {}
-                        Err(failure) => unmoved.entry(&src, None, failure).await,
-                    }
+            match placed {
+                Ok(Ok(Some(placed))) => {
+                    moved += 1;
+                    tally.add(placed);
                 }
+                Ok(Ok(None)) => {}
+                Ok(Err(failure)) => unmoved.entry(&src, None, failure).await,
                 Err(join_err) => unmoved.worker(&src, &join_err),
             }
             continue;
         }
-        let source_bytes = validation.root_entry_bytes.get(&src).copied().unwrap_or(0);
         let src_fb = src.clone();
         let dst_fb = dst.clone();
         let counters = Arc::clone(&phase_counters);
@@ -1969,7 +2137,7 @@ async fn run_move_to_claimed_destination(
                 &dst_fb,
                 source_bytes,
                 counters,
-                resumed,
+                replaces,
             )
         })
         .await
@@ -1977,6 +2145,7 @@ async fn run_move_to_claimed_destination(
             Ok(Ok(placed)) => {
                 moved += 1;
                 tally.add(placed);
+                unmoved.cut_short().landed(&dst);
             }
             Ok(Err(failure)) => unmoved.entry(&src, Some(&dst), failure).await,
             Err(join_err) => unmoved.worker(&src, &join_err),
@@ -1989,7 +2158,8 @@ async fn run_move_to_claimed_destination(
         full,
         quota,
         needs,
-        mut cut_short,
+        unmeasured,
+        cut_short,
     } = unmoved;
     if let Some(first) = failures.first() {
         for failure in &failures {
@@ -2011,12 +2181,12 @@ async fn run_move_to_claimed_destination(
         return Err(if full {
             // The names cut short before this attempt stay with those cut
             // short in it: one not reached this time is still to replace.
-            cut_short.extend(again.iter().cloned());
+            let CutShort { before, now } = std::mem::take(&mut *lock_cut_short(&cut_short));
             MoveToCompleteFailure::OutOfSpace {
                 path: dest,
                 message,
-                needs,
-                again: cut_short,
+                needs: (!unmeasured && needs > 0).then_some(needs),
+                again: before.into_iter().chain(now).collect(),
                 quota,
             }
         } else if let Some(unread) = unread {
@@ -3118,14 +3288,15 @@ impl Pipeline {
             }) => {
                 // What the entries that found no room still hold in the
                 // working directory is what the move needs free; an entry
-                // refused before it copied anything names no figure.
+                // refused before it copied anything names no figure, and
+                // neither does one that could not be measured.
                 self.hold_move_for_full_disk(
                     job_id,
                     Stage::Moving(dest, again.into_iter().collect()),
                     &path,
                     &message,
                     Wants {
-                        needs: (needs > 0).then_some(needs),
+                        needs,
                         left: None,
                         quota,
                     },

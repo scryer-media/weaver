@@ -1328,15 +1328,18 @@ async fn a_part_moved_directory_needs_room_for_what_is_left_of_it() {
     std::fs::write(dir.join("two.bin"), vec![2u8; 200]).unwrap();
     std::fs::write(dir.join("extras").join("three.bin"), vec![3u8; 50]).unwrap();
     let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-    assert_eq!(left_to_copy(&dir, &full).await, 950);
+    assert_eq!(left_to_copy(&dir, &full).await.unwrap(), 950);
 
     // The first file moved before the disk filled.
     std::fs::remove_file(dir.join("one.bin")).unwrap();
-    assert_eq!(left_to_copy(&dir, &full).await, 250);
-    assert_eq!(left_to_copy(&dir.join("two.bin"), &full).await, 200);
+    assert_eq!(left_to_copy(&dir, &full).await.unwrap(), 250);
+    assert_eq!(
+        left_to_copy(&dir.join("two.bin"), &full).await.unwrap(),
+        200
+    );
 
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(left_to_copy(&dir, &denied).await, 0);
+    assert_eq!(left_to_copy(&dir, &denied).await.unwrap(), 0);
 }
 
 // A mount that refuses every call a file is placed by: only a copy can
