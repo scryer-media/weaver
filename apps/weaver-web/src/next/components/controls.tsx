@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { Eyebrow } from "./chrome";
 import { Icon, type IconName } from "./icons";
 import { Menu, MenuCheckItem, MenuItem } from "./Menu";
+import { onTv } from "./tv-frame";
 import { testIds } from "@/next/testids";
 
 /* ------------------------------------------------------------------ buttons */
@@ -1101,7 +1102,9 @@ export function TextArea({
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        "w-[268px] max-w-full border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        // The grip is for a mouse.
+        onTv() ? "resize-none" : "resize-y",
         invalid && INVALID,
         className,
       )}

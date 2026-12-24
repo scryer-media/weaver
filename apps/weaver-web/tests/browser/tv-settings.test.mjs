@@ -499,8 +499,14 @@ test("a WireGuard configuration is typed in a box as wide as its line", async ()
   await page.keyboard.press("Enter");
   await page.getByTestId("add-providerAccounts").focus();
   await page.keyboard.press("Enter");
-  const box = await page.getByTestId("field-vpnConfig").boundingBox();
+  const typed = page.getByTestId("field-vpnConfig");
+  const box = await typed.boundingBox();
   assert.deepEqual([box.x, box.x + box.width], [32, 1280 - 32]);
+  assert.equal(
+    await typed.evaluate((area) => getComputedStyle(area).resize),
+    "none",
+    "no grip for a mouse",
+  );
   await close();
 });
 
