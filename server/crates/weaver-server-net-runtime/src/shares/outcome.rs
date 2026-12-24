@@ -49,6 +49,11 @@ pub enum ProtocolFault {
     TooLarge { size: u64, cap: u64 },
     ResumeRefused,
     CheckpointUnreadable,
+    IsALink,
+    ShortWrite { sent: u32, wrote: u32 },
+    FlushUnsupported,
+    SparseUnsupported,
+    ReserveUnsupported,
 }
 
 impl SendOutcome {
@@ -94,6 +99,13 @@ impl SendOutcome {
             ShareError::TooLarge { size, cap } => protocol(ProtocolFault::TooLarge { size, cap }),
             ShareError::ResumeRefused(_) => protocol(ProtocolFault::ResumeRefused),
             ShareError::CheckpointUnreadable => protocol(ProtocolFault::CheckpointUnreadable),
+            ShareError::IsALink => protocol(ProtocolFault::IsALink),
+            ShareError::ShortWrite { sent, wrote } => {
+                protocol(ProtocolFault::ShortWrite { sent, wrote })
+            }
+            ShareError::FlushUnsupported => protocol(ProtocolFault::FlushUnsupported),
+            ShareError::SparseUnsupported => protocol(ProtocolFault::SparseUnsupported),
+            ShareError::ReserveUnsupported => protocol(ProtocolFault::ReserveUnsupported),
         }
     }
 }
@@ -158,6 +170,18 @@ impl std::fmt::Display for ProtocolFault {
             }
             Self::ResumeRefused => f.write_str("the upload cannot be resumed"),
             Self::CheckpointUnreadable => f.write_str("the saved checkpoint cannot be read"),
+            Self::IsALink => f.write_str("a link on the share is where a file goes"),
+            Self::ShortWrite { sent, wrote } => {
+                write!(
+                    f,
+                    "the server wrote {wrote} of the {sent} bytes it was sent"
+                )
+            }
+            Self::FlushUnsupported => f.write_str("the server does not support flushing a file"),
+            Self::SparseUnsupported => f.write_str("the share does not support sparse files"),
+            Self::ReserveUnsupported => {
+                f.write_str("the server does not support reserving room for a file")
+            }
         }
     }
 }
@@ -270,6 +294,23 @@ mod tests {
             (
                 ShareError::CheckpointUnreadable,
                 protocol(ProtocolFault::CheckpointUnreadable),
+            ),
+            (ShareError::IsALink, protocol(ProtocolFault::IsALink)),
+            (
+                ShareError::ShortWrite { sent: 2, wrote: 1 },
+                protocol(ProtocolFault::ShortWrite { sent: 2, wrote: 1 }),
+            ),
+            (
+                ShareError::FlushUnsupported,
+                protocol(ProtocolFault::FlushUnsupported),
+            ),
+            (
+                ShareError::SparseUnsupported,
+                protocol(ProtocolFault::SparseUnsupported),
+            ),
+            (
+                ShareError::ReserveUnsupported,
+                protocol(ProtocolFault::ReserveUnsupported),
             ),
         ];
         for (error, outcome) in table {
