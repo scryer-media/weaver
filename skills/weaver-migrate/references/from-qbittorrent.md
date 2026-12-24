@@ -15,15 +15,22 @@ qBittorrent API at all. Both are the operator's.
 | Folders, speed limits, listen port, seeding limits, connection and upload limits, DHT, PeX, local discovery, encryption | first-run setup; else the Weaver web UI |
 | Alternative speed limits and their hours | first-run setup, as schedules; else the Weaver web UI |
 | "Run external program" commands | this skill, as `QUEUE` jobs |
-| Torrents, resume data, seeding state | not imported: finish them in qBittorrent or re-add them in Weaver |
+| Torrents, resume data | the torrent import: a step of first-run setup, or its panel in Settings, from qBittorrent's `BT_backup` folder |
 | Everything else (trackers, RSS, per-torrent limits, anonymous mode) | not covered here; the Weaver web UI |
 
 First-run setup reads `qBittorrent.conf`, and `categories.json` beside it, which
 the operator uploads in the web UI. A folder is saved only when it exists on the
 Weaver host under the same path and Weaver's setting for it is empty: a folder
 that is set is kept. A category whose folder does not exist is saved without
-one. The "run external program" commands are not made script jobs, and
-qBittorrent's torrents and resume data are not imported.
+one. The "run external program" commands are not made script jobs.
+
+Torrents come over separately, from the `BT_backup` folder (`.fastresume` and
+`.torrent` files, and `queue`). Each is added stopped, uses its files where they
+are, and is rechecked; give a path mapping when Weaver sees the folders under
+other paths. An unfinished torrent moves to its qBittorrent save path when it
+finishes; a finished one stays where it is. For an automatically managed torrent
+the save path comes from `qBittorrent.conf` and `categories.json`; without them
+it stays where it is and its row says "Final folder not known".
 
 The alternative speed limits become two schedules: the alternative limits when
 the hours start, the normal limits when they end. They are off when

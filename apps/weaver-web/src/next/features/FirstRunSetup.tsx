@@ -51,7 +51,12 @@ import { LanguagePicker } from "../components/LanguagePicker";
 import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
-import { clientOffered, type HeldImport } from "../data/client-import";
+import {
+  heldForInterests,
+  heldSavePaths,
+  NO_IMPORTS,
+  type HeldImports,
+} from "../data/client-import";
 import {
   defaultProviderConnection,
   providerConnections,
@@ -92,7 +97,12 @@ import { NetworkRoutesStep } from "./first-run/NetworkRoutesStep";
 import { TorrentImportStep } from "./first-run/TorrentImportStep";
 import { TrackerSetupStep } from "./first-run/TrackerSetupStep";
 import { PathField } from "./DirectoryBrowserDialog";
-import { ImportedScripts, ImportStep, useClientImport } from "./FirstRunImport";
+import {
+  ImportedScripts,
+  ImportStep,
+  useClientImports,
+  type HoldImport,
+} from "./FirstRunImport";
 import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
 import {
   needsPasswordCheck,
@@ -246,9 +256,11 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
   const [trackers, setTrackers] = useState<GateChoice>("undecided");
   // A torrent import on its way, which ending the setup would stop.
   const [importing, setImporting] = useState(false);
-  // Another client's config file. It can hold passwords, so it lives here only
-  // and goes when the setup ends.
-  const [held, setHeld] = useState<HeldImport | null>(null);
+  // Other clients' config files. They can hold passwords, so they live here
+  // only and go when the setup ends.
+  const [held, setHeld] = useState<HeldImports>(NO_IMPORTS);
+  const holdImport: HoldImport = (slot, next) =>
+    setHeld((current) => ({ ...current, [slot]: next }));
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [, beginSetup] = useMutation(BEGIN_FIRST_RUN_SETUP_MUTATION);
@@ -286,7 +298,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
       );
       return;
     }
-    setHeld(null);
+    setHeld(NO_IMPORTS);
     onDone();
   };
 
@@ -328,10 +340,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
   };
   const chooseInterests = (next: Interests) => {
     setInterests(next);
-    // A file held for a client no longer of interest goes with it.
-    if (held !== null && !clientOffered(held.preview.client, next)) {
-      setHeld(null);
-    }
+    setHeld((current) => heldForInterests(current, next));
   };
 
   const screen = (): ReactElement => {
@@ -348,7 +357,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
         return (
           <ImportStep
             held={held}
-            onHeld={setHeld}
+            onHold={holdImport}
             interests={interests}
             onBack={back}
             onContinue={onward}
@@ -409,6 +418,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
       case "torrentImport":
         return (
           <TorrentImportStep
+            savePaths={heldSavePaths(held)}
             onBack={back}
             onContinue={onward}
             onBusy={setImporting}
@@ -428,8 +438,7 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
         return (
           <ScriptsStep
             held={held}
-            onHeld={setHeld}
-            interests={interests}
+            onHold={holdImport}
             onBack={back}
             onContinue={onward}
           />
@@ -1494,14 +1503,12 @@ type DirectoryAsk = "change" | "continue";
 /** Picks what scripts run with and where they are read from. */
 function ScriptsStep({
   held,
-  onHeld,
-  interests,
+  onHold,
   onBack,
   onContinue,
 }: {
-  held: HeldImport | null;
-  onHeld: (held: HeldImport | null) => void;
-  interests: Interests;
+  held: HeldImports;
+  onHold: HoldImport;
   onBack: () => void;
   onContinue: () => void;
 }) {
@@ -1518,8 +1525,9 @@ function ScriptsStep({
     setPostProcessingScriptDirectory: ScriptSetup;
   }>(SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION);
   const runtimes = useScriptRuntimes({ runtimes: data?.scriptRuntimes });
-  const imported = useClientImport(held, onHeld, interests);
-  const importing = imported.working !== null;
+  const imports = useClientImports(held, onHold);
+  const importing =
+    imports.usenet.working !== null || imports.torrents.working !== null;
   const passwordCheck = usePasswordCheck();
 
   // What a save answered with stands in for what was read before it.
@@ -1561,7 +1569,8 @@ function ScriptsStep({
     }
     if (directorySaved) {
       // The imported scripts are looked for in the directory just saved.
-      await imported.refresh();
+      await imports.usenet.refresh();
+      await imports.torrents.refresh();
     }
     setSaving(false);
     if (failed) {
@@ -1714,7 +1723,14 @@ function ScriptsStep({
                 testId={firstRunIds.key(jobIds.scriptDirectory)}
               />
             </FormField>
-            <ImportedScripts control={imported} disabled={saving} />
+            {(["usenet", "torrents"] as const).map((slot) => (
+              <ImportedScripts
+                key={slot}
+                slot={slot}
+                control={imports[slot]}
+                disabled={saving || importing}
+              />
+            ))}
           </div>
         )}
         {error ? <ErrorLine>{error}</ErrorLine> : null}
@@ -1727,7 +1743,8 @@ function ScriptsStep({
         onDismiss={() => setAsking(null)}
       />
       {passwordCheck.dialog}
-      {imported.passwordCheck}
+      {imports.usenet.passwordCheck}
+      {imports.torrents.passwordCheck}
     </>
   );
 }

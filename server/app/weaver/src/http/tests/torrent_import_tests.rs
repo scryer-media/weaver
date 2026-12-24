@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncRead, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio_util::io::ReaderStream;
+use weaver_server_core::torrents::queries::TorrentsQueries;
 use weaver_server_core::torrents::service::TorrentService;
 
 use super::*;
@@ -111,9 +112,20 @@ pub(super) fn torrent(info: &[u8]) -> Vec<u8> {
 // What qBittorrent saves beside a torrent of `hash`, finished under
 // `/downloads/tv`, its file on disk as `mapped` when that is given.
 fn resume(hash: &[u8], mapped: Option<&str>) -> Vec<u8> {
+    resume_at(hash, mapped, 1_600_000_100, None)
+}
+
+// The same, `completed` in seconds, with the download and the save path it was
+// given.
+fn resume_at(
+    hash: &[u8],
+    mapped: Option<&str>,
+    completed: u64,
+    paths: Option<(&str, &str)>,
+) -> Vec<u8> {
     let mut out = b"d".to_vec();
     bstr(&mut out, b"completed_time");
-    out.extend_from_slice(b"i1600000100e");
+    out.extend_from_slice(format!("i{completed}e").as_bytes());
     bstr(&mut out, b"file-format");
     bstr(&mut out, b"libtorrent resume file");
     bstr(&mut out, b"file-version");
@@ -128,6 +140,12 @@ fn resume(hash: &[u8], mapped: Option<&str>) -> Vec<u8> {
     }
     bstr(&mut out, b"qBt-category");
     bstr(&mut out, b"nowhere");
+    if let Some((download, save)) = paths {
+        bstr(&mut out, b"qBt-downloadPath");
+        bstr(&mut out, download.as_bytes());
+        bstr(&mut out, b"qBt-savePath");
+        bstr(&mut out, save.as_bytes());
+    }
     bstr(&mut out, b"save_path");
     bstr(&mut out, b"/downloads/tv");
     bstr(&mut out, b"trackers");
@@ -194,6 +212,10 @@ async fn a_saved_torrent_is_previewed_then_brought_over_once() {
             "sourcePath": "/downloads/tv",
             "mappedPath": here.to_string_lossy(),
             "pathState": "USABLE",
+            "autoManaged": true,
+            "finalState": "STAYS",
+            "finalSourcePath": null,
+            "finalMappedPath": null,
             "filesTotal": 1,
             "filesFound": 1,
             "unfinishedNames": 1,
@@ -223,6 +245,176 @@ async fn a_saved_torrent_is_previewed_then_brought_over_once() {
     assert_eq!(again["refusal"], serde_json::Value::Null);
     assert_eq!(again["jobId"], added["jobId"]);
     assert!(again["jobId"].is_u64());
+    torrents.stop().await;
+}
+
+// One unfinished, in its download path or in another folder, is told with the
+// save path it goes to, and its row has that move. One that is finished, or in
+// its save path already, stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfinished_torrent_goes_to_its_save_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let torrents = torrent_graphql::started(dir.path(), &db, None).await;
+    let app = router(db.clone(), Some(torrents.clone()));
+    let here = dir.path().join("here");
+    let done = dir.path().join("done");
+    std::fs::create_dir(&here).unwrap();
+    let null = serde_json::Value::Null;
+    let send =
+        async |mode: &str, whole: &[(&str, &Path)], name: &str, completed, download, save| {
+            let info = info(name, &[7; 20_000]);
+            let mapped = format!("{name}.!qB");
+            let map: Vec<_> = whole
+                .iter()
+                .map(|(from, to)| serde_json::json!({ "from": from, "to": to.to_string_lossy() }))
+                .collect();
+            let request = serde_json::json!({ "mode": mode, "pathMap": map }).to_string();
+            let resume = resume_at(
+                &Sha1::digest(&info),
+                Some(&mapped),
+                completed,
+                Some((download, save)),
+            );
+            let parts: [(&str, &[u8]); 3] = [
+                ("request", request.as_bytes()),
+                ("resume", &resume),
+                ("torrent", &torrent(&info)),
+            ];
+            let (status, answer, text) = sent(&app, TORRENT, &parts).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            answer
+        };
+    // None of its pieces is there.
+    for name in ["one.mkv", "two.mkv", "three.mkv", "four.mkv"] {
+        std::fs::write(here.join(format!("{name}.!qB")), [0; 20_000]).unwrap();
+    }
+    let at = "/downloads/tv";
+    let files_only: &[(&str, &Path)] = &[(at, &here)];
+    let both: &[(&str, &Path)] = &[(at, &here), ("/done", &done)];
+
+    // A path that climbs is none the map names.
+    for save in ["/done/tv", "/done/../etc"] {
+        let map = if save == "/done/tv" { files_only } else { both };
+        for (mode, outcome) in [("preview", null.clone()), ("apply", "REFUSED".into())] {
+            let answer = send(mode, map, "one.mkv", 0, at, save).await;
+            assert_eq!(answer["pathState"], "USABLE");
+            assert_eq!(answer["finalSourcePath"], save);
+            assert_eq!(answer["finalMappedPath"], null);
+            assert_eq!(answer["refusal"], "FINAL_NOT_MAPPED");
+            assert_eq!(answer["outcome"], outcome);
+            assert_eq!(answer["jobId"], null);
+        }
+        assert!(here.join("one.mkv.!qB").exists());
+    }
+
+    let last = done.join("tv").to_string_lossy().into_owned();
+    let preview = send("preview", both, "one.mkv", 0, at, "/done/tv").await;
+    assert_eq!(preview["autoManaged"], false);
+    assert_eq!(preview["finalState"], "MOVES");
+    assert_eq!(preview["finalSourcePath"], "/done/tv");
+    assert_eq!(preview["finalMappedPath"], last);
+    assert_eq!(preview["refusal"], null);
+
+    for (name, completed, download, save, moves_to) in [
+        ("one.mkv", 0, at, "/done/tv", Some(last.clone())),
+        ("two.mkv", 1_600_000_100, at, "/done/tv", None),
+        ("three.mkv", 0, "/elsewhere", at, None),
+        ("four.mkv", 0, "/elsewhere", "/done/tv", Some(last)),
+    ] {
+        let answer = send("apply", both, name, completed, download, save).await;
+        assert_eq!(answer["outcome"], "ADDED", "{name}");
+        let state = if moves_to.is_some() { "MOVES" } else { "STAYS" };
+        assert_eq!(answer["finalState"], state, "{name}");
+        assert_eq!(answer["finalSourcePath"].is_null(), moves_to.is_none());
+        let job_id = JobId(answer["jobId"].as_u64().unwrap());
+        let record = db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(record.move_to, moves_to, "{name}");
+        assert_eq!(
+            record.files_dir.as_deref(),
+            Some(here.to_string_lossy().as_ref())
+        );
+        assert!(here.join(name).exists());
+    }
+    assert!(!done.exists());
+    torrents.stop().await;
+}
+
+// An unfinished one that is managed automatically goes where qBittorrent's
+// settings put it, and stays where it is when the request does not say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatically_managed_torrent_goes_where_the_settings_put_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let torrents = torrent_graphql::started(dir.path(), &db, None).await;
+    let app = router(db.clone(), Some(torrents.clone()));
+    let (here, done) = (dir.path().join("here"), dir.path().join("done"));
+    std::fs::create_dir(&here).unwrap();
+    let map = serde_json::json!([
+        { "from": "/downloads/tv", "to": here.to_string_lossy() },
+        { "from": "/done", "to": done.to_string_lossy() },
+    ]);
+    let uncategorized = |resume: Vec<u8>| -> Vec<u8> {
+        let (with, without) = (b"7:nowhere", b"0:");
+        let at = resume.windows(with.len()).position(|part| part == with);
+        let (before, after) = resume.split_at(at.unwrap());
+        [before, without, &after[with.len()..]].concat()
+    };
+    let paths = |path: Option<&str>| {
+        serde_json::json!({
+            "defaultSavePath": "/done/all",
+            "categories": [{ "name": "nowhere", "savePath": path }],
+        })
+    };
+    let listed_nowhere = serde_json::json!({ "defaultSavePath": "/done/all" });
+    let none = serde_json::Value::Null;
+    for (name, save_paths, category, to) in [
+        ("one.mkv", none.clone(), true, None),
+        ("two.mkv", listed_nowhere.clone(), true, None),
+        ("three.mkv", paths(Some("/done/cat")), true, Some("cat")),
+        ("four.mkv", paths(None), true, Some("all/nowhere")),
+        ("five.mkv", listed_nowhere, false, Some("all")),
+    ] {
+        std::fs::write(here.join(name), [0; 20_000]).unwrap();
+        let info = info(name, &[7; 20_000]);
+        let resume = resume_at(&Sha1::digest(&info), None, 0, None);
+        let resume = if category {
+            resume
+        } else {
+            uncategorized(resume)
+        };
+        let torrent = torrent(&info);
+        let send = async |mode: &str| {
+            let request =
+                serde_json::json!({ "mode": mode, "pathMap": &map, "savePaths": &save_paths })
+                    .to_string();
+            let parts: [(&str, &[u8]); 3] = [
+                ("request", request.as_bytes()),
+                ("resume", &resume),
+                ("torrent", &torrent),
+            ];
+            let (status, answer, text) = sent(&app, TORRENT, &parts).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            answer
+        };
+        let state = if to.is_some() { "MOVES" } else { "NOT_KNOWN" };
+        let from = to.map(|to| format!("/done/{to}"));
+        let to = to.map(|to| {
+            let dir = to.split('/').fold(done.clone(), |dir, part| dir.join(part));
+            dir.to_string_lossy().into_owned()
+        });
+        let preview = send("preview").await;
+        assert_eq!(preview["autoManaged"], true, "{name}");
+        assert_eq!(preview["finalState"], state, "{name}");
+        assert_eq!(preview["finalSourcePath"], serde_json::json!(from));
+        assert_eq!(preview["finalMappedPath"], serde_json::json!(to));
+        assert_eq!(preview["refusal"], none, "{name}");
+        let added = send("apply").await;
+        assert_eq!(added["outcome"], "ADDED", "{name}");
+        let job_id = JobId(added["jobId"].as_u64().unwrap());
+        let record = db.get_torrent(job_id).unwrap().unwrap();
+        assert_eq!(record.move_to, to, "{name}");
+    }
     torrents.stop().await;
 }
 
@@ -256,10 +448,15 @@ async fn a_request_that_cannot_be_read_is_answered_by_code() {
     let app = router(db.clone(), Some(torrents.clone()));
     let request = asked("preview", dir.path());
     let resume = resume(&[9; 20], None);
-    let long = vec![b' '; 64 * 1024 + 1];
+    let long = vec![b' '; 256 * 1024 + 1];
     let other = torrent(&info("one.mkv", b"one"));
     let bad = StatusCode::BAD_REQUEST;
-    let cases: [(&[(&str, &[u8])], StatusCode, serde_json::Value); 6] = [
+    let categories: Vec<_> = (0..513)
+        .map(|n| serde_json::json!({ "name": n.to_string() }))
+        .collect();
+    let many = serde_json::json!({ "mode": "preview", "savePaths": { "categories": categories } })
+        .to_string();
+    let cases: [(&[(&str, &[u8])], StatusCode, serde_json::Value); 7] = [
         (
             &[("request", &long)],
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -272,6 +469,11 @@ async fn a_request_that_cannot_be_read_is_answered_by_code() {
         ),
         (
             &[("request", b"{}"), ("resume", &resume)],
+            bad,
+            serde_json::json!({ "code": "TORRENT_IMPORT_BAD_REQUEST" }),
+        ),
+        (
+            &[("request", many.as_bytes()), ("resume", &resume)],
             bad,
             serde_json::json!({ "code": "TORRENT_IMPORT_BAD_REQUEST" }),
         ),

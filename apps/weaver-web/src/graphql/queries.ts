@@ -3939,6 +3939,7 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
       }
       categories {
         name
+        folder
         alreadySaved
       }
       limits {
@@ -3982,6 +3983,7 @@ export const APPLY_CLIENT_CONFIG_MUTATION = gql`
         refused {
           name
           code
+          candidates
         }
       }
     }

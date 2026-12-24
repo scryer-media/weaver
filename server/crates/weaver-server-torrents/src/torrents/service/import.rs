@@ -48,6 +48,8 @@ pub struct ImportAdd {
     /// The folder the names of its files are under. None when it is not
     /// known where that is here.
     pub files_dir: Option<PathBuf>,
+    /// Where its files go once it is finished.
+    pub final_dir: ImportFinal,
     /// The name it was given, when it was.
     pub name: Option<String>,
     pub category_id: Option<u32>,
@@ -72,6 +74,18 @@ pub struct ImportAdd {
     /// When it finished there. Its files are checked, and one short of a file
     /// is unfinished again.
     pub completed_at_ms: Option<i64>,
+}
+
+/// Where the files of a torrent go once it is finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportFinal {
+    /// They stay in [`ImportAdd::files_dir`].
+    InPlace,
+    /// To this folder, which that move makes when it is not there. The torrent
+    /// is unfinished: its move is made as its download ends.
+    MovesTo(PathBuf),
+    /// To a folder it is not known where that is here.
+    NotMapped,
 }
 
 #[derive(Clone)]
@@ -118,6 +132,8 @@ pub enum ImportRefusal {
     /// The same torrent is still being removed.
     Removing(JobId),
     NotMapped,
+    /// The folder its files go to once it is finished is not known here.
+    FinalNotMapped,
     FolderMissing,
     NotAFolder,
     UnknownFilePriority,
@@ -281,12 +297,23 @@ impl Planned {
             content_layout: Some(ContentLayout::Original),
             files_dir: None,
             seed_mode: false,
-            move_to: None,
+            move_to: match &add.final_dir {
+                ImportFinal::MovesTo(dir) => Some(shown(dir)),
+                ImportFinal::InPlace | ImportFinal::NotMapped => None,
+            },
             queue_position,
             pool_member: None,
             private,
             cross_seed: None,
         }
+    }
+}
+
+// Whether it is known where its finished files go.
+const fn final_known(to: &ImportFinal) -> Result<(), ImportRefusal> {
+    match to {
+        ImportFinal::InPlace | ImportFinal::MovesTo(_) => Ok(()),
+        ImportFinal::NotMapped => Err(ImportRefusal::FinalNotMapped),
     }
 }
 
@@ -616,7 +643,7 @@ impl TorrentService {
         };
         let refusal = match self.admitted_import(&planned).await {
             Ok(()) => match found.folder {
-                ImportFolder::Usable => None,
+                ImportFolder::Usable => final_known(&planned.add.final_dir).err(),
                 ImportFolder::Missing => Some(ImportRefusal::FolderMissing),
                 ImportFolder::NotAFolder => Some(ImportRefusal::NotAFolder),
                 ImportFolder::NotMapped => Some(ImportRefusal::NotMapped),
@@ -710,7 +737,7 @@ impl TorrentService {
             .await
             .map_err(|error| failed(&error))?
         {
-            ImportFolder::Usable => {}
+            ImportFolder::Usable => final_known(&planned.add.final_dir)?,
             ImportFolder::Missing => return Err(ImportRefusal::FolderMissing),
             ImportFolder::NotAFolder => return Err(ImportRefusal::NotAFolder),
             ImportFolder::NotMapped => return Err(ImportRefusal::NotMapped),

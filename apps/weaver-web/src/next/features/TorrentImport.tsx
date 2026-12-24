@@ -23,11 +23,13 @@ import {
 import { Pagination } from "../components/Pagination";
 import { Cell, RowIconButton } from "../components/rows";
 import { EM_DASH, formatCount, formatSize } from "../data/format";
+import type { SavePaths } from "../data/client-import";
 import { documentVisibility } from "../data/timers";
 import {
   createImportSender,
   createTorrentImport,
   failureText,
+  finalPathLine,
   goalActionLabelKey,
   IMPORT_PAGE_SIZE,
   importRefusalText,
@@ -75,13 +77,13 @@ function usePathStyle(): PathStyle {
   return data.platformNetworking.platform === "windows" ? "WINDOWS" : "POSIX";
 }
 
-/** One import, stopped when the screen that shows it goes. */
-export function useTorrentImport(): {
+/** One import, stopped when the screen that shows it goes. It begins with `savePaths`. */
+export function useTorrentImport(savePaths: SavePaths | null = null): {
   torrents: TorrentImport;
   view: ImportView;
 } {
   const [torrents] = useState(() =>
-    createTorrentImport({ sender, visibility: documentVisibility }),
+    createTorrentImport({ sender, visibility: documentVisibility, savePaths }),
   );
   const view = useSyncExternalStore(torrents.subscribe, torrents.view);
 
@@ -94,10 +96,13 @@ export function useTorrentImport(): {
 export function TorrentImportBody({
   torrents,
   view,
+  config,
   renderBlocks,
 }: {
   torrents: TorrentImport;
   view: ImportView;
+  /** Takes qBittorrent's config, on a screen that has none yet. */
+  config?: SettingsBlock;
   renderBlocks: (blocks: readonly SettingsBlock[]) => ReactNode;
 }) {
   const t = useTranslate();
@@ -112,6 +117,7 @@ export function TorrentImportBody({
       searchText: "qBittorrent BT_backup fastresume",
       body: <ImportControls torrents={torrents} view={view} />,
     },
+    ...(config === undefined ? [] : [config]),
     {
       kind: "custom",
       id: "torrent-import-path-map",
@@ -507,7 +513,7 @@ function torrentRow(t: Translate, row: ImportRow, torrents: TorrentImport) {
 
   return {
     id: row.id,
-    searchText: `${name} ${answer?.mappedPath ?? ""} ${answer?.category ?? ""}`,
+    searchText: `${name} ${answer?.mappedPath ?? ""} ${answer?.finalMappedPath ?? ""} ${answer?.category ?? ""}`,
     touch: {
       name,
       status,
@@ -573,11 +579,17 @@ function PathCell({ row: { id, answer } }: { row: ImportRow }) {
     return null;
   }
   const path = answer.mappedPath ?? answer.sourcePath ?? EM_DASH;
+  const finalPath = finalPathLine(t, answer);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
       <Cell mono className="max-w-full text-wv-muted" title={path}>
         {path}
       </Cell>
+      {finalPath === null ? null : (
+        <Cell mono className="max-w-full text-wv-muted" title={finalPath}>
+          {finalPath}
+        </Cell>
+      )}
       <StateChip
         label={t(pathStateLabelKey(answer.pathState))}
         tone={answer.pathState === "USABLE" ? "ok" : "bad"}

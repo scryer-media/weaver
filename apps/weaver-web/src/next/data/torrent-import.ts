@@ -2,12 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import type { SavePaths } from "./client-import";
 import type { PageVisibility } from "./timers";
 import { codedSentence, refusalKey } from "../../lib/refusal.ts";
 
 /** The import of qBittorrent's torrents: its files, what the daemon said of each, and the requests. */
 
 export type PathState = "USABLE" | "MISSING" | "NOT_A_FOLDER" | "NOT_MAPPED";
+
+/** `NOT_KNOWN`: nothing sent says where qBittorrent moves the files. */
+export type FinalState = "STAYS" | "MOVES" | "NOT_KNOWN";
 
 export type ImportOutcome = "ADDED" | "ALREADY_HERE" | "REFUSED";
 
@@ -17,6 +21,7 @@ export type GoalAction = "STOP" | "REMOVE" | "REMOVE_WITH_DATA" | "SUPER_SEED";
 export const IMPORT_REFUSALS = [
   "STILL_REMOVING",
   "NOT_MAPPED",
+  "FINAL_NOT_MAPPED",
   "FOLDER_MISSING",
   "NOT_A_FOLDER",
   "UNKNOWN_FILE_PRIORITY",
@@ -53,6 +58,12 @@ export interface TorrentAnswer {
   sourcePath: string | null;
   mappedPath: string | null;
   pathState: PathState;
+  /** Whether qBittorrent's settings, not the torrent, say where it is saved. */
+  autoManaged: boolean;
+  finalState: FinalState;
+  /** Where the files go once the torrent is finished, for `MOVES`. */
+  finalSourcePath: string | null;
+  finalMappedPath: string | null;
   filesTotal: number;
   filesFound: number;
   /** The files the import renames: out of `.unwanted`, and without `.!qB`. */
@@ -388,6 +399,7 @@ export interface ImportSender {
     files: TorrentFiles,
     mode: ImportMode,
     pathMap: readonly PathPair[],
+    savePaths: SavePaths | null,
     signal: AbortSignal,
   ): Promise<Sent<TorrentAnswer>>;
   /** The ids of qBittorrent's queue file, in its order. */
@@ -399,9 +411,10 @@ export function torrentForm(
   { resume, torrent }: TorrentFiles,
   mode: ImportMode,
   pathMap: readonly PathPair[],
+  savePaths: SavePaths | null,
 ): FormData {
   const form = new FormData();
-  form.append("request", JSON.stringify({ mode, pathMap }));
+  form.append("request", JSON.stringify({ mode, pathMap, savePaths }));
   form.append("resume", resume);
   if (torrent !== null) {
     form.append("torrent", torrent);
@@ -465,10 +478,10 @@ export function createImportSender(
       : { kind: "FAILED", failure: failureOf(response.status, body) };
   };
   return {
-    torrent: async (files, mode, pathMap, signal) => {
+    torrent: async (files, mode, pathMap, savePaths, signal) => {
       const sent = await send(
         "api/import/qbittorrent/torrent",
-        torrentForm(files, mode, pathMap),
+        torrentForm(files, mode, pathMap, savePaths),
         files.torrent === null ? [files.resume] : [files.resume, files.torrent],
         signal,
       );
@@ -541,6 +554,7 @@ export interface TorrentImport {
   subscribe(onChange: () => void): () => void;
   load(files: Iterable<File>): Promise<void>;
   setPathMap(pairs: readonly PathPair[], style: PathStyle): Promise<void>;
+  setSavePaths(savePaths: SavePaths | null): Promise<void>;
   preview(): Promise<void>;
   importSelected(): Promise<void>;
   stop(): void;
@@ -588,9 +602,11 @@ function count(totals: ImportTotals, row: ImportRow, by: 1 | -1): void {
 export function createTorrentImport({
   sender,
   visibility,
+  savePaths = null,
 }: {
   sender: ImportSender;
   visibility: PageVisibility;
+  savePaths?: SavePaths | null;
 }): TorrentImport {
   const listeners = new Set<() => void>();
   const rows = new Map<string, ImportRow>();
@@ -690,6 +706,7 @@ export function createTorrentImport({
           row,
           next === "PREVIEW" ? "preview" : "apply",
           pathMap,
+          savePaths,
           signal,
         );
         if (signal.aborted) {
@@ -733,6 +750,33 @@ export function createTorrentImport({
       change(id, { state: "WAITING" });
     }
     return run("PREVIEW", ids, PREVIEWS_IN_FLIGHT);
+  };
+
+  /** Takes a change that leaves the answers of the `affected` rows stale, and previews those again. */
+  const previewAffected = async (affected: (row: ImportRow) => boolean) => {
+    // What a preview under way had left is still owed, after the change.
+    const owed = new Set<string>();
+    if (phase === "PREVIEW" && running !== null) {
+      const { ids } = running;
+      const stale = [...rows.values()].some(
+        (row) => row.state === "SENDING" || affected(row),
+      );
+      if (!stale) {
+        return;
+      }
+      halt();
+      for (const id of ids) {
+        if (rows.get(id)?.state === "WAITING") owed.add(id);
+      }
+    }
+    for (const row of rows.values()) {
+      if (!finished(row) && affected(row)) {
+        owed.add(row.id);
+      }
+    }
+    if (owed.size > 0) {
+      await previewRows(order.filter((id) => owed.has(id)));
+    }
   };
 
   const selectRows = (ids: readonly string[], selected: boolean) => {
@@ -803,32 +847,22 @@ export function createTorrentImport({
       ) {
         return;
       }
-      const affected = pathAffected(pathMap, next);
+      const leads = pathAffected(pathMap, next);
+      const affected = ({ answer }: ImportRow) =>
+        leads(answer?.sourcePath ?? null) ||
+        leads(answer?.finalSourcePath ?? null);
       pathMap = next;
-      // What a preview under way had left is still owed, under the new map.
-      const owed = new Set<string>();
-      if (phase === "PREVIEW" && running !== null) {
-        const { ids } = running;
-        const stale = [...rows.values()].some(
-          (row) =>
-            row.state === "SENDING" || affected(row.answer?.sourcePath ?? null),
-        );
-        if (!stale) {
-          return;
-        }
-        halt();
-        for (const id of ids) {
-          if (rows.get(id)?.state === "WAITING") owed.add(id);
-        }
+      await previewAffected(affected);
+    },
+    async setSavePaths(next) {
+      if (
+        phase === "IMPORT" ||
+        JSON.stringify(next) === JSON.stringify(savePaths)
+      ) {
+        return;
       }
-      for (const row of rows.values()) {
-        if (!finished(row) && affected(row.answer?.sourcePath ?? null)) {
-          owed.add(row.id);
-        }
-      }
-      if (owed.size > 0) {
-        await previewRows(order.filter((id) => owed.has(id)));
-      }
+      savePaths = next;
+      await previewAffected(({ answer }) => answer?.autoManaged ?? false);
     },
     async preview() {
       const open = order
@@ -883,6 +917,26 @@ export function pathStateLabelKey(state: PathState): string {
       return "next.torrentImport.notMapped";
     default:
       return unnamed(state);
+  }
+}
+
+/** The line under a torrent's path: where its files go, or null when they stay. */
+export function finalPathLine(
+  t: Translate,
+  answer: Pick<
+    TorrentAnswer,
+    "finalState" | "finalMappedPath" | "finalSourcePath"
+  >,
+): string | null {
+  switch (answer.finalState) {
+    case "STAYS":
+      return null;
+    case "MOVES":
+      return `→ ${answer.finalMappedPath ?? answer.finalSourcePath ?? ""}`;
+    case "NOT_KNOWN":
+      return t("next.torrentImport.finalNotKnown");
+    default:
+      return unnamed(answer.finalState);
   }
 }
 

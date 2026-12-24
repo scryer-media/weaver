@@ -8,7 +8,9 @@ use std::path::Path;
 
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::settings::TorrentConfig;
-use weaver_server_core::torrents::service::import::{ImportAdd, ImportContent, ImportPriority};
+use weaver_server_core::torrents::service::import::{
+    ImportAdd, ImportContent, ImportFinal, ImportPriority,
+};
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{SessionEnv, Sessions, fakes};
 
@@ -73,6 +75,7 @@ async fn brought(torrents: &TorrentService, dir: &Path, name: &str, data: &[u8])
             priorities: vec![ImportPriority::Normal],
         },
         files_dir: Some(dir.to_path_buf()),
+        final_dir: ImportFinal::InPlace,
         name: None,
         category_id: None,
         tags: Vec::new(),

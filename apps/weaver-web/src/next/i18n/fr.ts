@@ -2138,6 +2138,9 @@ export const nextFr: LocaleDictionary = {
   "next.firstRun.import.alreadyAdded": "Already added",
   "next.firstRun.import.added": "Added",
   "next.firstRun.import.notAFolder": "Not a folder",
+  "next.firstRun.import.scriptNotValid": "Not valid",
+  "next.firstRun.import.scriptAmbiguous": "Several scripts",
+  "next.firstRun.import.alreadySet": "Already set",
   "next.firstRun.import.addScripts": "Add imported scripts",
   "next.firstRun.import.skip.queueOrHistory": "Queue and history",
   "next.firstRun.import.skip.ownInterface": "Web interface and API",
@@ -2167,10 +2170,14 @@ export const nextFr: LocaleDictionary = {
     "The folder cannot be read.",
   "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
     "Weaver uses one scripts folder, and another was saved.",
+  "next.firstRun.import.refused.FOLDER_ALREADY_SET":
+    "Weaver has another folder set, and kept it.",
   "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
     "Weaver cannot use this category name.",
   "next.firstRun.import.refused.SCRIPT_MISSING":
     "The script is not in the scripts folder.",
+  "next.firstRun.import.refused.SCRIPT_AMBIGUOUS":
+    "{{candidates}} scripts in the scripts folder have this name.",
   "next.firstRun.import.refused.SCRIPT_NOT_VALID":
     "Weaver cannot use this script.",
   "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
@@ -2208,6 +2215,7 @@ export const nextFr: LocaleDictionary = {
   "next.torrentImport.pathMap": "Path mapping",
   "next.torrentImport.usable": "Usable",
   "next.torrentImport.notMapped": "Not mapped",
+  "next.torrentImport.finalNotKnown": "Final folder not known",
   "next.torrentImport.categoryUnknown": "Not in Weaver",
   "next.torrentImport.noMetadata": "No metadata",
   "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
@@ -2240,6 +2248,8 @@ export const nextFr: LocaleDictionary = {
   "next.torrentImport.refused.STILL_REMOVING":
     "Weaver is still removing this torrent.",
   "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+  "next.torrentImport.refused.FINAL_NOT_MAPPED":
+    "No path mapping covers its final folder.",
   "next.torrentImport.refused.FOLDER_MISSING":
     "Its folder is not on this server.",
   "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
@@ -2280,6 +2290,8 @@ export const nextFr: LocaleDictionary = {
   "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
   "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
   "next.firstRun.import.schedule.serverNotSaved": "Server not added",
+  "next.firstRun.import.schedule.scriptNotValid": "Script not valid",
+  "next.firstRun.import.schedule.scriptAmbiguous": "Several scripts",
   "next.firstRun.import.schedule.scriptMissing": "Script missing",
   "next.firstRun.import.refused.NO_WEAVER_ACTION":
     "Weaver has no action that does this.",

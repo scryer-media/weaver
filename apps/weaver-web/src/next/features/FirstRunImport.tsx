@@ -20,10 +20,10 @@ import {
 } from "../components/controls";
 import {
   clientConfigInput,
-  clientOffered,
   configRefusal,
   folderKindLabelKey,
   folderStateLabelKey,
+  heldAfterPick,
   IMPORT_SECTIONS,
   importRefusalText,
   offeredFiles,
@@ -38,7 +38,10 @@ import {
   sectionOffered,
   sectionSelectable,
   selectedSections,
+  shownSlots,
   skipReasonLabelKey,
+  slotToReread,
+  takeConfig,
   torrentSettingLabelKey,
   torrentSettingValue,
   withOutcomes,
@@ -46,8 +49,10 @@ import {
   type ClientConfigPreview,
   type HeldFile,
   type HeldImport,
+  type HeldImports,
   type ImportScriptState,
   type ImportSection,
+  type ImportSlot,
   type ScheduleLine,
   type SectionOutcome,
 } from "../data/client-import";
@@ -63,10 +68,21 @@ import {
 
 type ImportWork = "preview" | "apply";
 
+/** One slot's upload, as `useClientImports` puts the two together. */
+interface SlotImport extends Omit<ClientImportControl, "apply"> {
+  /** Calls `onSaved` once what was sent has been answered. */
+  apply: (
+    sections: ImportSection[],
+    onSaved: () => Promise<void>,
+  ) => Promise<void>;
+}
+
 interface ClientImportControl {
   held: HeldImport | null;
   /** The request on its way, if any. Nothing else starts until it ends. */
   working: ImportWork | null;
+  /** Why the last file picked was not taken. It stays until the next pick. */
+  pickError: string | null;
   error: string | null;
   pickConfig: (file: File) => Promise<void>;
   pickCategories: (file: File) => Promise<void>;
@@ -77,13 +93,42 @@ interface ClientImportControl {
   passwordCheck: ReactNode;
 }
 
-/** Reads and applies the upload the setup holds, for each step that shows a part of it. */
-export function useClientImport(
+/** Changes what one slot holds. */
+export type HoldImport = (slot: ImportSlot, held: HeldImport | null) => void;
+
+/** Each slot's upload, for the steps that show a part of it. */
+export function useClientImports(
+  held: HeldImports,
+  onHold: HoldImport,
+): Record<ImportSlot, ClientImportControl> {
+  const slots: Record<ImportSlot, SlotImport> = {
+    usenet: useClientImport("usenet", held.usenet, onHold),
+    torrents: useClientImport("torrents", held.torrents, onHold),
+  };
+  // What one slot saved may be in the other's file too, and shows as saved there.
+  const applying =
+    (slot: ImportSlot): ClientImportControl["apply"] =>
+    (sections) =>
+      slots[slot].apply(sections, async () => {
+        const other = slotToReread(slot, held);
+        if (other !== null) {
+          await slots[other].refresh();
+        }
+      });
+  return {
+    usenet: { ...slots.usenet, apply: applying("usenet") },
+    torrents: { ...slots.torrents, apply: applying("torrents") },
+  };
+}
+
+/** Reads and applies the upload one slot holds. */
+function useClientImport(
+  slot: ImportSlot,
   held: HeldImport | null,
-  onHeld: (held: HeldImport | null) => void,
-  interests: Interests,
-): ClientImportControl {
+  onHold: HoldImport,
+): SlotImport {
   const t = useTranslate();
+  const onHeld = (next: HeldImport | null) => onHold(slot, next);
   const [, previewConfig] = useMutation<
     { previewClientConfig: ClientConfigPreview },
     { input: ClientConfigInput }
@@ -93,6 +138,7 @@ export function useClientImport(
     { input: ClientConfigInput; sections: ImportSection[] }
   >(APPLY_CLIENT_CONFIG_MUTATION);
   const [working, setWorking] = useState<ImportWork | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const { run, dialog } = usePasswordCheck();
@@ -103,25 +149,29 @@ export function useClientImport(
       case "read":
         return result.file;
       case "refused":
-        setError(t(refusalKey(result.code)));
+        setPickError(t(refusalKey(result.code)));
         return null;
       case "unreadable":
-        setError(t("next.proxies.configUnreadable"));
+        setPickError(t("next.proxies.configUnreadable"));
         return null;
     }
   };
 
   const preview = async (
     input: ClientConfigInput,
+    onError: (message: string) => void,
   ): Promise<ClientConfigPreview | null> => {
     const result = await previewConfig({ input });
     if (result.error) {
-      setError(configRefusal(t, result.error));
+      onError(configRefusal(t, result.error));
     }
     return result.data?.previewClientConfig ?? null;
   };
 
-  const send = async (sections: ImportSection[]): Promise<CheckedOutcome> => {
+  const send = async (
+    sections: ImportSection[],
+    onSaved: () => Promise<void>,
+  ): Promise<CheckedOutcome> => {
     if (held === null) {
       return "done";
     }
@@ -140,10 +190,11 @@ export function useClientImport(
     if (outcomes) {
       // Read again: what was saved is marked so, and a script may be found
       // in a directory that was only now set.
-      const found = await preview(input);
+      const found = await preview(input, setError);
       onHeld(
         withOutcomes({ ...held, preview: found ?? held.preview }, outcomes),
       );
+      await onSaved();
     }
     setWorking(null);
     return needsPasswordCheck(result.error) ? "password" : "done";
@@ -152,29 +203,26 @@ export function useClientImport(
   return {
     held,
     working,
+    pickError,
     error,
     passwordCheck: dialog,
     pickConfig: async (picked) => {
       setWorking("preview");
+      setPickError(null);
       setError(null);
       const config = await read(picked);
       const found =
-        config === null ? null : await preview(clientConfigInput(config, null));
-      const offered = found !== null && clientOffered(found.client, interests);
-      if (found !== null && !offered) {
-        setError(t(refusalKey("CLIENT_CONFIG_WRONG_CLIENT")));
-      }
-      onHeld(
-        config === null || found === null || !offered
+        config === null
           ? null
-          : {
-              config,
-              categories: null,
-              preview: found,
-              unchecked: [],
-              outcomes: [],
-            },
-      );
+          : await preview(clientConfigInput(config, null), setPickError);
+      const taken =
+        config === null || found === null
+          ? null
+          : takeConfig(slot, config, found);
+      if (taken?.kind === "refused") {
+        setPickError(t(refusalKey(taken.code)));
+      }
+      onHeld(heldAfterPick(held, taken));
       setWorking(null);
     },
     pickCategories: async (picked) => {
@@ -182,12 +230,16 @@ export function useClientImport(
         return;
       }
       setWorking("preview");
+      setPickError(null);
       setError(null);
       const categories = await read(picked);
       const found =
         categories === null
           ? null
-          : await preview(clientConfigInput(held.config, categories));
+          : await preview(
+              clientConfigInput(held.config, categories),
+              setPickError,
+            );
       if (found !== null) {
         onHeld({ ...held, categories, preview: found });
       }
@@ -201,13 +253,14 @@ export function useClientImport(
       setError(null);
       const found = await preview(
         clientConfigInput(held.config, held.categories, held.preview.client),
+        setError,
       );
       if (found !== null) {
         onHeld({ ...held, preview: found });
       }
       setWorking(null);
     },
-    apply: (sections) => run(() => send(sections)),
+    apply: (sections, onSaved) => run(() => send(sections, onSaved)),
     toggle: (section, checked) => {
       if (held === null) {
         return;
@@ -220,25 +273,25 @@ export function useClientImport(
 
 /* ------------------------------------------------------------- import step */
 
-/** Takes another client's config file and applies the parts of it that are checked. */
+/** Takes one config file for each interest that is on; each is applied on its own. */
 export function ImportStep({
   held,
-  onHeld,
+  onHold,
   interests,
   onBack,
   onContinue,
 }: {
-  held: HeldImport | null;
-  onHeld: (held: HeldImport | null) => void;
+  held: HeldImports;
+  onHold: HoldImport;
   interests: Interests;
   onBack: () => void;
   onContinue: () => void;
 }) {
   const t = useTranslate();
-  const control = useClientImport(held, onHeld, interests);
-  const files = offeredFiles(interests);
-  const busy = control.working !== null;
-  const sections = held === null ? [] : selectedSections(held, interests);
+  const controls = useClientImports(held, onHold);
+  const slots = shownSlots(interests);
+  // Both slots save into the same settings, so one waits for the other.
+  const busy = slots.some((slot) => controls[slot].working !== null);
 
   return (
     <StepBody
@@ -254,7 +307,9 @@ export function ImportStep({
           </SecondaryButton>
           <SecondaryButton
             onClick={() => {
-              onHeld(null);
+              for (const slot of slots) {
+                onHold(slot, null);
+              }
               onContinue();
             }}
             disabled={busy}
@@ -273,6 +328,51 @@ export function ImportStep({
         </>
       }
     >
+      {slots.map((slot) => (
+        <ImportSlotForm
+          key={slot}
+          slot={slot}
+          control={controls[slot]}
+          busy={busy}
+        />
+      ))}
+    </StepBody>
+  );
+}
+
+function slotLabelKey(slot: ImportSlot): string {
+  switch (slot) {
+    case "usenet":
+      return "next.protocol.usenet";
+    case "torrents":
+      return "next.settings.panel.torrents";
+  }
+}
+
+/** One slot: its file, what was found in it, and what applying that came to. */
+function ImportSlotForm({
+  slot,
+  control,
+  busy,
+}: {
+  slot: ImportSlot;
+  control: ClientImportControl;
+  /** This slot or the other one is at work. */
+  busy: boolean;
+}) {
+  const t = useTranslate();
+  const { held } = control;
+  const label = t(slotLabelKey(slot));
+  const files = offeredFiles(slot);
+  const sections = held === null ? [] : selectedSections(held, slot);
+
+  return (
+    <section
+      aria-label={label}
+      data-testid={firstRunIds.importSlot(slot)}
+      className="flex min-w-0 flex-col gap-4 border-t border-wv-hairline pt-5 first-of-type:border-t-0 first-of-type:pt-0"
+    >
+      <Eyebrow tone="rail">{label}</Eyebrow>
       <ConfigDrop
         label={files.names.join(", ")}
         accept={files.accept}
@@ -303,7 +403,7 @@ export function ImportStep({
           <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
             {IMPORT_SECTIONS.filter(
               (section) =>
-                sectionOffered(section, interests) &&
+                sectionOffered(section, slot) &&
                 sectionHasItems(held.preview, section),
             ).map((section) => (
               <SectionRow
@@ -341,9 +441,10 @@ export function ImportStep({
           </SecondaryButton>
         </>
       )}
+      {control.pickError ? <ErrorLine>{control.pickError}</ErrorLine> : null}
       {control.error ? <ErrorLine>{control.error}</ErrorLine> : null}
       {control.passwordCheck}
-    </StepBody>
+    </section>
   );
 }
 
@@ -655,9 +756,9 @@ function OutcomeLines({ outcome }: { outcome: SectionOutcome }) {
           .map(({ label, count }) => `${label} ${formatCount(count)}`)
           .join(" · ")}
       </span>
-      {outcome.refused.map(({ name, code }, index) => (
+      {outcome.refused.map((refusal, index) => (
         <span key={index} className="break-words text-wv-error-text">
-          {`${name}: ${importRefusalText(t, code)}`}
+          {`${refusal.name}: ${importRefusalText(t, refusal)}`}
         </span>
       ))}
     </div>
@@ -672,15 +773,19 @@ function scriptTone(state: ImportScriptState): "ok" | "bad" {
     case "ALREADY_ADDED":
       return "ok";
     case "MISSING":
+    case "NOT_VALID":
+    case "AMBIGUOUS":
       return "bad";
   }
 }
 
-/** The scripts the held upload names, and whether each is in the scripts directory. */
+/** The scripts one slot's upload names, and whether each is in the scripts directory. */
 export function ImportedScripts({
+  slot,
   control,
   disabled,
 }: {
+  slot: ImportSlot;
   control: ClientImportControl;
   disabled: boolean;
 }) {
@@ -694,7 +799,10 @@ export function ImportedScripts({
   const blocked = disabled || working !== null;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div
+      data-testid={firstRunIds.importSlot(slot)}
+      className="flex flex-col gap-3"
+    >
       <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
         {scripts.map((script) => (
           <li

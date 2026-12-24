@@ -10,16 +10,24 @@ import {
   CONFIG_INVALID_REASONS,
   IMPORT_REFUSAL_CODES,
   clientConfigInput,
-  clientOffered,
+  clientSlot,
   configRefusal,
+  heldAfterPick,
+  heldForInterests,
+  heldSavePaths,
   importRefusalText,
   offeredFiles,
+  pickedConfig,
   readConfigFile,
   scheduleActionLabelKey,
   scheduleDetail,
   scheduleLines,
   scheduleStateMark,
+  scriptStateLabelKey,
   selectedSections,
+  shownSlots,
+  slotToReread,
+  takeConfig,
   sectionHasItems,
   sectionOffered,
   sectionSelectable,
@@ -27,11 +35,11 @@ import {
   withOutcomes,
   type ClientConfigPreview,
   type HeldImport,
+  type HeldImports,
   type ImportSchedule,
   type ImportScheduleAction,
   type ImportScheduleState,
 } from "../src/next/data/client-import.ts";
-import type { Interests } from "../src/next/data/first-run-steps.ts";
 import { formatRate } from "../src/next/data/format.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -55,7 +63,7 @@ const FULL: ClientConfigPreview = {
     { kind: "COMPLETE", path: "/data/done", state: "USABLE" },
     { kind: "WATCH", path: "/data/watch", state: "MISSING" },
   ],
-  categories: [{ name: "linux", alreadySaved: true }],
+  categories: [{ name: "linux", folder: null, alreadySaved: true }],
   limits: { downloadBytesPerSecond: 1024, uploadBytesPerSecond: null },
   schedules: [
     {
@@ -79,63 +87,179 @@ const HELD: HeldImport = {
   outcomes: [],
 };
 
-const BOTH = { usenet: true, torrents: true };
-const USENET = { usenet: true, torrents: false };
-const TORRENTS = { usenet: false, torrents: true };
-
-test("each interest takes its own clients' files", () => {
-  const offered = (interests: Interests) =>
-    (["SABNZBD", "NZBGET", "QBITTORRENT"] as const).filter((client) =>
-      clientOffered(client, interests),
-    );
-  assert.deepEqual(offered(BOTH), ["SABNZBD", "NZBGET", "QBITTORRENT"]);
-  assert.deepEqual(offered(USENET), ["SABNZBD", "NZBGET"]);
-  assert.deepEqual(offered(TORRENTS), ["QBITTORRENT"]);
-  assert.deepEqual(offeredFiles(BOTH), {
-    names: ["sabnzbd.ini", "nzbget.conf", "qBittorrent.conf"],
-    accept: ".ini,.conf,text/plain",
-  });
-  assert.deepEqual(offeredFiles(USENET), {
+test("each slot takes its own clients' files", () => {
+  assert.equal(clientSlot("SABNZBD"), "usenet");
+  assert.equal(clientSlot("NZBGET"), "usenet");
+  assert.equal(clientSlot("QBITTORRENT"), "torrents");
+  assert.deepEqual(offeredFiles("usenet"), {
     names: ["sabnzbd.ini", "nzbget.conf"],
     accept: ".ini,.conf,text/plain",
   });
-  assert.deepEqual(offeredFiles(TORRENTS), {
+  assert.deepEqual(offeredFiles("torrents"), {
     names: ["qBittorrent.conf"],
     accept: ".conf,text/plain",
   });
 });
 
-test("a section of an interest that is off is neither shown nor sent", () => {
-  assert.equal(sectionOffered("SERVERS", TORRENTS), false);
-  assert.equal(sectionOffered("TORRENT_SETTINGS", USENET), false);
-  assert.equal(sectionOffered("SCRIPTS", TORRENTS), true);
-  assert.deepEqual(selectedSections(HELD, TORRENTS), [
+test("there is a slot for each interest that is on", () => {
+  assert.deepEqual(shownSlots({ usenet: true, torrents: true }), [
+    "usenet",
+    "torrents",
+  ]);
+  assert.deepEqual(shownSlots({ usenet: true, torrents: false }), ["usenet"]);
+  assert.deepEqual(shownSlots({ usenet: false, torrents: true }), ["torrents"]);
+});
+
+test("an interest turned off lets go of its own file only", () => {
+  const held: HeldImports = {
+    usenet: HELD,
+    torrents: { ...HELD, preview: { ...FULL, client: "QBITTORRENT" } },
+  };
+  assert.deepEqual(
+    heldForInterests(held, { usenet: true, torrents: true }),
+    held,
+  );
+  assert.deepEqual(heldForInterests(held, { usenet: false, torrents: true }), {
+    usenet: null,
+    torrents: held.torrents,
+  });
+  assert.deepEqual(heldForInterests(held, { usenet: true, torrents: false }), {
+    usenet: held.usenet,
+    torrents: null,
+  });
+});
+
+test("the save paths are those of the torrents' slot's config", () => {
+  const torrents = (over: Partial<ClientConfigPreview>): HeldImports => ({
+    usenet: HELD,
+    torrents: {
+      ...HELD,
+      preview: { ...EMPTY, client: "QBITTORRENT", ...over },
+    },
+  });
+  assert.equal(heldSavePaths({ usenet: HELD, torrents: null }), null);
+  assert.deepEqual(heldSavePaths(torrents({})), {
+    defaultSavePath: null,
+    categories: [],
+  });
+  assert.deepEqual(
+    heldSavePaths(
+      torrents({
+        folders: [
+          { kind: "INCOMPLETE", path: "/data/part", state: "USABLE" },
+          { kind: "COMPLETE", path: "/data/done", state: "MISSING" },
+        ],
+        categories: [
+          { name: "linux", folder: "/data/linux", alreadySaved: false },
+          { name: "other", folder: null, alreadySaved: true },
+        ],
+      }),
+    ),
+    {
+      defaultSavePath: "/data/done",
+      categories: [
+        { name: "linux", savePath: "/data/linux" },
+        { name: "other", savePath: null },
+      ],
+    },
+  );
+});
+
+test("a pick's config is told from its categories by name", () => {
+  const config = { name: "qBittorrent.conf" };
+  const categories = { name: "Categories.JSON" };
+  assert.deepEqual(pickedConfig([categories, config]), { config, categories });
+  assert.deepEqual(pickedConfig([config]), { config, categories: null });
+  assert.deepEqual(pickedConfig([categories]), { config: null, categories });
+});
+
+test("another file for a slot starts it over", () => {
+  const config = { name: "sabnzbd.ini", base64: "Yg==" };
+  const preview: ClientConfigPreview = { ...EMPTY, client: "SABNZBD" };
+  assert.deepEqual(takeConfig("usenet", config, preview), {
+    kind: "held",
+    held: { config, categories: null, preview, unchecked: [], outcomes: [] },
+  });
+});
+
+test("a file for the other slot is refused by its code", () => {
+  const refused = { kind: "refused", code: "CLIENT_CONFIG_WRONG_CLIENT" };
+  for (const client of ["SABNZBD", "NZBGET"] as const) {
+    assert.deepEqual(
+      takeConfig("torrents", HELD.config, { ...EMPTY, client }),
+      refused,
+    );
+  }
+  assert.deepEqual(
+    takeConfig("usenet", HELD.config, { ...EMPTY, client: "QBITTORRENT" }),
+    refused,
+  );
+});
+
+test("only a file the slot took replaces what it holds", () => {
+  const used: HeldImport = {
+    ...HELD,
+    categories: { name: "categories.json", base64: "e30=" },
+    unchecked: ["SERVERS"],
+    outcomes: [
+      { section: "SERVERS", applied: 1, alreadySaved: 0, refused: [] },
+    ],
+  };
+  const config = { name: "qBittorrent.conf", base64: "Yg==" };
+  const take = (client: ClientConfigPreview["client"]) =>
+    takeConfig("usenet", config, { ...EMPTY, client });
+  assert.equal(heldAfterPick(used, take("QBITTORRENT")), used);
+  // A file that could not be read never gets as far as the slot.
+  assert.equal(heldAfterPick(used, null), used);
+  assert.equal(heldAfterPick(null, null), null);
+  assert.deepEqual(heldAfterPick(used, take("SABNZBD")), {
+    config,
+    categories: null,
+    preview: { ...EMPTY, client: "SABNZBD" },
+    unchecked: [],
+    outcomes: [],
+  });
+});
+
+test("the other slot is read again after an import only when it holds a file", () => {
+  assert.equal(
+    slotToReread("usenet", { usenet: HELD, torrents: HELD }),
+    "torrents",
+  );
+  assert.equal(
+    slotToReread("torrents", { usenet: HELD, torrents: HELD }),
+    "usenet",
+  );
+  assert.equal(slotToReread("usenet", { usenet: HELD, torrents: null }), null);
+  assert.equal(
+    slotToReread("torrents", { usenet: null, torrents: HELD }),
+    null,
+  );
+});
+
+test("a section of the other slot is neither shown nor sent", () => {
+  assert.equal(sectionOffered("SERVERS", "torrents"), false);
+  assert.equal(sectionOffered("TORRENT_SETTINGS", "usenet"), false);
+  assert.equal(sectionOffered("SCRIPTS", "torrents"), true);
+  assert.deepEqual(selectedSections(HELD, "torrents"), [
     "FOLDERS",
     "CATEGORIES",
     "LIMITS",
     "SCHEDULES",
     "TORRENT_SETTINGS",
-  ]);
-  assert.deepEqual(selectedSections(HELD, USENET), [
-    "SERVERS",
-    "FOLDERS",
-    "CATEGORIES",
-    "LIMITS",
-    "SCHEDULES",
   ]);
 });
 
 test("every section found is sent, but never the scripts", () => {
-  assert.deepEqual(selectedSections(HELD, BOTH), [
+  assert.deepEqual(selectedSections(HELD, "usenet"), [
     "SERVERS",
     "FOLDERS",
     "CATEGORIES",
     "LIMITS",
     "SCHEDULES",
-    "TORRENT_SETTINGS",
   ]);
   assert.deepEqual(
-    selectedSections({ preview: EMPTY, unchecked: [] }, BOTH),
+    selectedSections({ preview: EMPTY, unchecked: [] }, "usenet"),
     [],
   );
 });
@@ -144,7 +268,7 @@ test("an unchecked section is left out", () => {
   assert.deepEqual(
     selectedSections(
       { preview: FULL, unchecked: ["FOLDERS", "TORRENT_SETTINGS"] },
-      BOTH,
+      "usenet",
     ),
     ["SERVERS", "CATEGORIES", "LIMITS", "SCHEDULES"],
   );
@@ -159,7 +283,7 @@ test("folders that cannot be used show but are not sent", () => {
     ],
   };
   assert.equal(sectionHasItems(preview, "FOLDERS"), true);
-  assert.deepEqual(selectedSections({ preview, unchecked: [] }, BOTH), []);
+  assert.deepEqual(selectedSections({ preview, unchecked: [] }, "usenet"), []);
 });
 
 test("schedules show, and are sent only when one of them can be added", () => {
@@ -171,20 +295,23 @@ test("schedules show, and are sent only when one of them can be added", () => {
     "ALREADY_SAVED",
     "NO_WEAVER_ACTION",
     "SERVER_NOT_SAVED",
+    "SCRIPT_NOT_VALID",
+    "SCRIPT_AMBIGUOUS",
     "SCRIPT_MISSING",
   );
   assert.equal(sectionHasItems(EMPTY, "SCHEDULES"), false);
   assert.equal(sectionHasItems(none, "SCHEDULES"), true);
   assert.equal(sectionSelectable(none, "SCHEDULES"), false);
   assert.deepEqual(
-    selectedSections({ preview: none, unchecked: [] }, BOTH),
+    selectedSections({ preview: none, unchecked: [] }, "usenet"),
     [],
   );
   const one = holding("SCRIPT_MISSING", "CAN_ADD");
   assert.equal(sectionSelectable(one, "SCHEDULES"), true);
-  assert.deepEqual(selectedSections({ preview: one, unchecked: [] }, BOTH), [
-    "SCHEDULES",
-  ]);
+  assert.deepEqual(
+    selectedSections({ preview: one, unchecked: [] }, "usenet"),
+    ["SCHEDULES"],
+  );
 });
 
 test("a schedule's limit reads as a rate, and a name as it was sent", () => {
@@ -265,12 +392,18 @@ test("an applied section is unchecked, and its newest outcome is the one kept", 
     section: "SERVERS" as const,
     applied: 0,
     alreadySaved: 0,
-    refused: [{ name: "news.example.com", code: "SERVER_NOT_VALID" as const }],
+    refused: [
+      {
+        name: "news.example.com",
+        code: "SERVER_NOT_VALID" as const,
+        candidates: null,
+      },
+    ],
   };
   const second = { ...first, applied: 1, refused: [] };
   const once = withOutcomes(HELD, [first]);
-  assert.equal(selectedSections(once, BOTH).includes("SERVERS"), false);
-  assert.equal(selectedSections(once, BOTH).includes("FOLDERS"), true);
+  assert.equal(selectedSections(once, "usenet").includes("SERVERS"), false);
+  assert.equal(selectedSections(once, "usenet").includes("FOLDERS"), true);
   assert.deepEqual(withOutcomes(once, [second]).outcomes, [second]);
 });
 
@@ -357,7 +490,29 @@ test("a file that cannot be read says what is wrong, and where when that is know
 
 test("each refused item has a sentence for its code", () => {
   for (const code of IMPORT_REFUSAL_CODES) {
-    assert.notEqual(importRefusalText(englishTranslate, code), code);
+    assert.notEqual(
+      importRefusalText(englishTranslate, { code, candidates: null }),
+      code,
+    );
+  }
+  assert.equal(
+    importRefusalText(englishTranslate, {
+      code: "SCRIPT_AMBIGUOUS",
+      candidates: 2,
+    }),
+    "2 scripts in the scripts folder have this name.",
+  );
+});
+
+test("each script state has a label", () => {
+  for (const [state, label] of [
+    ["FOUND", "Found"],
+    ["MISSING", "Missing"],
+    ["NOT_VALID", "Not valid"],
+    ["AMBIGUOUS", "Several scripts"],
+    ["ALREADY_ADDED", "Added"],
+  ] as const) {
+    assert.equal(englishTranslate(scriptStateLabelKey(state)), label);
   }
 });
 

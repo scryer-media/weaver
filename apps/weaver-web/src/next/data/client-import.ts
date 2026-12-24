@@ -24,11 +24,13 @@ export type ImportSection =
   | "SCRIPTS"
   | "TORRENT_SETTINGS";
 
-export type ImportFolderState = "USABLE" | "MISSING" | "NOT_A_FOLDER";
+export type ImportFolderState =
+  "USABLE" | "MISSING" | "NOT_A_FOLDER" | "ALREADY_SET";
 
 export type ImportFolderKind = "COMPLETE" | "INCOMPLETE" | "SCRIPTS" | "WATCH";
 
-export type ImportScriptState = "FOUND" | "MISSING" | "ALREADY_ADDED";
+export type ImportScriptState =
+  "FOUND" | "MISSING" | "NOT_VALID" | "AMBIGUOUS" | "ALREADY_ADDED";
 
 export type ImportScheduleAction =
   | "PAUSE_DOWNLOAD"
@@ -56,7 +58,9 @@ export type ImportScheduleState =
   | "ALREADY_SAVED"
   | "NO_WEAVER_ACTION"
   | "SERVER_NOT_SAVED"
-  | "SCRIPT_MISSING";
+  | "SCRIPT_MISSING"
+  | "SCRIPT_NOT_VALID"
+  | "SCRIPT_AMBIGUOUS";
 
 export type ImportSkipReason =
   | "QUEUE_OR_HISTORY"
@@ -127,9 +131,11 @@ export const IMPORT_REFUSAL_CODES = [
   "NOT_A_FOLDER",
   "FOLDER_UNREADABLE",
   "ONE_SCRIPTS_FOLDER",
+  "FOLDER_ALREADY_SET",
   "CATEGORY_NAME_INVALID",
   "SCRIPT_MISSING",
   "SCRIPT_NOT_VALID",
+  "SCRIPT_AMBIGUOUS",
   "QUEUE_EVENT_NOT_NAMED",
   "ONE_TRIGGER_PER_JOB",
   "LISTEN_PORT_PINNED",
@@ -163,7 +169,7 @@ export interface ClientConfigPreview {
     path: string;
     state: ImportFolderState;
   }[];
-  categories: { name: string; alreadySaved: boolean }[];
+  categories: { name: string; folder: string | null; alreadySaved: boolean }[];
   limits: {
     downloadBytesPerSecond: number | null;
     uploadBytesPerSecond: number | null;
@@ -174,11 +180,18 @@ export interface ClientConfigPreview {
   skipped: { reason: ImportSkipReason; count: number }[];
 }
 
+export interface ImportRefusal {
+  name: string;
+  code: ImportRefusalCode;
+  /** How many scripts have the name, under `SCRIPT_AMBIGUOUS`. */
+  candidates: number | null;
+}
+
 export interface SectionOutcome {
   section: ImportSection;
   applied: number;
   alreadySaved: number;
-  refused: { name: string; code: ImportRefusalCode }[];
+  refused: ImportRefusal[];
 }
 
 export interface ClientConfigInput {
@@ -298,30 +311,131 @@ export function sectionSelectable(
   }
 }
 
-/** Whether the interests that are on take this client's config file. */
-export function clientOffered(
-  client: ImportClient,
-  interests: Interests,
-): boolean {
-  switch (client) {
+/** The import step's places for a config file: one to an interest, and one file to each. */
+export type ImportSlot = keyof Interests;
+
+/** What each slot holds. */
+export type HeldImports = Record<ImportSlot, HeldImport | null>;
+
+export const NO_IMPORTS: HeldImports = { usenet: null, torrents: null };
+
+/** Where qBittorrent's settings put finished torrents. */
+export interface SavePaths {
+  defaultSavePath: string | null;
+  categories: { name: string; savePath: string | null }[];
+}
+
+/** The save paths a qBittorrent config holds; null for another client's. */
+export function savePathsOf(preview: ClientConfigPreview): SavePaths | null {
+  switch (preview.client) {
+    case "QBITTORRENT":
+      return {
+        defaultSavePath:
+          preview.folders.find(({ kind }) => kind === "COMPLETE")?.path ?? null,
+        categories: preview.categories.map(({ name, folder }) => ({
+          name,
+          savePath: folder,
+        })),
+      };
     case "SABNZBD":
     case "NZBGET":
-      return interests.usenet;
-    case "QBITTORRENT":
-      return interests.torrents;
+      return null;
   }
 }
 
-/** Whether a section belongs to an interest that is on; most belong to both. */
+/** The save paths of the config the torrents' slot holds, if it holds one. */
+export const heldSavePaths = ({ torrents }: HeldImports): SavePaths | null =>
+  torrents === null ? null : savePathsOf(torrents.preview);
+
+/** Tells a pick's `categories.json` from its `qBittorrent.conf`. */
+export function pickedConfig<T extends Pick<File, "name">>(
+  files: readonly T[],
+): { config: T | null; categories: T | null } {
+  const isCategories = ({ name }: T) => /\.json$/i.test(name);
+  return {
+    config: files.find((file) => !isCategories(file)) ?? null,
+    categories: files.find(isCategories) ?? null,
+  };
+}
+
+/** The slots of the interests that are on, in the order the setup lists them. */
+export function shownSlots(interests: Interests): ImportSlot[] {
+  return (["usenet", "torrents"] as const).filter((slot) => interests[slot]);
+}
+
+/** The held imports once the interests change: a slot that is gone lets go of its file. */
+export function heldForInterests(
+  held: HeldImports,
+  interests: Interests,
+): HeldImports {
+  return {
+    usenet: interests.usenet ? held.usenet : null,
+    torrents: interests.torrents ? held.torrents : null,
+  };
+}
+
+/** The slot that takes this client's config file. */
+export function clientSlot(client: ImportClient): ImportSlot {
+  switch (client) {
+    case "SABNZBD":
+    case "NZBGET":
+      return "usenet";
+    case "QBITTORRENT":
+      return "torrents";
+  }
+}
+
+export type SlotTake =
+  | { kind: "held"; held: HeldImport }
+  | { kind: "refused"; code: ClientConfigErrorCode };
+
+/** What a slot makes of a file once the daemon has read it: a new import, or a refusal of another slot's client. */
+export function takeConfig(
+  slot: ImportSlot,
+  config: HeldFile,
+  preview: ClientConfigPreview,
+): SlotTake {
+  return clientSlot(preview.client) === slot
+    ? {
+        kind: "held",
+        held: {
+          config,
+          categories: null,
+          preview,
+          unchecked: [],
+          outcomes: [],
+        },
+      }
+    : { kind: "refused", code: "CLIENT_CONFIG_WRONG_CLIENT" };
+}
+
+/** What a slot holds after a pick: only a file it took replaces what was there. */
+export function heldAfterPick(
+  held: HeldImport | null,
+  take: SlotTake | null,
+): HeldImport | null {
+  return take?.kind === "held" ? take.held : held;
+}
+
+/** The slot to read again once `applied` has saved: the other one, when it holds a file. */
+export function slotToReread(
+  applied: ImportSlot,
+  held: HeldImports,
+): ImportSlot | null {
+  const other = applied === "usenet" ? "torrents" : "usenet";
+  return held[other] === null ? null : other;
+}
+
+/** Whether a slot's import has the section; most belong to both slots. */
 export function sectionOffered(
   section: ImportSection,
-  interests: Interests,
+  slot: ImportSlot,
 ): boolean {
   switch (section) {
     case "SERVERS":
-      return interests.usenet;
+      return slot === "usenet";
     case "TORRENT_SETTINGS":
-      return interests.torrents;
+      return slot === "torrents";
     case "FOLDERS":
     case "CATEGORIES":
     case "LIMITS":
@@ -337,13 +451,13 @@ const CLIENT_FILES: readonly { client: ImportClient; name: string }[] = [
   { client: "QBITTORRENT", name: "qBittorrent.conf" },
 ];
 
-/** The config files the interests take: their names, and what the file picker lets through. */
-export function offeredFiles(interests: Interests): {
+/** The config files a slot takes: their names, and what the file picker lets through. */
+export function offeredFiles(slot: ImportSlot): {
   names: string[];
   accept: string;
 } {
-  const names = CLIENT_FILES.filter(({ client }) =>
-    clientOffered(client, interests),
+  const names = CLIENT_FILES.filter(
+    ({ client }) => clientSlot(client) === slot,
   ).map(({ name }) => name);
   const extensions = new Set(
     names.map((name) => name.slice(name.lastIndexOf("."))),
@@ -354,11 +468,11 @@ export function offeredFiles(interests: Interests): {
 /** The `sections` the import step sends. */
 export function selectedSections(
   { preview, unchecked }: Pick<HeldImport, "preview" | "unchecked">,
-  interests: Interests,
+  slot: ImportSlot,
 ): ImportSection[] {
   return IMPORT_SECTIONS.filter(
     (section) =>
-      sectionOffered(section, interests) &&
+      sectionOffered(section, slot) &&
       sectionSelectable(preview, section) &&
       !unchecked.includes(section),
   );
@@ -427,6 +541,8 @@ export function folderStateLabelKey(state: ImportFolderState): string | null {
       return "next.download.missing";
     case "NOT_A_FOLDER":
       return "next.firstRun.import.notAFolder";
+    case "ALREADY_SET":
+      return "next.firstRun.import.alreadySet";
     default:
       return unnamed(state);
   }
@@ -438,6 +554,10 @@ export function scriptStateLabelKey(state: ImportScriptState): string {
       return "next.providers.found";
     case "MISSING":
       return "next.download.missing";
+    case "NOT_VALID":
+      return "next.firstRun.import.scriptNotValid";
+    case "AMBIGUOUS":
+      return "next.firstRun.import.scriptAmbiguous";
     case "ALREADY_ADDED":
       return "next.firstRun.import.added";
     default:
@@ -597,6 +717,16 @@ export function scheduleStateMark(
         labelKey: "next.firstRun.import.schedule.scriptMissing",
         tone: "bad",
       };
+    case "SCRIPT_NOT_VALID":
+      return {
+        labelKey: "next.firstRun.import.schedule.scriptNotValid",
+        tone: "bad",
+      };
+    case "SCRIPT_AMBIGUOUS":
+      return {
+        labelKey: "next.firstRun.import.schedule.scriptAmbiguous",
+        tone: "bad",
+      };
     default:
       return { labelKey: unnamed(state), tone: "bad" };
   }
@@ -738,8 +868,16 @@ export function torrentSettingValue(
 }
 
 /** Why an item was refused, or the code itself when this build has no sentence for it. */
-export const importRefusalText = (t: Translate, code: ImportRefusalCode) =>
-  codedSentence(t, `next.firstRun.import.refused.${code}`, {}, code);
+export const importRefusalText = (
+  t: Translate,
+  { code, candidates }: Pick<ImportRefusal, "code" | "candidates">,
+) =>
+  codedSentence(
+    t,
+    `next.firstRun.import.refused.${code}`,
+    { candidates },
+    code,
+  );
 
 /** Why the daemon refused the file: for one it cannot read, what is wrong and at which line. */
 export function configRefusal(t: Translate, error: FailedRequest): string {

@@ -252,6 +252,8 @@ export const firstRunIds = {
   torrentImportBack: "first-run-torrent-import-back",
   torrentImportSkip: "first-run-torrent-import-skip",
   torrentImportContinue: "first-run-torrent-import-continue",
+  /** What one interest's config file brings: every import id below is inside its slot. */
+  importSlot: (slot: "usenet" | "torrents") => `first-run-import-slot-${slot}`,
   /** The config file's drop target, and the file input behind it. */
   importFile: "first-run-import-file",
   importFileInput: "first-run-import-file-input",
@@ -280,6 +282,10 @@ export const torrentImportIds = {
   /** The button that picks the folder, and the file input behind it. */
   picker: "torrent-import-picker",
   pickerInput: "torrent-import-picker-input",
+  /** The same for qBittorrent's config, and why it was not taken. */
+  config: "torrent-import-config",
+  configInput: "torrent-import-config-input",
+  configError: "torrent-import-config-error",
   /** A path mapping and its controls, by its place in the list. */
   mapRow: (index: number) => `torrent-import-map-${index}`,
   mapFrom: (index: number) => `torrent-import-map-from-${index}`,

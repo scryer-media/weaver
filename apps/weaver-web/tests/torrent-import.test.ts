@@ -10,6 +10,7 @@ import {
   createTorrentImport,
   failureOf,
   failureText,
+  finalPathLine,
   IMPORT_REFUSALS,
   importCodeText,
   importOrder,
@@ -37,6 +38,7 @@ import {
   type Sent,
   type TorrentAnswer,
 } from "../src/next/data/torrent-import.ts";
+import type { SavePaths } from "../src/next/data/client-import.ts";
 import { refusalKey } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -62,6 +64,10 @@ const answer = (
   sourcePath: "/downloads",
   mappedPath: "/data",
   pathState: "USABLE",
+  autoManaged: false,
+  finalState: "STAYS",
+  finalSourcePath: null,
+  finalMappedPath: null,
   filesTotal: 1,
   filesFound: 1,
   unfinishedNames: 0,
@@ -101,13 +107,14 @@ function heldSender(queue: Sent<string[]> = { kind: "ANSWER", answer: [] }) {
     id: string;
     mode: ImportMode;
     pathMap: readonly PathPair[];
+    savePaths: SavePaths | null;
     signal: AbortSignal;
     settle: (sent: Sent<TorrentAnswer>) => void;
   }[] = [];
   const sender: ImportSender = {
-    torrent: ({ id }, mode, pathMap, signal) =>
+    torrent: ({ id }, mode, pathMap, savePaths, signal) =>
       new Promise((settle) => {
-        requests.push({ id, mode, pathMap, signal, settle });
+        requests.push({ id, mode, pathMap, savePaths, signal, settle });
       }),
     queue: () => Promise.resolve(queue),
   };
@@ -256,14 +263,20 @@ test("the request goes before the files, and a magnet sends no torrent file", ()
     resume: picked("a.fastresume"),
     torrent: picked("a.torrent"),
   };
-  const form = torrentForm(files, "preview", [{ from: "/a", to: "/b" }]);
+  const savePaths = {
+    defaultSavePath: "/a",
+    categories: [{ name: "tv", savePath: null }],
+  };
+  const map = [{ from: "/a", to: "/b" }];
+  const form = torrentForm(files, "preview", map, savePaths);
   assert.deepEqual([...form.keys()], ["request", "resume", "torrent"]);
   assert.deepEqual(JSON.parse(String(form.get("request"))), {
     mode: "preview",
-    pathMap: [{ from: "/a", to: "/b" }],
+    pathMap: map,
+    savePaths,
   });
   assert.deepEqual(
-    [...torrentForm({ ...files, torrent: null }, "apply", []).keys()],
+    [...torrentForm({ ...files, torrent: null }, "apply", [], null).keys()],
     ["request", "resume"],
   );
 });
@@ -272,14 +285,14 @@ test("a file that went since it was picked is told apart from a lost connection"
   const sender = createImportSender(() => Promise.reject(new Error("failed")));
   const signal = new AbortController().signal;
   const files = { id: "a", resume: picked("a.fastresume"), torrent: null };
-  assert.deepEqual(await sender.torrent(files, "preview", [], signal), {
+  assert.deepEqual(await sender.torrent(files, "preview", [], null, signal), {
     kind: "FAILED",
     failure: { kind: "NETWORK" },
   });
   Object.defineProperty(files.resume, "slice", {
     value: () => ({ arrayBuffer: () => Promise.reject(new Error("gone")) }),
   });
-  assert.deepEqual(await sender.torrent(files, "preview", [], signal), {
+  assert.deepEqual(await sender.torrent(files, "preview", [], null, signal), {
     kind: "FAILED",
     failure: { kind: "FILE_UNREADABLE" },
   });
@@ -434,6 +447,74 @@ test("a map change previews again only the rows it can move", async () => {
   assert.equal(torrents.view().totals.states.NOT_MAPPED, 0);
   await torrents.setPathMap(map, "POSIX");
   assert.equal(requests.length, 0);
+});
+
+test("a map change previews again a row whose final path it can move", async () => {
+  const { sender, requests, next } = heldSender();
+  const torrents = createTorrentImport({ sender, visibility: visible });
+  await torrents.load(folder("a"));
+  const previewed = torrents.preview();
+  await next({
+    kind: "ANSWER",
+    answer: answer("a", {
+      sourcePath: "/one/x",
+      finalState: "MOVES",
+      finalSourcePath: "/two/x",
+      refusal: "FINAL_NOT_MAPPED",
+    }),
+  });
+  await previewed;
+  assert.equal(torrents.view().totals.refused, 1);
+  const again = torrents.setPathMap([{ from: "/two", to: "/data" }], "POSIX");
+  assert.deepEqual(
+    requests.map(({ id }) => id),
+    ["a"],
+  );
+  await next();
+  await again;
+  assert.equal(torrents.view().totals.refused, 0);
+});
+
+test("new save paths preview again the torrents they place", async () => {
+  const { sender, requests, next } = heldSender();
+  const first: SavePaths = { defaultSavePath: "/a", categories: [] };
+  const torrents = createTorrentImport({
+    sender,
+    visibility: visible,
+    savePaths: first,
+  });
+  await torrents.load(folder("a", "b"));
+  const previewed = torrents.preview();
+  assert.deepEqual(
+    requests.map(({ savePaths }) => savePaths),
+    [first, first],
+  );
+  await next({
+    kind: "ANSWER",
+    answer: answer("a", { autoManaged: true, finalState: "NOT_KNOWN" }),
+  });
+  await next();
+  await previewed;
+  await torrents.setSavePaths({ ...first });
+  assert.equal(requests.length, 0);
+  const second: SavePaths = { ...first, defaultSavePath: "/b" };
+  const again = torrents.setSavePaths(second);
+  assert.deepEqual(
+    requests.map(({ id, savePaths }) => [id, savePaths]),
+    [["a", second]],
+  );
+  await next();
+  await again;
+});
+
+test("the second line says where the files go, or that it is not known", () => {
+  const line = (over: Partial<TorrentAnswer>) =>
+    finalPathLine(englishTranslate, answer("a", over));
+  assert.equal(line({}), null);
+  assert.equal(line({ finalState: "NOT_KNOWN" }), "Final folder not known");
+  const moves = { finalState: "MOVES", finalSourcePath: "/tv" } as const;
+  assert.equal(line(moves), "→ /tv");
+  assert.equal(line({ ...moves, finalMappedPath: "/data/tv" }), "→ /data/tv");
 });
 
 test("a map change during a preview sends what was under way again, with the rest", async () => {

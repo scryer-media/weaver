@@ -6,6 +6,7 @@
 // be a secret and goes no further than the torrent: no answer, error or log
 // here has one.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +24,8 @@ use weaver_server_core::settings::{Leaf, SeedingAction, SeedingGoalMode, Seeding
 use weaver_server_core::torrents::TorrentCounters;
 use weaver_server_core::torrents::service::TorrentService;
 use weaver_server_core::torrents::service::import::{
-    ImportAdd, ImportContent, ImportFolder, ImportLook, ImportName, ImportPriority, ImportRefusal,
+    ImportAdd, ImportContent, ImportFinal, ImportFolder, ImportLook, ImportName, ImportPriority,
+    ImportRefusal,
 };
 use weaver_server_import_torrents::{
     FilePriority, ImportedTorrent, MAX_QUEUE_BYTES, MAX_RESUME_BYTES, MAX_TORRENT_BYTES, Metadata,
@@ -31,8 +33,13 @@ use weaver_server_import_torrents::{
     parse_queue, read_disk_name, torrent_file,
 };
 
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+// The most categories, each with a long path, fit.
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_PATH_PAIRS: usize = 64;
+// As many as are read from qBittorrent's config.
+const MAX_SAVED_CATEGORIES: usize = 512;
+// The longest category name, and the longest path of `savePaths`.
+const MAX_SAVED_TEXT_BYTES: usize = 4096;
 // The lines between the parts of a body.
 const ENVELOPE_BYTES: usize = 64 * 1024;
 pub(super) const IMPORT_BODY_LIMIT_BYTES: usize =
@@ -160,6 +167,7 @@ impl IntoResponse for ImportError {
 enum RefusalCode {
     StillRemoving,
     NotMapped,
+    FinalNotMapped,
     FolderMissing,
     NotAFolder,
     UnknownFilePriority,
@@ -182,6 +190,7 @@ impl RefusalCode {
         match self {
             Self::StillRemoving => "STILL_REMOVING",
             Self::NotMapped => "NOT_MAPPED",
+            Self::FinalNotMapped => "FINAL_NOT_MAPPED",
             Self::FolderMissing => "FOLDER_MISSING",
             Self::NotAFolder => "NOT_A_FOLDER",
             Self::UnknownFilePriority => "UNKNOWN_FILE_PRIORITY",
@@ -216,6 +225,7 @@ impl From<ImportRefusal> for Verdict {
             ImportRefusal::AlreadyHere(job_id) => return Self::AlreadyHere(job_id),
             ImportRefusal::Removing(_) => RefusalCode::StillRemoving,
             ImportRefusal::NotMapped => RefusalCode::NotMapped,
+            ImportRefusal::FinalNotMapped => RefusalCode::FinalNotMapped,
             ImportRefusal::FolderMissing => RefusalCode::FolderMissing,
             ImportRefusal::NotAFolder => RefusalCode::NotAFolder,
             ImportRefusal::UnknownFilePriority => RefusalCode::UnknownFilePriority,
@@ -248,6 +258,26 @@ struct ImportRequest {
     mode: Mode,
     #[serde(default)]
     path_map: Vec<PathPair>,
+    #[serde(default)]
+    save_paths: Option<SavePathsAsked>,
+}
+
+// Where qBittorrent's settings put finished torrents.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavePathsAsked {
+    #[serde(default)]
+    default_save_path: Option<String>,
+    #[serde(default)]
+    categories: Vec<CategoryAsked>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CategoryAsked {
+    name: String,
+    #[serde(default)]
+    save_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,6 +304,25 @@ const fn path_state(folder: ImportFolder) -> &'static str {
     }
 }
 
+// Where a torrent's files go once it is finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FinalFolder {
+    // Nowhere: they are there, or the torrent is finished.
+    Stays,
+    // To this path of the other client's.
+    Moves(String),
+    // The request does not say where the other client moves them.
+    NotKnown,
+}
+
+const fn final_state(folder: &FinalFolder) -> &'static str {
+    match folder {
+        FinalFolder::Stays => "STAYS",
+        FinalFolder::Moves(_) => "MOVES",
+        FinalFolder::NotKnown => "NOT_KNOWN",
+    }
+}
+
 const fn action(action: SeedingAction) -> &'static str {
     match action {
         SeedingAction::Stop => "STOP",
@@ -294,6 +343,12 @@ struct ImportAnswer {
     source_path: Option<String>,
     mapped_path: Option<String>,
     path_state: &'static str,
+    // Whether its save path is its category's, not its own.
+    auto_managed: bool,
+    final_state: &'static str,
+    // Where its files go once it is finished, when that is elsewhere.
+    final_source_path: Option<String>,
+    final_mapped_path: Option<String>,
     files_total: usize,
     files_found: usize,
     unfinished_names: usize,
@@ -442,13 +497,14 @@ async fn import_one(
     let asked: ImportRequest =
         serde_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
     let map = PathMap::read(asked.path_map)?;
+    let save_paths = asked.save_paths.map(SavePaths::read).transpose()?;
     // A caller that goes away does not free the slot of work still under way.
     tokio::spawn(async move {
         let _slot = slot;
         let read = tokio::task::spawn_blocking(move || read_saved(&resume, torrent.as_deref()))
             .await
             .map_err(|_| ImportError::Failed)??;
-        Ok(brought(&service, asked.mode, &map, read).await)
+        Ok(brought(&service, asked.mode, &map, save_paths.as_ref(), read).await)
     })
     .await
     .map_err(|_| ImportError::Failed)?
@@ -473,6 +529,7 @@ async fn brought(
     service: &TorrentService,
     mode: Mode,
     map: &PathMap,
+    save_paths: Option<&SavePaths>,
     saved: Saved,
 ) -> ImportAnswer {
     let source = SourcePath::read(&saved.torrent.current_path);
@@ -484,9 +541,25 @@ async fn brought(
         .as_deref()
         .and_then(|name| resolve_category_config(&settings.categories, name))
         .map(|category| category.id);
+    let final_folder = final_folder(&saved.torrent, source.as_ref(), save_paths);
+    let final_dir = match &final_folder {
+        FinalFolder::Stays | FinalFolder::NotKnown => ImportFinal::InPlace,
+        FinalFolder::Moves(path) => SourcePath::read(path)
+            .and_then(|path| map.of(&path))
+            .map_or(ImportFinal::NotMapped, ImportFinal::MovesTo),
+    };
     let mut answer = described(&saved.torrent, mapped.as_deref(), category);
+    answer.final_state = final_state(&final_folder);
+    answer.final_source_path = match final_folder {
+        FinalFolder::Moves(path) => Some(path),
+        FinalFolder::Stays | FinalFolder::NotKnown => None,
+    };
+    answer.final_mapped_path = match &final_dir {
+        ImportFinal::MovesTo(dir) => Some(dir.to_string_lossy().into_owned()),
+        ImportFinal::InPlace | ImportFinal::NotMapped => None,
+    };
     let windows = source.is_some_and(|source| source.root.windows());
-    let add = to_add(saved, mapped, category, windows);
+    let add = to_add(saved, mapped, final_dir, category, windows);
     let verdict = match service.import_look(add.clone()).await {
         Ok(look) => {
             let refusal = look.refusal;
@@ -515,6 +588,39 @@ async fn brought(
     answer
 }
 
+// Where the files of the torrent, which are `at`, go: its save path, wherever
+// they are (qBittorrent `TorrentImpl::adjustStorageLocation`,
+// torrentimpl.cpp:2577). It is the torrent's own, or its category's for one
+// that is managed automatically (torrentimpl.cpp:506).
+//
+// The owed move is made as a download ends (`TorrentService::completed`). One
+// that is finished already has no such end, so it stays where it is.
+fn final_folder(
+    torrent: &ImportedTorrent,
+    at: Option<&SourcePath>,
+    save_paths: Option<&SavePaths>,
+) -> FinalFolder {
+    if torrent.completed_time.is_some() {
+        return FinalFolder::Stays;
+    }
+    let path = match &torrent.save_path {
+        Some(path) => Some(path.clone()),
+        None => save_paths
+            .and_then(|paths| paths.of_category(torrent.category.as_deref().unwrap_or_default())),
+    };
+    let Some(path) = path else {
+        return FinalFolder::NotKnown;
+    };
+    let there = SourcePath::read(&path)
+        .zip(at)
+        .is_some_and(|(path, at)| path.same(at));
+    if there {
+        FinalFolder::Stays
+    } else {
+        FinalFolder::Moves(path)
+    }
+}
+
 // What the saved files alone say of it.
 fn described(
     torrent: &ImportedTorrent,
@@ -531,6 +637,10 @@ fn described(
         source_path: (!torrent.current_path.is_empty()).then(|| torrent.current_path.clone()),
         mapped_path: mapped.map(|path| path.to_string_lossy().into_owned()),
         path_state: path_state(ImportFolder::NotMapped),
+        auto_managed: torrent.auto_managed,
+        final_state: final_state(&FinalFolder::Stays),
+        final_source_path: None,
+        final_mapped_path: None,
         files_total: 0,
         files_found: 0,
         unfinished_names: 0,
@@ -579,6 +689,7 @@ fn hex(bytes: &[u8]) -> String {
 fn to_add(
     saved: Saved,
     files_dir: Option<PathBuf>,
+    final_dir: ImportFinal,
     category_id: Option<u32>,
     windows: bool,
 ) -> ImportAdd {
@@ -605,6 +716,7 @@ fn to_add(
     ImportAdd {
         content,
         files_dir,
+        final_dir,
         name: torrent.name,
         category_id,
         tags: torrent.tags,
@@ -737,6 +849,11 @@ impl SourcePath {
         (!parts.iter().any(|part| part == "..")).then_some(Self { root, parts })
     }
 
+    // Whether both name one folder.
+    fn same(&self, other: &Self) -> bool {
+        self.below(other).is_some_and(<[String]>::is_empty)
+    }
+
     // What is left of the path below `from`.
     fn below(&self, from: &Self) -> Option<&[String]> {
         let same = |a: &String, b: &String| {
@@ -812,6 +929,123 @@ impl PathMap {
     }
 }
 
+// qBittorrent's default save path and its categories, each with its save path
+// when it has one.
+struct SavePaths {
+    default: Option<String>,
+    categories: HashMap<String, Option<String>>,
+}
+
+impl SavePaths {
+    fn read(asked: SavePathsAsked) -> Result<Self, ImportError> {
+        let SavePathsAsked {
+            default_save_path,
+            categories,
+        } = asked;
+        let texts = categories
+            .iter()
+            .flat_map(|category| [Some(&category.name), category.save_path.as_ref()])
+            .chain([default_save_path.as_ref()]);
+        if categories.len() > MAX_SAVED_CATEGORIES
+            || texts
+                .flatten()
+                .any(|text| text.len() > MAX_SAVED_TEXT_BYTES)
+        {
+            return Err(ImportError::BadRequest);
+        }
+        let filled = |path: Option<String>| path.filter(|path| !path.is_empty());
+        Ok(Self {
+            default: filled(default_save_path),
+            categories: categories
+                .into_iter()
+                .map(|category| (category.name, filled(category.save_path)))
+                .collect(),
+        })
+    }
+
+    // The save path of the torrents in a category, or in none when `name` is
+    // empty (qBittorrent `SessionImpl::categorySavePath`,
+    // sessionimpl.cpp:1058): its own, under the default one when it is
+    // relative. One without is under its parent's, by its name. None when
+    // what it needs was not given.
+    fn of_category(&self, name: &str) -> Option<String> {
+        if !name.is_empty() && !self.categories.contains_key(name) {
+            return None;
+        }
+        let mut names = Vec::new();
+        let mut at = name;
+        let mut path = loop {
+            if at.is_empty() {
+                break self.default.clone()?;
+            }
+            match self.categories.get(at).and_then(Option::as_deref) {
+                Some(own) if root_of(own).is_some() => break own.to_owned(),
+                Some(own) => break format!("{}/{own}", self.default.as_deref()?),
+                None => {
+                    // sessionimpl.cpp:449-465.
+                    let (parent, last) = at.rsplit_once('/').unwrap_or(("", at));
+                    if !last.is_empty() {
+                        names.push(last);
+                    }
+                    at = parent;
+                }
+            }
+        };
+        let windows = root_of(&path)?.0.windows();
+        for name in names.into_iter().rev() {
+            path.push('/');
+            path.push_str(&folder_name(name, windows)?);
+        }
+        Some(path)
+    }
+}
+
+// The folder qBittorrent makes for a name (`Utils::Fs::toValidFileName`,
+// utils/fs.cpp:269). None for one that is made otherwise by a system the path
+// does not tell apart (`:` on macOS), or that is a device's on Windows.
+fn folder_name(name: &str, windows: bool) -> Option<String> {
+    let name = name.trim();
+    if matches!(name, "" | "." | "..") {
+        return Some("_".to_owned());
+    }
+    if !windows && name.contains(':') {
+        return None;
+    }
+    let mut folder = String::with_capacity(name.len());
+    for part in name.chars() {
+        let reserved = part.is_ascii_control()
+            || (windows && matches!(part, '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'));
+        if !reserved {
+            folder.push(part);
+        } else if !folder.ends_with('_') {
+            folder.push('_');
+        }
+    }
+    if windows {
+        folder.truncate(folder.trim_end_matches(['.', ' ']).len());
+        if is_device(&folder) {
+            return None;
+        }
+    }
+    Some(folder.trim().to_owned())
+}
+
+// Whether Windows keeps the name, with any extension, for a device.
+fn is_device(name: &str) -> bool {
+    let base = name.rsplit_once('.').map_or(name, |(base, _)| base);
+    let base = base.to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|port| {
+            base.strip_prefix(port).is_some_and(|number| {
+                let mut number = number.chars();
+                matches!(
+                    (number.next(), number.next()),
+                    (Some('1'..='9' | '¹' | '²' | '³'), None)
+                )
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,6 +1096,88 @@ mod tests {
         assert_eq!(mapped(&[("D:/torrents", to)], "d:\\Torrents\\Show"), want);
         assert_eq!(mapped(&[("//nas/media", to)], "\\\\NAS\\media\\Show"), want);
         assert_eq!(mapped(&[("/torrents", to)], "D:/torrents/Show"), None);
+    }
+
+    fn save_paths(
+        default: Option<&str>,
+        categories: &[(&str, &str)],
+    ) -> Result<SavePaths, ImportError> {
+        SavePaths::read(SavePathsAsked {
+            default_save_path: default.map(str::to_owned),
+            categories: categories
+                .iter()
+                .map(|(name, path)| CategoryAsked {
+                    name: (*name).to_owned(),
+                    save_path: Some((*path).to_owned()),
+                })
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn a_category_saves_where_qbittorrent_puts_it() {
+        let categories = [
+            ("tv", "/media/tv"),
+            ("films", "films/all"),
+            ("linux", ""),
+            ("tv/hd/old", ""),
+            ("films/new", ""),
+            ("a:b", ""),
+            ("..", ""),
+        ];
+        let paths = save_paths(Some("/dl"), &categories).unwrap();
+        for (category, path) in [
+            ("", Some("/dl")),
+            ("tv", Some("/media/tv")),
+            ("films", Some("/dl/films/all")),
+            ("linux", Some("/dl/linux")),
+            ("tv/hd/old", Some("/media/tv/hd/old")),
+            ("films/new", Some("/dl/films/all/new")),
+            ("..", Some("/dl/_")),
+            ("a:b", None),
+            ("other", None),
+        ] {
+            assert_eq!(paths.of_category(category).as_deref(), path, "{category}");
+        }
+
+        let paths = save_paths(None, &categories).unwrap();
+        for (category, path) in [
+            ("", None),
+            ("tv", Some("/media/tv")),
+            ("tv/hd/old", Some("/media/tv/hd/old")),
+            ("films", None),
+            ("linux", None),
+        ] {
+            assert_eq!(paths.of_category(category).as_deref(), path, "{category}");
+        }
+
+        let categories = [("a?*b. ", ""), ("Con.old", ""), ("com10", "")];
+        let paths = save_paths(Some("D:\\dl"), &categories).unwrap();
+        for (category, path) in [
+            ("a?*b. ", Some("D:\\dl/a_b")),
+            ("Con.old", None),
+            ("com10", Some("D:\\dl/com10")),
+        ] {
+            assert_eq!(paths.of_category(category).as_deref(), path, "{category}");
+        }
+    }
+
+    #[test]
+    fn save_paths_past_a_limit_are_refused() {
+        let names: Vec<String> = (0..=MAX_SAVED_CATEGORIES).map(|n| n.to_string()).collect();
+        let all: Vec<_> = names.iter().map(|name| (name.as_str(), "")).collect();
+        assert!(save_paths(None, &all[1..]).is_ok());
+        let most = "a".repeat(MAX_SAVED_TEXT_BYTES);
+        let over = "a".repeat(MAX_SAVED_TEXT_BYTES + 1);
+        assert!(save_paths(Some(&most), &[(&most, &most)]).is_ok());
+        for refused in [
+            save_paths(None, &all),
+            save_paths(Some(&over), &[]),
+            save_paths(None, &[(&over, "")]),
+            save_paths(None, &[("tv", &over)]),
+        ] {
+            assert_eq!(refused.err(), Some(ImportError::BadRequest));
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { firstRunIds } from "@/next/testids";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import type { SavePaths } from "../../data/client-import";
 import { failureText } from "../../data/torrent-import";
 import { BlockList } from "../../pages/settings/framework";
 import { ErrorLine, StepBody } from "../FirstRunStepParts";
@@ -12,17 +13,20 @@ import { TorrentImportBody, useTorrentImport } from "../TorrentImport";
 
 /** Brings over qBittorrent's torrents with the settings page's own import. */
 export function TorrentImportStep({
+  savePaths,
   onBack,
   onContinue,
   onBusy,
 }: {
+  /** Of the config picked earlier in the setup, if one was. */
+  savePaths: SavePaths | null;
   onBack: () => void;
   onContinue: () => void;
   /** Whether a run is on its way: leaving the step would stop it. */
   onBusy: (busy: boolean) => void;
 }) {
   const t = useTranslate();
-  const { torrents, view } = useTorrentImport();
+  const { torrents, view } = useTorrentImport(savePaths);
   const busy = view.phase !== "IDLE";
 
   useEffect(() => {

@@ -8,8 +8,8 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::TorrentCounters;
 use crate::torrents::service::import::{
-    ImportAdd, ImportContent, ImportFolder, ImportGoal, ImportName, ImportPriority, ImportRefusal,
-    goal_with,
+    ImportAdd, ImportContent, ImportFinal, ImportFolder, ImportGoal, ImportName, ImportPriority,
+    ImportRefusal, goal_with,
 };
 
 const COMPLETED_MS: i64 = 1_600_000_100_000;
@@ -72,6 +72,7 @@ impl Import {
                 priorities: Vec::new(),
             },
             files_dir: Some(self.dir.clone()),
+            final_dir: ImportFinal::InPlace,
             name: None,
             category_id: None,
             tags: vec!["kept".to_owned()],
@@ -383,6 +384,79 @@ async fn a_whole_torrent_that_was_not_finished_completes_here() {
     let job_id = service.import(add).await.unwrap();
     let view = view_once(service, job_id, |view| view.completed_at_ms.is_some()).await;
     assert_eq!(view.completed_at_ms, Some(EPOCH_MS));
+    service.stop().await;
+}
+
+// An unfinished torrent the other client kept apart until it was finished
+// goes where that client would have put it, with its last piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfinished_torrent_moves_to_its_final_folder_with_its_last_piece() {
+    let import = Import::new(MARKED).await;
+    let Rig {
+        service, db, dir, ..
+    } = &import.rig;
+    let foreign = import.dir.join("another.bin");
+    write(&foreign, b"another torrent's");
+    // Its second piece is still to come.
+    write(&import.dir.join(MARKED[1]), &[0; 16_384]);
+    let last = dir.path().join("done/tv");
+    let last_text = last.to_string_lossy().into_owned();
+    let mut add = import.add(marked());
+    add.trackers = Vec::new();
+    add.completed_at_ms = None;
+    add.final_dir = ImportFinal::MovesTo(last.clone());
+
+    let job_id = service.import(add).await.unwrap();
+    // Its files are checked.
+    view_once(service, job_id, |view| {
+        view.pieces.as_ref().is_some_and(|pieces| pieces.have == 2)
+    })
+    .await;
+    let record = db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(record.move_to.as_deref(), Some(last_text.as_str()));
+    assert_eq!(record.completed_at_ms, None);
+    assert!(!last.exists(), "the move makes it");
+    assert!(import.dir.join("set/a.bin").exists());
+
+    service.resume(job_id).await.unwrap();
+    let whole: Vec<u8> = content().into_iter().flat_map(|(_, bytes)| bytes).collect();
+    fetch_pieces(service, job_id, &whole, Some(&[1]), |_| {}).await;
+    view_once(service, job_id, |view| {
+        view.files_dir.as_deref() == Some(last_text.as_str())
+    })
+    .await;
+    assert_eq!(named(&last), expected(&OWN));
+    for (name, (_, bytes)) in OWN.iter().zip(content()) {
+        assert_eq!(std::fs::read(last.join(name)).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(named(&import.dir), ["another.bin"]);
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"another torrent's");
+
+    let record = db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(record.files_dir.as_deref(), Some(last_text.as_str()));
+    assert_eq!(record.save_path.as_deref(), Some(last_text.as_str()));
+    assert_eq!(record.move_to, None);
+    assert!(record.completed_at_ms.is_some());
+    service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_whose_final_folder_is_not_known_here_is_refused() {
+    let import = Import::new(MARKED).await;
+    let service = &import.rig.service;
+    let before = listing(&import.dir);
+    let mut add = import.add(marked());
+    add.completed_at_ms = None;
+    add.final_dir = ImportFinal::NotMapped;
+    let look = service.import_look(add.clone()).await.unwrap();
+    assert_eq!(look.folder, ImportFolder::Usable);
+    assert_eq!(look.refusal, Some(ImportRefusal::FinalNotMapped));
+    assert_eq!(
+        service.import(add).await,
+        Err(ImportRefusal::FinalNotMapped)
+    );
+    import.no_torrents().await;
+    assert_eq!(listing(&import.dir), before);
     service.stop().await;
 }
 
