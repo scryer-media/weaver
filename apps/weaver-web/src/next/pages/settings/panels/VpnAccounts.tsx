@@ -526,7 +526,7 @@ export function LinkAccountDialog({
             control: {
               kind: "custom" as const,
               control: (
-                <div className="flex flex-col items-start gap-2">
+                <div className="flex w-full flex-col items-start gap-2">
                   <TextArea
                     label={t("next.vpn.config")}
                     secret

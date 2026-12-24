@@ -491,6 +491,19 @@ test("a page of Networking that leads on to another panel leaves the remote on t
   await close();
 });
 
+test("a WireGuard configuration is typed in a box as wide as its line", async () => {
+  const { page, close } = await open();
+  await settings(page);
+  await panel(page, "networking/overview");
+  await page.getByTestId("tv-settings-pages-tab-networking/proxies").focus();
+  await page.keyboard.press("Enter");
+  await page.getByTestId("add-providerAccounts").focus();
+  await page.keyboard.press("Enter");
+  const box = await page.getByTestId("field-vpnConfig").boundingBox();
+  assert.deepEqual([box.x, box.x + box.width], [32, 1280 - 32]);
+  await close();
+});
+
 test("up from a page comes to the tab that is open, not the one nearest above", async () => {
   const { page, close } = await open();
   await settings(page);
