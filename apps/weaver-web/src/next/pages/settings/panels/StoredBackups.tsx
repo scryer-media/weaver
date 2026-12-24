@@ -46,7 +46,14 @@ interface BackupLibrary {
   autoBackupSettings: AutoSettings;
 }
 
-export function StoredBackups({ generation }: { generation: number }) {
+export function StoredBackups({
+  generation,
+  onEdited,
+}: {
+  generation: number;
+  /** Told whether its settings hold something not saved. */
+  onEdited: (edited: boolean) => void;
+}) {
   const t = useTranslate();
   const [{ data, error: queryError }, refresh] = useQuery<BackupLibrary>({
     query: BACKUP_LIBRARY_QUERY,
@@ -64,6 +71,11 @@ export function StoredBackups({ generation }: { generation: number }) {
     refresh({ requestPolicy: "network-only" }),
   );
   const [deleting, setDeleting] = useState<string | null>(null);
+  const edited = path !== null || auto !== null || key !== "" || clearKey;
+  useEffect(() => {
+    onEdited(edited);
+    return () => onEdited(false);
+  }, [edited, onEdited]);
   const settings = auto ?? data?.autoBackupSettings;
   const creating =
     data?.backups.some((backup) => backup.status === "CREATING") ?? false;
@@ -144,6 +156,7 @@ export function StoredBackups({ generation }: { generation: number }) {
           id: "backupPath",
           label: t("next.backup.customPath"),
           help: data?.backupSettings.backupPath,
+          helpPath: data?.backupSettings.backupPath,
           control: {
             kind: "path",
             value: path ?? data?.backupSettings.customBackupPath ?? "",

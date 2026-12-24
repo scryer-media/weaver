@@ -125,6 +125,8 @@ export function useSpeedLimitDialog() {
   const [saveState, setBandwidth] = useMutation(SET_BANDWIDTH);
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState<number | null>(null);
+  // The live ceiling moves on its own; an edit is against what the dialog opened with.
+  const [openedLimit, setOpenedLimit] = useState<number | null>(null);
   // Changes to what was read when the dialog opened; undefined is untouched.
   const [uploadEdit, setUploadEdit] = useState<number | null | undefined>(
     undefined,
@@ -175,6 +177,7 @@ export function useSpeedLimitDialog() {
 
   const openDialog = () => {
     setLimit(ceiling);
+    setOpenedLimit(ceiling);
     setUploadEdit(undefined);
     setSplitEdit(undefined);
     setQuotaEdits({});
@@ -340,6 +343,20 @@ export function useSpeedLimitDialog() {
         ]
       : [];
   const busy = saveState.fetching || savingEgresses;
+  const edited =
+    limit !== openedLimit ||
+    uploadBps !== (saved?.uploadBps ?? null) ||
+    splitEdit !== undefined ||
+    egresses.some((candidate) => {
+      const rate = rateEdits[candidate.id];
+      const quota = quotaEdits[candidate.id];
+      return (
+        (rate !== undefined &&
+          (rate.downloadBps !== candidate.downloadBps ||
+            rate.uploadBps !== candidate.uploadBps)) ||
+        (quota !== undefined && egressQuotaChanged(quota, candidate.quota))
+      );
+    });
 
   const dialog = (
     <Dialog
@@ -347,6 +364,7 @@ export function useSpeedLimitDialog() {
       title={t("next.speedLimit.title")}
       width={580}
       onDismiss={() => setOpen(false)}
+      form={{ edited }}
       footer={
         <>
           <SecondaryButton onClick={() => setOpen(false)}>

@@ -9,6 +9,7 @@ import {
   USAGE_KEPT_DAYS,
   type UsagePeriod,
 } from "../../data/dashboards";
+import { dayText } from "./day-text";
 import type { UsageRangeInput } from "./usage";
 
 const PERIODS: readonly UsagePeriod[] = [
@@ -124,7 +125,9 @@ export function UsageRangeBar({
       ) : null}
       {rangeStart && rangeEnd ? (
         <span className="ml-auto font-wv-mono text-[11.5px] text-wv-muted">
-          {rangeStart === rangeEnd ? rangeStart : `${rangeStart} – ${rangeEnd}`}
+          {rangeStart === rangeEnd
+            ? dayText(t, rangeStart)
+            : `${dayText(t, rangeStart)} – ${dayText(t, rangeEnd)}`}
         </span>
       ) : null}
     </div>

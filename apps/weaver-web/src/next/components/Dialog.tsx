@@ -14,6 +14,7 @@ import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
+import { useUnsavedQuestion, type FormEdits } from "./unsaved-question";
 import { useTouchLayout } from "./use-touch-layout";
 
 /**
@@ -53,6 +54,7 @@ export function Dialog({
   overlay,
   children,
   testId,
+  form,
 }: {
   open: boolean;
   title: string;
@@ -64,12 +66,22 @@ export function Dialog({
   overlay?: ReactNode;
   children: ReactNode;
   testId?: string;
+  /** Set where there is something to save, so that Back on a TV asks first. */
+  form?: FormEdits;
 }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const { leave, question } = useUnsavedQuestion({
+    form,
+    open,
+    root: panel,
+    name: title,
+    onLeave: onDismiss,
+  });
   // Read through a ref so a re-render with a fresh callback keeps this
   // dialog's place in the stack instead of re-registering it on top.
-  const dismissRef = useRef(onDismiss);
+  const leaveRef = useRef(leave);
   useLayoutEffect(() => {
-    dismissRef.current = onDismiss;
+    leaveRef.current = leave;
   });
   useEffect(() => {
     if (!open) {
@@ -82,7 +94,7 @@ export function Dialog({
         event.key === "Escape" &&
         openDialogs[openDialogs.length - 1] === layer
       ) {
-        dismissRef.current();
+        leaveRef.current();
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -93,8 +105,7 @@ export function Dialog({
   }, [open]);
   // In the Android app Back closes the dialog as Escape does, and a remote's
   // focus starts inside it and goes back to its opener.
-  useBackDismiss(open, () => dismissRef.current());
-  const panel = useRef<HTMLDivElement>(null);
+  useBackDismiss(open, () => leaveRef.current());
   useRemoteFocusScope(open, panel);
   const touch = useTouchLayout();
   useSheetFocus(open && touch, panel);
@@ -158,6 +169,7 @@ export function Dialog({
         )}
         {overlay}
       </div>
+      {question}
     </div>,
     document.body,
   );

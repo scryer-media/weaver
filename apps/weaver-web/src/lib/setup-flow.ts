@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
+import { leaveLayers } from "@/lib/android-back";
 import { androidApp } from "@/lib/android-bridge";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
@@ -167,7 +168,7 @@ async function reloadOnceAnswering(cancelled: () => boolean): Promise<boolean> {
       cache: "no-store",
     });
     if (!cancelled() && response.ok) {
-      window.location.reload();
+      leaveLayers(() => window.location.reload());
       return true;
     }
   } catch {

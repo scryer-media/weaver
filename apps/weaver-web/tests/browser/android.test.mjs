@@ -665,14 +665,20 @@ test("focus follows a row the queue moves", async () => {
   await context.close();
 });
 
-test("focus comes back to a control that was disabled while it worked", async () => {
+test("focus goes to a control nearby while its own is disabled, and comes back", async () => {
   const { page, context, errors } = await open();
   const limit = page.getByTestId("tv-speed-limit");
   await limit.focus();
   await limit.evaluate((button) => {
     button.disabled = true;
   });
-  await page.waitForFunction(() => document.activeElement === document.body);
+  // It goes on at once, with no key pressed, to one that can be used.
+  await page.waitForFunction(
+    (limit) =>
+      document.activeElement !== limit &&
+      document.activeElement.matches("button, a[href], input, [tabindex]"),
+    await limit.elementHandle(),
+  );
   await limit.evaluate((button) => {
     button.disabled = false;
   });
@@ -691,7 +697,13 @@ test("focus moves on when a control is disabled and then taken away", async () =
   await limit.evaluate((button) => {
     button.disabled = true;
   });
-  await page.waitForFunction(() => document.activeElement === document.body);
+  // It goes on at once, with no key pressed, to one that can be used.
+  await page.waitForFunction(
+    (limit) =>
+      document.activeElement !== limit &&
+      document.activeElement.matches("button, a[href], input, [tabindex]"),
+    await limit.elementHandle(),
+  );
   await limit.evaluate((button) => button.remove());
   await page.waitForFunction(
     () =>
@@ -903,17 +915,25 @@ test("the focus ring is heavier in the TV app than in a browser", async () => {
 
 test("a setup code in the address fills the form and leaves the address", async () => {
   const { page, context, errors } = await open({
+    form: "phone",
     query: "screen=setup",
     hash: "#setup-code=ABCD-2345",
   });
   const field = page.locator("#setup-code");
+  await page.getByRole("button", { name: "Finish setup" }).waitFor();
+  assert.equal(await page.evaluate(() => location.hash), "");
+  // The app handed it over, so it is not shown until the form is turned down.
+  assert.equal(await field.count(), 0);
+  await page.getByLabel("Username", { exact: true }).fill("operator");
+  await page.getByLabel("Password", { exact: true }).fill("test-only");
+  await page.getByLabel("Confirm password", { exact: true }).fill("test-only");
+  await page.getByRole("button", { name: "Finish setup" }).click();
   await field.waitFor();
   assert.equal(await field.inputValue(), "ABCD-2345");
-  assert.equal(await page.evaluate(() => location.hash), "");
   // The app pins the address itself; the page says nothing of how.
   assert.equal(await page.getByText("WEAVER_HTTP_BIND_ADDRESS").count(), 0);
   // The code is gone from history too: no entry was added that holds it.
-  const plain = await open({ query: "screen=setup" });
+  const plain = await open({ form: "phone", query: "screen=setup" });
   await plain.page.locator("#setup-code").waitFor();
   assert.equal(
     await page.evaluate(() => history.length),
@@ -1414,7 +1434,7 @@ test("on a TV a field reached with the arrows calls up the keyboard only on OK",
   const host = page.getByLabel("Host");
   await host.waitFor();
   await page.keyboard.press("ArrowRight");
-  const port = page.getByLabel("Port");
+  const port = page.getByLabel("Port", { exact: true });
   await page.waitForFunction(
     () => document.activeElement?.getAttribute("aria-label") === "Port",
   );
@@ -1446,7 +1466,7 @@ test("the TLS switch keeps a port that was typed and swaps only the defaults", a
     query: "screen=first-run",
   });
   await toProvider(page);
-  const port = page.getByLabel("Port");
+  const port = page.getByLabel("Port", { exact: true });
   const tls = page.getByRole("switch", { name: "Encrypted connection (TLS)" });
   await port.waitFor();
   assert.equal(await port.inputValue(), "563");

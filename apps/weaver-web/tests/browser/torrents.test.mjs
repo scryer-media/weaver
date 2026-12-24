@@ -129,6 +129,14 @@ test("a tracker row says who named the tracker", async () => {
   await page.close();
 });
 
+test("a torrent's route is told by its name, never by its id", async () => {
+  const { page, errors } = await open("trackers");
+  await page.getByText("linux images", { exact: true }).waitFor();
+  assert.equal(await page.getByText("5e0c").count(), 0);
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await page.close();
+});
+
 test("the Add dialog submits torrent and magnet files and accepts pasted links", async () => {
   const { page, errors } = await open("add");
   const dialog = page.getByRole("dialog", { name: "Add", exact: true });

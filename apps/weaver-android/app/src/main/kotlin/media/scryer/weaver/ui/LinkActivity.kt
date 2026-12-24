@@ -128,7 +128,7 @@ class LinkActivity : ComponentActivity(), WebScreen.Events {
     }
 
     private fun show(origin: String, asked: LinkRequest) {
-        val screen = WebScreen(this, root, app.isTv, this) { url -> takeAnswer(url, asked) }
+        val screen = WebScreen(this, root, app.isTv, app.settings, this) { url -> takeAnswer(url, asked) }
         if (!screen.create()) return finishWith(LinkResult.Cancelled)
         waiting?.let(root::removeView)
         web = screen

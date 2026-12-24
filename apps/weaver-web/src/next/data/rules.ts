@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { DraftFate } from "../../lib/form-edits.ts";
 import type { FailedRequest } from "../../lib/refusal.ts";
 import type {
   BuilderModel,
@@ -18,6 +19,7 @@ import type {
   RuleTemplateId,
   ScalarKind,
   ScriptJob,
+  UnknownName,
 } from "../features/rules/builder-model.ts";
 import type {
   ActionKind,
@@ -71,6 +73,25 @@ function reader<T extends string>(
       throw new UnknownRuleValue(enumName, value);
     }
     return value;
+  };
+}
+
+/**
+ * Reads what a rule names. A stored rule or a newer server can name something
+ * this page does not know: that is kept, to be told as unknown.
+ */
+function nameReader<T extends string>(
+  enumName: string,
+  members: Readonly<Record<T, true>>,
+) {
+  const known = (value: string): value is T => Object.hasOwn(members, value);
+  const unknown = (value: string): value is UnknownName =>
+    value !== "" && !known(value);
+  return (value: string): T | UnknownName => {
+    if (known(value) || unknown(value)) {
+      return value;
+    }
+    throw new UnknownRuleValue(enumName, value);
   };
 }
 
@@ -180,7 +201,7 @@ export const readTryOutcome = reader<TryOutcome["kind"]>("RuleTryOutcome", {
   REFUSED: true,
 });
 export const readJoin = reader<RuleJoin>("RuleJoin", { ALL: true, ANY: true });
-export const readFieldName = reader<RuleFieldName>("RuleFieldName", {
+export const readFieldName = nameReader<RuleFieldName>("RuleFieldName", {
   KIND: true,
   NAME: true,
   CATEGORY: true,
@@ -191,7 +212,7 @@ export const readFieldName = reader<RuleFieldName>("RuleFieldName", {
   PROGRESS_PERCENT: true,
   AGE_HOURS: true,
 });
-export const readFactName = reader<RuleFactName>("RuleFactName", {
+export const readFactName = nameReader<RuleFactName>("RuleFactName", {
   RATIO: true,
   UPLOADED_BYTES: true,
   DOWNLOADED_BYTES: true,
@@ -250,7 +271,7 @@ export const readFactName = reader<RuleFactName>("RuleFactName", {
   PROFILE: true,
   ERROR_CODE: true,
 });
-export const readTemplateId = reader<RuleTemplateId>("RuleTemplateId", {
+export const readTemplateId = nameReader<RuleTemplateId>("RuleTemplateId", {
   TAG_PRIVATE: true,
   LIMIT_UPLOAD_AFTER_RATIO: true,
   STOP_IDLE_SEEDS: true,
@@ -291,7 +312,7 @@ export const readValueKind = reader<ScalarKind>("RuleValueKind", {
   TEXT: true,
   TEXT_LIST: true,
 });
-export const readOutputName = reader<RuleOutputName>("RuleOutputName", {
+export const readOutputName = nameReader<RuleOutputName>("RuleOutputName", {
   ADD_TAGS: true,
   REMOVE_TAGS: true,
   SET_UPLOAD_LIMIT: true,
@@ -652,7 +673,10 @@ export function toSchema(schema: ApiSchema): BuilderSchema {
 /** What a rule's form is made from. */
 export type RuleFormParts = {
   schema: BuilderSchema;
-  templates: readonly { id: RuleTemplateId; model: BuilderModel }[];
+  templates: readonly {
+    id: RuleTemplateId | UnknownName;
+    model: BuilderModel;
+  }[];
   scriptJobs: readonly ScriptJob[];
   /** How many of a rule's texts are kept, the one in force with them. */
   keptRevisions: number;
@@ -767,7 +791,8 @@ export function toEnableCounts(counts: ApiEnableCounts): CountedMatches {
 /* ------------------------------------------------------------------- inputs */
 
 /** What a condition reads, as the API takes it. */
-type ReadInput = { field: RuleFieldName } | { fact: RuleFactName };
+type ReadInput =
+  { field: RuleFieldName | UnknownName } | { fact: RuleFactName | UnknownName };
 
 function readInput(entry: RuleEntry): ReadInput {
   switch (entry.section) {
@@ -792,7 +817,11 @@ export type RuleSourceInput =
           value: string;
           values: string[];
         })[];
-        outputs: { name: RuleOutputName; value: string; values: string[] }[];
+        outputs: {
+          name: RuleOutputName | UnknownName;
+          value: string;
+          values: string[];
+        }[];
       };
     };
 
@@ -971,7 +1000,7 @@ export type RulesPlace =
   | { kind: "actions" }
   | { kind: "start" }
   /** Null for a rule that starts from nothing. */
-  | { kind: "new"; template: RuleTemplateId | null }
+  | { kind: "new"; template: RuleTemplateId | UnknownName | null }
   | { kind: "rule"; id: number; tab: RuleTab };
 
 const TABS: Readonly<Record<RuleTab, true>> = {
@@ -985,12 +1014,6 @@ function isTab(value: string | null): value is RuleTab {
   return value !== null && Object.hasOwn(TABS, value);
 }
 
-/** The template an address names; null for one there is not. */
-function templateNamed(value: string): RuleTemplateId | null {
-  const read = readAnswer(() => readTemplateId(value));
-  return read.ok ? read.value : null;
-}
-
 export function rulesPlace(query: URLSearchParams): RulesPlace {
   const rule = query.get("rule");
   const view = query.get("view");
@@ -1001,7 +1024,10 @@ export function rulesPlace(query: URLSearchParams): RulesPlace {
     const template = query.get("template");
     return template === null
       ? { kind: "start" }
-      : { kind: "new", template: templateNamed(template) };
+      : {
+          kind: "new",
+          template: template === "" ? null : readTemplateId(template),
+        };
   }
   const id = Number(rule);
   return Number.isSafeInteger(id) && id > 0
@@ -1029,4 +1055,19 @@ export function rulesQuery(place: RulesPlace): Record<string, string> {
       return unhandled;
     }
   }
+}
+
+/**
+ * What is being edited at `from` is kept under another tab of the same rule,
+ * and is saved once a new rule becomes a rule.
+ */
+export function ruleDraftFate(
+  from: URLSearchParams,
+  to: URLSearchParams,
+): DraftFate {
+  const held = rulesPlace(from);
+  const next = rulesPlace(to);
+  if (next.kind !== "rule") return "dropped";
+  if (held.kind === "new") return "saved";
+  return held.kind === "rule" && held.id === next.id ? "kept" : "dropped";
 }

@@ -9,6 +9,7 @@ import {
   NETWORK_FLOW_SUBSCRIPTION,
   NETWORKING_QUERY,
 } from "@/graphql/networking";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { usePageVisible } from "@/lib/page-visible";
 import {
@@ -347,7 +348,10 @@ export function useNetworkingWorkspace(page: string) {
   });
   const postingRoutes = withPostingRoutes(
     withoutTorrentOnly(
-      flowConsumers(measured, data, t),
+      // The Android app has no sign-in, so nothing there uses the provider's route.
+      flowConsumers(measured, data, t).filter(
+        ({ kind }) => kind !== "SIGN_IN" || androidApp() === null,
+      ),
       torrentsOn,
       (consumer) => isTorrentOnlyConsumer(consumer.kind),
     ),

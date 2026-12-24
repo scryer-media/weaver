@@ -9,6 +9,7 @@ import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { trackerHost } from "@/lib/tracker-hosts";
 import {
   torrentErrorText,
+  trackerMessage,
   type TorrentData,
   type TrackerStatus,
 } from "@/lib/torrents";
@@ -16,6 +17,7 @@ import { cn } from "@/lib/utils";
 import {
   TvAction,
   TvCaption,
+  TvEmpty,
   TvFooter,
   TvLine,
   useTvPageFocus,
@@ -37,6 +39,7 @@ import {
   sortPeers,
 } from "../features/torrents/peers";
 import { useTorrentPeers } from "../features/torrents/TorrentDetail";
+import { countLabel } from "../i18n/labels";
 import type { TvPlace } from "../shell/TvShell";
 import { testIds, tvIds } from "../testids";
 import { TvJobFrame } from "./TvJobDetail";
@@ -80,8 +83,9 @@ export function TvSwarm({
   noteId?: number;
 }) {
   const t = useTranslate();
-  const back = useRef<HTMLButtonElement>(null);
-  useTvPageFocus(back);
+  // The lines of trackers and peers hold no control.
+  const first = useRef<HTMLButtonElement>(null);
+  useTvPageFocus(first);
   const now = useNow(1000, true);
   const [{ fetching }, reannounce] = useMutation(REANNOUNCE_TORRENT_MUTATION);
   const { peers } = useTorrentPeers(torrent);
@@ -99,10 +103,11 @@ export function TvSwarm({
       noteId={noteId}
       footer={
         <TvFooter>
-          <TvAction ref={back} testId={tvIds.back} onClick={onBack}>
+          <TvAction testId={tvIds.back} onClick={onBack}>
             {t("next.firstRun.back")}
           </TvAction>
           <TvAction
+            ref={first}
             className="ml-auto"
             disabled={fetching}
             testId={tvIds.reannounce}
@@ -125,18 +130,35 @@ export function TvSwarm({
         <span className="w-17.5 text-right">{t("next.torrent.seeds")}</span>
         <span className="w-21.5 text-right">{t("next.torrent.peers")}</span>
       </TvCaption>
+      {torrent.trackers.length === 0 ? (
+        <TvEmpty captioned>{t("next.torrentDash.noTracker")}</TvEmpty>
+      ) : null}
       {torrent.trackers.map((tracker, index) => {
         const { status, updating } = tracker;
         const next = normalizeGraphqlTimestamp(tracker.nextAnnounceAt);
+        const message = trackerMessage(t, tracker);
         return (
           <TvLine
             // Its address may carry a passkey, so its place names it.
             key={index}
             testId={tvIds.tracker(index)}
-            className="h-12.5"
+            className="h-auto min-h-12.5 py-1.5"
           >
-            <span className="min-w-0 flex-1 truncate">
-              {trackerHost(tracker.url) ?? EM_DASH}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">
+                {trackerHost(tracker.url) ?? EM_DASH}
+              </span>
+              {message ? (
+                <span
+                  data-testid={tvIds.trackerMessage(index)}
+                  className={cn(
+                    "line-clamp-2 [overflow-wrap:anywhere] text-wv-muted",
+                    TEXT_SMALL,
+                  )}
+                >
+                  {message}
+                </span>
+              ) : null}
             </span>
             <span
               className="w-35 flex-none truncate font-semibold"
@@ -194,6 +216,11 @@ export function TvSwarm({
           {t("next.networking.speed.upSwitch")}
         </span>
       </TvCaption>
+      {sorted.length === 0 ? (
+        <TvEmpty captioned>
+          {countLabel(t, "next.torrent.peerCount", 0)}
+        </TvEmpty>
+      ) : null}
       {peersOfPage(sorted, page).map((peer, index) => (
         <TvLine
           key={peer.address}

@@ -18,6 +18,7 @@ import { startDesktopBridge } from "./lib/desktop-bridge";
 import {
   holdKeyboardUntilEnter,
   keepFocusOnRemoval,
+  returnToKeptFocus,
   steerRemoteArrows,
 } from "./lib/android-focus";
 import {
@@ -34,6 +35,7 @@ if (androidApp() === "tv") {
   keepFocusOnRemoval();
   steerRemoteArrows();
   holdKeyboardUntilEnter();
+  returnToKeptFocus();
 }
 window
   .matchMedia("(prefers-color-scheme: dark)")

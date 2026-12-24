@@ -98,6 +98,7 @@ import {
   type RateLimits,
 } from "@/next/features/torrents/rate-limits";
 import { rereadOnChange } from "@/next/features/torrents/reread";
+import { useTorrentRouteName } from "@/next/features/torrents/route-name";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds, torrentIds } from "@/next/testids";
 import {
@@ -1878,6 +1879,7 @@ export function TorrentDetail({
     SET_TORRENT_SEEDING_MUTATION,
   );
   const [editing, setEditing] = useState<SeedingPolicy | null>(null);
+  const routeName = useTorrentRouteName(torrent.routeKey);
 
   const saveSeeding = (seeding: SeedingPolicy | null) => {
     void setTorrentSeeding({
@@ -1905,7 +1907,7 @@ export function TorrentDetail({
       <LimitsBlock key={torrent.id} torrent={torrent} onReport={onReport} />
 
       <DetailBlock id="information" title={t("next.torrent.information")}>
-        <GeneralGrid fields={informationFields(t, torrent)}>
+        <GeneralGrid fields={informationFields(t, torrent, routeName)}>
           {torrent.crossSeedOf === null ? null : (
             <CrossSeedSource id={torrent.crossSeedOf} />
           )}

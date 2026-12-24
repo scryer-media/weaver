@@ -7,7 +7,8 @@ import { ListRow } from "@/next/components/rows";
 import { CHIP } from "@/next/components/Tags";
 import { testIds } from "@/next/testids";
 import type { ScriptJob } from "./builder-model";
-import { actionValueText, failureLabel, fieldLabel } from "./rule-labels";
+import { actionValueText, failureLabel } from "./rule-labels";
+import { fieldLabel } from "./rule-names";
 import type { TryOutcome } from "./rules-model";
 
 export type RuleTryResultProps = {
@@ -85,7 +86,7 @@ function Outcome({
             <Row
               key={name}
               id={name}
-              label={fieldLabel(t, { section: "FACTS", name })}
+              label={fieldLabel(t, name)}
               value={t(`next.rules.reason.${reason}`)}
             />
           ))}

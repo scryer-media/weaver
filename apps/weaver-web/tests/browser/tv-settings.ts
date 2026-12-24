@@ -102,9 +102,18 @@ const flowLegs = consumers.flatMap(({ key, route }) =>
   })),
 );
 
+// The server names the sign-in provider's route on every device.
+const signIn = {
+  key: "sign-in",
+  id: 0,
+  name: "sign-in",
+  kind: "SIGN_IN",
+  cap: 1,
+  route: direct,
+};
 export const tvNetworkFlow = {
   sampledAt: 1790640000,
-  consumers,
+  consumers: [...consumers, signIn],
   proxies: profiles,
   proxyPools: pools,
   egresses,

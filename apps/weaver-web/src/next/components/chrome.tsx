@@ -7,6 +7,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
 import { WV } from "../data/palette";
+import { onTv } from "./tv";
 
 /** Uppercase 10.5/600/0.14em label. Rail blocks use `tone="rail"`, headers "header". */
 export const Eyebrow = memo(function Eyebrow({
@@ -56,6 +57,7 @@ export function SectionHeader({
   sticky?: boolean;
   noteTestId?: string;
 }) {
+  const wraps = note !== undefined && onTv();
   return (
     <div
       className={cn(
@@ -63,6 +65,8 @@ export function SectionHeader({
         // The touch layout draws a section's title as the heading over its card.
         "wv-touch:h-[42px] wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:pt-1 wv-touch:pr-4 wv-touch:pl-7",
         sticky && "sticky top-0 z-[5] wv-touch:static",
+        // Nothing on the TV shows a cut-off note in full, so it takes the lines it needs.
+        wraps && "h-auto min-h-[30px] py-[5px]",
       )}
     >
       {lead}
@@ -76,7 +80,10 @@ export function SectionHeader({
       {note === undefined ? null : (
         <span
           data-testid={noteTestId}
-          className="ml-auto truncate font-wv-mono text-[11px] text-wv-note"
+          className={cn(
+            "ml-auto font-wv-mono text-[11px] text-wv-note",
+            wraps ? "min-w-0 text-right" : "truncate",
+          )}
         >
           {note}
         </span>
@@ -199,7 +206,9 @@ export function MetricCell({
       </div>
       <div
         className={cn(
-          "truncate font-wv-mono",
+          "font-wv-mono",
+          // Nothing on the TV shows a cut-off note in full.
+          onTv() ? "[overflow-wrap:anywhere]" : "truncate",
           // A phone keeps no empty line under a value.
           note === undefined && "wv-touch:hidden",
           variant === "stat" || variant === "hero"

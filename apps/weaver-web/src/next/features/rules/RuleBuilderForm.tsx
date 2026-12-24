@@ -49,7 +49,7 @@ import {
   type RowProblem,
   type ScriptJob,
 } from "./builder-model";
-import { choiceLabel, fieldLabel, headLabel } from "./rule-labels";
+import { choiceLabel, fieldLabel, headLabel } from "./rule-names";
 
 export type RuleBuilderFormProps = {
   schema: BuilderSchema;
@@ -389,11 +389,11 @@ function ConditionControls({
             placeholder={
               condition.value === ""
                 ? valueLabel
-                : choiceLabel(t, field.entry, condition.value)
+                : choiceLabel(t, field.entry.name, condition.value)
             }
             options={field.choices.map((choice) => ({
               value: choice,
-              label: choiceLabel(t, field.entry, choice),
+              label: choiceLabel(t, field.entry.name, choice),
             }))}
             onChange={setValue}
             disabled={disabled}
@@ -419,7 +419,7 @@ function ConditionControls({
             options={[...new Set([...field.choices, ...condition.values])].map(
               (choice) => ({
                 value: choice,
-                label: choiceLabel(t, field.entry, choice),
+                label: choiceLabel(t, field.entry.name, choice),
               }),
             )}
             onChange={(values) =>
@@ -456,11 +456,11 @@ function ConditionControls({
         placeholder={
           condition.entry === null
             ? t("next.rules.builder.field")
-            : fieldLabel(t, condition.entry)
+            : fieldLabel(t, condition.entry.name)
         }
         options={fields.map(({ entry }) => ({
           value: entryKey(entry),
-          label: fieldLabel(t, entry),
+          label: fieldLabel(t, entry.name),
           group: groups[entry.section],
         }))}
         onChange={(value) => {
@@ -672,7 +672,7 @@ export function RuleBuilderForm({
             addDisabled={model.conditions.length >= schema.maxConditions}
             onAdd={() => onChange(addCondition(model, schema))}
             onRemove={(row) => onChange(removeCondition(model, row))}
-            gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)]"
+            gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1.3fr)_minmax(0,0.9fr)_minmax(0,1.2fr)]"
           >
             {(row) => (
               <ConditionControls

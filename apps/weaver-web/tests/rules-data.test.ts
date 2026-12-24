@@ -36,6 +36,7 @@ import {
   toAction,
   toCheck,
   toFormParts,
+  toModel,
   toSaved,
   toStanding,
   toSummary,
@@ -43,11 +44,16 @@ import {
   UnknownRuleValue,
   withNewest,
   withNextPage,
+  type ApiModel,
   type ApiRuleStanding,
   type ApiTryResult,
   type Page,
   type RulesPlace,
 } from "../src/next/data/rules.ts";
+import {
+  outputProblems,
+  type BuilderSchema,
+} from "../src/next/features/rules/builder-model.ts";
 import { createRulesClient } from "../src/next/data/rules-client.ts";
 import { refusalKey, refusalMessage } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
@@ -113,13 +119,26 @@ const ENUMS: [(value: string) => string, string][] = [
   [readOutputKind, "FLAG UINT TEXT TEXT_LIST"],
 ];
 
-test("every value of every enum is read, and an unknown one is refused", () => {
+/** What a rule can name: the server may know more of these than the page. */
+const NAME_READERS = new Set([
+  readFieldName,
+  readFactName,
+  readTemplateId,
+  readOutputName,
+]);
+
+test("every value of every enum is read; an unknown name is kept, and any other unknown value refused", () => {
   for (const [read, values] of ENUMS) {
     for (const value of values.split(" ")) {
       assert.equal(read(value), value);
     }
-    for (const value of ["", "SOMETHING_NEW", "toString"]) {
-      assert.throws(() => read(value), UnknownRuleValue);
+    assert.throws(() => read(""), UnknownRuleValue);
+    for (const value of ["SOMETHING_NEW", "toString"]) {
+      if (NAME_READERS.has(read)) {
+        assert.equal(read(value), value);
+      } else {
+        assert.throws(() => read(value), UnknownRuleValue);
+      }
     }
   }
 });
@@ -303,6 +322,66 @@ test("every outcome of a try is read", () => {
   });
   assert.ok(failed.kind === "FAILED" && failed.failure.kind === "TIME_LIMIT");
   assert.throws(() => outcome({ outcome: "FAILED" }), UnknownRuleValue);
+});
+
+test("an output this page does not know is judged by its kind alone", () => {
+  const name = readOutputName("OTHER_NEW");
+  const schema: BuilderSchema = {
+    fields: [],
+    heads: [
+      {
+        name,
+        kind: "FLAG",
+        max: null,
+        maxLength: null,
+        maxItems: null,
+        destructive: false,
+      },
+    ],
+    maxConditions: 1,
+    maxSetItems: 1,
+    maxOperandLength: 1,
+  };
+  const output = { head: name, value: "", values: [] };
+  const model = { join: "ALL" as const, conditions: [], outputs: [output] };
+  assert.deepEqual(outputProblems(model, schema), []);
+  assert.deepEqual(outputProblems(model, { ...schema, heads: [] }), [
+    { row: 0, code: "UNFINISHED" },
+  ]);
+});
+
+test("a form that names what this page does not know is shown and sent back as it came", () => {
+  const model: ApiModel = {
+    join: "ALL",
+    conditions: [
+      {
+        field: null,
+        fact: "SOMETHING_NEW",
+        comparison: "IS_TRUE",
+        value: "",
+        values: [],
+      },
+    ],
+    outputs: [{ name: "OTHER_NEW", value: "", values: [] }],
+  };
+  const read = toModel(model);
+  assert.deepEqual(read.conditions[0]?.entry, {
+    section: "FACTS",
+    name: "SOMETHING_NEW",
+  });
+  assert.deepEqual(modelSource(read), {
+    model: {
+      ...model,
+      conditions: [
+        {
+          fact: "SOMETHING_NEW",
+          comparison: "IS_TRUE",
+          value: "",
+          values: [],
+        },
+      ],
+    },
+  });
 });
 
 /* ------------------------------------------------------------------- schema */
@@ -540,7 +619,7 @@ test("every place has an address that leads back to it", () => {
   }
   assert.deepEqual(rulesPlace(new URLSearchParams("rule=new&template=other")), {
     kind: "new",
-    template: null,
+    template: "other",
   });
   for (const query of ["rule=x", "rule=0", "rule=1.5", "view=other"]) {
     assert.deepEqual(rulesPlace(new URLSearchParams(query)), { kind: "list" });

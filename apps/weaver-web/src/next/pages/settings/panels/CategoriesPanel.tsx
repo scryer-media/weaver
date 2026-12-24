@@ -32,6 +32,7 @@ import {
 import { Square } from "../../../components/chrome";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Toggle } from "../../../components/controls";
+import { PathText } from "../../../components/PathText";
 import {
   RecordEditor,
   type EditorSection,
@@ -323,7 +324,7 @@ export function CategoriesPanel() {
             </span>
           ),
           lines: [
-            destination(category),
+            <PathText key="destination" path={destination(category)} />,
             ...(category.aliases ? [category.aliases] : []),
           ],
         },
@@ -359,13 +360,15 @@ export function CategoriesPanel() {
       onChange: (next) => setForm((current) => ({ ...current, name: next })),
     },
   };
+  const defaultDestination = `${completeDir || t("next.categories.completedFolder")}/${form.name || t("next.categories.namePlaceholder")}`;
   const localFields: FieldSpec[] = [
     {
       id: "destDir",
       label: t("next.categories.destination"),
       help: t("next.categories.destinationHelp", {
-        path: `${completeDir || t("next.categories.completedFolder")}/${form.name || t("next.categories.namePlaceholder")}`,
+        path: defaultDestination,
       }),
+      helpPath: defaultDestination,
       control: {
         kind: "path",
         value: form.destDir,

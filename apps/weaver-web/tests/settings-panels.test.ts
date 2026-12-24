@@ -166,7 +166,7 @@ test("the webhooks panels are listed right after Scripts, and their section's ad
   );
 });
 
-test("Devices and apps is a panel of the TV app alone", () => {
+test("the TV app alone has Devices and apps, and has no import of chosen files", () => {
   const slugs = (tv: boolean) =>
     availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true }, tv).map(
       (panel) => panel.slug,
@@ -175,8 +175,9 @@ test("Devices and apps is a panel of the TV app alone", () => {
   assert.equal(slugs(true).includes("devices"), true);
   assert.deepEqual(
     slugs(true).filter((slug) => slug !== "devices"),
-    slugs(false),
+    slugs(false).filter((slug) => slug !== "torrents/import"),
   );
+  assert.equal(slugs(false).includes("torrents/import"), true);
 });
 
 test("without scripts, the Scripts group is no row and none of its addresses is a panel", () => {

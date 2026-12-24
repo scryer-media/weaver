@@ -11,6 +11,12 @@
 
 export type ScalarKind =
   "BOOL" | "INT" | "UINT" | "FLOAT" | "TEXT" | "TEXT_LIST";
+declare const unknownName: unique symbol;
+/**
+ * A name the server gave that this page does not know, kept as it came: the
+ * server is newer than the page.
+ */
+export type UnknownName = string & { readonly [unknownName]: true };
 /** What a condition may read of any download, always known. */
 export type RuleFieldName =
   | "KIND"
@@ -83,8 +89,8 @@ export type RuleFactName =
   | "ERROR_CODE";
 /** What a condition reads. The two sections have names of their own. */
 export type RuleEntry =
-  | { section: "SUBJECT"; name: RuleFieldName }
-  | { section: "FACTS"; name: RuleFactName };
+  | { section: "SUBJECT"; name: RuleFieldName | UnknownName }
+  | { section: "FACTS"; name: RuleFactName | UnknownName };
 export type RuleSection = RuleEntry["section"];
 /** The rules offered to start from. */
 export type RuleTemplateId =
@@ -134,7 +140,7 @@ export type BuilderField = {
   choices: readonly string[];
 };
 export type BuilderHead = {
-  name: RuleOutputName;
+  name: RuleOutputName | UnknownName;
   kind: HeadKind;
   /** UINT: the largest value, as a decimal string. */
   max: string | null;
@@ -165,7 +171,7 @@ export type BuilderCondition = {
 };
 export type BuilderOutput = {
   /** Empty while the row is unfinished. */
-  head: RuleOutputName | "";
+  head: RuleOutputName | UnknownName | "";
   /** UINT and TEXT heads, as typed. */
   value: string;
   /** TEXT_LIST head. */
@@ -423,7 +429,7 @@ function changeOutput(
 export function setOutputHead(
   model: BuilderModel,
   row: number,
-  head: RuleOutputName,
+  head: RuleOutputName | UnknownName,
   schema: BuilderSchema,
 ): BuilderModel {
   if (model.outputs.some((output, at) => at !== row && output.head === head)) {
@@ -720,7 +726,9 @@ function togetherProblem(
     case "RUN_SCRIPT":
       return null;
     default:
-      return unreachable(head);
+      // Only a name this page does not know is left: the server judges it.
+      head satisfies UnknownName;
+      return null;
   }
 }
 

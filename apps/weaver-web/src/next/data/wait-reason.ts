@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import type { JobData } from "@/lib/job-types";
 import { formatSize } from "./format.ts";
 
 /**
@@ -10,6 +11,18 @@ import { formatSize } from "./format.ts";
  * the login that the download waits on.
  */
 const LOGIN_REFUSED = "login_refused:";
+
+/** Why a finished job is not at its SMB share yet, as the daemon names it. */
+const SHARE_WAITS = ["SHARE_UNREACHABLE", "SHARE_FULL", "SHARE_BUSY"] as const;
+
+/** What keeps a finished job from its share, in a word; null when nothing does. */
+export function shareWait(
+  t: Translate,
+  job: Pick<JobData, "waitReason">,
+): string | null {
+  const wait = SHARE_WAITS.find((reason) => reason === job.waitReason);
+  return wait === undefined ? null : waitReasonDetail(t, wait);
+}
 
 /** What the inspector says a download is waiting for, from its wait reason. */
 export function waitReasonDetail(t: Translate, reason: string): string {

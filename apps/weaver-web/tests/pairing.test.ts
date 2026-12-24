@@ -16,7 +16,6 @@ import {
   pairProblemOf,
   PLATFORM_LABELS,
   secondsLeft,
-  seenLabel,
   sendPairCode,
   serverAddress,
 } from "../src/lib/pairing.ts";
@@ -142,16 +141,6 @@ test("the TV shows a code only with an address to use it at", () => {
   );
 });
 
-test("a device was here today at a time, yesterday, or on a day", () => {
-  const t = (key: string) => key;
-  const now = new Date(2026, 11, 22, 12).getTime();
-  const today = seenLabel(t, new Date(2026, 11, 22, 9, 14).getTime(), now);
-  assert.match(today, /^next\.day\.today .*9.14/);
-  assert.equal(
-    seenLabel(t, new Date(2026, 11, 21, 23, 59).getTime(), now),
-    "next.day.yesterday",
-  );
-  assert.match(seenLabel(t, new Date(2026, 10, 3).getTime(), now), /3/);
-  assert.match(seenLabel(t, new Date(2025, 10, 3).getTime(), now), /2025/);
+test("every kind of device has a name of its own", () => {
   assert.equal(new Set(Object.values(PLATFORM_LABELS)).size, 8);
 });

@@ -2,11 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { leaveLayers } from "@/lib/android-back";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { SecondaryButton } from "@/next/components/controls";
-import { Tabs } from "@/next/components/Tabs";
+import { PanelTabs } from "@/next/components/panel-tabs";
+import { onTv } from "@/next/components/tv";
+import { leaveFromFocus, useReturnToRow } from "@/next/components/tv-page";
 import {
   rulesPlace,
   rulesQuery,
@@ -17,7 +20,7 @@ import {
 import type { RulesClient } from "@/next/data/rules-client";
 import { useVisibleInterval } from "@/next/data/timers";
 import { newDraft } from "@/next/features/rules/rule-draft";
-import { templateLabel } from "@/next/features/rules/rule-labels";
+import { templateLabel } from "@/next/features/rules/rule-names";
 import { RuleEditing } from "@/next/features/rules/RuleEditing";
 import { RuleActivity } from "@/next/features/rules/RuleHistory";
 import { RuleEnableDialog } from "@/next/features/rules/RuleModeControl";
@@ -47,6 +50,7 @@ function RulesHome({
   names,
   parts,
   actions,
+  created,
   go,
 }: {
   api: RulesClient;
@@ -55,6 +59,8 @@ function RulesHome({
   parts: RuleFormParts | null;
   /** Whether the log shows, rather than the list. */
   actions: boolean;
+  /** The rule come back from, when it was created since the list showed. */
+  created: number | null;
   go: (place: RulesPlace) => void;
 }) {
   const t = useTranslate();
@@ -127,6 +133,12 @@ function RulesHome({
     }
   };
 
+  // Back on the TV returns to what the list was left by, or to the rule made.
+  useReturnToRow(
+    rules !== null && !actions,
+    created === null ? null : testIds.row("rules", String(created)),
+  );
+
   const shown = failure ?? unread;
   usePanelStatus(shown === null ? null : failureText(t, shown), shown !== null);
 
@@ -135,7 +147,7 @@ function RulesHome({
   }
   return (
     <>
-      <Tabs
+      <PanelTabs
         tabs={[
           { id: "list", label: t("next.settings.panel.rules") },
           { id: "actions", label: t("next.rules.tab.actions") },
@@ -224,10 +236,14 @@ function BackToRules({ onClick }: { onClick: () => void }) {
 /** What the address names. */
 function RulesView({
   place,
+  created,
   go,
+  onCreated,
 }: {
   place: RulesPlace;
-  go: (place: RulesPlace, replace?: boolean) => void;
+  created: number | null;
+  go: (place: RulesPlace) => void;
+  onCreated: (id: number) => void;
 }) {
   const t = useTranslate();
   const api = useRulesClient();
@@ -264,6 +280,7 @@ function RulesView({
         names={names}
         parts={parts}
         actions={place.kind === "actions"}
+        created={created}
         go={go}
       />
     );
@@ -321,7 +338,7 @@ function RulesView({
           standing={null}
           shown
           onStanding={() => {}}
-          onCreated={({ id }) => go({ kind: "rule", id, tab: "rule" }, true)}
+          onCreated={({ id }) => onCreated(id)}
           onRefresh={() => {}}
           onReload={() => {}}
         />
@@ -336,6 +353,7 @@ function RulesView({
           tab={place.tab}
           parts={parts}
           names={names}
+          justCreated={created === place.id}
           onTab={(tab) => go({ kind: "rule", id: place.id, tab })}
         />
       );
@@ -346,20 +364,84 @@ function RulesView({
   }
 }
 
+/** Whether `to` is another tab of the page `from` is on. */
+function isTabBeside(from: RulesPlace, to: RulesPlace): boolean {
+  switch (to.kind) {
+    case "list":
+      return from.kind === "actions";
+    case "actions":
+      return from.kind === "list";
+    case "rule":
+      return from.kind === "rule" && from.id === to.id;
+    case "start":
+    case "new":
+      return false;
+    default: {
+      const unhandled: never = to;
+      return unhandled;
+    }
+  }
+}
+
+/** Marks the entry of a new rule in the history that has its templates below it. */
+const OVER_TEMPLATES = "overTemplates";
+
 /** Rules: what they do to downloads, and when. The address says what is open. */
 export function RulesPanel() {
   const active = useSettingsPanelActive();
   const [query, setQuery] = useSearchParams();
+  const { state } = useLocation();
+  const navigate = useNavigate();
+  // A rule just saved, until another page is opened. It shows while its page
+  // takes the place of the templates and of its form in the history, so that
+  // BACK goes to the list, and to its line there.
+  const [created, setCreated] = useState<number | null>(null);
   // A panel mounted to answer the search has no say over the address.
-  const place: RulesPlace = active ? rulesPlace(query) : { kind: "list" };
-  const go = (next: RulesPlace, replace = false) =>
-    setQuery(rulesQuery(next), { replace });
+  const address: RulesPlace = active ? rulesPlace(query) : { kind: "list" };
+  const place: RulesPlace =
+    created !== null && (address.kind === "new" || address.kind === "start")
+      ? { kind: "rule", id: created, tab: "rule" }
+      : address;
+  const go = (next: RulesPlace) => {
+    // BACK on a TV leaves the page the tabs are on, whichever of them is open.
+    const replace = onTv() && isTabBeside(place, next);
+    if (!replace) {
+      leaveFromFocus();
+      setCreated(null);
+    }
+    setQuery(rulesQuery(next), {
+      replace,
+      state: address.kind === "start" ? OVER_TEMPLATES : null,
+    });
+  };
+  const showCreated = (id: number) => {
+    setCreated(id);
+    if (state !== OVER_TEMPLATES) {
+      setQuery(rulesQuery({ kind: "rule", id, tab: "rule" }), {
+        replace: true,
+      });
+      return;
+    }
+    leaveLayers(() => void navigate(-1));
+  };
+  const landed = created !== null && address.kind === "start";
+  useEffect(() => {
+    if (landed)
+      setQuery(rulesQuery({ kind: "rule", id: created, tab: "rule" }), {
+        replace: true,
+      });
+  }, [created, landed, setQuery]);
   return (
     <>
-      {place.kind === "list" || place.kind === "actions" ? null : (
+      {place.kind === "list" || place.kind === "actions" || onTv() ? null : (
         <BackToRules onClick={() => go({ kind: "list" })} />
       )}
-      <RulesView place={place} go={go} />
+      <RulesView
+        place={place}
+        created={created}
+        go={go}
+        onCreated={showCreated}
+      />
     </>
   );
 }

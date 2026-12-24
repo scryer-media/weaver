@@ -11,7 +11,6 @@ export const tvIds = {
   allowDevices: "tv-allow-devices",
   newCode: "tv-new-code",
   linkedDevices: "tv-linked-devices",
-  figures: "tv-figures",
   back: "tv-back",
   swarm: "tv-swarm",
   /** One tracker of the open torrent, by its place in the list. */
@@ -22,6 +21,10 @@ export const tvIds = {
   /** The scrolling part of a job's page. */
   page: "tv-page",
   state: "tv-state",
+  /** Why a torrent is in its state. */
+  reason: "tv-reason",
+  /** What one tracker said last, by its place in the list. */
+  trackerMessage: (index: number) => `tv-tracker-message-${index}`,
   lead: "tv-lead",
   location: "tv-location",
   action: (id: string) => `tv-action-${id}`,

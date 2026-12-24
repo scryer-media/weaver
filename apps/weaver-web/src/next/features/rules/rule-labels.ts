@@ -3,12 +3,8 @@
 
 import type { Translate } from "@/lib/context/translate-context";
 import { formatSize } from "@/next/data/format";
-import type {
-  RuleEntry,
-  RuleOutputName,
-  RuleTemplateId,
-  ScriptJob,
-} from "./builder-model";
+import type { ScriptJob } from "./builder-model";
+import { headLabel } from "./rule-names";
 import {
   actionValueLabel,
   type FormMissing,
@@ -17,79 +13,12 @@ import {
   type RuleAction,
 } from "./rules-model";
 
-/** The phrase for a key, or the raw name when no language has one. */
-function labelOr(t: Translate, key: string, raw: string): string {
-  const label = t(key);
-  return label === key ? raw : label;
-}
-
-/** What a field a condition reads is called. */
-export function fieldLabel(t: Translate, { section, name }: RuleEntry): string {
-  // Its text in Rego, which the keys are made of.
-  const raw = name.toLowerCase();
-  return labelOr(t, `next.rules.field.${section.toLowerCase()}.${raw}`, raw);
-}
-
-/** What a rule to start from is called. */
-export function templateLabel(t: Translate, id: RuleTemplateId): string {
-  switch (id) {
-    case "TAG_PRIVATE":
-      return t("next.rules.template.tag-private");
-    case "LIMIT_UPLOAD_AFTER_RATIO":
-      return t("next.rules.template.limit-upload-after-ratio");
-    case "STOP_IDLE_SEEDS":
-      return t("next.rules.template.stop-idle-seeds");
-    case "PAUSE_STALLED":
-      return t("next.rules.template.pause-stalled");
-    case "TAG_FAILED_UPLOADS":
-      return t("next.rules.template.tag-failed-uploads");
-    default: {
-      const unhandled: never = id;
-      return unhandled;
-    }
-  }
-}
-
-/** What one of the values a field can have is called. */
-export function choiceLabel(
-  t: Translate,
-  { name }: RuleEntry,
-  choice: string,
-): string {
-  return labelOr(
-    t,
-    `next.rules.choice.${name.toLowerCase()}.${choice}`,
-    choice,
-  );
-}
-
 /** The name of the script job with an id, or the id once the job is gone. */
 export function scriptJobName(
   scriptJobs: readonly ScriptJob[],
   id: string,
 ): string {
   return scriptJobs.find((job) => job.id === id)?.name ?? id;
-}
-
-/** What a head an output sets is called. */
-export function headLabel(t: Translate, name: RuleOutputName): string {
-  switch (name) {
-    case "ADD_TAGS":
-      return t("next.rules.action.ADD_TAG");
-    case "REMOVE_TAGS":
-      return t("next.rules.action.REMOVE_TAG");
-    case "SET_UPLOAD_LIMIT":
-    case "SET_DOWNLOAD_LIMIT":
-    case "PAUSE":
-    case "RESUME":
-    case "STOP_SEEDING":
-    case "RUN_SCRIPT":
-      return t(`next.rules.action.${name}`);
-    default: {
-      const unhandled: never = name;
-      return unhandled;
-    }
-  }
 }
 
 /** What an action was done with, or null for one that takes no value. */
