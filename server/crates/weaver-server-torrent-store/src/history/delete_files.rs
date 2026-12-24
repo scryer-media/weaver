@@ -403,23 +403,30 @@ pub enum CopyKept {
     NotProvenOwned,
     // Neither it nor the folder that would hold it can be reached.
     Unreachable,
+    // A torrent has files in it.
+    Held,
     // Reading or removing it failed; some of it may be gone.
     Failed,
 }
 
 // Removes the folder `job_id` delivered into, on the proof a history delete
 // asks for: a marker naming this very job. A folder with any other marker, or
-// none, stays whole.
-pub async fn remove_delivered_copy(dir: &std::path::Path, job_id: JobId) -> DeliveredCopy {
+// none, stays whole, and so does one a torrent has files in.
+pub async fn remove_delivered_copy<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &std::path::Path,
+    job_id: JobId,
+) -> DeliveredCopy {
     match prove_output_dir(dir, job_id, false).await {
         OutputDirProof::Absent => DeliveredCopy::Absent,
         OutputDirProof::Unreachable => DeliveredCopy::Kept(CopyKept::Unreachable),
         OutputDirProof::NotManaged => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
         OutputDirProof::Failed(_) => DeliveredCopy::Kept(CopyKept::Failed),
-        OutputDirProof::Owned => match remove_proven_output_dir(dir, job_id, false).await {
+        OutputDirProof::Owned => match remove_proven_output_dir(db, dir, job_id, false).await {
             Ok(OutputDirRemoval::Removed) => DeliveredCopy::Removed,
             Ok(OutputDirRemoval::Absent) => DeliveredCopy::Absent,
             Ok(OutputDirRemoval::NotManaged) => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
+            Ok(OutputDirRemoval::Held) => DeliveredCopy::Kept(CopyKept::Held),
             Err(_) => DeliveredCopy::Kept(CopyKept::Failed),
         },
     }

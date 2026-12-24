@@ -556,6 +556,8 @@ impl RoutingPolicy {
                 | Consumer::Rss(_)
                 | Consumer::Outbound
                 | Consumer::SignIn
+                | Consumer::Share(_)
+                | Consumer::ShareDiscovery
                 | Consumer::Torrent(_) => true,
             },
             ..Self::default()

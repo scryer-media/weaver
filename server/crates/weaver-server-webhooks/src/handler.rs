@@ -68,7 +68,8 @@ fn queue_event(raised: &RaisedEvent) -> Option<QueueEvent> {
         ScriptEventLabel::PostProcessing
         | ScriptEventLabel::Scan
         | ScriptEventLabel::Scheduler(_)
-        | ScriptEventLabel::Feed(_) => None,
+        | ScriptEventLabel::Feed(_)
+        | ScriptEventLabel::Rule => None,
     }
 }
 

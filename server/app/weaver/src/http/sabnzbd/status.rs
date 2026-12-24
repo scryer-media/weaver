@@ -189,7 +189,7 @@ fn place(facts: QueueStateFacts<'_>) -> Place {
         JobStatus::Verifying => return Place::Working(Past::Verifying),
         JobStatus::Repairing => return Place::Working(Past::Repairing),
         JobStatus::Extracting => return Place::Working(Past::Extracting),
-        JobStatus::Moving => return Place::Working(Past::Moving),
+        JobStatus::Moving | JobStatus::Sending => return Place::Working(Past::Moving),
         JobStatus::PostProcessing => return Place::Working(Past::Running),
         JobStatus::QueuedRepair | JobStatus::QueuedExtract | JobStatus::QueuedPostProcessing => {
             return Place::Working(Past::Queued);

@@ -565,6 +565,7 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
             server_attribution: None,
             protocol: weaver_server_core::Protocol::Torrent,
             archived_at: None,
+            output_share: None,
         };
         let info = crate::history::query::job_info_from_history_row(&row);
         let (history, queue) = (

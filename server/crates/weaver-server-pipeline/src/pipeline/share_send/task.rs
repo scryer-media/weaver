@@ -199,7 +199,7 @@ impl SendRun {
                     .set_output(output_share(&share, row.dest_dir.clone()));
             }
             return Ok(SendEnd::Sent(
-                remove_delivered_copy(&self.source, self.job_id).await,
+                remove_delivered_copy(&self.db, &self.source, self.job_id).await,
             ));
         }
         let folder = self.destination_folder().await?;
@@ -658,7 +658,7 @@ impl SendRun {
             return DeliveredCopy::Kept(CopyKept::Failed);
         };
         match written.await {
-            Ok(Ok(())) => remove_delivered_copy(&self.source, self.job_id).await,
+            Ok(Ok(())) => remove_delivered_copy(&self.db, &self.source, self.job_id).await,
             Ok(Err(_)) | Err(_) => DeliveredCopy::Kept(CopyKept::Failed),
         }
     }

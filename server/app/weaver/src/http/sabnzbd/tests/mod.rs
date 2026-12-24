@@ -409,6 +409,8 @@ fn job(id: u64, status: JobStatus) -> JobInfo {
         category: Some("tv".into()),
         metadata: Vec::new().into(),
         output_dir: None,
+        output_share: None,
+        send_wait: None,
         error,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -444,6 +446,7 @@ fn finished(id: u64, status: HistoryStatus) -> JobHistoryRow {
         metadata: Vec::new().into(),
         server_attribution: None,
         archived_at: None,
+        output_share: None,
     }
 }
 

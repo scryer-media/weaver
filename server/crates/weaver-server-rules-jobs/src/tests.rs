@@ -278,6 +278,8 @@ fn info(id: u64) -> JobInfo {
         category: Some("tv".to_owned()),
         metadata: Default::default(),
         output_dir: Some("/data/job".to_owned()),
+        output_share: None,
+        send_wait: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
         disk_free_bytes: None,
@@ -312,6 +314,7 @@ fn known_to_tags(db: &Database, id: u64) {
         metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
+        output_share: None,
     })
     .unwrap();
 }
