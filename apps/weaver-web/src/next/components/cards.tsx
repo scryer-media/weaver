@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Dialog } from "./Dialog";
 import { PrimaryButton } from "./controls";
 import { Icon, type IconName } from "./icons";
+import { onTv, TV_FORM_ACTIONS } from "./tv-frame";
 
 /**
  * A path that keeps its last folder in view: when it does not fit, the cut is
@@ -393,7 +394,10 @@ export function RecordCard({
             onDismiss={() => setSheet(false)}
           >
             <div
-              className="flex flex-col gap-2 px-4 pb-3 [&_button]:w-full [&_button]:justify-start"
+              className={cn(
+                "flex flex-col pb-3 [&_button]:w-full [&_button]:justify-start",
+                onTv() ? TV_FORM_ACTIONS : "gap-2 px-4",
+              )}
               // Closed as the click bubbles, after the action's own handler:
               // closing on capture removes the button before it is clicked.
               onClick={(event) => {

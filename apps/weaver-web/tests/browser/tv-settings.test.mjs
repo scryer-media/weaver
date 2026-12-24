@@ -1452,6 +1452,26 @@ test("what stands after a panel's last control comes whole into view, under a wh
   await close();
 });
 
+test("a row's actions are a whole screen inside the inset, on the first of them", async () => {
+  const { page, close } = await open();
+  await webhooks(page);
+  await page
+    .getByTestId("row-webhooks-1")
+    .getByRole("button", { name: "More actions" })
+    .focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "webhook-deliveries");
+  assert.deepEqual(await insetFaults(page), []);
+  assert.deepEqual(
+    await page.getByTestId("webhook-remove").evaluate((action) => {
+      const { left, right } = action.getBoundingClientRect();
+      return [Math.round(left), Math.round(innerWidth - right)];
+    }),
+    [32, 32],
+  );
+  await close();
+});
+
 test("no heading of an editor's form is cut in two, at any stop down it and back up", async () => {
   const { page, close } = await open();
   await webhooks(page);

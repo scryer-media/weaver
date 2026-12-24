@@ -151,6 +151,10 @@ export function TvFormRows({
   );
 }
 
+/** A list of actions given as buttons to a form, drawn as the lines of a menu. */
+export const TV_FORM_ACTIONS =
+  "gap-1 px-[calc(var(--wv-safe-x)/var(--wv-form-zoom))] [&_button]:h-[42px] [&_button]:gap-2.5 [&_button]:rounded-[9px] [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-[13.5px] [&_button]:text-[14.25px]";
+
 /** One line of a list of actions or choices. */
 export const TV_ITEM =
   "flex h-14 flex-none cursor-pointer items-center gap-3.5 rounded-[calc(var(--spacing)*3)] px-4.5 text-left text-[length:calc(var(--spacing)*4.75)]";
