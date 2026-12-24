@@ -6021,10 +6021,9 @@ async fn rss(
                     .iter()
                     .any(|other| other.id != feed.id && other.url == url)
                 {
-                    return Err(format!(
-                        "RSS feed with given URL already exists: {}.",
-                        redacted_tracker_url(&url)
-                    ));
+                    return Err(FeedRefusal::UrlTaken {
+                        shown: redacted_tracker_url(&url),
+                    });
                 }
                 feed.url = url;
                 Ok(())
@@ -6083,14 +6082,46 @@ fn refresh_secs(secs: i64) -> u32 {
     }
 }
 
+// Why the feeds were left as they are. A url is held as it may be shown.
+#[derive(Clone, Debug, PartialEq)]
+enum FeedRefusal {
+    InvalidUrl { shown: String },
+    UrlTaken { shown: String },
+    PathTaken { path: String },
+    // No feed to edit.
+    NoFeed { path: String },
+    // No item to move or to remove.
+    NoItem { path: String },
+    // The store's own, as for a feed a webhook is sent on the route of.
+    Store(weaver_server_core::Refusal),
+}
+
+impl FeedRefusal {
+    // Each as qBittorrent words it, with its 409.
+    fn answer(self) -> Response {
+        let why = match self {
+            Self::InvalidUrl { shown } => format!("Invalid RSS feed URL: {shown}."),
+            Self::UrlTaken { shown } => {
+                format!("RSS feed with given URL already exists: {shown}.")
+            }
+            Self::PathTaken { path } => {
+                format!("RSS item with given path already exists: {path}.")
+            }
+            Self::NoFeed { path } => format!("Feed doesn't exist: {path}."),
+            Self::NoItem { path } => format!("Item doesn't exist: {path}."),
+            Self::Store(refusal) => refusal.message,
+        };
+        text(StatusCode::CONFLICT, why)
+    }
+}
+
 // A feed's url, which Weaver fetches over http or https.
-fn feed_url(url: &str) -> Result<(), String> {
+fn feed_url(url: &str) -> Result<(), FeedRefusal> {
     match reqwest::Url::parse(url) {
         Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
-        _ => Err(format!(
-            "Invalid RSS feed URL: {}.",
-            redacted_tracker_url(url)
-        )),
+        _ => Err(FeedRefusal::InvalidUrl {
+            shown: redacted_tracker_url(url),
+        }),
     }
 }
 
@@ -6207,7 +6238,7 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
 // is read through, and have the runtime read them again.
 async fn feeds_changed<T>(
     ctx: &TorrentFacadeContext,
-    change: impl FnOnce(&Database) -> Result<Result<T, String>, weaver_server_core::StateError>
+    change: impl FnOnce(&Database) -> Result<Result<T, FeedRefusal>, weaver_server_core::StateError>
     + Send
     + 'static,
 ) -> Result<T, Box<Response>>
@@ -6222,7 +6253,7 @@ where
     let db = ctx.inner.db.clone();
     let changed = match tokio::task::spawn_blocking(move || change(&db)).await {
         Ok(Ok(Ok(changed))) => changed,
-        Ok(Ok(Err(refusal))) => return Err(text(StatusCode::CONFLICT, refusal).into()),
+        Ok(Ok(Err(refusal))) => return Err(refusal.answer().into()),
         Ok(Err(error)) => return Err(internal(error).into()),
         Err(error) => return Err(internal(error).into()),
     };
@@ -6250,10 +6281,9 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
         }
         let feeds = db.list_rss_feeds()?;
         if feeds.iter().any(|feed| feed.url == url) {
-            return Ok(Err(format!(
-                "RSS feed with given URL already exists: {}.",
-                redacted_tracker_url(&url)
-            )));
+            return Ok(Err(FeedRefusal::UrlTaken {
+                shown: redacted_tracker_url(&url),
+            }));
         }
         let id = db.next_rss_feed_id()?;
         let name = if path.is_empty() {
@@ -6264,9 +6294,7 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
             }
         } else {
             if feeds.iter().any(|feed| feed.name == path) {
-                return Ok(Err(format!(
-                    "RSS item with given path already exists: {path}."
-                )));
+                return Ok(Err(FeedRefusal::PathTaken { path }));
             }
             path
         };
@@ -6301,13 +6329,13 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
 async fn edit_feed(
     ctx: &TorrentFacadeContext,
     path: &str,
-    edit: impl FnOnce(&mut RssFeedRow, &[RssFeedRow]) -> Result<(), String> + Send + 'static,
+    edit: impl FnOnce(&mut RssFeedRow, &[RssFeedRow]) -> Result<(), FeedRefusal> + Send + 'static,
 ) -> Response {
     let path = path.to_owned();
     let edited = feeds_changed(ctx, move |db| {
         let feeds = db.list_rss_feeds()?;
         let Some(mut feed) = feeds.iter().find(|feed| feed.name == path).cloned() else {
-            return Ok(Err(format!("Feed doesn't exist: {path}.")));
+            return Ok(Err(FeedRefusal::NoFeed { path }));
         };
         if let Err(refusal) = edit(&mut feed, &feeds) {
             return Ok(Err(refusal));
@@ -6333,12 +6361,14 @@ async fn remove_feed(ctx: &TorrentFacadeContext, path: &str) -> Response {
             .into_iter()
             .find(|feed| feed.name == path)
         else {
-            return Ok(Err(format!("Item doesn't exist: {path}.")));
+            return Ok(Err(FeedRefusal::NoItem { path }));
         };
         match db.delete_rss_feed(feed.id) {
             Ok(_) => Ok(Ok(())),
             // A webhook is sent on its route.
-            Err(weaver_server_core::StateError::Refused(refusal)) => Ok(Err(refusal.message)),
+            Err(weaver_server_core::StateError::Refused(refusal)) => {
+                Ok(Err(FeedRefusal::Store(refusal)))
+            }
             Err(error) => Err(error),
         }
     })
@@ -6367,15 +6397,13 @@ async fn move_feed(ctx: &TorrentFacadeContext, from: &str, to: &str) -> Response
     let moved = feeds_changed(ctx, move |db| {
         let feeds = db.list_rss_feeds()?;
         let Some(mut feed) = feeds.iter().find(|feed| feed.name == from).cloned() else {
-            return Ok(Err(format!("Item doesn't exist: {from}.")));
+            return Ok(Err(FeedRefusal::NoItem { path: from }));
         };
         if feeds
             .iter()
             .any(|other| other.id != feed.id && other.name == to)
         {
-            return Ok(Err(format!(
-                "RSS item with given path already exists: {to}."
-            )));
+            return Ok(Err(FeedRefusal::PathTaken { path: to }));
         }
         feed.name = to;
         db.update_rss_feed_with_routing(&feed, None).map(Ok)
