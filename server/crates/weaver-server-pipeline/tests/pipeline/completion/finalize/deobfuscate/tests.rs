@@ -55,6 +55,7 @@ const MATROSKA_HEAD: &[u8] =
 
 fn delivered_names(root: &Path) -> Vec<String> {
     let mut names: Vec<String> = scan_delivery(root)
+        .unwrap()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
@@ -191,6 +192,37 @@ async fn an_obfuscated_member_takes_the_job_name() {
     );
 }
 
+// A folder of the delivery that cannot be read may hold the payload, so
+// nothing is renamed on what the rest of it shows: every name stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_read_leaves_every_name_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    write_file(root.path(), "Yb5drZSkNi20UCMkb.mkv", 64 * MIB);
+    write_file(root.path(), "film/Qz81LmVwTr36XnBdc.mkv", 640 * MIB);
+    let shut = root.path().join("film");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let renamed = rename_obfuscated_members(
+        JobId(1),
+        root.path(),
+        &plan("Silver Horizon 2024"),
+        &PostProcessingSettings::default(),
+    )
+    .await;
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert_eq!(
+        delivered_names(root.path()),
+        vec![
+            "Yb5drZSkNi20UCMkb.mkv".to_string(),
+            "film/Qz81LmVwTr36XnBdc.mkv".to_string(),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
     let root = tempfile::tempdir().unwrap();
@@ -222,7 +254,7 @@ async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
 // stopped being copied into each one: the plan built with the job's full
 // name, every rename carrying its `full_to`.
 fn reference_renames(root: &Path, job_display_name: &str) -> Vec<FileRename> {
-    let files = scan_delivery(root);
+    let files = scan_delivery(root).unwrap();
     let extensions: Vec<_> = files
         .iter()
         .map(|(relative_path, _)| content_extension(root, relative_path))

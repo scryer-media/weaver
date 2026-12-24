@@ -34,6 +34,7 @@ use tracing::{debug, info, warn};
 
 use weaver_nzb::delivery_rename::{DeliveredFile, PlannedRename};
 
+use super::output::SourceUnread;
 use crate::ingest::FileRename;
 use crate::jobs::working_dir::OUTPUT_DIR_MARKER;
 use crate::post_processing::model::PostProcessingSettings;
@@ -154,16 +155,26 @@ pub async fn rename_obfuscated_members(
     let files = {
         let root = root.to_path_buf();
         match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            let files = scan_delivery(&root);
+            let files = scan_delivery(&root)?;
             let extensions: Vec<_> = files
                 .iter()
                 .map(|(relative_path, _)| content_extension(&root, relative_path))
                 .collect();
-            (files, extensions)
+            Ok::<_, SourceUnread>((files, extensions))
         })
         .await
         {
-            Ok(files) => files,
+            Ok(Ok(files)) => files,
+            // What was not read may hold the payload, so no name is given on
+            // what the rest shows.
+            Ok(Err(unread)) => {
+                warn!(
+                    job_id = job_id.0,
+                    error = %unread,
+                    "could not read the whole delivery; leaving delivered names as they are"
+                );
+                return Vec::new();
+            }
             Err(error) => {
                 warn!(
                     job_id = job_id.0,
@@ -573,8 +584,9 @@ async fn fetch_srrdb_release_on(
 // Collects the delivery's regular files as root-relative, `/`-separated paths.
 //
 // Symlinks are recorded neither as files nor as directories to descend: this
-// pass renames payload, and a link is not payload.
-pub fn scan_delivery(root: &Path) -> Vec<(String, u64)> {
+// pass renames payload, and a link is not payload. A folder or an entry that
+// cannot be read fails the whole listing.
+pub fn scan_delivery(root: &Path) -> Result<Vec<(String, u64)>, SourceUnread> {
     let mut files = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new(), 0u32)];
 
@@ -582,10 +594,9 @@ pub fn scan_delivery(root: &Path) -> Vec<(String, u64)> {
         if depth > MAX_SCAN_DEPTH || files.len() >= MAX_SCAN_FILES {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        let unread = SourceUnread::at(&dir);
+        for entry in std::fs::read_dir(&dir).map_err(&unread)? {
+            let entry = entry.map_err(&unread)?;
             let name = entry.file_name().to_string_lossy().into_owned();
             // Weaver's own bookkeeping is not part of the delivery, and neither
             // is anything else hidden: renaming after a dotfile would be absurd
@@ -595,9 +606,7 @@ pub fn scan_delivery(root: &Path) -> Vec<(String, u64)> {
             }
             // `DirEntry::metadata` does not traverse the entry itself, so a
             // symlink reports as neither file nor directory and drops out here.
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
+            let metadata = entry.metadata().map_err(SourceUnread::at(&entry.path()))?;
             let relative_path = if prefix.is_empty() {
                 name
             } else {
@@ -615,7 +624,7 @@ pub fn scan_delivery(root: &Path) -> Vec<(String, u64)> {
     }
 
     files.sort();
-    files
+    Ok(files)
 }
 
 // The extension a delivered file's content identifies, read only for a

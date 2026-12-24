@@ -179,7 +179,7 @@ pub struct SourceUnread {
 }
 
 impl SourceUnread {
-    fn at(path: &Path) -> impl Fn(std::io::Error) -> Self + '_ {
+    pub(super) fn at(path: &Path) -> impl Fn(std::io::Error) -> Self + '_ {
         move |error| Self {
             path: path.to_path_buf(),
             error,
