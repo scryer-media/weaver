@@ -341,6 +341,12 @@ let smbShares = [
     verifyUploads: true,
   },
 ];
+const shareRoutes = () => ({
+  networkFlow: {
+    consumers: smbShares.map(({ id, name }) => ({ id, name, kind: "SHARE" })),
+  },
+});
+const shareFollowers = new Set<() => void>();
 const smbServer = (id: number, name: string, address: string) => ({
   id,
   addresses: [address],
@@ -536,6 +542,11 @@ Object.assign(fixture, {
     given.add(name);
     Object.defineProperty(answers, name, { value: data, configurable: true });
   },
+  /** Another device adds a share of this name. */
+  shareAdded: (name: string) => {
+    smbShares = [...smbShares, { ...smbShares[0]!, id: 12, name }];
+    for (const follower of shareFollowers) follower();
+  },
   refuse: (name: string, code: string) => {
     refusals[name] = code;
   },
@@ -665,6 +676,18 @@ const client = new Client({
                     hasNext: true,
                   }),
                 );
+              if (name === "SmbShareRoutes") {
+                const follower = () =>
+                  observer.next({
+                    operation,
+                    data: shareRoutes(),
+                    stale: false,
+                    hasNext: true,
+                  });
+                shareFollowers.add(follower);
+                queueMicrotask(follower);
+                return () => shareFollowers.delete(follower);
+              }
               if (name !== "QueuePageUpdates") return () => {};
               const follower = (page: typeof queuePage) =>
                 observer.next({

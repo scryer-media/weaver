@@ -101,6 +101,7 @@ fn accepted(admission: DuplicateAdmission) -> (weaver_server_core::JobId, Duplic
 fn history(job_id: u64, status: &str) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -1296,6 +1297,41 @@ fn typed_terminal_cause_overrides_legacy_error_in_durable_promotion_policy() {
     );
     assert_eq!(snapshot.promotion_state, SemanticPromotionState::None);
     assert!(db.claim_semantic_promotion(winner_job).unwrap().is_none());
+}
+
+// The refusal's text names a password, which alone would promote another copy
+// of a job that only its share refused.
+#[test]
+fn a_failed_share_send_promotes_nothing_whatever_its_text_says() {
+    use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let db = Database::open_in_memory().unwrap();
+    let sent = spec(vec![vec![("unsent@example", 10)]]);
+    let fallback = spec(vec![vec![("unsent-fallback@example", 10)]]);
+    let sent_job = accepted(
+        db.admit_duplicate_submission(&score_request(&sent, 95, "unsent", 100))
+            .unwrap(),
+    )
+    .0;
+    let _fallback_job = db
+        .admit_duplicate_submission(&score_request(&fallback, 96, "unsent", 90))
+        .unwrap();
+    let mut history = history(sent_job.0, "failed");
+    history.error_message = Some(
+        "could not send the files to the share: the server refused the user name or password"
+            .to_string(),
+    );
+    history.failure = Some(ShareSendFailure {
+        code: ShareSendFailureCode::SignInRefused,
+        file: None,
+    });
+    db.insert_job_history(&history).unwrap();
+    let snapshot = db.semantic_candidate_snapshot(sent_job).unwrap().unwrap();
+    assert_eq!(
+        snapshot.terminal_cause,
+        Some(SemanticTerminalCause::DiskOrPermissionFailure)
+    );
+    assert_eq!(snapshot.promotion_state, SemanticPromotionState::None);
 }
 
 // A row stored with the server cause, as a job failing past a refusing

@@ -1041,7 +1041,7 @@ impl Pipeline {
                         .is_none_or(|file| file.role.counts_toward_health())
                 },
                 // A posted file the feed gave up every byte of that the
-                // post declared for it.
+                // post declared for it, lost or abandoned.
                 lost: &|member| {
                     let file = files.get(member.0 as usize)?;
                     let declared: u64 = file
@@ -1057,7 +1057,6 @@ impl Pipeline {
                     .post_probes
                     .dead
                     .get(&job_id)
-                    .cloned()
                     .map(Failure::post_given_up),
             },
         ))

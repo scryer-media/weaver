@@ -38,7 +38,7 @@ import { useScriptsOffered } from "../../../data/use-scripts-offered";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
-import { aroundSlot, countLabel } from "../../../i18n/labels";
+import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
   PanelControls,
   SettingsBlocks,
@@ -104,7 +104,7 @@ interface SeenItem {
   itemTitle: string;
   publishedAt: number | null;
   sizeBytes: number | null;
-  decision: string;
+  decision: RssDecision;
   seenAt: number;
   jobId: number | null;
   itemUrl: string | null;
@@ -203,14 +203,16 @@ const ACTION_LABELS: Record<RuleAction, string> = {
 
 const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
 
-const DECISIONS = new Set([
-  "submitted",
-  "accepted",
-  "rejected",
-  "ignored",
-  "error",
-  "waiting",
-]);
+type RssDecision =
+  "submitted" | "accepted" | "rejected" | "ignored" | "error" | "waiting";
+const DECISION_LABELS: Record<RssDecision, string> = {
+  submitted: "next.rss.decision.submitted",
+  accepted: "next.rss.decision.accepted",
+  rejected: "next.rss.decision.rejected",
+  ignored: "next.rss.decision.ignored",
+  error: "next.rss.decision.error",
+  waiting: "next.rss.decision.waiting",
+};
 
 /** `key = value` per line — the same shape a feed's own metadata is written in. */
 function metadataText(entries: readonly MetadataEntry[]): string {
@@ -266,10 +268,8 @@ function pollHelp(t: Translate, seconds: number): string {
   return countLabel(t, "next.rss.everySeconds", seconds);
 }
 
-/** The daemon reports a decision as a lowercase word; unknown ones pass through. */
-function decisionLabel(t: Translate, decision: string): string {
-  const value = decision.toLowerCase();
-  return DECISIONS.has(value) ? t(`next.rss.decision.${value}`) : value;
+function decisionLabel(t: Translate, decision: RssDecision): string {
+  return knownLabel(t, DECISION_LABELS, decision);
 }
 
 function feedState(

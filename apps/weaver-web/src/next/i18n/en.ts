@@ -4851,4 +4851,62 @@ export const nextEn: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "The server's answers fail their signature check",
   "next.shares.outcome.PROTOCOL_ERROR": "The server broke the SMB protocol",
+  "next.shares.failure.SHARE_GONE":
+    "The category no longer sends to this share",
+  "next.shares.failure.NAME_INVALID": "The share cannot hold the name",
+  "next.shares.failure.VERIFY_FAILED":
+    "The file on the share differs from the job's",
+  "next.shares.failure.LOCAL_READ":
+    "A file could not be read on Weaver's machine",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "The server gave an unexpected answer",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "A file or folder is missing on the share",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Another file on the share has the name",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "A file on the share is where a folder goes",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "A folder on the share is where a file goes",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "A folder on the share is not empty",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "The server does not support hard links",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "The server does not support copying files",
+  "next.shares.failure.DIFFERENT_SHARE": "The paths are on different volumes",
+  "next.shares.failure.TOO_LARGE": "The file is too large for the server",
+  "next.shares.failure.RESUME_REFUSED": "The upload cannot be resumed",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "The upload's saved position cannot be read",
+  "next.shares.failure.IS_A_LINK": "A link on the share is where a file goes",
+  "next.shares.failure.SHORT_WRITE": "The server wrote less than it was sent",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "The server does not support flushing files",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "The share does not support sparse files",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "The server does not support reserving space",
+  "next.refusal.NAME_TAKEN": "The name is already taken.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Enter a name.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Enter a server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Enter the server as a name or an address alone.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "The port must be between 1 and 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Enter a share.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "The share's name cannot have a slash.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Enter a username.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "The share no longer exists.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "The category {{category}} sends its jobs to this share.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "The password could not be saved.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "The saved password could not be read.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "The folder on the share is not valid.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Choose a saved share or a server, not both.",
 };

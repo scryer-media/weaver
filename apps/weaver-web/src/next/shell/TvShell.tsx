@@ -93,18 +93,21 @@ export function TvShell({
             </div>
           </header>
         )}
+        {/* What the page reports, under the header's actions and over those at its foot. */}
+        {statusNote === undefined ? null : (
+          <div className="relative z-20 h-0 flex-none">
+            <Snackbar
+              note={statusNote}
+              noteId={statusNoteId}
+              className="inset-x-auto top-1 right-[var(--wv-safe-x)] bottom-auto w-max max-w-1/2 text-[length:calc(var(--spacing)*4.25)] leading-snug"
+            />
+          </div>
+        )}
         {beforeContent}
         <main className={cn("flex min-h-0 flex-1", contentClassName)}>
           {children}
         </main>
         {afterContent}
-        {statusNote === undefined ? null : (
-          <Snackbar
-            note={statusNote}
-            noteId={statusNoteId}
-            className="inset-x-[var(--wv-safe-x)] bottom-24"
-          />
-        )}
       </div>
     </div>
   );

@@ -4979,4 +4979,63 @@ export const nextHu: LocaleDictionary = {
     "A szerver válaszai nem felelnek meg az aláírás-ellenőrzésen",
   "next.shares.outcome.PROTOCOL_ERROR":
     "A szerver megsértette az SMB protokollt",
+  "next.shares.failure.SHARE_GONE":
+    "A kategória már nem küld erre a megosztásra",
+  "next.shares.failure.NAME_INVALID": "A megosztás nem tudja tárolni a nevet",
+  "next.shares.failure.VERIFY_FAILED":
+    "A megosztáson lévő fájl eltér a feladatétól",
+  "next.shares.failure.LOCAL_READ": "Egy fájl nem olvasható a Weaver gépén",
+  "next.shares.failure.UNEXPECTED_STATUS": "A szerver váratlan választ adott",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Egy fájl vagy mappa hiányzik a megosztásról",
+  "next.shares.failure.ALREADY_EXISTS":
+    "A megosztáson egy másik fájlé ez a név",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "A megosztáson fájl van egy mappa helyén",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "A megosztáson mappa van egy fájl helyén",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "A megosztás egyik mappája nem üres",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "A szerver nem támogatja a merev hivatkozásokat",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok másolását",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Az útvonalak különböző köteteken vannak",
+  "next.shares.failure.TOO_LARGE": "A fájl túl nagy a szervernek",
+  "next.shares.failure.RESUME_REFUSED": "A feltöltés nem folytatható",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "A feltöltés mentett pozíciója nem olvasható",
+  "next.shares.failure.IS_A_LINK":
+    "A megosztáson hivatkozás van egy fájl helyén",
+  "next.shares.failure.SHORT_WRITE":
+    "A szerver kevesebbet írt ki, mint amennyit kapott",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "A szerver nem támogatja a fájlok azonnali lemezre írását",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "A megosztás nem támogatja a ritka fájlokat",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "A szerver nem támogatja a helyfoglalást",
+  "next.refusal.NAME_TAKEN": "A név már foglalt.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Adjon meg egy nevet.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Adjon meg egy szervert.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Csak a szerver nevét vagy címét adja meg.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "A portnak 1 és 65535 között kell lennie.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Adjon meg egy megosztást.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "A megosztás nevében nem lehet perjel.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Adjon meg egy felhasználónevet.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "A megosztás már nem létezik.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "A(z) {{category}} kategória erre a megosztásra küldi a feladatait.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "A jelszót nem sikerült menteni.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "A mentett jelszót nem sikerült beolvasni.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "A megosztáson megadott mappa érvénytelen.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Mentett megosztást vagy szervert válasszon, ne mindkettőt.",
 };

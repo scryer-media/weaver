@@ -114,6 +114,7 @@ fn postgres_sample_job(job_id: weaver_server_base::jobs::ids::JobId) -> ActiveJo
 fn postgres_sample_history(job_id: weaver_server_base::jobs::ids::JobId) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(vec![0xA5; 32]),
@@ -3047,6 +3048,7 @@ async fn postgres_runtime_smoke_when_configured() {
         job_id,
         &JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(vec![0xA5; 32]),
@@ -3467,6 +3469,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
     let job_id = 4242;
     db.insert_job_history(&crate::history::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,

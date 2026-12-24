@@ -180,8 +180,12 @@ impl Pipeline {
         let output_share = completed
             .then(|| self.share_sends.output_of(job_id))
             .flatten();
+        let failure = matches!(state.status, JobStatus::Failed { .. })
+            .then(|| self.share_sends.failure_of(job_id))
+            .flatten();
         let row = crate::JobHistoryRow {
             output_share: output_share.clone(),
+            failure: failure.clone(),
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
@@ -211,6 +215,7 @@ impl Pipeline {
         let finished = JobInfo {
             send_wait: None,
             output_share,
+            failure,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(state.job_hash),
@@ -230,7 +235,15 @@ impl Pipeline {
             fetching_repair_data: false,
             post_state,
             run_state,
-            progress: Self::effective_progress(state),
+            progress: state
+                .assembly_progress()
+                .max(crate::jobs::handle::ended_progress(
+                    total,
+                    Self::effective_downloaded_bytes(state),
+                    optional_recovery_bytes,
+                    optional_recovery_downloaded_bytes,
+                ))
+                .clamp(0.0, 1.0),
             total_bytes: total,
             downloaded_bytes: Self::effective_downloaded_bytes(state),
             optional_recovery_bytes,
@@ -238,6 +251,8 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes,
             health,
+            critical_health: self.critical_health(state),
+            feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards,
             total_files: state.total_file_count() as u32,
             completed_files: self.completed_file_count(state),
@@ -265,6 +280,7 @@ impl Pipeline {
         let failure_stage = self.pipeline_failure_stages.remove(&job_id).or(shortfall);
         let failure_kind = (!whole).then(|| {
             crate::history::HistoryFailureKind::derive(
+                row.failure.as_ref().map(|failure| failure.code),
                 failure_stage,
                 typed_terminal_cause,
                 row.error_message.as_deref(),

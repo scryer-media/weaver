@@ -6,6 +6,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
   outcomeKey,
+  smbAddress,
   type SmbHostSharesInput,
   type SmbServerFound,
 } from "@/lib/smb-shares";
@@ -71,23 +72,28 @@ export function FindServersDialog({
           t("next.shares.domain"),
         ]}
       />
-      {servers.map((server) => (
-        <GridRow
-          key={server.id}
-          columns={SERVER_COLUMNS}
-          testId={settingsIds.shareServer(server.id)}
-          className="min-h-[40px] border-b border-wv-hairline px-4 sm:px-[22px] wv-touch:min-h-11"
-          onClick={() => onChoose(server)}
-        >
-          <Cell>{server.name ?? "—"}</Cell>
-          <Cell mono title={server.addresses.join(", ")}>
-            {server.addresses.join(", ") || "—"}
-          </Cell>
-          <Cell className="text-wv-secondary">
-            {server.domain ?? server.workgroup ?? "—"}
-          </Cell>
-        </GridRow>
-      ))}
+      {servers.map((server) => {
+        const addresses = server.addresses
+          .map((host) => smbAddress({ host, port: server.port }))
+          .join(", ");
+        return (
+          <GridRow
+            key={server.id}
+            columns={SERVER_COLUMNS}
+            testId={settingsIds.shareServer(server.id)}
+            className="min-h-[40px] border-b border-wv-hairline px-4 sm:px-[22px] wv-touch:min-h-11"
+            onClick={() => onChoose(server)}
+          >
+            <Cell>{server.name ?? "—"}</Cell>
+            <Cell mono title={addresses}>
+              {addresses || "—"}
+            </Cell>
+            <Cell className="text-wv-secondary">
+              {server.domain ?? server.workgroup ?? "—"}
+            </Cell>
+          </GridRow>
+        );
+      })}
       {failure === null ? null : <Line failed>{failure}</Line>}
       {waiting ? (
         <Line>

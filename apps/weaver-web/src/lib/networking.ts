@@ -218,6 +218,9 @@ export const directLeg = (): Leg => ({
 /** A path nothing can take: a ladder with no rung on it and no going direct. It is how a kill switch is stored. */
 export const closedPath = (path: Leg["path"]) =>
   path.kind === "LADDER" && !path.rungs.length && !path.directFallback;
+/** A route nothing can leave by: it has paths, and every one of them is closed. */
+export const blockedRoute = (route: NetworkRoute) =>
+  route.legs.length > 0 && route.legs.every((leg) => closedPath(leg.path));
 export function routeInput(route: NetworkRoute) {
   return {
     failover: route.failover,
@@ -483,7 +486,7 @@ export function toggleDown(
  * The route as a speed test takes it with these boxes down: which legs are down and
  * which rungs each leg loses. A pool rung is down when every member is, a chain when
  * any hop is, and a leg when it is downed, its egress is, or its ladder loses every
- * rung with no going direct.
+ * rung with no going direct. A closed path has no rung to lose: it is blocked, not down.
  */
 export function testedPlan(
   route: NetworkRoute,
@@ -508,6 +511,7 @@ export function testedPlan(
       overrides.downLegs.includes(position) ||
       overrides.downEgresses.includes(leg.egressId) ||
       (leg.path.kind === "LADDER" &&
+        !closedPath(leg.path) &&
         !leg.path.directFallback &&
         rungDown[position]!.every(Boolean)),
   );

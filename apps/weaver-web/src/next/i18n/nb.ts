@@ -4900,4 +4900,54 @@ export const nextNb: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Serverens svar består ikke signaturkontrollen",
   "next.shares.outcome.PROTOCOL_ERROR": "Serveren brøt SMB-protokollen",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorien sender ikke lenger til denne delingen",
+  "next.shares.failure.NAME_INVALID": "Delingen kan ikke bruke navnet",
+  "next.shares.failure.VERIFY_FAILED": "Filen på delingen er ulik jobbens",
+  "next.shares.failure.LOCAL_READ": "En fil kunne ikke leses på Weavers maskin",
+  "next.shares.failure.UNEXPECTED_STATUS": "Serveren ga et uventet svar",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "En fil eller mappe mangler på delingen",
+  "next.shares.failure.ALREADY_EXISTS": "En annen fil på delingen har navnet",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Det er en fil på delingen der en mappe skal være",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Det er en mappe på delingen der en fil skal være",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "En mappe på delingen er ikke tom",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Serveren støtter ikke harde lenker",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Serveren støtter ikke kopiering av filer",
+  "next.shares.failure.DIFFERENT_SHARE": "Stiene er på forskjellige volumer",
+  "next.shares.failure.TOO_LARGE": "Filen er for stor for serveren",
+  "next.shares.failure.RESUME_REFUSED": "Opplastingen kan ikke gjenopptas",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Opplastingens lagrede posisjon kan ikke leses",
+  "next.shares.failure.IS_A_LINK":
+    "Det er en lenke på delingen der en fil skal være",
+  "next.shares.failure.SHORT_WRITE": "Serveren skrev mindre enn den ble sendt",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Serveren støtter ikke tvungen skriving av filer til disk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Delingen støtter ikke sparse-filer",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Serveren støtter ikke reservering av plass",
+  "next.refusal.NAME_TAKEN": "Navnet er allerede i bruk.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Oppgi et navn.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Oppgi en server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Oppgi bare serverens navn eller adresse.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Porten må være mellom 1 og 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Oppgi en deling.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Delingens navn kan ikke inneholde en skråstrek.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Oppgi et brukernavn.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Delingen finnes ikke lenger.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorien {{category}} sender jobbene sine til denne delingen.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Passordet kunne ikke lagres.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Det lagrede passordet kunne ikke leses.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Mappen på delingen er ikke gyldig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Velg en lagret deling eller en server, ikke begge.",
 };

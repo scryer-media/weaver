@@ -273,6 +273,7 @@ test("every code the daemon refuses with has a sentence here", () => {
     "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
     "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
     "../../../server/crates/weaver-server-api/src/script_runtimes.rs",
+    "../../../server/crates/weaver-server-api/src/smb_shares.rs",
     "../../../server/crates/weaver-server-api/src/client_import/errors.rs",
     "../../../server/crates/weaver-server-webhooks/src/refusal.rs",
   ]

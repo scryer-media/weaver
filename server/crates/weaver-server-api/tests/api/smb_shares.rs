@@ -7,7 +7,7 @@ use weaver_server_api::auth::CallerScope;
 use weaver_server_core::JobHistoryRow;
 use weaver_server_core::categories::ShareDestination;
 use weaver_server_core::categories::queries::CategoriesQueries;
-use weaver_server_core::jobs::share_send::OutputShare;
+use weaver_server_core::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
 use weaver_server_core::shares::SharesPersistenceQueries;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
@@ -292,6 +292,7 @@ async fn a_category_is_refused_a_missing_share_and_a_folder_no_share_holds() {
 fn history_row(job_id: u64, output_share: Option<OutputShare>) -> JobHistoryRow {
     JobHistoryRow {
         output_share,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -312,6 +313,50 @@ fn history_row(job_id: u64, output_share: Option<OutputShare>) -> JobHistoryRow 
         metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
+    }
+}
+
+#[tokio::test]
+async fn a_failed_send_says_why_and_which_file() {
+    let h = TestHarness::new().await;
+    let text = "could not send the files to the share: a/b.mkv differs on the share";
+    let failed = |id, failure| JobHistoryRow {
+        status: "failed".to_string(),
+        error_message: Some(text.to_string()),
+        failure,
+        ..history_row(id, None)
+    };
+    h.insert_history_row(&failed(
+        11,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::VerifyFailed,
+            file: Some("a/b.mkv".to_string()),
+        }),
+    ));
+    h.insert_history_row(&failed(
+        12,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::SignInRefused,
+            file: None,
+        }),
+    ));
+    // One from before the cause was kept.
+    h.insert_history_row(&failed(13, None));
+
+    for (id, failure) in [
+        (11, json!({ "code": "VERIFY_FAILED", "file": "a/b.mkv" })),
+        (12, json!({ "code": "SIGN_IN_REFUSED", "file": null })),
+        (13, json!(null)),
+    ] {
+        let one = h
+            .execute(&format!(
+                "{{ historyItem(id: {id}) {{ error failure {{ code file }} }} }}"
+            ))
+            .await;
+        assert_no_errors(&one);
+        let item = response_data(&one)["historyItem"].clone();
+        assert_eq!(item["failure"], failure);
+        assert_eq!(item["error"], text);
     }
 }
 

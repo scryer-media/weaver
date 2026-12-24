@@ -4955,4 +4955,60 @@ export const nextSr: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "Сервер нема такав дељени ресурс",
   "next.shares.outcome.TAMPERED": "Одговори сервера не пролазе проверу потписа",
   "next.shares.outcome.PROTOCOL_ERROR": "Сервер је прекршио SMB протокол",
+  "next.shares.failure.SHARE_GONE":
+    "Категорија више не шаље на овај дељени ресурс",
+  "next.shares.failure.NAME_INVALID": "Дељени ресурс не прихвата назив",
+  "next.shares.failure.VERIFY_FAILED":
+    "Датотека на дељеном ресурсу разликује се од датотеке посла",
+  "next.shares.failure.LOCAL_READ":
+    "Датотека на рачунару са Weaver-ом није могла да се прочита",
+  "next.shares.failure.UNEXPECTED_STATUS": "Сервер је дао неочекиван одговор",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "На дељеном ресурсу недостаје датотека или фасцикла",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Друга датотека на дељеном ресурсу има тај назив",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "На дељеном ресурсу је датотека на месту фасцикле",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "На дељеном ресурсу је фасцикла на месту датотеке",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Фасцикла на дељеном ресурсу није празна",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Сервер не подржава чврсте везе",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Сервер не подржава копирање датотека",
+  "next.shares.failure.DIFFERENT_SHARE": "Путање су на различитим волуменима",
+  "next.shares.failure.TOO_LARGE": "Датотека је превелика за сервер",
+  "next.shares.failure.RESUME_REFUSED": "Отпремање не може да се настави",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Сачувани положај отпремања не може да се прочита",
+  "next.shares.failure.IS_A_LINK":
+    "На дељеном ресурсу је веза на месту датотеке",
+  "next.shares.failure.SHORT_WRITE": "Сервер је уписао мање него што је примио",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Сервер не подржава принудни упис датотека на диск",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Дељени ресурс не подржава разређене датотеке",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Сервер не подржава резервисање простора",
+  "next.refusal.NAME_TAKEN": "Назив је већ заузет.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Унесите назив.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Унесите сервер.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Унесите само назив или адресу сервера.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Порт мора бити између 1 и 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Унесите дељени ресурс.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Назив дељеног ресурса не може да садржи косу црту.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Унесите корисничко име.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Дељени ресурс више не постоји.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Категорија {{category}} шаље своје послове на овај дељени ресурс.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Лозинка није могла да се сачува.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Сачувана лозинка није могла да се прочита.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Фасцикла на дељеном ресурсу није исправна.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Изаберите сачувани дељени ресурс или сервер, не обоје.",
 };

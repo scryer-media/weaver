@@ -5012,4 +5012,64 @@ export const nextIt: LocaleDictionary = {
     "Le risposte del server non superano il controllo della firma",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Il server ha violato il protocollo SMB",
+  "next.shares.failure.SHARE_GONE":
+    "La categoria non invia più a questa condivisione",
+  "next.shares.failure.NAME_INVALID": "La condivisione non accetta il nome",
+  "next.shares.failure.VERIFY_FAILED":
+    "Il file sulla condivisione è diverso da quello del job",
+  "next.shares.failure.LOCAL_READ":
+    "Impossibile leggere un file sul computer di Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Il server ha dato una risposta inattesa",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Manca un file o una cartella sulla condivisione",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Un altro file sulla condivisione ha questo nome",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Sulla condivisione c'è un file al posto di una cartella",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Sulla condivisione c'è una cartella al posto di un file",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Una cartella sulla condivisione non è vuota",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Il server non supporta i collegamenti fisici",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Il server non supporta la copia dei file",
+  "next.shares.failure.DIFFERENT_SHARE": "I percorsi sono su volumi diversi",
+  "next.shares.failure.TOO_LARGE": "Il file è troppo grande per il server",
+  "next.shares.failure.RESUME_REFUSED": "Il caricamento non può essere ripreso",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "La posizione salvata del caricamento non è leggibile",
+  "next.shares.failure.IS_A_LINK":
+    "Sulla condivisione c'è un collegamento al posto di un file",
+  "next.shares.failure.SHORT_WRITE":
+    "Il server ha scritto meno di quanto ricevuto",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Il server non supporta la scrittura forzata dei file su disco",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "La condivisione non supporta i file sparsi",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Il server non supporta la riserva di spazio",
+  "next.refusal.NAME_TAKEN": "Il nome è già in uso.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Inserisci un nome.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Inserisci un server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Inserisci solo il nome o l'indirizzo del server.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "La porta deve essere compresa tra 1 e 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Inserisci una condivisione.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Il nome della condivisione non può contenere una barra.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Inserisci un nome utente.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "La condivisione non esiste più.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "La categoria {{category}} invia i suoi job a questa condivisione.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Impossibile salvare la password.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Impossibile leggere la password salvata.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "La cartella sulla condivisione non è valida.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Scegli una condivisione salvata o un server, non entrambi.",
 };

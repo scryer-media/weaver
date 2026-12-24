@@ -246,9 +246,9 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                     | Fault::DatagramTooLarge { .. }
                     | Fault::Router(_) => TrackerStatus::NotWorking,
                 },
-                AnnounceErrorKind::Failed | AnnounceErrorKind::I2pGet(_) => {
-                    TrackerStatus::NotWorking
-                }
+                AnnounceErrorKind::NotPublic
+                | AnnounceErrorKind::Failed
+                | AnnounceErrorKind::I2pGet(_) => TrackerStatus::NotWorking,
             },
         },
         updating: announce.in_flight,
@@ -284,6 +284,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                     AnnounceErrorKind::Refused
                     | AnnounceErrorKind::Skipped
                     | AnnounceErrorKind::AwaitsDestination
+                    | AnnounceErrorKind::NotPublic
                     | AnnounceErrorKind::Failed
                     | AnnounceErrorKind::NoI2p,
                 ..
@@ -1055,6 +1056,7 @@ mod tests {
                 AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Https)),
                 TrackerStatus::Unsupported,
             ),
+            (AnnounceErrorKind::NotPublic, TrackerStatus::NotWorking),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
             (AnnounceErrorKind::NoI2p, TrackerStatus::Unreachable),
         ] {

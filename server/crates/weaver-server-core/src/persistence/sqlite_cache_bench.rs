@@ -228,6 +228,7 @@ fn history_row(index: u64) -> JobHistoryRow {
         protocol: Default::default(),
         archived_at: None,
         output_share: None,
+        failure: None,
     }
 }
 

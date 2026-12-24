@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_torrents::torrents::service::cross_seed::CrossSeedRefusal;
+
 use super::*;
+use crate::jobs::class::CrossSeedAsker;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
@@ -877,8 +881,9 @@ async fn the_trackers_a_torrent_comes_with_are_the_torrents() {
 
 // Added, replaced and removed trackers are written where the torrent's
 // trackers live, reach its session, and are what a restart starts with. A
-// tracker an edit names that the torrent did not list is the operator's;
-// one it listed keeps who named it.
+// tracker an edit names that the torrent did not list is the operator's; one
+// it listed is theirs once they add it, and keeps who named it when the list
+// is replaced.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tracker_edits_outlive_a_restart() {
     let a = "http://a.invalid/announce";
@@ -898,7 +903,26 @@ async fn tracker_edits_outlive_a_restart() {
         .await
         .unwrap();
 
-    // Added tiers go after the last; a tracker it lists is left out.
+    // The whole list given back with one more names only the one more.
+    rig.service
+        .replace_trackers(job_id, vec![(0, a.into()), (1, b.into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, a.into(), torrent), (1, b.into(), operator)]
+    );
+    rig.service
+        .remove_trackers(job_id, &[b.into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, a.into(), torrent)]
+    );
+
+    // Added tiers go after the last; a tracker it lists stays where it is,
+    // and is the operator's.
     rig.service
         .add_trackers(
             job_id,
@@ -909,7 +933,7 @@ async fn tracker_edits_outlive_a_restart() {
     assert_eq!(
         listed_trackers(&rig.service, job_id).await,
         [
-            (0, a.into(), torrent),
+            (0, a.into(), operator),
             (1, b.into(), operator),
             (2, c.into(), operator)
         ]
@@ -926,7 +950,7 @@ async fn tracker_edits_outlive_a_restart() {
         listed_trackers(&rig.service, job_id).await,
         [
             (0, c.into(), operator),
-            (1, a.into(), torrent),
+            (1, a.into(), operator),
             (2, d.into(), operator)
         ]
     );
@@ -991,6 +1015,140 @@ async fn tracker_edits_outlive_a_restart() {
         only_c
     );
     again.stop().await;
+}
+
+// A tracker at a private address that the torrent's file names is the
+// operator's once they add it: listed once and where it was, so written and
+// so held by its session, and so after a restart. The others stay the
+// torrent's, and neither the whole list given back nor what another file of
+// the torrent names changes who named any.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listed_tracker_the_operator_adds_is_theirs() {
+    let own = "http://192.168.7.7:6969/announce";
+    let other = "http://192.168.7.8:6969/announce";
+    let (torrent, operator) = (NamedBy::Torrent, NamedBy::Operator);
+    // d 8:announce <own> 13:announce-list l l <own> <other> e e ...
+    let rest = plain("listed", 9);
+    let mut bytes = b"d".to_vec();
+    bstr(&mut bytes, b"announce");
+    bstr(&mut bytes, own.as_bytes());
+    bstr(&mut bytes, b"announce-list");
+    bytes.extend_from_slice(b"ll");
+    bstr(&mut bytes, own.as_bytes());
+    bstr(&mut bytes, other.as_bytes());
+    bytes.extend_from_slice(b"ee");
+    bytes.extend_from_slice(&rest[1..]);
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(bytes.clone()))
+        })
+        .await
+        .unwrap();
+    let as_filed = [(0, own.into(), torrent), (0, other.into(), torrent)];
+    assert_eq!(listed_trackers(&rig.service, job_id).await, as_filed);
+
+    // The same URL, written otherwise.
+    rig.service
+        .add_trackers(
+            job_id,
+            vec![vec![" HTTP://192.168.7.7:6969/announce ".into()]],
+        )
+        .await
+        .unwrap();
+    let taken = [(0, own.into(), operator), (0, other.into(), torrent)];
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+
+    rig.service
+        .replace_trackers(job_id, vec![(0, own.into()), (0, other.into())])
+        .await
+        .unwrap();
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+    // Its file offered again, which names both.
+    let offered = rig
+        .service
+        .cross_seed_asked(bytes, None, CrossSeedAsker::OPERATOR, Reached::default())
+        .await;
+    assert!(
+        matches!(offered.came, Err(CrossSeedRefusal::AlreadyHeld(held)) if held == job_id),
+        "{:?}",
+        offered.came
+    );
+    assert_eq!(listed_trackers(&rig.service, job_id).await, taken);
+
+    let tracker = |url: &str| weaver_torrent::Url::parse(url).unwrap();
+    let held = [vec![
+        weaver_torrent::tracker::Tracker::operator(tracker(own)),
+        weaver_torrent::tracker::Tracker::torrent(tracker(other)),
+    ]];
+    assert_eq!(
+        handle_of(&rig.service, job_id)
+            .await
+            .shared()
+            .tracker_tiers(),
+        held
+    );
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    assert_eq!(listed_trackers(&again, job_id).await, taken);
+    // Several torrents at once, as one add.
+    let outcome = again
+        .add_trackers_many(&[job_id], &[vec![other.into()]])
+        .await;
+    assert_eq!(outcome.get(&job_id), Some(&Ok(())));
+    assert_eq!(
+        listed_trackers(&again, job_id).await,
+        [(0, own.into(), operator), (0, other.into(), operator)]
+    );
+    again.stop().await;
+}
+
+// A tracker on loopback that the torrent's file names hears nothing. Once
+// the operator adds it, it hears one `started`, and `stopped` as the
+// torrent stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_tracker_the_operator_adds_hears_one_started() {
+    let peer = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 9);
+    let (url, answered) = answering_tracker(peer).await;
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(announcing(
+            &plain("refused", 4),
+            &url,
+        ))))
+        .await
+        .unwrap();
+    trackers_once(&rig.service, job_id, |announces| announces[0].fails > 0).await;
+    assert!(answered.borrow().is_empty());
+
+    rig.service
+        .add_trackers(job_id, vec![vec![url.clone()]])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed_trackers(&rig.service, job_id).await,
+        [(0, url, NamedBy::Operator)]
+    );
+    rig.service.reannounce(job_id).await.unwrap();
+    announces_answered(&rig.service, job_id).await;
+    rig.service.reannounce(job_id).await.unwrap();
+    answered
+        .clone()
+        .wait_for(|answered| answered.len() == 2)
+        .await
+        .unwrap();
+    announces_answered(&rig.service, job_id).await;
+    rig.service.stop().await;
+    let heard: Vec<Told> = answered.borrow().iter().map(|(event, _)| *event).collect();
+    assert_eq!(heard, [Told::Started, Told::Regular, Told::Stopped]);
 }
 
 // A tracker edit picks the rule the torrent's trackers now match, and a

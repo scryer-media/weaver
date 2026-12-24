@@ -81,6 +81,8 @@ its own. Report it and stop.
    - `FAILED` and `failedForMemory` true → a decode window was over the
      memory profile's ceiling. The operator may reprocess it without the
      memory limit (a `CONTROL` action; not in this skill).
+   - `FAILED` and `JobDetail` answers a `failure` → it was downloaded and
+     could not be sent to its SMB share; `codes.md`, Failed sends.
    - `FAILED` otherwise → step 3.
 3. `JobDetail` and `JobEvents` (as above), then:
    - `post.missingArticles` > 0 and recovery `outcome` `impossible` or no

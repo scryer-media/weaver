@@ -59,6 +59,7 @@ impl JobReport {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             job_id: self.job_id,
             protocol: self.protocol,
             job_hash: None,
@@ -78,6 +79,8 @@ impl JobReport {
             phase_progress: self.phase_progress,
             failed_bytes: 0,
             health: WHOLE,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,
@@ -108,6 +111,7 @@ impl JobReport {
     ) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: self.job_id.0,
             job_hash,
             name: self.name.clone(),

@@ -406,6 +406,7 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: Some([0; 32]),
@@ -427,6 +428,8 @@ pub fn finished_job_info(job_id: JobId) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -454,6 +457,7 @@ pub fn history_row_with_output_dir(
 ) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: None,

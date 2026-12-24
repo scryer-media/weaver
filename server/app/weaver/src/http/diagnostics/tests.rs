@@ -281,6 +281,7 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(Stri
         weaver_server_core::jobs::JobId(id),
         &weaver_server_core::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: id,
             protocol: Default::default(),
             job_hash: Some(vec![u8::try_from(id % 256).expect("byte"); 32]),
@@ -931,6 +932,7 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
     weaver_server_core::JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: JobId(id),
         protocol: weaver_server_core::Protocol::Nzb,
         job_hash: None,
@@ -952,6 +954,8 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 1,
         completed_files: 0,

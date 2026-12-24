@@ -5047,4 +5047,66 @@ export const nextFr: LocaleDictionary = {
     "Les réponses du serveur échouent au contrôle de signature",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Le serveur a enfreint le protocole SMB",
+  "next.shares.failure.SHARE_GONE":
+    "La catégorie n'envoie plus vers ce partage",
+  "next.shares.failure.NAME_INVALID": "Le partage n'accepte pas le nom",
+  "next.shares.failure.VERIFY_FAILED":
+    "Le fichier sur le partage diffère de celui de la tâche",
+  "next.shares.failure.LOCAL_READ":
+    "Un fichier n'a pas pu être lu sur la machine de Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Le serveur a donné une réponse inattendue",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Il manque un fichier ou un dossier sur le partage",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Un autre fichier du partage porte ce nom",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Sur le partage, un fichier occupe la place d'un dossier",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Sur le partage, un dossier occupe la place d'un fichier",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Un dossier du partage n'est pas vide",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Le serveur ne prend pas en charge les liens physiques",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Le serveur ne prend pas en charge la copie de fichiers",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Les chemins sont sur des volumes différents",
+  "next.shares.failure.TOO_LARGE":
+    "Le fichier est trop volumineux pour le serveur",
+  "next.shares.failure.RESUME_REFUSED": "L'envoi ne peut pas être repris",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "La position enregistrée de l'envoi est illisible",
+  "next.shares.failure.IS_A_LINK":
+    "Sur le partage, un lien occupe la place d'un fichier",
+  "next.shares.failure.SHORT_WRITE":
+    "Le serveur a écrit moins que ce qu'il a reçu",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Le serveur ne prend pas en charge l'écriture forcée des fichiers sur le disque",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Le partage ne prend pas en charge les fichiers creux",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Le serveur ne prend pas en charge la réservation d'espace",
+  "next.refusal.NAME_TAKEN": "Ce nom est déjà pris.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Saisissez un nom.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Saisissez un serveur.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Saisissez uniquement le nom ou l'adresse du serveur.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Le port doit être compris entre 1 et 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Saisissez un partage.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Le nom du partage ne peut pas contenir de barre oblique.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Saisissez un nom d'utilisateur.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Le partage n'existe plus.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "La catégorie {{category}} envoie ses tâches vers ce partage.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Le mot de passe n'a pas pu être enregistré.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Le mot de passe enregistré n'a pas pu être lu.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Le dossier sur le partage n'est pas valide.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Choisissez un partage enregistré ou un serveur, pas les deux.",
 };

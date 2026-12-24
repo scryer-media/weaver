@@ -733,7 +733,7 @@ async fn committed_feed_verdict_survives_restart_without_fetching_abandoned_file
                 .feed_verdict()
                 .expect("the crash follows a committed feed verdict");
             assert!(reason.contains("first articles are missing"));
-            assert_eq!(*abandoned, (0..10).collect());
+            assert_eq!(abandoned, (0..10).collect());
             committed = true;
         },
         super::restart::Down::Crash,
@@ -786,4 +786,33 @@ async fn the_feed_forgets_its_probe_when_the_job_leaves_the_root() {
     assert!(job_kept);
     assert!(!probe_kept);
     retire_pipeline_database(pipeline).await;
+}
+
+// Ten files of four articles and no recovery, every first article refused by
+// every server. The feed gives the post up with the rest still queued: what
+// failed is the ten articles refused, and the job's end, its history row
+// and its health say so, not that every byte it did not ask for failed.
+#[tokio::test]
+async fn a_failed_posts_failed_bytes_are_the_articles_it_asked_for() {
+    let posts: Vec<Post> = (0..10u8)
+        .map(|at| Post::plain(&format!("lantern{at:02}.mkv"), payload(4 * ARTICLE, at)))
+        .collect();
+    let scenario = (0..10).fold(Scenario::new(posts), |scenario, file| {
+        scenario.lost(file, 0)
+    });
+    let graph = run(&scenario).await;
+    assert!(
+        matches!(graph.status, Some(JobStatus::Failed { .. })),
+        "{:?}",
+        graph.status
+    );
+    let row = graph.history.as_ref().expect("the job's history row");
+    assert_eq!(row.failed_bytes, 10 * ARTICLE as u64);
+    assert_eq!(row.health, 750);
+    let report = graph.report.as_ref().expect("the job's finished record");
+    assert_eq!(
+        (report.failed_bytes, report.health),
+        (row.failed_bytes, 750)
+    );
+    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Health));
 }

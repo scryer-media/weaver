@@ -4996,4 +4996,63 @@ export const nextNl: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "De antwoorden van de server doorstaan de handtekeningcontrole niet",
   "next.shares.outcome.PROTOCOL_ERROR": "De server schond het SMB-protocol",
+  "next.shares.failure.SHARE_GONE":
+    "De categorie verstuurt niet meer naar deze share",
+  "next.shares.failure.NAME_INVALID": "De share kan de naam niet opslaan",
+  "next.shares.failure.VERIFY_FAILED":
+    "Het bestand op de share wijkt af van dat van de taak",
+  "next.shares.failure.LOCAL_READ":
+    "Een bestand op de machine van Weaver was niet leesbaar",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "De server gaf een onverwacht antwoord",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Er ontbreekt een bestand of map op de share",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Een ander bestand op de share heeft de naam",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Op de share staat een bestand waar een map hoort",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Op de share staat een map waar een bestand hoort",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Een map op de share is niet leeg",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "De server ondersteunt geen harde koppelingen",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "De server ondersteunt het kopiëren van bestanden niet",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "De paden staan op verschillende volumes",
+  "next.shares.failure.TOO_LARGE": "Het bestand is te groot voor de server",
+  "next.shares.failure.RESUME_REFUSED": "De upload kan niet worden hervat",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "De opgeslagen positie van de upload is niet leesbaar",
+  "next.shares.failure.IS_A_LINK":
+    "Op de share staat een koppeling waar een bestand hoort",
+  "next.shares.failure.SHORT_WRITE":
+    "De server schreef minder dan er is verstuurd",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "De server ondersteunt het direct naar schijf schrijven van bestanden niet",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "De share ondersteunt geen sparse-bestanden",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "De server ondersteunt het reserveren van ruimte niet",
+  "next.refusal.NAME_TAKEN": "De naam is al in gebruik.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Voer een naam in.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Voer een server in.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Voer alleen de naam of het adres van de server in.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "De poort moet tussen 1 en 65535 liggen.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Voer een share in.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "De naam van de share mag geen schuine streep bevatten.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Voer een gebruikersnaam in.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "De share bestaat niet meer.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "De categorie {{category}} verstuurt haar taken naar deze share.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Het wachtwoord kon niet worden opgeslagen.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Het opgeslagen wachtwoord kon niet worden gelezen.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "De map op de share is niet geldig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Kies een opgeslagen share of een server, niet allebei.",
 };

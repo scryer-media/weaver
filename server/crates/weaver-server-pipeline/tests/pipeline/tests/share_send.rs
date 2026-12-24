@@ -6,10 +6,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use weaver_server_composition::jobs::share_send::{OutputShare, SendWait};
+use weaver_server_composition::jobs::share_send::{
+    OutputShare, SendWait, ShareSendFailure, ShareSendFailureCode,
+};
 use weaver_server_composition::shares::{ShareError, VerifyFailure};
 use weaver_server_composition::{JobId, JobInfo, JobStatus};
 use weaver_server_pipeline::Pipeline;
+use weaver_server_pipeline::history::HistoryFailureKind;
+use weaver_server_pipeline::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::handle::CancellationOrigin;
 use weaver_server_pipeline::pipeline::tests::{
@@ -398,6 +402,41 @@ async fn a_file_that_differs_once_is_sent_again() {
     );
 }
 
+// The refusal's text names a password, and the job's archive had none: it is
+// kept as the failed move it is.
+#[tokio::test]
+async fn a_refused_sign_in_fails_the_job_as_a_failed_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let shares = Arc::new(MemoryShares::default());
+    save_share(&mut pipeline, &shares, "tv", ROOMY).await;
+    shares.answer_next(ShareError::SignInRefused);
+    let id = JobId(18030);
+    let local = deliver(&mut pipeline, id, "Slate Harbour", "tv", b"payload").await;
+    hear_send_end(&mut pipeline, id).await;
+
+    let done = finished(&mut pipeline, id).await.expect("the job ends");
+    let JobStatus::Failed { error } = &done.status else {
+        panic!("{:?}", done.status);
+    };
+    assert_eq!(
+        error,
+        "could not send the files to the share: the server refused the user name or password"
+    );
+    let failure = Some(ShareSendFailure {
+        code: ShareSendFailureCode::SignInRefused,
+        file: None,
+    });
+    assert_eq!(done.failure, failure);
+    let db = database(&pipeline);
+    let row = db.get_job_history(id.0).unwrap().unwrap();
+    assert_eq!(row.failure, failure);
+    assert_eq!(row.error_message.as_ref(), Some(error));
+    let kept = db.nzbget_history_states(&[id.0]).unwrap();
+    assert_eq!(kept[&id.0].failure_kind, Some(HistoryFailureKind::Move));
+    assert!(local.join("payload.bin").exists());
+}
+
 #[tokio::test]
 async fn a_file_that_differs_twice_fails_the_job_and_keeps_the_local_copy() {
     let temp = tempfile::tempdir().unwrap();
@@ -418,6 +457,13 @@ async fn a_file_that_differs_twice_fails_the_job_and_keeps_the_local_copy() {
         panic!("{:?}", done.status);
     };
     assert!(error.contains("payload.bin"), "{error}");
+    assert_eq!(
+        done.failure,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::VerifyFailed,
+            file: Some("payload.bin".to_string()),
+        })
+    );
     assert_eq!(done.output_share, None);
     assert_eq!(std::fs::read(local.join("payload.bin")).unwrap(), bytes);
     assert!(local.join("sidecar.nfo").exists());
@@ -448,6 +494,13 @@ async fn a_name_the_share_cannot_hold_fails_the_job_and_keeps_the_local_copy() {
         panic!("{:?}", done.status);
     };
     assert!(error.contains("what?.txt"), "{error}");
+    assert_eq!(
+        done.failure,
+        Some(ShareSendFailure {
+            code: ShareSendFailureCode::NameInvalid,
+            file: Some("what?.txt".to_string()),
+        })
+    );
     assert!(local.join("payload.bin").exists());
     assert!(local.join("what?.txt").exists());
     // It is refused before anything goes to the share.

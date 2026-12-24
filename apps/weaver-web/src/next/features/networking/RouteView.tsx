@@ -97,10 +97,10 @@ export function RoutePlanView({
             : rungs.length && firstUp >= 0
               ? firstUp
               : null,
-        state: down[position]
-          ? "DOWN"
-          : closedPath(leg.path)
-            ? "BLOCKED"
+        state: closedPath(leg.path)
+          ? "BLOCKED"
+          : down[position]
+            ? "DOWN"
             : open > 0
               ? "ACTIVE"
               : "IDLE",

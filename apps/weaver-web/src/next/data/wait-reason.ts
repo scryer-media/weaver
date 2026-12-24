@@ -3,6 +3,7 @@
 
 import type { Translate } from "@/lib/context/translate-context";
 import type { JobData } from "@/lib/job-types";
+import { knownLabel } from "../i18n/labels.ts";
 import { formatSize } from "./format.ts";
 
 /**
@@ -24,6 +25,25 @@ export function shareWait(
   return wait === undefined ? null : waitReasonDetail(t, wait);
 }
 
+const WAIT_LABELS = {
+  nzb_slot: "next.status.wait.nzb_slot",
+  disk_space: "next.status.wait.disk_space",
+  share_unreachable: "next.status.wait.share_unreachable",
+  share_full: "next.status.wait.share_full",
+  share_busy: "next.status.wait.share_busy",
+  disk_too_small: "next.status.wait.disk_too_small",
+  disk_full: "next.status.wait.disk_full",
+  goal_met: "next.status.wait.goal_met",
+  fetch_trackers: "next.status.wait.fetch_trackers",
+  fetch_discovery: "next.status.wait.fetch_discovery",
+  fetch_waiting: "next.status.wait.fetch_waiting",
+  connections_posting: "next.status.wait.connections_posting",
+  byte_pressure: "next.status.wait.byte_pressure",
+  no_server: "next.status.wait.no_server",
+  checkpoint: "next.status.wait.checkpoint",
+  propagation_delay: "next.status.wait.propagation_delay",
+};
+
 /** What the inspector says a download is waiting for, from its wait reason. */
 export function waitReasonDetail(t: Translate, reason: string): string {
   if (reason.startsWith(LOGIN_REFUSED)) {
@@ -34,9 +54,7 @@ export function waitReasonDetail(t: Translate, reason: string): string {
   // Any other reason is either a code the screen names, or the daemon's own
   // sentence, shown as it came.
   if (!/^[a-z0-9_]+$/i.test(reason)) return reason;
-  const key = `next.status.wait.${reason.toLowerCase()}`;
-  const label = t(key);
-  return label === key ? reason.toLowerCase().replace(/_/g, " ") : label;
+  return knownLabel(t, WAIT_LABELS, reason.toLowerCase());
 }
 
 /**

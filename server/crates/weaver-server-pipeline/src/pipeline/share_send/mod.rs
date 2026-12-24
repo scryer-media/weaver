@@ -22,7 +22,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 use weaver_server_composition::jobs::JobsShareSendPersistenceQueries as _;
-use weaver_server_composition::jobs::share_send::{OutputShare, SendWait, ShareSendRow};
+use weaver_server_composition::jobs::share_send::{
+    OutputShare, SendWait, ShareSendFailure, ShareSendRow,
+};
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
@@ -214,6 +216,8 @@ struct JobSend {
     retry_at: Option<Instant>,
     // Attempts in a row that ended waiting with nothing sent.
     fruitless: u32,
+    // Why the send failed, once it has.
+    failure: Option<ShareSendFailure>,
     // The job is being removed: no attempt starts and no end is acted on.
     removing: bool,
 }
@@ -265,6 +269,10 @@ impl ShareSends {
 
     pub(crate) fn output_of(&self, job_id: JobId) -> Option<OutputShare> {
         self.jobs.get(&job_id)?.ledger.output()
+    }
+
+    pub(crate) fn failure_of(&self, job_id: JobId) -> Option<ShareSendFailure> {
+        self.jobs.get(&job_id)?.failure.clone()
     }
 
     pub(crate) fn underway(&self, job_id: JobId) -> bool {
@@ -608,6 +616,7 @@ impl Pipeline {
 
     fn fail_share_send(&mut self, job_id: JobId, failure: &SendFailure) {
         self.share_sends.unqueue(job_id);
+        self.share_sends.jobs.entry(job_id).or_default().failure = Some(failure.into());
         self.pipeline_failure_stages.insert(
             job_id,
             crate::post_processing::model::PipelineFailureStage::Move,

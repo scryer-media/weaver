@@ -9,6 +9,7 @@ use weaver_server_jobs::jobs::duplicate::{
     SemanticTerminalCause, classify_semantic_terminal_cause,
 };
 use weaver_server_jobs::jobs::failure_stage::PipelineFailureStage;
+use weaver_server_jobs::jobs::share_send::ShareSendFailureCode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFailureKind {
@@ -54,16 +55,22 @@ impl HistoryFailureKind {
         }
     }
 
-    // Classify a failed job from the stage it failed in, its typed terminal
-    // cause and its error text. Each input is optional: a job restored after
-    // a restart, or a row written before the kind was kept, has only text.
+    // Classify a failed job from why its send to a share failed, the stage it
+    // failed in, its typed terminal cause and its error text. Each input is
+    // optional: a job restored after a restart, or a row written before the
+    // kind was kept, has only text. A failed send is a failed move, whatever
+    // its text says.
     pub fn derive(
+        send: Option<ShareSendFailureCode>,
         stage: Option<PipelineFailureStage>,
         cause: Option<SemanticTerminalCause>,
         error: Option<&str>,
         health: u32,
         failed_bytes: u64,
     ) -> Self {
+        if send.is_some() {
+            return Self::Move;
+        }
         let text = error.unwrap_or_default().to_ascii_lowercase();
         let mentions = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
         if mentions(&[
@@ -113,7 +120,7 @@ mod tests {
     use super::*;
 
     fn derive(stage: Option<PipelineFailureStage>, error: &str) -> HistoryFailureKind {
-        HistoryFailureKind::derive(stage, None, Some(error), 1_000, 0)
+        HistoryFailureKind::derive(None, stage, None, Some(error), 1_000, 0)
     }
 
     #[test]
@@ -150,6 +157,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_send_is_a_failed_move_whatever_its_text_says() {
+        for error in [
+            "could not send the files to the share: \
+             the server refused the user name or password",
+            "could not send the files to the share: No space left on device",
+        ] {
+            for code in ShareSendFailureCode::ALL {
+                assert_eq!(
+                    HistoryFailureKind::derive(
+                        Some(*code),
+                        Some(PipelineFailureStage::Move),
+                        None,
+                        Some(error),
+                        1_000,
+                        0,
+                    ),
+                    HistoryFailureKind::Move
+                );
+            }
+        }
+    }
+
+    #[test]
     fn password_and_full_disk_win_over_the_stage() {
         assert_eq!(
             derive(
@@ -160,6 +190,7 @@ mod tests {
         );
         assert_eq!(
             HistoryFailureKind::derive(
+                None,
                 Some(PipelineFailureStage::Extract),
                 Some(SemanticTerminalCause::PasswordFailure),
                 Some("extraction failed"),
@@ -196,6 +227,7 @@ mod tests {
     fn failure_kind_without_a_stage_reads_the_cause() {
         assert_eq!(
             HistoryFailureKind::derive(
+                None,
                 None,
                 Some(SemanticTerminalCause::MissingArticlesOrLowHealth),
                 Some("payload file(s) were never delivered"),

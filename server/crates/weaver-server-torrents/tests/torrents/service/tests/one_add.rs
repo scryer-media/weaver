@@ -1159,6 +1159,18 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         web_seeds_listed(service, job_id).await,
         [SEED_ONE, SEED_TWO]
     );
+    // Its link's own seed is the operator's now that they add it, and
+    // stays theirs when a tracker's copy names it again.
+    let theirs = [
+        (SEED_ONE.to_owned(), NamedBy::Operator),
+        (SEED_TWO.to_owned(), NamedBy::Operator),
+    ];
+    assert_eq!(pending_rows(&scene.rig.db, job_id), theirs);
+    service
+        .add_torrent_named_web_seeds(job_id, values(&[SEED_ONE]))
+        .await
+        .unwrap();
+    assert_eq!(pending_rows(&scene.rig.db, job_id), theirs);
     // A duplicate add changes nothing.
     service
         .add_web_seeds(job_id, values(&[SEED_TWO]))

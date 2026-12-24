@@ -2234,13 +2234,13 @@ impl Pipeline {
             .post_probes
             .verdicts
             .get(&job_id)
-            .is_some_and(|verdict| {
-                verdict
-                    .abandoned_files
-                    .contains(&segment_id.file_id.file_index)
-            })
+            .is_some_and(|verdict| verdict.abandons_file(segment_id.file_id.file_index))
         {
-            self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned);
+            if self.book_terminal_segment(segment_id, SegmentTerminalState::Abandoned)
+                && let Some(verdict) = self.post_probes.verdicts.get_mut(&job_id)
+            {
+                verdict.abandon_article(segment_id.file_id.file_index, segment_id.segment_number);
+            }
             self.update_queue_metrics();
             self.maybe_finish_download_pass(job_id);
             return None;

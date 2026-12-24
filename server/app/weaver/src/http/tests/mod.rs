@@ -166,6 +166,7 @@ fn nzbget_history_row(
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
@@ -430,6 +431,7 @@ fn nzbget_test_job(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -452,6 +454,8 @@ fn nzbget_test_job(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 2,
         completed_files: 1,
@@ -902,6 +906,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -920,6 +925,8 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 2,
         health: 999,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,

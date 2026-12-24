@@ -313,6 +313,7 @@ impl Pipeline {
         Some(JobInfo {
             send_wait: self.share_sends.wait_of(job_id),
             output_share: self.share_sends.output_of(job_id),
+            failure: self.share_sends.failure_of(job_id),
             job_id: state.job_id,
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),
@@ -339,6 +340,8 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes: state.failed_bytes,
             health,
+            critical_health: self.critical_health(state),
+            feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards: Vec::new(),
             total_files: self.blocked_restores.get(&state.job_id).map_or_else(
                 || state.total_file_count() as u32,

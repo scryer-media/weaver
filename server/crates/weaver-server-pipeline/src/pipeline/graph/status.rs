@@ -235,11 +235,11 @@ pub struct Failure {
 }
 
 impl Failure {
-    // The feed gave the post up, in these words.
-    pub fn post_given_up(words: String) -> Self {
+    // The feed gave the post up, worded as the job's failure reason.
+    pub fn post_given_up(stop: &crate::jobs::feed_verdict::FeedStop) -> Self {
         Self {
             objects: Vec::new(),
-            message: words,
+            message: stop.to_string(),
             rejection: None,
             from_feed: true,
         }

@@ -3,6 +3,7 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { remoteHeading } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
@@ -60,11 +61,14 @@ export function SectionHeader({
   const wraps = note !== undefined && onTv();
   return (
     <div
+      {...remoteHeading}
       className={cn(
         "flex h-[30px] flex-none items-center gap-[10px] border-b border-wv-line-strong bg-wv-section px-4 sm:px-6",
         // The touch layout draws a section's title as the heading over its card.
         "wv-touch:h-[42px] wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:pt-1 wv-touch:pr-4 wv-touch:pl-7",
         sticky && "sticky top-0 z-[5] wv-touch:static",
+        // Held a pixel over the edge: on it, a rounded pixel of the rows shows above.
+        sticky && onTv() && "-top-px",
         // Nothing on the TV shows a cut-off note in full, so it takes the lines it needs.
         wraps && "h-auto min-h-[30px] py-[5px]",
       )}

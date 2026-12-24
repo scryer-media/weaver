@@ -12,7 +12,7 @@ import {
   dailyRepairShare,
   percentOf,
   stagesInOrder,
-  STAGE_ORDER,
+  type JobStage,
 } from "../../data/dashboards";
 import {
   EM_DASH,
@@ -20,6 +20,7 @@ import {
   formatDuration,
   formatSize,
 } from "../../data/format";
+import { knownLabel } from "../../i18n/labels";
 import { WV } from "../../data/palette";
 import { DailyBars } from "./DailyBars";
 import { DashboardSlot } from "./shell-slots";
@@ -48,10 +49,17 @@ function causeLabel(t: Translate, cause: string): string {
   );
 }
 
+const STAGE_LABELS: Record<JobStage, string> = {
+  download: "next.integrity.stage.download",
+  verify: "next.integrity.stage.verify",
+  repair: "next.integrity.stage.repair",
+  extract: "next.integrity.stage.extract",
+  move: "next.integrity.stage.move",
+  post_process: "next.integrity.stage.post_process",
+};
+
 function stageLabel(t: Translate, stage: string): string {
-  return (STAGE_ORDER as readonly string[]).includes(stage)
-    ? t(`next.integrity.stage.${stage}`)
-    : stage;
+  return knownLabel(t, STAGE_LABELS, stage);
 }
 
 function percentText(value: number | null): string {
