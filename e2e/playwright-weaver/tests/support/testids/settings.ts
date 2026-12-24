@@ -198,6 +198,31 @@ export const settingsIds = {
   scriptRunCopy: "script-run-copy",
   scriptRunExitCode: "script-run-exit-code",
 
+  // Webhooks: the list, a webhook's editor, its test and its deliveries.
+  webhookEnabled: "webhook-enabled",
+  webhookTest: "webhook-test",
+  webhookDeliveries: "webhook-deliveries",
+  webhookRemove: "webhook-remove",
+  /** How a delivery or a test ended, by its outcome. */
+  webhookOutcome: (outcome: string) => `webhook-outcome-${outcome}`,
+  webhookEvent: (event: string) => `webhook-event-${event}`,
+  /** A template field's parts, by the field (ADDRESS, BODY). */
+  webhookTemplate: (field: string) => `webhook-template-${field}`,
+  webhookTemplateFacts: (field: string) => `webhook-template-${field}-facts`,
+  webhookTemplateFact: (field: string, name: string) => `webhook-template-${field}-fact-${name}`,
+  webhookTemplatePreview: (field: string) => `webhook-template-${field}-preview`,
+  webhookTemplateSample: (field: string) => `webhook-template-${field}-sample`,
+  webhookTemplateText: (field: string) => `webhook-template-${field}-text`,
+  /** What is wrong with a template, or with a header, said under it; `data-problem` carries the code. */
+  webhookTemplateProblem: (field: string) => `webhook-template-${field}-problem`,
+  webhookHeaderProblem: "webhook-header-problem",
+  webhookHeaderAdd: "webhook-header-add",
+  webhookHeaderName: (index: number) => `webhook-header-${index}-name`,
+  webhookHeaderValue: (index: number) => `webhook-header-${index}-value`,
+  webhookHeaderRemove: (index: number) => `webhook-header-${index}-remove`,
+  webhookTestSend: "webhook-test-send",
+  webhookDeliveriesOf: "webhook-deliveries-of",
+
   // Backup storage and the stored backups table.
   backupCreate: "backup-create",
   backupStorageSave: "backup-storage-save",

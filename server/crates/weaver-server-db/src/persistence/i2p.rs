@@ -119,7 +119,8 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::Conflict(_)
         | StateError::Refused(_)
         | StateError::Network(_)
-        | StateError::Torrent(_) => I2pFault::Storage,
+        | StateError::Torrent(_)
+        | StateError::NoRandomBytes(_) => I2pFault::Storage,
     }
 }
 

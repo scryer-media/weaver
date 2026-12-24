@@ -63,6 +63,35 @@ impl HandlerKind {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct WebhookId(pub i64);
 
+// What a delivery's receiver knows it by, the same on every try. It is drawn
+// once, as the delivery is queued, and stored with it: counted ids would come
+// again after a restore, and from a second Weaver.
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+pub struct DeliveryId(String);
+
+impl DeliveryId {
+    pub fn draw() -> Result<Self, StateError> {
+        Self::draw_from(getrandom::fill)
+    }
+
+    pub(super) fn draw_from(
+        source: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    ) -> Result<Self, StateError> {
+        let mut bytes = [0_u8; 16];
+        source(&mut bytes).map_err(StateError::NoRandomBytes)?;
+        Ok(Self(format!("msg_{}", hex::encode(bytes))))
+    }
+
+    // One read back from its queue row.
+    pub(super) fn stored(id: String) -> Self {
+        Self(id)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 // Whom one call is for. One call runs every script the event selects; a
 // webhook has a call of its own.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
@@ -227,6 +256,7 @@ pub enum ClaimedWork {
         cancellation: watch::Receiver<bool>,
     },
     Delivery {
+        id: DeliveryId,
         webhook: WebhookId,
         // The event's facts, as `EventFacts::stored` wrote them.
         facts: Vec<u8>,
@@ -569,5 +599,21 @@ async fn record_failure<D: PostprocDatabase>(
     .await;
     if !matches!(recorded, Ok(Ok(()))) {
         tracing::warn!(%run_id, ?recorded, "could not record the queue script failure");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delivery_id_is_all_that_was_drawn_in_lowercase_hex() {
+        let id = DeliveryId::draw_from(|bytes| {
+            for (byte, value) in bytes.iter_mut().zip(0xf0..=0xff) {
+                *byte = value;
+            }
+            Ok(())
+        });
+        assert_eq!(id.unwrap().as_str(), "msg_f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
     }
 }

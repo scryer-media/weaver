@@ -7,7 +7,7 @@
 use weaver_server_postproc::post_processing::facts::{self, fact_names, origin};
 use weaver_server_postproc::post_processing::model::QueueEvent;
 use weaver_server_webhook_message::{
-    Escape, FactKind, Template, TemplateError, validate_headers, validate_secret,
+    Escape, FactKind, SecretError, SigningKey, Template, TemplateError, validate_headers,
 };
 
 use crate::bounds::{MAX_ADDRESS_BYTES, MAX_NAME_CHARS, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES};
@@ -15,9 +15,6 @@ use crate::model::{ContentType, SecretEdit, WebhookEdit};
 use crate::refusal::{
     BasicField, HeaderProblem, HeaderReason, TemplateField, TemplateProblem, WebhookRefusal,
 };
-
-// The header a delivery's id is sent in.
-pub(crate) const DELIVERY_HEADER: &str = "X-Weaver-Delivery";
 
 // Whether an event is one Weaver raises, and so one a webhook may be sent
 // for. NZB_NAMED is only a name a script's settings know.
@@ -139,7 +136,12 @@ impl WebhookEdit {
         self.check_headers(kept)?;
         self.check_basic()?;
         if let SecretEdit::Set(secret) = &self.signing_secret {
-            validate_secret(secret.as_bytes()).map_err(|_| WebhookRefusal::SecretLength)?;
+            SigningKey::of(secret).map_err(|error| match error {
+                SecretError::TooShort { .. } | SecretError::TooLong { .. } => {
+                    WebhookRefusal::SecretLength
+                }
+                SecretError::NotBase64 => WebhookRefusal::SecretNotBase64,
+            })?;
         }
         Ok(CheckedEdit {
             edit: self,
@@ -162,12 +164,14 @@ impl WebhookEdit {
                 SecretEdit::Keep | SecretEdit::Clear => false,
             };
         for (index, header) in self.headers.iter().enumerate() {
-            let sent_by_weaver = header.name.eq_ignore_ascii_case(DELIVERY_HEADER)
-                || (basic && header.name.eq_ignore_ascii_case("authorization"));
-            if sent_by_weaver {
+            if basic && header.name.eq_ignore_ascii_case("authorization") {
                 return Err(refused(HeaderProblem::at(index, HeaderReason::SetBySender)));
             }
-            if header.value.is_none() && !kept(&header.name) {
+            let given = match &header.value {
+                Some(value) => !value.trim().is_empty(),
+                None => kept(&header.name),
+            };
+            if !given {
                 return Err(refused(HeaderProblem::at(
                     index,
                     HeaderReason::ValueMissing,

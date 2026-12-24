@@ -13,7 +13,7 @@ import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
  * `SETTINGS_MOVED`), so existing bookmarks keep working.
  */
 
-export type PanelGroup = "networking" | "torrents" | "scripts";
+export type PanelGroup = "networking" | "torrents" | "scripts" | "webhooks";
 
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
@@ -23,6 +23,7 @@ export const PANEL_GROUPS: Record<
   networking: { label: "settings.networking", icon: "networking" },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
+  webhooks: { label: "next.webhooks.title", icon: "webhooks" },
 };
 
 export interface PanelEntry {
@@ -167,6 +168,20 @@ export const PANEL_ENTRIES = [
     icon: "scriptRuns",
   },
   {
+    slug: "webhooks/configuration",
+    group: "webhooks",
+    label: "next.settings.panel.scriptsConfiguration",
+    tag: "beta",
+    icon: "webhooks",
+  },
+  {
+    slug: "webhooks/deliveries",
+    group: "webhooks",
+    label: "next.webhooks.deliveries",
+    tag: "beta",
+    icon: "scriptRuns",
+  },
+  {
     slug: "watch-folder",
     label: "next.settings.panel.watchFolder",
     icon: "watchFolder",
@@ -194,6 +209,7 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
   ["torrents", "torrents/general"],
+  ["webhooks", "webhooks/configuration"],
 ];
 
 /**

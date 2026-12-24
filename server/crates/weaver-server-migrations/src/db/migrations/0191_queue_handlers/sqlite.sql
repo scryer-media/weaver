@@ -6,6 +6,9 @@
 -- again: the tries made, the time in milliseconds the next is due, and what
 -- the last one came to. `facts` is what the event says, packed, for a
 -- handler that is not a script; a script's context stays in `payload`.
+-- `delivery_id` is what a delivery's receiver knows it by: kept because a try
+-- after a restart would otherwise go out under another id and be taken for
+-- another message. It is null for a script, which no receiver is told of.
 ALTER TABLE script_event_queue ADD COLUMN handler TEXT NOT NULL DEFAULT 'script';
 ALTER TABLE script_event_queue ADD COLUMN handler_id BIGINT;
 ALTER TABLE script_event_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
@@ -13,6 +16,7 @@ ALTER TABLE script_event_queue ADD COLUMN due_at BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE script_event_queue ADD COLUMN cause TEXT;
 ALTER TABLE script_event_queue ADD COLUMN status_code INTEGER;
 ALTER TABLE script_event_queue ADD COLUMN facts BLOB;
+ALTER TABLE script_event_queue ADD COLUMN delivery_id TEXT;
 DROP INDEX script_event_queue_pending;
 CREATE INDEX script_event_queue_pending ON script_event_queue(handler, state, priority, seq);
 CREATE INDEX script_event_queue_target ON script_event_queue(handler, state, handler_id, seq);

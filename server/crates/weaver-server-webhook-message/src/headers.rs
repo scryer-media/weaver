@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
+use crate::signature::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
 /// The most headers one webhook carries.
 pub const MAX_HEADERS: usize = 32;
@@ -15,13 +15,14 @@ pub const MAX_NAME_BYTES: usize = 128;
 pub const MAX_VALUE_BYTES: usize = 8 * 1024;
 
 /// The headers only the sender sets.
-const SENDER_HEADERS: [&str; 8] = [
+const SENDER_HEADERS: [&str; 9] = [
     "host",
     "content-length",
     "content-type",
     "transfer-encoding",
     "connection",
     "upgrade",
+    ID_HEADER,
     TIMESTAMP_HEADER,
     SIGNATURE_HEADER,
 ];

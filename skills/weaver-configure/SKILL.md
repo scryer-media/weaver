@@ -67,6 +67,7 @@ is shown to the operator first and waits for a yes.
 | `WebhookOptions` | `webhookEventFacts`, `webhookRoutes` | ADMIN |
 | `WebhookDeliveries` | `webhookDeliveries` | ADMIN |
 | `PreviewWebhookTemplate` | `previewWebhookTemplate` | ADMIN |
+| `NewWebhookSecret` | `newWebhookSecret` | ADMIN |
 | `AddWebhook` | `addWebhook` | ADMIN |
 | `UpdateWebhook` | `updateWebhook` | ADMIN |
 | `SetWebhookEnabled` | `setWebhookEnabled` | ADMIN |

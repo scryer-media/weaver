@@ -20,7 +20,7 @@ mod tests;
 pub use escape::Escape;
 pub use headers::{HeaderError, HeadersError, validate_header, validate_headers};
 pub use signature::{
-    SIGNATURE_HEADER, SecretError, Signature, SignatureError, SignatureScheme, TIMESTAMP_HEADER,
-    sign, validate_secret, verify,
+    ID_HEADER, SIGNATURE_HEADER, SecretError, Signature, SignatureError, SignatureScheme,
+    SigningKey, TIMESTAMP_HEADER, sign, verify,
 };
 pub use template::{Fact, FactKind, Facts, FilterName, RenderError, Template, TemplateError};

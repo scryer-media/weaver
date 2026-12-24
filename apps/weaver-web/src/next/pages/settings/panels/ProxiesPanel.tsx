@@ -56,6 +56,7 @@ import {
 } from "@/lib/wireguard-config";
 import { Square } from "../../../components/chrome";
 import { RecordStatus } from "../../../components/cards";
+import { StoredSecret } from "../../../components/StoredSecret";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import {
   RecordEditor,
@@ -66,7 +67,6 @@ import {
   SecondaryButton,
   Segmented,
   TextArea,
-  TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
 import { WV } from "../../../data/palette";
@@ -797,48 +797,21 @@ export function ProxyEditor({
       return { ...current, secrets };
     });
 
-  /** A secret the daemon holds: blank keeps it, a value replaces it, Clear removes it. */
   const storedSecret = (
     key: SecretKey,
     label: string,
     options: { password?: boolean; multiline?: boolean } = {},
   ): FieldControl => {
-    const cleared = form.secrets[key] === null;
-    const value = form.secrets[key] ?? "";
-    const placeholder = cleared
-      ? t("next.proxies.clearedPlaceholder")
-      : "••••••••";
     return {
       kind: "custom",
       control: (
-        <div className="flex items-start justify-end gap-2">
-          {options.multiline ? (
-            <TextArea
-              label={label}
-              value={value}
-              rows={3}
-              placeholder={placeholder}
-              secret
-              className="w-[190px]"
-              onChange={(next) => setSecret(key, next)}
-            />
-          ) : (
-            <TextField
-              label={label}
-              value={value}
-              type={options.password ? "password" : "text"}
-              secret
-              placeholder={placeholder}
-              className="w-[190px] max-w-full"
-              onChange={(next) => setSecret(key, next)}
-            />
-          )}
-          <SecondaryButton onClick={() => setCleared(key, !cleared)}>
-            {cleared
-              ? t("next.proxies.keepStored")
-              : t("next.proxies.clearStored")}
-          </SecondaryButton>
-        </div>
+        <StoredSecret
+          label={label}
+          edit={form.secrets[key]}
+          onText={(next) => setSecret(key, next)}
+          onCleared={(cleared) => setCleared(key, cleared)}
+          {...options}
+        />
       ),
     };
   };

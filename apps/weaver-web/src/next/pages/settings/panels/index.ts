@@ -27,6 +27,8 @@ import { SecurityPanel } from "./SecurityPanel";
 import { TorrentImportPanel } from "./TorrentImportPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
+import { WebhookDeliveriesPanel } from "./WebhookDeliveriesPanel";
+import { WebhooksPanel } from "./WebhooksPanel";
 
 export {
   groupOf,
@@ -60,6 +62,8 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
+  "webhooks/configuration": WebhooksPanel,
+  "webhooks/deliveries": WebhookDeliveriesPanel,
   "watch-folder": WatchFolderPanel,
   backup: BackupPanel,
 };

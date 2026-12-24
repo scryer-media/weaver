@@ -98,10 +98,11 @@ value or a secret.
 | `WEBHOOK_ROUTE_UNKNOWN` | The feed whose route was named is gone, or `feedId` does not go with `kind` | Pick one `WebhookOptions` lists. |
 | `WEBHOOK_ADDRESS_INVALID` | Not an http or https address, or a template stands in its host | Fix the address. Facts go past the host only. |
 | `WEBHOOK_TEMPLATE_INVALID` | `field` has `code` at byte `offset`, with `limit`, `filter` or `name` where one goes with it | Fix it, and check with `PreviewWebhookTemplate`. |
-| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: none is stored under that name, so give one. Else fix the name or value. |
+| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: its value is blank, or left out with none stored under that name, so give one. Else fix the name or value. |
 | `WEBHOOK_USERNAME_INVALID` | The user name holds a colon or a control character | Ask for another. |
 | `WEBHOOK_BASIC_LENGTH` | `field` is over `limit` bytes | Ask for a shorter one. |
-| `WEBHOOK_SECRET_LENGTH` | The signing secret is not `minimum` to `maximum` bytes | Ask for another. |
+| `WEBHOOK_SECRET_LENGTH` | The signing secret decodes to fewer than `minimum` or more than `maximum` bytes | Ask for another, or make one with `NewWebhookSecret`. |
+| `WEBHOOK_SECRET_NOT_BASE64` | The signing secret, past `whsec_` where it has that, is not base64 | Ask for it again, copied whole, or make one with `NewWebhookSecret`. |
 | `WEBHOOK_KEY_NOT_KEPT` | Weaver holds its encryption key in memory only | The operator configures a key store or sets `WEAVER_ENCRYPTION_KEY`. |
 
 `FEED_ROUTE_IN_USE` refuses to delete an RSS feed while `webhook` is sent on

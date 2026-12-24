@@ -106,3 +106,51 @@ test("the search heads the I2P page's matches with its group", () => {
   assert.equal(groupOf("/settings/torrents/i2p"), "torrents");
   assert.equal(groupOf("/settings/categories"), null);
 });
+
+test("Webhooks is a section of its own, tagged beta, with its list and its deliveries", () => {
+  const rail = settingsRail(key, 0, availablePanels(PANEL_ENTRIES, false));
+  const rows = rail.filter((row) => groupOf(row.to) === "webhooks");
+  assert.equal(rows.length, 1);
+  assert.deepEqual(
+    {
+      to: rows[0].to,
+      label: rows[0].label,
+      icon: rows[0].icon,
+      children: rows[0].children?.map(({ to, label }) => ({ to, label })),
+    },
+    {
+      to: "/settings/webhooks/configuration",
+      label: "next.webhooks.title",
+      icon: "webhooks",
+      children: [
+        {
+          to: "/settings/webhooks/configuration",
+          label: "next.settings.panel.scriptsConfiguration",
+        },
+        {
+          to: "/settings/webhooks/deliveries",
+          label: "next.webhooks.deliveries",
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    PANEL_ENTRIES.filter((panel: PanelEntry) => panel.group === "webhooks").map(
+      (panel) => panel.tag,
+    ),
+    ["beta", "beta"],
+  );
+});
+
+test("the webhooks panels are listed right after Scripts, and their section's address opens the list", () => {
+  const slugs = PANEL_ENTRIES.map((panel: PanelEntry) => panel.slug);
+  const after = slugs.indexOf("scripts/runs") + 1;
+  assert.deepEqual(slugs.slice(after, after + 2), [
+    "webhooks/configuration",
+    "webhooks/deliveries",
+  ]);
+  assert.deepEqual(
+    SETTINGS_MOVED.filter(([from]) => from === "webhooks"),
+    [["webhooks", "webhooks/configuration"]],
+  );
+});

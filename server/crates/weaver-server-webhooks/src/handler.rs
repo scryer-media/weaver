@@ -14,8 +14,8 @@ use weaver_server_postproc::post_processing::deliveries::{
 };
 use weaver_server_postproc::post_processing::facts::{EventFacts, EventMessage};
 use weaver_server_postproc::post_processing::handlers::{
-    CallPayload, ClaimedCall, ClaimedWork, EventHandler, HandlerFuture, HandlerKind, HandlerTarget,
-    RaisedEvent, Retry, RunEnd, WebhookId, queue_now_ms,
+    CallPayload, ClaimedCall, ClaimedWork, DeliveryId, EventHandler, HandlerFuture, HandlerKind,
+    HandlerTarget, RaisedEvent, Retry, RunEnd, WebhookId, queue_now_ms,
 };
 use weaver_server_postproc::post_processing::model::{QueueEvent, ScriptEventLabel};
 
@@ -76,11 +76,11 @@ fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-// An id for what has no run.
-pub(crate) fn random_id() -> Result<String, StateError> {
+// Tells the log's rows of dropped events apart: they were never queued, so
+// they have no delivery id.
+fn random_id() -> Result<String, StateError> {
     let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| StateError::Io(std::io::Error::other(error.to_string())))?;
+    getrandom::fill(&mut bytes).map_err(StateError::NoRandomBytes)?;
     Ok(format!("{:016x}", u64::from_be_bytes(bytes)))
 }
 
@@ -136,7 +136,6 @@ impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
             return Ok(());
         };
         self.db.record_delivery(&DeliveryResult {
-            // It was given no run, so it goes by when it was dropped.
             id: format!("webhook-dropped-{}-{}", webhook.0, random_id()?),
             webhook,
             name,
@@ -159,6 +158,7 @@ impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
         let (db, proxies) = (self.db.clone(), self.proxies.clone());
         Box::pin(async move {
             let ClaimedWork::Delivery {
+                id,
                 webhook,
                 facts,
                 attempts,
@@ -168,7 +168,7 @@ impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
                 return Ok(RunEnd::Finished);
             };
             let owed = Owed {
-                run_id: call.run_id,
+                id,
                 job_id: call.job_id,
                 event: call.event,
                 facts,
@@ -182,7 +182,7 @@ impl<D: PostprocDatabase> EventHandler for WebhookHandler<D> {
 
 // One event owed to a webhook.
 struct Owed {
-    run_id: String,
+    id: DeliveryId,
     job_id: Option<u64>,
     event: QueueEvent,
     facts: Vec<u8>,
@@ -225,7 +225,7 @@ async fn deliver<D: PostprocDatabase>(
     let message = EventMessage {
         event: owed.event,
         raised_at_ms: owed.raised_at_ms,
-        delivery_id: &owed.run_id,
+        delivery_id: owed.id.as_str(),
         facts: &told,
     };
     let (tried, took) = send(&proxies, &webhook, &message, now_ms).await;
@@ -291,7 +291,7 @@ async fn end<D: PostprocDatabase>(
         );
     }
     let result = DeliveryResult {
-        id: owed.run_id,
+        id: owed.id.as_str().into(),
         webhook: webhook.id,
         name: webhook.name,
         job_id: owed.job_id,

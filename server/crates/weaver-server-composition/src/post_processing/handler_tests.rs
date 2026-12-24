@@ -49,6 +49,7 @@ struct Told {
     attempts: u32,
     at: i64,
     run_id: String,
+    id: DeliveryId,
 }
 
 #[derive(Default)]
@@ -110,6 +111,7 @@ impl EventHandler for RecordingHandler {
         let at = *self.now.lock().unwrap();
         Box::pin(async move {
             let ClaimedWork::Delivery {
+                id,
                 webhook,
                 facts,
                 attempts,
@@ -126,6 +128,7 @@ impl EventHandler for RecordingHandler {
                 attempts,
                 at,
                 run_id: call.run_id,
+                id,
             });
             recorded
                 .ends
@@ -420,11 +423,29 @@ async fn a_waiting_webhook_keeps_its_order_and_delays_no_other() {
         .told
         .iter()
         .filter(|told| told.webhook == 1 && told.event == QueueEvent::RouteDown)
-        .map(|told| told.run_id.as_str())
+        .map(|told| told.id.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ids.len(), 1);
     drop(recorded);
     assert!(rig.rows().is_empty());
+}
+
+// The count runs are named by starts again after a restore. What a receiver
+// is told does not repeat with it.
+#[tokio::test]
+async fn a_delivery_id_does_not_come_again_when_the_count_does() {
+    let rig = Rig::new(vec![vec![QueueEvent::RouteDown]], None);
+    for _ in 0..2 {
+        rig.sql("UPDATE script_output_state SET next_seq = 0", vec![]);
+        raise_queue_event(&rig.db, event(None, QueueEvent::RouteDown)).unwrap();
+        drain_queue(rig.db.clone()).await.unwrap();
+    }
+    let recorded = rig.recorded.lock().unwrap();
+    let [first, second] = recorded.told.as_slice() else {
+        panic!("each raise is told once");
+    };
+    assert_eq!(first.run_id, second.run_id);
+    assert_ne!(first.id, second.id);
 }
 
 // A handler that breaks keeps the event for a later try, without counting it.

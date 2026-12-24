@@ -4491,6 +4491,131 @@ export const nextHu: LocaleDictionary = {
     "A szabályok nem érhetők el ezen a kiszolgálón.",
   "next.rules.health.FAILING": "Hibás",
   "next.settings.panel.rules": "Szabályok",
+  "next.webhooks.title": "Webhooks",
+  "next.webhooks.deliveries": "Deliveries",
+  "next.webhooks.add": "Add webhook",
+  "next.webhooks.edit": "Edit webhook",
+  "next.webhooks.remove": "Remove webhook",
+  "next.webhooks.removeConfirm": "Remove {{name}}?",
+  "next.webhooks.empty": "No webhooks.",
+  "next.webhooks.events": "Events",
+  "next.webhooks.eventGroup.jobs": "Jobs",
+  "next.webhooks.eventGroup.usenet": "Usenet",
+  "next.webhooks.eventGroup.torrents": "Torrents",
+  "next.webhooks.eventGroup.quota": "Quota",
+  "next.webhooks.eventGroup.routes": "Routes",
+  "next.webhooks.lastDelivery": "Last delivery",
+  "next.webhooks.method": "Method",
+  "next.webhooks.addressSealed": "The stored address cannot be read.",
+  "next.webhooks.notFound": "This webhook no longer exists.",
+  "next.webhooks.body": "Body",
+  "next.webhooks.bodyTemplate": "Template",
+  "next.webhooks.contentType": "Content type",
+  "next.webhooks.contentType.JSON": "JSON",
+  "next.webhooks.contentType.FORM": "Form",
+  "next.webhooks.contentType.TEXT": "Plain text",
+  "next.webhooks.headers": "Headers",
+  "next.webhooks.headerName": "Header name",
+  "next.webhooks.headerValue": "Header value",
+  "next.webhooks.addHeader": "Add header",
+  "next.webhooks.signingSecret": "Signing secret",
+  "next.webhooks.generateSecret": "Generate",
+  "next.webhooks.showSecret": "Show secret",
+  "next.webhooks.hideSecret": "Hide secret",
+  "next.webhooks.copySecret": "Copy secret",
+  "next.webhooks.facts": "Facts",
+  "next.webhooks.factList": "List",
+  "next.webhooks.factSomeEvents": "Some events",
+  "next.webhooks.sampleEvent": "Sample event",
+  "next.webhooks.send": "Send test",
+  "next.webhooks.sending": "Sending…",
+  "next.webhooks.sendAgain": "Send again",
+  "next.webhooks.webhook": "Webhook",
+  "next.webhooks.event": "Event",
+  "next.webhooks.httpStatus": "HTTP status",
+  "next.webhooks.noDeliveries": "No deliveries.",
+  "next.webhooks.outcome.WAITING_FOR_ROUTE": "Waiting for route",
+  "next.webhooks.outcome.RETRYING": "Retrying",
+  "next.webhooks.outcome.DROPPED": "Dropped",
+  "next.webhooks.failure.HTTP_STATUS": "HTTP {{status}}",
+  "next.webhooks.failure.BAD_ADDRESS": "Address not valid",
+  "next.webhooks.failure.MESSAGE_TOO_LONG": "Message too long",
+  "next.webhooks.failure.SECRET_SEALED": "Stored secret cannot be read",
+  "next.webhooks.failure.QUEUE_FULL": "Too many deliveries waiting",
+  "next.webhooks.failure.EXPIRED": "Not delivered in time",
+  "next.webhooks.failure.INTERNAL": "Message could not be written",
+  "next.webhooks.template.TOO_LONG":
+    "The template is longer than {{limit}} bytes.",
+  "next.webhooks.template.TOO_MANY_TOKENS":
+    "The template has more than {{limit}} facts.",
+  "next.webhooks.template.TOO_MANY_FILTERS":
+    "This fact has more than {{limit}} filters.",
+  "next.webhooks.template.UNMATCHED_OPEN": "This brace is not closed.",
+  "next.webhooks.template.UNMATCHED_CLOSE": "This brace closes nothing.",
+  "next.webhooks.template.EMPTY_NAME": "The fact name is missing.",
+  "next.webhooks.template.BAD_PADDING": "The padding is not a number.",
+  "next.webhooks.template.PADDING_TOO_WIDE":
+    "The padding is wider than {{limit}}.",
+  "next.webhooks.template.UNKNOWN_FILTER": "Unknown filter.",
+  "next.webhooks.template.BAD_FILTER_ARGUMENT":
+    "The value for {{filter}} is not valid.",
+  "next.webhooks.template.FILTER_ARGUMENT_TOO_LARGE":
+    "{{filter}} takes at most {{limit}}.",
+  "next.webhooks.template.JSON_LIST_NOT_LAST":
+    "json_list must be the last filter.",
+  "next.webhooks.template.BAD_GUARD":
+    "The optional group needs a fact name before the colon.",
+  "next.webhooks.template.NESTED_GROUP":
+    "An optional group cannot hold another.",
+  "next.webhooks.template.GROUP_ALTERNATIVE":
+    "An optional group cannot have an alternative.",
+  "next.webhooks.template.UNKNOWN_NAME": "Unknown fact: {{name}}",
+  "next.webhooks.template.PADDING_ON_LIST": "A list cannot be padded.",
+  "next.webhooks.template.LIST_FILTER_ON_TEXT":
+    "{{filter}} works on lists only.",
+  "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
+    "json_list works in JSON only.",
+  "next.webhooks.header.EMPTY_NAME": "Enter a header name.",
+  "next.webhooks.header.NAME_TOO_LONG":
+    "The header name is longer than {{limit}} bytes.",
+  "next.webhooks.header.NAME_LINE_BREAK": "The header name has a line break.",
+  "next.webhooks.header.NAME_NOT_TOKEN":
+    "The header name has a character that is not allowed.",
+  "next.webhooks.header.SET_BY_SENDER": "Weaver sets this header.",
+  "next.webhooks.header.VALUE_TOO_LONG":
+    "The header value is longer than {{limit}} bytes.",
+  "next.webhooks.header.VALUE_LINE_BREAK": "The header value has a line break.",
+  "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII":
+    "The header value has a character that is not allowed.",
+  "next.webhooks.header.DUPLICATE": "This header is listed twice.",
+  "next.webhooks.header.TOO_MANY":
+    "A webhook can have at most {{limit}} headers.",
+  "next.webhooks.header.VALUE_MISSING": "Enter a header value.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "The webhook {{webhook}} uses this feed's route.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "There can be at most {{limit}} webhooks.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
+  "next.refusal.WEBHOOK_NAME_LENGTH":
+    "The name is longer than {{limit}} characters.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Enter a valid HTTP or HTTPS address.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "The user name cannot hold a colon or a control character.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "The user name or password is longer than {{limit}} bytes.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Write the signing secret in base64, with or without whsec_ ahead of it.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",
   "next.oauth.apps": "Csatlakoztatott alkalmazások",
   "next.oauth.empty": "Nincs csatlakoztatott alkalmazás.",
