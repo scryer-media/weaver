@@ -7,6 +7,7 @@ use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
+use crate::auth::guards::DeviceGuard;
 use crate::auth::oidc::{self, OidcProviderInput, OidcProviderTest, OidcSettings};
 use crate::auth::types::{ApiKey, ApiKeyScope, CreateApiKeyResult};
 use crate::auth::{
@@ -589,6 +590,41 @@ impl AuthMutation {
     #[graphql(guard = "FreshAdminGuard")]
     async fn revoke_oauth_app(&self, ctx: &Context<'_>, grant_id: i64) -> Result<bool> {
         crate::auth::oauth::revoke(ctx, grant_id).await
+    }
+
+    /// Allow other devices to use the server the Android app runs, or refuse
+    /// them. Refusing applies at once; the server listens for them, or stops,
+    /// at the next start. Paired devices are kept either way.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn set_other_devices(
+        &self,
+        ctx: &Context<'_>,
+        enabled: bool,
+    ) -> Result<crate::auth::other_devices::OtherDevices> {
+        crate::auth::other_devices::set(ctx, enabled).await
+    }
+
+    /// Remove a paired device. Its access ends at once. False when there was
+    /// no such device.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn remove_paired_device(&self, ctx: &Context<'_>, id: i64) -> Result<bool> {
+        crate::auth::other_devices::remove(ctx, id).await
+    }
+
+    /// Show a pairing code: the one that still works, or a new one. Only the
+    /// app that runs Weaver may ask, and only while other devices are allowed.
+    #[graphql(guard = "DeviceGuard")]
+    async fn open_pairing(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<crate::auth::other_devices::PairingState> {
+        crate::auth::other_devices::open_pairing(ctx)
+    }
+
+    /// Discard the pairing code on show.
+    #[graphql(guard = "DeviceGuard")]
+    async fn close_pairing(&self, ctx: &Context<'_>) -> Result<bool> {
+        crate::auth::other_devices::close_pairing(ctx)
     }
 
     /// Remove the sign-in provider and end every session it signed in. False

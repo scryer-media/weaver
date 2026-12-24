@@ -23,6 +23,7 @@ import { KeyValueRow } from "../../../components/chrome";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { DangerButton, SecondaryButton } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { formatDate } from "../../../data/format";
 import { aroundSlot } from "../../../i18n/labels";
 import { settingsIds, testIds } from "@/next/testids";
@@ -337,6 +338,8 @@ export function BackupPanel() {
   const [backupGeneration, setBackupGeneration] = useState(0);
   const createAction = useBackupAdminAction();
 
+  // The TV has no files to restore from, and nowhere to keep a download.
+  const files = !onTv();
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
 
@@ -672,13 +675,15 @@ export function BackupPanel() {
           ),
         }
       : null,
-    {
-      kind: "section",
-      id: "restore",
-      title: t("next.backup.restore"),
-      note: t("next.backup.restoreNote"),
-      fields: restoreFields,
-    },
+    files
+      ? {
+          kind: "section",
+          id: "restore",
+          title: t("next.backup.restore"),
+          note: t("next.backup.restoreNote"),
+          fields: restoreFields,
+        }
+      : null,
     manifest
       ? {
           kind: "custom",
@@ -829,14 +834,16 @@ export function BackupPanel() {
   return (
     <>
       <PanelControls>
-        <SecondaryButton
-          icon="downloadFile"
-          disabled={busy || status?.busy || !password.trim() || mismatch}
-          onClick={() => void download()}
-          testId={settingsIds.backupDownload}
-        >
-          {t("next.backup.download")}
-        </SecondaryButton>
+        {files ? (
+          <SecondaryButton
+            icon="downloadFile"
+            disabled={busy || status?.busy || !password.trim() || mismatch}
+            onClick={() => void download()}
+            testId={settingsIds.backupDownload}
+          >
+            {t("next.backup.download")}
+          </SecondaryButton>
+        ) : null}
         <SecondaryButton
           testId={settingsIds.backupCreate}
           icon="add"

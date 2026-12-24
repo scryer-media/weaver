@@ -154,3 +154,14 @@ test("the webhooks panels are listed right after Scripts, and their section's ad
     [["webhooks", "webhooks/configuration"]],
   );
 });
+
+test("Devices and apps is a panel of the TV app alone", () => {
+  const slugs = (tv: boolean) =>
+    availablePanels(PANEL_ENTRIES, true, tv).map((panel) => panel.slug);
+  assert.equal(slugs(false).includes("devices"), false);
+  assert.equal(slugs(true).includes("devices"), true);
+  assert.deepEqual(
+    slugs(true).filter((slug) => slug !== "devices"),
+    slugs(false),
+  );
+});

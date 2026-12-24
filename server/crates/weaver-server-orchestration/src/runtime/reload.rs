@@ -173,7 +173,7 @@ pub async fn rebuild_nntp_from_config(
         &proxy_runtime,
         &transfer_registry,
         weaver_nntp::connection::NntpBufferProfile::adaptive(
-            memory.cgroup_limit.unwrap_or(memory.available_bytes),
+            weaver_server_base::runtime::memory_plan::nntp_sizing_memory_bytes(&memory),
             configured_servers
                 .iter()
                 .filter(|server| server.active)

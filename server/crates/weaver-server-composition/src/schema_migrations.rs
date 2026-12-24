@@ -768,6 +768,52 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // A paired device is found by its token's hash through an index, and one
+    // token names one device.
+    #[tokio::test]
+    async fn the_paired_devices_migration_indexes_its_lookup() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("Devices paired"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let insert = "INSERT INTO paired_devices (token_hash, platform, paired_at, last_seen_at)
+                      VALUES (x'01', 'mac', 1, 1)";
+        sqlx::query(insert).execute(&pool).await.unwrap();
+        assert!(sqlx::query(insert).execute(&pool).await.is_err());
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT id FROM paired_devices WHERE token_hash = x'01'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter().all(|(.., step)| step.starts_with("SEARCH")),
+            "{plan:?}"
+        );
+    }
+
     // Every lookup of the OAuth tables goes through an index, and what belongs
     // to an app or a link goes with it.
     #[tokio::test]
@@ -1827,7 +1873,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 194);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 195);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

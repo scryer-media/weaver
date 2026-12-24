@@ -14,6 +14,8 @@ import {
   oidcStartUrl,
   takeOidcReasonFromPage,
 } from "@/lib/oidc";
+import { tvSafe } from "@/lib/tv-safe-area";
+import { cn } from "@/lib/utils";
 import {
   PrimaryButton,
   SecondaryButton,
@@ -69,7 +71,12 @@ export default function LoginPage() {
     );
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg">
+    <div
+      className={cn(
+        "flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg",
+        tvSafe("screen"),
+      )}
+    >
       <div className="flex w-full max-w-[340px] flex-col items-stretch gap-8">
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
 

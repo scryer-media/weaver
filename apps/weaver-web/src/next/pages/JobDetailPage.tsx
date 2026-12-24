@@ -24,6 +24,9 @@ import {
   JOB_OUTPUT_FILES_PAGE_QUERY,
   JOB_OUTPUT_FILES_QUERY,
   JOB_QUERY,
+  TV_JOB_QUERY,
+  TV_JOB_UPDATES_SUBSCRIPTION,
+  UPDATE_JOBS_MUTATION,
   PAUSE_JOB_MUTATION,
   RECHECK_TORRENT_MUTATION,
   REDOWNLOAD_JOB_MUTATION,
@@ -115,6 +118,7 @@ import {
   PhoneBackButton,
   PhoneIconButton,
   PhoneTopBar,
+  usePhoneBack,
 } from "../shell/PhoneShell";
 import { usePhone } from "../components/use-phone";
 import { useTouchLayout } from "../components/use-touch-layout";
@@ -130,7 +134,7 @@ import {
   prependOlder,
   showsMore,
 } from "../data/list-pages";
-import { jobIds, testIds, torrentIds } from "@/next/testids";
+import { jobIds, testIds, torrentIds, tvIds } from "@/next/testids";
 import { SupportReportActions } from "../features/SupportReportActions";
 import {
   FilesMissingDialog,
@@ -143,6 +147,10 @@ import {
   useJobSupportReport,
 } from "../data/support-report";
 import { TorrentDetail, useTorrent } from "../features/torrents/TorrentDetail";
+import { onTv } from "../components/tv";
+import { TvAction, TvEmpty } from "../components/tv-page";
+import { TvJobDetail, TvJobFrame } from "./TvJobDetail";
+import { tvView } from "./tv-job-view";
 import { TorrentRemoveDialog } from "../features/torrents/TorrentRemoveDialog";
 import { DownloadSummaryPanel } from "../components/DownloadSummary";
 import { JobRouteFlow } from "../features/networking/JobRouteFlow";
@@ -508,6 +516,9 @@ export function JobDetail({
   const touch = useTouchLayout();
   // A tablet's header holds the title and the two main actions.
   const tablet = touch && !phone;
+  // The TV app's own page: fewer figures, and actions for a remote.
+  const tv = onTv();
+  const goBack = usePhoneBack();
   const navigate = useNavigate();
   const location = useLocation();
   const active = useRef(false);
@@ -524,7 +535,7 @@ export function JobDetail({
   const [{ data, fetching }, refetch] = useQuery<{
     jobDetailSnapshot: JobSnapshot | null;
   }>({
-    query: JOB_QUERY,
+    query: tv ? TV_JOB_QUERY : JOB_QUERY,
     variables,
     pause: !Number.isFinite(jobId),
   });
@@ -532,7 +543,7 @@ export function JobDetail({
   // starts again and its first push is the job as it is now.
   const visible = usePageVisible();
   const [{ data: live }] = useSubscription<{ jobDetailUpdates: JobSnapshot }>({
-    query: JOB_DETAIL_UPDATES_SUBSCRIPTION,
+    query: tv ? TV_JOB_UPDATES_SUBSCRIPTION : JOB_DETAIL_UPDATES_SUBSCRIPTION,
     variables,
     pause: connection.isDisconnected || !Number.isFinite(jobId) || !visible,
   });
@@ -567,6 +578,7 @@ export function JobDetail({
   const [, forgetDuplicateIdentity] = useMutation(
     FORGET_DUPLICATE_IDENTITY_MUTATION,
   );
+  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
   const [, pauseJob] = useMutation(PAUSE_JOB_MUTATION);
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [, cancelJob] = useMutation(CANCEL_JOB_MUTATION);
@@ -649,7 +661,7 @@ export function JobDetail({
   }>({
     query: DUPLICATE_SNAPSHOT_QUERY,
     variables,
-    pause: !Number.isFinite(jobId) || !usenet,
+    pause: !Number.isFinite(jobId) || !usenet || tv,
   });
   const stateKey = torrentStateLabelKey(torrent?.state);
   // The output folder fills in as the job moves through post-processing and
@@ -810,6 +822,26 @@ export function JobDetail({
         ) : null}
       </header>
     ) : undefined;
+
+  if (tv && !job) {
+    const missing = !Number.isFinite(jobId) || !fetching;
+    return (
+      <TvJobFrame
+        place={location.pathname === "/history" ? "/history" : "/"}
+        kind={`#${jobId}`}
+        title={t("next.job.title")}
+      >
+        <TvEmpty>
+          {t(missing ? "next.job.missingTitle" : "next.common.loading")}
+          {missing ? (
+            <TvAction testId={tvIds.back} onClick={goBack}>
+              {t("next.firstRun.back")}
+            </TvAction>
+          ) : null}
+        </TvEmpty>
+      </TvJobFrame>
+    );
+  }
 
   if (!Number.isFinite(jobId) || (!job && !fetching)) {
     if (touch) {
@@ -1736,6 +1768,486 @@ export function JobDetail({
   // recovery set for usenet, the rate, and a torrent's upload.
   const figureCount = 1 + (usenet ? 2 : 0) + (isTorrent ? 2 : 1);
 
+  /** What the actions ask, whatever draws them. */
+  const dialogs = (
+    <>
+      {(["delete", "deleteAll"] as const).map((kind) => {
+        const deleteFiles = kind === "deleteAll";
+        const title = deleteFiles
+          ? t("next.job.deleteAllTitle")
+          : t("next.job.deleteTitle");
+        return (
+          <ConfirmDialog
+            key={kind}
+            open={confirm === kind}
+            title={title}
+            note={job.displayTitle || job.name}
+            busy={busy}
+            confirmLabel={
+              deleteFiles ? t("action.delete") : t("next.job.deleteSaveFiles")
+            }
+            solid={deleteFiles}
+            body={
+              deleteFiles
+                ? t("next.job.deleteAllBody")
+                : t("next.job.deleteBody")
+            }
+            onDismiss={() => setConfirm(null)}
+            onConfirm={() => {
+              setConfirm(null);
+              void run(t("next.job.report.removed"), async () => {
+                const result = await acceptHistoryDelete({
+                  input: { mode: "IDS", ids: [job.id], deleteFiles },
+                });
+                if (!result.error && active.current) {
+                  if (onGone) onGone();
+                  else navigate("/history");
+                }
+                return result;
+              });
+            }}
+          />
+        );
+      })}
+
+      <ConfirmDialog
+        open={confirm === "archive"}
+        testId={testIds.dialog("archiveHistory")}
+        title={t("next.historyArchive.title")}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        confirmLabel={t("next.historyArchive.action")}
+        body={t("next.historyArchive.jobBody")}
+        onDismiss={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          void archiveEntry();
+        }}
+      />
+
+      {retryAction ? (
+        <ArchivePasswordDialog
+          title={t(
+            retryAction === "redownload"
+              ? "next.completed.redownload"
+              : retryAction === "retryNoLimit"
+                ? "next.job.retryNoLimit"
+                : "next.job.reprocess",
+          )}
+          busy={busy}
+          onDismiss={() => setRetryAction(null)}
+          onConfirm={(password) => {
+            setRetryAction(null);
+            void run(
+              t(
+                retryAction === "redownload"
+                  ? "next.job.report.requeued"
+                  : "next.job.report.reprocessing",
+              ),
+              () =>
+                retryAction === "redownload"
+                  ? redownloadJob({ id: job.id, password })
+                  : reprocessJob({
+                      id: job.id,
+                      password,
+                      noMemoryLimit: retryAction === "retryNoLimit",
+                    }),
+            );
+          }}
+        />
+      ) : null}
+      <ConfirmDialog
+        open={confirm === "cancel"}
+        title={t("next.job.cancelTitle")}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        confirmLabel={t("next.job.cancelTitle")}
+        body={t("next.job.cancelBody")}
+        onDismiss={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          void run(t("next.job.report.cancelled"), () =>
+            cancelJob({ id: job.id }),
+          );
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirm === "forget"}
+        title={t("next.job.forgetIdentity")}
+        note={duplicate?.normalizedName ?? undefined}
+        busy={busy}
+        confirmLabel={t("next.job.forgetIdentity")}
+        body={t("next.job.forgetBody")}
+        onDismiss={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          void run(t("next.job.report.forgotten"), async () => {
+            const result = await forgetDuplicateIdentity({ id: job.id });
+            void refetchDuplicate({ requestPolicy: "network-only" });
+            return result;
+          });
+        }}
+      />
+      <FilesMissingDialog
+        open={confirm === "filesMissing"}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        onDismiss={() => setConfirm(null)}
+        onRecheck={() => {
+          setConfirm(null);
+          void run(t("next.torrent.rechecking"), () =>
+            recheckTorrent({ id: job.id }),
+          );
+        }}
+        other={{
+          label: t("next.torrent.move"),
+          onConfirm: () => {
+            setConfirm(null);
+            setTorrentEdit({ kind: "move", value: torrent?.savePath ?? "" });
+          },
+        }}
+      />
+      <ConfirmDialog
+        open={confirm === "recheck"}
+        title={t("next.torrent.recheck")}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        confirmLabel={t("next.torrent.recheck")}
+        body={t("next.torrent.recheckBody")}
+        onDismiss={() => setConfirm(null)}
+        onConfirm={() => {
+          setConfirm(null);
+          void run(t("next.torrent.rechecking"), () =>
+            recheckTorrent({ id: job.id }),
+          );
+        }}
+      />
+      <RecordEditor
+        open={torrentEdit !== null}
+        title={
+          torrentEdit?.kind === "move"
+            ? t("next.torrent.move")
+            : t("next.categories.category")
+        }
+        note={job.displayTitle || job.name}
+        busy={busy}
+        saveDisabled={
+          torrentEdit?.kind === "move" && torrentEdit.value.trim() === ""
+        }
+        sections={
+          torrentEdit === null
+            ? []
+            : [
+                {
+                  id: torrentEdit.kind,
+                  title:
+                    torrentEdit.kind === "move"
+                      ? t("next.torrent.savePath")
+                      : t("next.categories.category"),
+                  fields: [
+                    torrentEdit.kind === "move"
+                      ? {
+                          id: "location",
+                          label: t("next.torrent.savePath"),
+                          control: {
+                            kind: "path" as const,
+                            value: torrentEdit.value,
+                            onChange: (value: string) =>
+                              setTorrentEdit({ kind: "move", value }),
+                          },
+                        }
+                      : {
+                          id: "category",
+                          label: t("next.categories.category"),
+                          control: {
+                            kind: "select" as const,
+                            value: torrentEdit.value,
+                            options: [
+                              {
+                                value: "",
+                                label: t("next.torrent.noCategory"),
+                              },
+                              ...categories.map((category) => ({
+                                value: category.name,
+                                label: category.name,
+                              })),
+                            ],
+                            onChange: (value: string) =>
+                              setTorrentEdit({ kind: "category", value }),
+                          },
+                        },
+                  ],
+                },
+              ]
+        }
+        onDismiss={() => setTorrentEdit(null)}
+        onSave={() => {
+          if (torrentEdit === null) return;
+          const { kind, value } = torrentEdit;
+          setTorrentEdit(null);
+          void run(
+            kind === "move"
+              ? t("next.torrent.moved")
+              : t("next.torrent.categoryChanged"),
+            () =>
+              kind === "move"
+                ? setTorrentLocation({ id: job.id, path: value.trim() })
+                : setTorrentCategory(job.id, value),
+          );
+        }}
+      />
+      <RecordEditor
+        open={renaming !== null}
+        title={t("next.torrent.rename")}
+        note={job.displayTitle || job.name}
+        busy={busy}
+        saveDisabled={
+          renaming === null ||
+          renaming.name.trim() === "" ||
+          (torrent?.rootFolder != null && renaming.folder.trim() === "")
+        }
+        extraActions={
+          <SecondaryButton
+            testId={torrentIds.restoreName}
+            disabled={
+              renaming === null ||
+              torrent === null ||
+              renaming.name === torrent.originalName
+            }
+            onClick={() =>
+              setRenaming((draft) =>
+                draft && torrent
+                  ? { ...draft, name: torrent.originalName }
+                  : draft,
+              )
+            }
+            className="mr-auto"
+          >
+            {t("next.torrent.useOriginalName")}
+          </SecondaryButton>
+        }
+        sections={
+          renaming === null || torrent === null
+            ? []
+            : [
+                {
+                  id: "rename",
+                  title: t("next.torrent.rename"),
+                  fields: [
+                    {
+                      id: "name",
+                      label: t("table.name"),
+                      help: t("next.torrent.nameHelp"),
+                      under:
+                        renaming.name.trim() === torrent.originalName
+                          ? undefined
+                          : t("next.torrent.originalName", {
+                              name: torrent.originalName,
+                            }),
+                      control: {
+                        kind: "text" as const,
+                        value: renaming.name,
+                        onChange: (name: string) =>
+                          setRenaming((draft) =>
+                            draft ? { ...draft, name } : draft,
+                          ),
+                      },
+                    },
+                    ...(torrent.rootFolder === null
+                      ? []
+                      : [
+                          {
+                            id: "folder",
+                            label: t("next.torrent.folder"),
+                            help: t("next.torrent.folderHelp"),
+                            control: {
+                              kind: "text" as const,
+                              value: renaming.folder,
+                              mono: true,
+                              onChange: (folder: string) =>
+                                setRenaming((draft) =>
+                                  draft ? { ...draft, folder } : draft,
+                                ),
+                            },
+                          },
+                        ]),
+                  ],
+                },
+              ]
+        }
+        onDismiss={() => setRenaming(null)}
+        onSave={() => {
+          if (renaming === null || torrent === null) return;
+          const name = renaming.name.trim();
+          const folder = renaming.folder.trim();
+          const { name: shown, rootFolder } = torrent;
+          setRenaming(null);
+          void run(t("next.torrent.renamed"), async () => {
+            if (name !== shown) {
+              const result = await renameTorrent({ id: job.id, name });
+              if (result.error) return result;
+            }
+            if (rootFolder !== null && folder !== rootFolder) {
+              return renameTorrentRootFolder({ id: job.id, name: folder });
+            }
+            return {};
+          });
+        }}
+      />
+      <TorrentRemoveDialog
+        id={removingTorrent ? job.id : null}
+        name={job.displayTitle || job.name}
+        goalLeft={torrent?.seedingGoalLeft ?? null}
+        onRemoved={() => {
+          setRemovingTorrent(false);
+          if (onGone) onGone();
+          else navigate("/");
+        }}
+        onFailed={(message) => {
+          setRemovingTorrent(false);
+          setReport(message);
+        }}
+        onDismiss={() => setRemovingTorrent(false)}
+      />
+    </>
+  );
+
+  if (tv) {
+    const view = tvView({
+      t,
+      job,
+      torrent,
+      inQueue,
+      finished: !running,
+      state: {
+        label: stateKey
+          ? t(stateKey)
+          : partial
+            ? t("next.job.partial")
+            : statusLabel(progress.status),
+        color: failed || partial ? WV.error : color,
+      },
+      cause:
+        failed || partial
+          ? job.error ||
+            t(partial ? "next.job.partialReason" : "next.job.stoppedReason")
+          : null,
+      bars: progress.bars,
+      payload,
+      phase,
+      completedAt,
+      elapsedMs,
+      downloadMs,
+      repaired,
+      fileCount: fileTotal,
+      outputDir,
+      summary: snapshot?.downloadSummary ?? null,
+      actions: running
+        ? [
+            {
+              id: "pause",
+              label: t(token === "paused" ? "action.resume" : "action.pause"),
+              icon: token === "paused" ? "resume" : "pause",
+              disabled: busy,
+              onSelect: pauseResume,
+            },
+            ...stopScripts.map((action) => ({
+              ...action,
+              id: "stop-scripts",
+              icon: "stopScripts" as const,
+            })),
+            ...(torrent !== null && torrent.progress >= 1
+              ? []
+              : [
+                  {
+                    id: "top",
+                    label: t("next.inspector.topOfQueue"),
+                    icon: "topOfQueue" as const,
+                    disabled: busy,
+                    onSelect: () =>
+                      void run(t("next.inspector.topOfQueue"), () =>
+                        updateJobs({ ids: [job.id], priority: "HIGH" }),
+                      ),
+                  },
+                ]),
+            isTorrent
+              ? {
+                  id: "remove",
+                  label: t("next.common.remove"),
+                  icon: "remove",
+                  danger: true,
+                  disabled: busy,
+                  onSelect: () => setRemovingTorrent(true),
+                }
+              : {
+                  id: "cancel",
+                  label: t("next.job.cancelTitle"),
+                  icon: "cancelDownload",
+                  danger: true,
+                  disabled: busy,
+                  onSelect: () => setConfirm("cancel"),
+                },
+          ]
+        : [
+            ...(usenet && (failed || partial)
+              ? [
+                  {
+                    id: "redownload",
+                    label: t("next.completed.redownload"),
+                    icon: "redownload" as const,
+                    disabled: busy,
+                    onSelect: () => setRetryAction("redownload"),
+                  },
+                  {
+                    id: "reprocess",
+                    label: t(
+                      job.failedForMemory
+                        ? "next.job.retryNoLimit"
+                        : "next.job.reprocess",
+                    ),
+                    icon: "reprocess" as const,
+                    disabled: busy,
+                    onSelect: () =>
+                      setRetryAction(
+                        job.failedForMemory ? "retryNoLimit" : "reprocess",
+                      ),
+                  },
+                ]
+              : []),
+            {
+              id: "delete",
+              label: t("next.job.deleteTitle"),
+              icon: "remove",
+              danger: true,
+              disabled: busy,
+              onSelect: () => setConfirm("delete"),
+            },
+          ],
+    });
+    return (
+      <TvJobDetail
+        view={view}
+        torrent={inQueue ? torrent : null}
+        files={files}
+        fileTotal={fileTotal}
+        openable={!job.outputShare}
+        archived={entryArchived}
+        onMoreFiles={
+          showsMore(fileTotal, files.length, nextFilesCursor !== null) &&
+          loadingMore === null
+            ? () => void loadMoreFiles()
+            : null
+        }
+        onBack={goBack}
+        onReport={setReport}
+        note={report ?? undefined}
+        noteId={reportId}
+        dialogs={dialogs}
+      />
+    );
+  }
+
   // A tablet's header: Back where the list is not beside it, the title and
   // the state, the way to end the job and its main action, and the menu.
   const tabletBar = (
@@ -1791,7 +2303,7 @@ export function JobDetail({
       }
       afterContent={phone ? phoneStrip : undefined}
       header={
-        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 lg:pl-[22px]">
+        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 wv-rail:pl-[22px]">
           {/* Below sm the back link and the state share the drawer button's
               row and the title takes the whole line under them. */}
           <div className="flex min-w-0 flex-[1_1_260px] items-center gap-[11px] max-sm:basis-full max-sm:flex-wrap max-sm:gap-y-1">
@@ -2366,345 +2878,7 @@ export function JobDetail({
         </PanelGrid>
       </div>
 
-      {(["delete", "deleteAll"] as const).map((kind) => {
-        const deleteFiles = kind === "deleteAll";
-        const title = deleteFiles
-          ? t("next.job.deleteAllTitle")
-          : t("next.job.deleteTitle");
-        return (
-          <ConfirmDialog
-            key={kind}
-            open={confirm === kind}
-            title={title}
-            note={job.displayTitle || job.name}
-            busy={busy}
-            confirmLabel={
-              deleteFiles ? t("action.delete") : t("next.job.deleteSaveFiles")
-            }
-            solid={deleteFiles}
-            body={
-              deleteFiles
-                ? t("next.job.deleteAllBody")
-                : t("next.job.deleteBody")
-            }
-            onDismiss={() => setConfirm(null)}
-            onConfirm={() => {
-              setConfirm(null);
-              void run(t("next.job.report.removed"), async () => {
-                const result = await acceptHistoryDelete({
-                  input: { mode: "IDS", ids: [job.id], deleteFiles },
-                });
-                if (!result.error && active.current) {
-                  if (onGone) onGone();
-                  else navigate("/history");
-                }
-                return result;
-              });
-            }}
-          />
-        );
-      })}
-
-      <ConfirmDialog
-        open={confirm === "archive"}
-        testId={testIds.dialog("archiveHistory")}
-        title={t("next.historyArchive.title")}
-        note={job.displayTitle || job.name}
-        busy={busy}
-        confirmLabel={t("next.historyArchive.action")}
-        body={t("next.historyArchive.jobBody")}
-        onDismiss={() => setConfirm(null)}
-        onConfirm={() => {
-          setConfirm(null);
-          void archiveEntry();
-        }}
-      />
-
-      {retryAction ? (
-        <ArchivePasswordDialog
-          title={t(
-            retryAction === "redownload"
-              ? "next.completed.redownload"
-              : retryAction === "retryNoLimit"
-                ? "next.job.retryNoLimit"
-                : "next.job.reprocess",
-          )}
-          busy={busy}
-          onDismiss={() => setRetryAction(null)}
-          onConfirm={(password) => {
-            setRetryAction(null);
-            void run(
-              t(
-                retryAction === "redownload"
-                  ? "next.job.report.requeued"
-                  : "next.job.report.reprocessing",
-              ),
-              () =>
-                retryAction === "redownload"
-                  ? redownloadJob({ id: job.id, password })
-                  : reprocessJob({
-                      id: job.id,
-                      password,
-                      noMemoryLimit: retryAction === "retryNoLimit",
-                    }),
-            );
-          }}
-        />
-      ) : null}
-      <ConfirmDialog
-        open={confirm === "cancel"}
-        title={t("next.job.cancelTitle")}
-        note={job.displayTitle || job.name}
-        busy={busy}
-        confirmLabel={t("next.job.cancelTitle")}
-        body={t("next.job.cancelBody")}
-        onDismiss={() => setConfirm(null)}
-        onConfirm={() => {
-          setConfirm(null);
-          void run(t("next.job.report.cancelled"), () =>
-            cancelJob({ id: job.id }),
-          );
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirm === "forget"}
-        title={t("next.job.forgetIdentity")}
-        note={duplicate?.normalizedName ?? undefined}
-        busy={busy}
-        confirmLabel={t("next.job.forgetIdentity")}
-        body={t("next.job.forgetBody")}
-        onDismiss={() => setConfirm(null)}
-        onConfirm={() => {
-          setConfirm(null);
-          void run(t("next.job.report.forgotten"), async () => {
-            const result = await forgetDuplicateIdentity({ id: job.id });
-            void refetchDuplicate({ requestPolicy: "network-only" });
-            return result;
-          });
-        }}
-      />
-      <FilesMissingDialog
-        open={confirm === "filesMissing"}
-        note={job.displayTitle || job.name}
-        busy={busy}
-        onDismiss={() => setConfirm(null)}
-        onRecheck={() => {
-          setConfirm(null);
-          void run(t("next.torrent.rechecking"), () =>
-            recheckTorrent({ id: job.id }),
-          );
-        }}
-        other={{
-          label: t("next.torrent.move"),
-          onConfirm: () => {
-            setConfirm(null);
-            setTorrentEdit({ kind: "move", value: torrent?.savePath ?? "" });
-          },
-        }}
-      />
-      <ConfirmDialog
-        open={confirm === "recheck"}
-        title={t("next.torrent.recheck")}
-        note={job.displayTitle || job.name}
-        busy={busy}
-        confirmLabel={t("next.torrent.recheck")}
-        body={t("next.torrent.recheckBody")}
-        onDismiss={() => setConfirm(null)}
-        onConfirm={() => {
-          setConfirm(null);
-          void run(t("next.torrent.rechecking"), () =>
-            recheckTorrent({ id: job.id }),
-          );
-        }}
-      />
-      <RecordEditor
-        open={torrentEdit !== null}
-        title={
-          torrentEdit?.kind === "move"
-            ? t("next.torrent.move")
-            : t("next.categories.category")
-        }
-        note={job.displayTitle || job.name}
-        busy={busy}
-        saveDisabled={
-          torrentEdit?.kind === "move" && torrentEdit.value.trim() === ""
-        }
-        sections={
-          torrentEdit === null
-            ? []
-            : [
-                {
-                  id: torrentEdit.kind,
-                  title:
-                    torrentEdit.kind === "move"
-                      ? t("next.torrent.savePath")
-                      : t("next.categories.category"),
-                  fields: [
-                    torrentEdit.kind === "move"
-                      ? {
-                          id: "location",
-                          label: t("next.torrent.savePath"),
-                          control: {
-                            kind: "path" as const,
-                            value: torrentEdit.value,
-                            onChange: (value: string) =>
-                              setTorrentEdit({ kind: "move", value }),
-                          },
-                        }
-                      : {
-                          id: "category",
-                          label: t("next.categories.category"),
-                          control: {
-                            kind: "select" as const,
-                            value: torrentEdit.value,
-                            options: [
-                              {
-                                value: "",
-                                label: t("next.torrent.noCategory"),
-                              },
-                              ...categories.map((category) => ({
-                                value: category.name,
-                                label: category.name,
-                              })),
-                            ],
-                            onChange: (value: string) =>
-                              setTorrentEdit({ kind: "category", value }),
-                          },
-                        },
-                  ],
-                },
-              ]
-        }
-        onDismiss={() => setTorrentEdit(null)}
-        onSave={() => {
-          if (torrentEdit === null) return;
-          const { kind, value } = torrentEdit;
-          setTorrentEdit(null);
-          void run(
-            kind === "move"
-              ? t("next.torrent.moved")
-              : t("next.torrent.categoryChanged"),
-            () =>
-              kind === "move"
-                ? setTorrentLocation({ id: job.id, path: value.trim() })
-                : setTorrentCategory(job.id, value),
-          );
-        }}
-      />
-      <RecordEditor
-        open={renaming !== null}
-        title={t("next.torrent.rename")}
-        note={job.displayTitle || job.name}
-        busy={busy}
-        saveDisabled={
-          renaming === null ||
-          renaming.name.trim() === "" ||
-          (torrent?.rootFolder != null && renaming.folder.trim() === "")
-        }
-        extraActions={
-          <SecondaryButton
-            testId={torrentIds.restoreName}
-            disabled={
-              renaming === null ||
-              torrent === null ||
-              renaming.name === torrent.originalName
-            }
-            onClick={() =>
-              setRenaming((draft) =>
-                draft && torrent
-                  ? { ...draft, name: torrent.originalName }
-                  : draft,
-              )
-            }
-            className="mr-auto"
-          >
-            {t("next.torrent.useOriginalName")}
-          </SecondaryButton>
-        }
-        sections={
-          renaming === null || torrent === null
-            ? []
-            : [
-                {
-                  id: "rename",
-                  title: t("next.torrent.rename"),
-                  fields: [
-                    {
-                      id: "name",
-                      label: t("table.name"),
-                      help: t("next.torrent.nameHelp"),
-                      under:
-                        renaming.name.trim() === torrent.originalName
-                          ? undefined
-                          : t("next.torrent.originalName", {
-                              name: torrent.originalName,
-                            }),
-                      control: {
-                        kind: "text" as const,
-                        value: renaming.name,
-                        onChange: (name: string) =>
-                          setRenaming((draft) =>
-                            draft ? { ...draft, name } : draft,
-                          ),
-                      },
-                    },
-                    ...(torrent.rootFolder === null
-                      ? []
-                      : [
-                          {
-                            id: "folder",
-                            label: t("next.torrent.folder"),
-                            help: t("next.torrent.folderHelp"),
-                            control: {
-                              kind: "text" as const,
-                              value: renaming.folder,
-                              mono: true,
-                              onChange: (folder: string) =>
-                                setRenaming((draft) =>
-                                  draft ? { ...draft, folder } : draft,
-                                ),
-                            },
-                          },
-                        ]),
-                  ],
-                },
-              ]
-        }
-        onDismiss={() => setRenaming(null)}
-        onSave={() => {
-          if (renaming === null || torrent === null) return;
-          const name = renaming.name.trim();
-          const folder = renaming.folder.trim();
-          const { name: shown, rootFolder } = torrent;
-          setRenaming(null);
-          void run(t("next.torrent.renamed"), async () => {
-            if (name !== shown) {
-              const result = await renameTorrent({ id: job.id, name });
-              if (result.error) return result;
-            }
-            if (rootFolder !== null && folder !== rootFolder) {
-              return renameTorrentRootFolder({ id: job.id, name: folder });
-            }
-            return {};
-          });
-        }}
-      />
-      <TorrentRemoveDialog
-        id={removingTorrent ? job.id : null}
-        name={job.displayTitle || job.name}
-        goalLeft={torrent?.seedingGoalLeft ?? null}
-        onRemoved={() => {
-          setRemovingTorrent(false);
-          if (onGone) onGone();
-          else navigate("/");
-        }}
-        onFailed={(message) => {
-          setRemovingTorrent(false);
-          setReport(message);
-        }}
-        onDismiss={() => setRemovingTorrent(false)}
-      />
+      {dialogs}
     </Frame>
   );
 }

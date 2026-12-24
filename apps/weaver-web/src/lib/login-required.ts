@@ -21,7 +21,11 @@ const listeners = new Set<() => void>();
 export interface AuthStatus {
   enabled?: boolean;
   authenticated?: boolean;
+  /** This is the Android app's own window, which has nothing to sign in to. */
+  deviceSession?: boolean;
   setupRequired?: boolean;
+  /** This browser can be let in with the code the Android app shows. */
+  pairing?: boolean;
   oidc?: { displayName: string } | null;
   passwordLogin?: boolean;
 }
@@ -65,6 +69,10 @@ function loginUrl(): string {
   return new URL("api/login", document.baseURI).href;
 }
 
+function pairUrl(): string {
+  return new URL("api/pair", document.baseURI).href;
+}
+
 function noteSignInWays(next: SignInWays) {
   if (next.provider === ways.provider && next.password === ways.password) {
     return;
@@ -75,8 +83,36 @@ function noteSignInWays(next: SignInWays) {
   }
 }
 
-/** Record a status answer; only a login this browser lacks changes anything. */
+/**
+ * Whether this browser is one to pair with the Android app rather than to sign
+ * in or set up. Nothing clears it: pairing reloads the page.
+ */
+let pairingOffered = false;
+
+export function isPairingOffered(): boolean {
+  return pairingOffered;
+}
+
+export function usePairingOffered(): boolean {
+  return useSyncExternalStore(subscribe, isPairingOffered, isPairingOffered);
+}
+
+function notePairing(status: AuthStatus) {
+  if (pairingOffered || !status.pairing || status.authenticated) {
+    return;
+  }
+  pairingOffered = true;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/** Record a status answer; only access this browser lacks changes anything. */
 export function noteAuthStatus(status: AuthStatus) {
+  notePairing(status);
+  if (typeof status.deviceSession === "boolean") {
+    noteDeviceSession(status.deviceSession);
+  }
   if (typeof status.enabled === "boolean") {
     noteLoginEnabled(status.enabled);
     noteSignInWays(signInWaysOf(status, androidApp()));
@@ -116,7 +152,7 @@ export function recheckLoginRequired(): Promise<void> {
  */
 export function watchForSignOut() {
   const origin = new URL(document.baseURI).origin;
-  const ownEndpoints = new Set([authStatusUrl(), loginUrl()]);
+  const ownEndpoints = new Set([authStatusUrl(), loginUrl(), pairUrl()]);
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);
@@ -149,9 +185,36 @@ export function useLoginRequired(): boolean {
 }
 
 /**
- * Whether this server has a login at all, which is when there is something to
- * sign out of. Known before the interface mounts, from the same status answer
- * as `required`, and kept current by the security settings, which turn the
+ * Whether this page is the Android app's own window: the owner of the server
+ * on its device, with no session to sign out of and no password to be asked.
+ */
+let deviceSession = false;
+
+function noteDeviceSession(next: boolean) {
+  if (deviceSession === next) {
+    return;
+  }
+  deviceSession = next;
+  for (const listener of loginEnabledListeners) {
+    listener();
+  }
+}
+
+export function isDeviceSession(): boolean {
+  return deviceSession;
+}
+
+export function useDeviceSession(): boolean {
+  return useSyncExternalStore(
+    subscribeLoginEnabled,
+    isDeviceSession,
+    isDeviceSession,
+  );
+}
+
+/**
+ * Whether this server has a login at all. Known before the interface mounts,
+ * from the same status answer as `required`, and kept current by the security settings, which turn the
  * login on and off from inside the running page.
  */
 let loginEnabled = false;
@@ -174,12 +237,13 @@ function subscribeLoginEnabled(listener: () => void) {
   };
 }
 
-export function useLoginEnabled(): boolean {
-  return useSyncExternalStore(
-    subscribeLoginEnabled,
-    () => loginEnabled,
-    () => loginEnabled,
-  );
+/** Whether this page has something to sign out of. */
+export function canSignOut(): boolean {
+  return loginEnabled && !deviceSession;
+}
+
+export function useCanSignOut(): boolean {
+  return useSyncExternalStore(subscribeLoginEnabled, canSignOut, canSignOut);
 }
 
 /** The answer to a password sign-in while only the provider signs people in. */

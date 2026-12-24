@@ -137,6 +137,18 @@ export const settingsIds = {
   passwordChange: "security-password-change",
   signOutEverywhere: "security-sign-out-everywhere",
   appRevoke: (grantId: number) => `security-app-revoke-${grantId}`,
+
+  // Pairing another device with the Android app.
+  pairCode: "pair-code",
+  pairSubmit: "pair-submit",
+  pairSignIn: "pair-sign-in",
+  devicesAllow: "devices-allow",
+  devicesRemove: "devices-remove",
+  devicesAddress: "devices-address",
+  devicesCode: "devices-code",
+  devicesQr: "devices-qr",
+  /** A paired device or a linked app, by its id. */
+  devicesEntry: (kind: "device" | "app", id: number) => `devices-${kind}-${id}`,
   consentName: "oauth-consent-name",
   consentAllow: "oauth-consent-allow",
   consentDeny: "oauth-consent-deny",
@@ -179,6 +191,8 @@ export const settingsIds = {
   /** A proxy row's line naming the profile that finds its address, shown only when it is not System. */
   proxyDnsProfile: (proxyId: number) => `proxy-dns-profile-${proxyId}`,
   // RSS: a feed row's poll button and state cell, a rule's action cell, the seen list's clear button.
+  /** Polls every feed. */
+  rssPollAll: "rss-poll-all",
   rssFeedPoll: "rss-feed-poll",
   rssFeedState: "rss-feed-state",
   /** A rule's action cell, by the product's action value (ACCEPT, REJECT). */

@@ -5,7 +5,7 @@
 import "@/lib/setup-fragment";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, Navigate } from "react-router";
+import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { Client, CombinedError, Provider, type OperationResult } from "urql";
 import { empty, fromValue, make, mergeMap, pipe } from "wonka";
@@ -18,10 +18,17 @@ import {
 import { applyAppearance, readEntryAppearance } from "@/lib/appearance";
 import { TranslateContext } from "@/lib/context/translate-context";
 import { translateDictionary } from "@/lib/i18n";
+import { noteAuthStatus } from "@/lib/login-required";
+import type { PairedDevicePlatform, PairingAnswer } from "@/lib/pairing";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
-import { NextDataContext, type NextData } from "@/next/data/next-data";
+import {
+  NextDataContext,
+  useDnsProfileReads,
+  type NextData,
+} from "@/next/data/next-data";
+import type { QueueStateCount } from "@/next/data/queue-page";
 import { nextEn } from "@/next/i18n/en";
 import { AnalyzerPage } from "@/next/pages/AnalyzerPage";
 import { DownloadsPage } from "@/next/pages/DownloadsPage";
@@ -29,11 +36,25 @@ import { HistoryPage } from "@/next/pages/HistoryPage";
 import { JobDetailPage } from "@/next/pages/JobDetailPage";
 import { LogsPage } from "@/next/pages/LogsPage";
 import { MorePage } from "@/next/pages/MorePage";
+import PairPage from "@/next/pages/PairPage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
 import { FirstRunGate } from "@/next/features/FirstRunSetup";
+import { LinkPage } from "@/next/pages/TvLinkPage";
 import { SystemInfoPage } from "@/next/pages/SystemInfoPage";
+import { applyTvViewport } from "@/next/shell/shell-layout";
+import {
+  tvHistory,
+  tvOutputFiles,
+  tvPeers,
+  tvQueue,
+  tvSnapshot,
+  tvStateCounts,
+  tvTorrentFiles,
+  tvTorrents,
+} from "./tv-jobs";
+import { applyRss, tvNetworkFlow, tvNetworking, tvRss } from "./tv-settings";
 import "@/next/fonts.css";
 import "@/next/theme.css";
 
@@ -41,7 +62,9 @@ import "@/next/theme.css";
  * The whole interface as the Android app's WebView shows it, on synthetic
  * data: every screen under one browser router, the bridge started as the app
  * starts it, and a daemon that answers each read with an empty or small
- * result. Nothing leaves the page.
+ * result. `?tv-jobs` gives it one job of every kind, in the queue and in
+ * history, torrents included; `?tv-settings` a network and RSS feeds. Nothing
+ * leaves the page.
  */
 
 const query = new URLSearchParams(location.search);
@@ -64,6 +87,7 @@ const fixture = (
 
 applyAppearance({ ...readEntryAppearance(), progressColors: [] });
 startAndroidBridge();
+applyTvViewport();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();
   steerRemoteArrows();
@@ -71,6 +95,61 @@ if (androidApp() === "tv") {
 }
 fixture.form = androidApp();
 
+// The app's own window, as the daemon tells it, with `device` set.
+if (query.has("device"))
+  noteAuthStatus({ enabled: false, authenticated: true, deviceSession: true });
+
+// Pairing as the daemon holds it, for the test to change.
+const devices = {
+  enabled: query.has("allowed"),
+  paired: [
+    {
+      id: 7,
+      platform: "ANDROID_PHONE" as PairedDevicePlatform,
+      lastSeenAt: Date.now(),
+    },
+    {
+      id: 8,
+      platform: "MAC" as PairedDevicePlatform,
+      lastSeenAt: Date.now() - 86_400_000,
+    },
+  ],
+  apps: [
+    {
+      grantId: 3,
+      clientName: "Scryer",
+      redirectHost: "scryer.lan",
+      scope: "control",
+      linkedAt: 0,
+      lastUsedAt: 0,
+    },
+  ],
+  pairing: {
+    code: "K7P2XQ",
+    expiresAt: Date.now() + 232_000,
+    pausedUntil: null,
+  } as PairingAnswer,
+};
+Object.assign(fixture, { devices });
+const deviceMutations: Record<string, (variables: never) => unknown> = {
+  SetOtherDevices: ({ enabled }: { enabled: boolean }) => {
+    devices.enabled = enabled;
+    return { setOtherDevices: { enabled } };
+  },
+  RemovePairedDevice: ({ id }: { id: number }) => {
+    devices.paired = devices.paired.filter((device) => device.id !== id);
+    return { removePairedDevice: true };
+  },
+  RevokeOauthApp: ({ grantId }: { grantId: number }) => {
+    devices.apps = devices.apps.filter((app) => app.grantId !== grantId);
+    return { revokeOauthApp: true };
+  },
+  OpenPairing: () => ({ openPairing: { ...devices.pairing } }),
+  ClosePairing: () => ({ closePairing: true }),
+};
+
+const TV_JOBS = query.has("tv-jobs");
+const TV_SETTINGS = query.has("tv-settings");
 const JOB_COUNT = Number(query.get("jobs") ?? "6");
 const jobs: GraphqlJobData[] = Array.from(
   { length: JOB_COUNT },
@@ -101,14 +180,20 @@ const pageOf = (items: GraphqlJobData[]) => ({
   totalCount: items.length,
   categoryCounts: [],
   protocolCounts: [{ protocol: "USENET", count: items.length }],
-  stateCounts: [],
+  stateCounts: [] as QueueStateCount[],
   remainingBytes: 0,
   etaTotalBytes: 0,
   etaDownloadedBytes: 0,
   etaThrough: [],
   latestCursor: String(items.length),
 });
-let queuePage = pageOf(jobs);
+let queuePage = TV_JOBS
+  ? {
+      ...pageOf(tvQueue),
+      stateCounts: tvStateCounts,
+      remainingBytes: 2_800_000_000,
+    }
+  : pageOf(jobs);
 // Every follower of the queue hears a change the test makes, as from the daemon.
 const queueFollowers = new Set<(page: typeof queuePage) => void>();
 Object.assign(fixture, {
@@ -133,7 +218,7 @@ Object.assign(fixture, {
     ]);
     for (const follower of queueFollowers) follower(queuePage);
   },
-  appearance: (mode: "LIGHT" | "DARK") =>
+  appearance: (mode: "SYSTEM" | "LIGHT" | "DARK") =>
     applyAppearance({ ...readEntryAppearance(), mode, progressColors: [] }),
 });
 
@@ -300,10 +385,12 @@ const answers: Record<string, unknown> = {
   },
   NextHistoryPage: {
     historyPage: {
-      items: [
-        historyItem(901, "Finished.Release.2026", "COMPLETE"),
-        historyItem(902, "Broken.Release.2026", "FAILED"),
-      ],
+      items: TV_JOBS
+        ? tvHistory
+        : [
+            historyItem(901, "Finished.Release.2026", "COMPLETE"),
+            historyItem(902, "Broken.Release.2026", "FAILED"),
+          ],
       totalCount: 2,
       counts: { all: 2, success: 1, failure: 1 },
       categoryCounts: [],
@@ -336,6 +423,14 @@ const answers: Record<string, unknown> = {
   },
   FirstRunSetup: { firstRunSetup: { pending: true } },
   SaveFirstRunTorrents: { updateSettings: { torrent: { enabled: true } } },
+  get OtherDevices() {
+    return {
+      otherDevices: { enabled: devices.enabled, devices: devices.paired },
+    };
+  },
+  get OauthConnectedApps() {
+    return { oauthConnectedApps: devices.apps };
+  },
   Servers: { servers: [] },
   FirstRunConnections: { proxyProfiles: [] },
   Categories: { categories: [] },
@@ -367,6 +462,52 @@ Object.assign(fixture, {
     answers.SmbServerSearch = { smbServerSearch: smbSearch("DONE") };
   },
 });
+if (TV_SETTINGS) {
+  answers.Networking = tvNetworking;
+  answers.NetworkFlow = { networkFlow: tvNetworkFlow };
+  Object.defineProperty(answers, "RssSettings", {
+    get: tvRss,
+    configurable: true,
+  });
+}
+/** What a read of one job is answered, with `?tv-jobs`. */
+function jobAnswer(name: string, { id, jobId }: Record<string, unknown>) {
+  if (!TV_JOBS) return undefined;
+  const job = Number(id ?? jobId);
+  if (name === "TvJob" || name === "JobDetail")
+    return { jobDetailSnapshot: tvSnapshot(queuePage.items, job) };
+  if (name === "JobOutputFiles") return { jobOutputFiles: tvOutputFiles(job) };
+  if (name === "TorrentPeers")
+    return { torrent: { id: job, peerConnections: tvPeers } };
+  return undefined;
+}
+
+/** What a subscription is first told, with `?tv-jobs` or `?tv-settings`. */
+function firstUpdate(name: string, { id }: Record<string, unknown>) {
+  if (TV_SETTINGS && name === "NetworkFlowUpdates")
+    return { networkFlow: tvNetworkFlow };
+  if (!TV_JOBS) return undefined;
+  if (name === "TorrentSummaryUpdates")
+    return {
+      torrentRowUpdates: {
+        fullUpdate: true,
+        torrents: tvTorrents,
+        removedIds: [],
+      },
+    };
+  if (name === "TorrentUpdates")
+    return {
+      torrentUpdates: tvTorrents.find((torrent) => torrent.id === id) ?? null,
+    };
+  if (name === "TorrentFileUpdates") {
+    const items = tvTorrentFiles(Number(id));
+    return {
+      torrentFileUpdates: { items, totalCount: items.length, nextCursor: null },
+    };
+  }
+  return undefined;
+}
+
 /** What a change that went through leaves behind. */
 function applied(name: string, variables: Record<string, unknown>) {
   if (name === "AddSmbShare") {
@@ -398,6 +539,19 @@ const client = new Client({
           if (operation.kind === "teardown") return empty;
           if (operation.kind === "subscription")
             return make<OperationResult>((observer) => {
+              const first = firstUpdate(
+                name,
+                operation.variables as Record<string, unknown>,
+              );
+              if (first !== undefined)
+                queueMicrotask(() =>
+                  observer.next({
+                    operation,
+                    data: first,
+                    stale: false,
+                    hasNext: true,
+                  }),
+                );
               if (name !== "QueuePageUpdates") return () => {};
               const follower = (page: typeof queuePage) =>
                 observer.next({
@@ -428,7 +582,11 @@ const client = new Client({
             applied(name, operation.variables as Record<string, unknown>);
           return fromValue({
             operation,
-            data: answers[name],
+            data:
+              deviceMutations[name]?.(operation.variables as never) ??
+              applyRss(name, operation.variables) ??
+              jobAnswer(name, operation.variables as Record<string, unknown>) ??
+              answers[name],
             stale: false,
             hasNext: false,
           } as OperationResult);
@@ -471,12 +629,12 @@ const nextData: NextData = {
   },
   queue: {
     summary: {
-      totalItems: jobs.length,
+      totalItems: queuePage.totalCount,
       queuedItems: jobs.length - 1,
       activeItems: 1,
       pausedItems: 0,
     },
-    stateCounts: [],
+    stateCounts: queuePage.stateCounts,
     categories: [],
     totalCount: jobs.length,
     isLoading: false,
@@ -498,6 +656,7 @@ const basename = "/tests/browser/android.html";
 const router = createBrowserRouter(
   [
     { index: true, element: <DownloadsPage /> },
+    { path: "link", element: <LinkPage /> },
     { path: "history", element: <HistoryPage /> },
     { path: "jobs/:id", element: <JobDetailPage /> },
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },
@@ -508,7 +667,7 @@ const router = createBrowserRouter(
     {
       path: "settings",
       children: [
-        { index: true, element: <Navigate to="general" replace /> },
+        { index: true, element: <SettingsPage /> },
         { path: ":panel/*", element: <SettingsPage /> },
       ],
     },
@@ -534,8 +693,11 @@ function TouchProbe() {
 }
 
 function Root() {
-  const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
+  const [torrents, setTorrents] = useState<"on" | "off" | "unknown">(
+    TV_JOBS ? "on" : "off",
+  );
   const [downloadBlock, setBlock] = useState(nextData.downloadBlock);
+  const dnsProfiles = useDnsProfileReads();
   // A hold on every download, as the daemon reports one: "WIFI", "SERVER_QUOTA".
   const holdDownloads = (kind: NextData["downloadBlock"]["kind"]) =>
     setBlock({ ...nextData.downloadBlock, kind });
@@ -555,13 +717,24 @@ function Root() {
   if (query.get("screen") === "first-run")
     return (
       <FirstRunGate>
-        <span />
+        <span data-testid="fixture-app" />
       </FirstRunGate>
+    );
+  if (query.get("screen") === "pair")
+    return (
+      <PairPage
+        onSignIn={
+          query.has("login")
+            ? () => Object.assign(fixture, { signingIn: true })
+            : undefined
+        }
+      />
     );
   return (
     <NextDataContext.Provider
       value={{
         ...nextData,
+        ...dnsProfiles,
         downloadBlock,
         torrents,
         torrentPresence:

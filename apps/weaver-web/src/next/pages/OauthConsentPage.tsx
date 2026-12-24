@@ -15,6 +15,8 @@ import {
   redirectHost,
   sendDecision,
 } from "@/lib/oauth";
+import { tvSafe } from "@/lib/tv-safe-area";
+import { cn } from "@/lib/utils";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
 import {
   usePasswordCheck,
@@ -72,7 +74,12 @@ export function OauthConsentPage() {
   const name = incomplete || error ? undefined : data?.oauthClient.name;
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg">
+    <div
+      className={cn(
+        "flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg",
+        tvSafe("screen"),
+      )}
+    >
       <main className="flex w-full max-w-[380px] flex-col items-stretch gap-8">
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
         {name === undefined && problem === null ? null : (

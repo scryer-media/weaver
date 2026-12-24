@@ -6,7 +6,7 @@ import { Link, useLocation } from "react-router";
 import { androidApp, openAndroidDevice } from "@/lib/android-bridge";
 import { BrandMark } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { useLoginEnabled } from "@/lib/login-required";
+import { useCanSignOut } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
 import { settingsIds, testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
@@ -149,7 +149,7 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
 function StatusCard() {
   const t = useTranslate();
   const { version, connection } = useNextData("version", "connection");
-  const loginEnabled = useLoginEnabled();
+  const canSignOut = useCanSignOut();
   const android = androidApp() !== null;
   const { busy, failed, run } = useSignOut();
   const state = t(CONNECTION_LABEL[shellConnectionState(connection)]);
@@ -167,7 +167,7 @@ function StatusCard() {
           </span>
         </div>
       </div>
-      {android || loginEnabled ? (
+      {android || canSignOut ? (
         <div className="flex flex-wrap gap-2">
           {android ? (
             <button
@@ -179,7 +179,7 @@ function StatusCard() {
               {t("next.nav.thisDevice")}
             </button>
           ) : null}
-          {loginEnabled ? (
+          {canSignOut ? (
             <button
               type="button"
               data-testid={testIds.shellSignOut}

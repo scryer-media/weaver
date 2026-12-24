@@ -5,26 +5,28 @@
 // under the memory the process may use (a container's limit where there is
 // one, the installed RAM otherwise).
 //
-// The limits it counts together may claim at most half of that memory. The
-// other half is kept for what no limit bounds: the process itself, each
-// running job's article lists, freed pages the allocator has not yet given
-// back, and articles already in flight when pressure stops new requests.
+// The limits it counts together may claim at most half of that memory, or
+// what `AndroidMemory` allows on Android. The rest is kept for what no limit
+// bounds: the process itself, each running job's article lists, freed pages
+// the allocator has not yet given back, and articles already in flight when
+// pressure stops new requests.
 //
 // The plan counts the decode backlog, decoded bytes waiting for disk,
 // resident holds, NNTP read buffers and WebRTC at their effective limits.
 // What gives way are the archive decoding allowance, its window, each
 // repair's workspace and an enabled embedded I2P router's ceiling. When the
-// whole asks for more than half, those shrink together, never below their
+// whole asks for more than that, those shrink together, never below their
 // floors and never above what the profile names; with the router on, a
 // share held at its floor leaves the others the rest of the room. Where
 // everything fits, every value is the one asked for.
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
-use crate::runtime::system_profile::{StorageClass, SystemProfile};
+use crate::runtime::hardware_profile::{AndroidMemory, HardwareProfile};
+use crate::runtime::system_profile::{MemoryProfile, StorageClass, SystemProfile};
 
 const MIB: u64 = 1024 * 1024;
 
-// The planned limits together claim at most memory / this.
+// Off Android, the planned limits together claim at most memory / this.
 pub const PLANNED_MEMORY_DIVISOR: u64 = 2;
 
 // What one archive run holds beside its decoder's window. The archive
@@ -72,6 +74,21 @@ pub fn nntp_read_budget_bytes(memory_bytes: u64) -> u64 {
     (memory_bytes / NNTP_READ_MEMORY_SHARE).min(NNTP_READ_BUDGET_MAX_BYTES)
 }
 
+// The memory the NNTP read buffers are sized on: a container's limit or the
+// available memory, held on Android to what gives its read budget.
+pub fn nntp_sizing_memory_bytes(memory: &MemoryProfile) -> u64 {
+    nntp_sizing_memory_bytes_on(memory, cfg!(target_os = "android"))
+}
+
+fn nntp_sizing_memory_bytes_on(memory: &MemoryProfile, android: bool) -> u64 {
+    let bytes = memory.cgroup_limit.unwrap_or(memory.available_bytes);
+    if android {
+        bytes.min(AndroidMemory::NNTP_READ_MAX_BYTES * NNTP_READ_MEMORY_SHARE)
+    } else {
+        bytes
+    }
+}
+
 // What a profile asks for before the plan fits it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asked {
@@ -101,7 +118,7 @@ pub struct WebRtcPlan {
 }
 
 impl WebRtcPlan {
-    fn fit(memory: u64, cores: usize) -> Self {
+    fn fit(memory: u64, cores: usize, android: bool) -> Self {
         // At full size the classes take 8 + 2*64 + 16 + 16 MiB. Plan
         // another half send window for descriptors and 1 MiB per exit
         // for the port gates, channels and driver bookkeeping. Scale the
@@ -109,13 +126,16 @@ impl WebRtcPlan {
         // On small hosts leave the first GiB for the fixed extraction
         // and repair floors before sharing the remaining space.
         let pool = (memory / 16).min(memory.saturating_sub(1024 * MIB) / 14);
-        let unit = (pool / 25).clamp(MIB, 8 * MIB) as usize;
-        let max_window = if cfg!(target_os = "android") { 48 } else { 64 };
+        let unit = if android {
+            AndroidMemory::WEBRTC_UNIT_BYTES
+        } else {
+            (pool / 25).clamp(MIB, 8 * MIB)
+        } as usize;
         // 32 simultaneous 64 KiB setups per effective core, up to 256.
         let setups = (unit / (32 << 10)).min(cores.clamp(1, 8) * 32);
         Self {
             packets: unit,
-            window: (8 * unit).min(max_window << 20),
+            window: 8 * unit,
             handshakes: setups << 16,
             signalling: 2 * unit,
         }
@@ -134,6 +154,8 @@ impl WebRtcPlan {
 pub struct MemoryPlan {
     // The memory the process may use.
     pub memory_bytes: u64,
+    // The most the planned limits may claim together.
+    limit: u64,
     // Counted as sized elsewhere.
     pub decode_backlog_bytes: u64,
     pub waiting_for_disk_bytes: u64,
@@ -153,8 +175,14 @@ pub struct MemoryPlan {
 impl MemoryPlan {
     // The plan for `asked` on the machine `probe` describes, which may use
     // `memory_bytes`. WebRTC's memory is counted only when `asked.webrtc`
-    // is on; its sizes are kept either way.
-    pub fn fit(probe: &SystemProfile, memory_bytes: u64, asked: Asked) -> Self {
+    // is on; its sizes are kept either way. `android` holds that platform's
+    // own figures, `None` everywhere else.
+    pub fn fit(
+        probe: &SystemProfile,
+        memory_bytes: u64,
+        asked: Asked,
+        android: Option<AndroidMemory>,
+    ) -> Self {
         let base = BacklogSizing::for_runtime_memory(
             probe.memory.available_bytes,
             probe.memory.cgroup_limit,
@@ -183,24 +211,27 @@ impl MemoryPlan {
         // The write backlog and the volume buffers both bound decoded bytes
         // waiting for a disk, so the wider of the two is counted.
         let waiting_for_disk = write.max(ceiling as u64 / VOLUME_BUFFER_MEMORY_DIVISOR);
+        let (decode, waiting_for_disk) = android.map_or((decode, waiting_for_disk), |own| {
+            (own.share_bytes, own.share_bytes)
+        });
 
         let mut plan = Self {
             memory_bytes,
+            limit: android.map_or(memory_bytes / PLANNED_MEMORY_DIVISOR, |own| own.limit_bytes),
             decode_backlog_bytes: decode,
             waiting_for_disk_bytes: waiting_for_disk,
             holds_resident_bytes: holds_resident_default_bytes(
                 Some(memory_bytes),
                 asked.holds_cap_bytes,
             ),
-            nntp_read_bytes: nntp_read_budget_bytes(
-                probe
-                    .memory
-                    .cgroup_limit
-                    .unwrap_or(probe.memory.available_bytes),
-            ),
+            nntp_read_bytes: nntp_read_budget_bytes(nntp_sizing_memory_bytes_on(
+                &probe.memory,
+                android.is_some(),
+            )),
             webrtc: WebRtcPlan::fit(
                 memory_bytes,
-                super::hardware_profile::HardwareProfile::effective_cores(probe),
+                HardwareProfile::effective_cores(probe),
+                android.is_some(),
             ),
             webrtc_counted: asked.webrtc,
             i2p_bytes: asked.i2p_bytes,
@@ -256,7 +287,7 @@ impl MemoryPlan {
 
     // The most the planned limits may claim together.
     pub fn limit_bytes(&self) -> u64 {
-        self.memory_bytes / PLANNED_MEMORY_DIVISOR
+        self.limit
     }
 
     // What the limits counted as they are claim.

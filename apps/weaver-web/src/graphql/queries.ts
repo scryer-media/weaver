@@ -1034,6 +1034,65 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
   ${FACADE_HISTORY_ITEM_FIELDS}
 `;
 
+/** What the TV app's page of a job shows of it: no event log, no providers, and of the summary its counts. */
+const TV_JOB_FIELDS = `
+      queueItem {
+        ...FacadeQueueItemFields
+        outcome
+        error
+        outputDir
+        outputShare {
+          host
+          share
+          path
+        }
+        createdAt
+      }
+      historyItem {
+        ...FacadeHistoryItemFields
+        outcome
+        error
+        failedForMemory
+        archivedAt
+        deleteOperation {
+          action
+          archiveOutcome
+        }
+      }
+      jobTimeline {
+        ...JobTimelineFields
+      }
+      downloadSummary {
+        recovery {
+          sets {
+            blocksReachable
+            damagedSlices
+          }
+        }
+        post {
+          missingArticles
+        }
+      }
+`;
+
+export const TV_JOB_QUERY = gql`
+  query TvJob($id: Int!) {
+    jobDetailSnapshot(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+export const TV_JOB_UPDATES_SUBSCRIPTION = gql`
+  subscription TvJobUpdates($id: Int!) {
+    jobDetailUpdates(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
 export const METRICS_QUERY = gql`
   query Metrics {
     metrics {
@@ -2921,6 +2980,49 @@ export const OAUTH_CONNECTED_APPS_QUERY = gql`
 export const REVOKE_OAUTH_APP_MUTATION = gql`
   mutation RevokeOauthApp($grantId: Int!) {
     revokeOauthApp(grantId: $grantId)
+  }
+`;
+
+export const OTHER_DEVICES_QUERY = gql`
+  query OtherDevices {
+    otherDevices {
+      enabled
+      devices {
+        id
+        platform
+        lastSeenAt
+      }
+    }
+  }
+`;
+
+export const SET_OTHER_DEVICES_MUTATION = gql`
+  mutation SetOtherDevices($enabled: Boolean!) {
+    setOtherDevices(enabled: $enabled) {
+      enabled
+    }
+  }
+`;
+
+export const REMOVE_PAIRED_DEVICE_MUTATION = gql`
+  mutation RemovePairedDevice($id: Int!) {
+    removePairedDevice(id: $id)
+  }
+`;
+
+export const OPEN_PAIRING_MUTATION = gql`
+  mutation OpenPairing {
+    openPairing {
+      code
+      expiresAt
+      pausedUntil
+    }
+  }
+`;
+
+export const CLOSE_PAIRING_MUTATION = gql`
+  mutation ClosePairing {
+    closePairing
   }
 `;
 

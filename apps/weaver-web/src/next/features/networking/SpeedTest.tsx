@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import { networkIds } from "@/next/testids";
 import { Eyebrow, MetricCell, MetricStrip } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { onTv } from "../../components/tv";
 import {
   DangerButton,
   NumberField,
@@ -562,10 +563,14 @@ export function TestControls({
                     value: "URL" as const,
                     label: t("next.networking.speed.url"),
                   },
-                  {
-                    value: "FILE" as const,
-                    label: t("next.networking.speed.file"),
-                  },
+                  ...(onTv()
+                    ? []
+                    : [
+                        {
+                          value: "FILE" as const,
+                          label: t("next.networking.speed.file"),
+                        },
+                      ]),
                 ]}
               />
             </ControlLabel>

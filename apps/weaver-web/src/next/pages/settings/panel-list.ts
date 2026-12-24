@@ -18,9 +18,18 @@ export type PanelGroup = "networking" | "torrents" | "scripts" | "webhooks";
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
   PanelGroup,
-  { label: string; icon: IconName }
+  {
+    label: string;
+    icon: IconName;
+    /** The TV app gives the group's pages the whole screen, with no rail and no list of panels. */
+    tvWholeScreen?: true;
+  }
 > = {
-  networking: { label: "settings.networking", icon: "networking" },
+  networking: {
+    label: "settings.networking",
+    icon: "networking",
+    tvWholeScreen: true,
+  },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
   webhooks: { label: "next.webhooks.title", icon: "webhooks" },
@@ -40,6 +49,8 @@ export interface PanelEntry {
   icon: IconName;
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
+  /** A screen of the TV app, which no other browser has. */
+  tvOnly?: true;
 }
 
 export const PANEL_ENTRIES = [
@@ -196,6 +207,12 @@ export const PANEL_ENTRIES = [
     label: "next.settings.panel.backup",
     icon: "backup",
   },
+  {
+    slug: "devices",
+    label: "next.settings.panel.devices",
+    icon: "devices",
+    tvOnly: true,
+  },
 ] as const satisfies readonly PanelEntry[];
 
 export type PanelSlug = (typeof PANEL_ENTRIES)[number]["slug"];
@@ -221,14 +238,16 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
  * The panels there are: every one while the server has torrents, and all
  * but the torrents' own while it lacks them or has not said. The rail, the
  * search and a direct visit all go by this list, so a panel left out of it
- * is, to each of them, a panel that does not exist.
+ * is, to each of them, a panel that does not exist. The TV app's own are
+ * there only in it (`tv`).
  */
 export function availablePanels<T extends PanelEntry>(
   panels: readonly T[],
   torrentsAvailable: boolean,
+  tv = false,
 ): T[] {
   return withoutTorrentOnly(
-    panels,
+    tv ? panels : panels.filter((panel) => panel.tvOnly !== true),
     torrentsAvailable,
     (panel) => panel.torrentOnly === true,
   );

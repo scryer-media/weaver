@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// First: the setup code leaves the address before any other module reads it.
+// First: the setup code and the pairing code leave the address before any
+// other module reads it.
 import "./lib/setup-fragment";
+import "./lib/pair-fragment";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -11,6 +13,7 @@ import { watchForSignOut } from "./lib/login-required";
 import { installShiftClickRange } from "./lib/shift-click-range";
 import "./next/fonts.css";
 import { androidApp, startAndroidBridge } from "./lib/android-bridge";
+import { applyTvViewport } from "./next/shell/shell-layout";
 import { startDesktopBridge } from "./lib/desktop-bridge";
 import {
   holdKeyboardUntilEnter,
@@ -25,6 +28,7 @@ import {
 
 applyAppearance(readEntryAppearance());
 startAndroidBridge();
+applyTvViewport();
 startDesktopBridge();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();

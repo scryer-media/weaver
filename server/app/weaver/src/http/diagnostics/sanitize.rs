@@ -12,9 +12,9 @@
 // One table, one rule, one pass:
 //
 // - The table is read from the database once, after the package is
-//   collected: the servers, categories, schedules, proxies, proxy pools,
-//   egress interfaces, scripts, rules, feeds, the login, the sign-in provider
-//   and every account; every
+//   collected: the servers, categories, schedules, proxies, SMB shares,
+//   proxy pools, egress interfaces, scripts, rules, feeds, the login, the
+//   sign-in provider and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
 //   derives from each name; and the host's directories, user and host name.
@@ -88,8 +88,8 @@ use weaver_server_core::proxies::{
 };
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
-use weaver_server_rules_store::RuleId;
 use weaver_server_core::shares::ShareConfig;
+use weaver_server_rules_store::RuleId;
 
 use super::archive::{Component, Form};
 

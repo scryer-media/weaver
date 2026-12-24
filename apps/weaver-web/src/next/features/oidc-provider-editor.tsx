@@ -17,6 +17,7 @@ import {
   type OidcProviderForm,
 } from "@/lib/oidc-provider";
 import { SecondaryButton } from "../components/controls";
+import { onTv } from "../components/tv";
 import type { FieldSpec } from "../pages/settings/framework";
 import { settingsIds } from "../testids";
 import { needsPasswordCheck } from "./PasswordCheckDialog";
@@ -210,19 +211,21 @@ export function useOidcAddressFields(): Record<
           <span className="min-w-0 font-wv-mono text-[12px] break-all text-wv-fg select-text">
             {addresses[which]}
           </span>
-          <SecondaryButton
-            icon={copied === which ? "copied" : "copy"}
-            testId={testId}
-            onClick={() => {
-              void copyText(addresses[which]).then((taken) =>
-                setCopied(taken ? which : null),
-              );
-            }}
-          >
-            {copied === which
-              ? t("next.security.copied")
-              : t("next.oidc.copyAddress")}
-          </SecondaryButton>
+          {onTv() ? null : (
+            <SecondaryButton
+              icon={copied === which ? "copied" : "copy"}
+              testId={testId}
+              onClick={() => {
+                void copyText(addresses[which]).then((taken) =>
+                  setCopied(taken ? which : null),
+                );
+              }}
+            >
+              {copied === which
+                ? t("next.security.copied")
+                : t("next.oidc.copyAddress")}
+            </SecondaryButton>
+          )}
         </div>
       ),
     },

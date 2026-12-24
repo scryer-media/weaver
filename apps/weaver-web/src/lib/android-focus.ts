@@ -13,27 +13,59 @@ import { androidApp } from "./android-bridge.ts";
  */
 
 const FOCUSABLE =
-  'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+/** What can take focus: a control of the page, or a box of a drawn diagram. */
+type Control = HTMLElement | SVGElement;
+
+const isControl = (target: unknown): target is Control =>
+  target instanceof HTMLElement || target instanceof SVGElement;
 
 const SCROLL_MARK = "data-remote-scroll";
 const AREA = `[${SCROLL_MARK}]`;
+
+const REGION = "data-remote-region";
+
+/** The two parts of the shell a remote goes between with left and right. */
+export type RemoteRegion = "rail" | "page";
+
+/** Marks a part of the shell for the remote; nothing outside the TV app. */
+export function remoteRegion(region: RemoteRegion): {
+  [REGION]?: RemoteRegion;
+} {
+  return androidApp() === "tv" ? { [REGION]: region } : {};
+}
+
+const COLUMN = "data-remote-column";
+
+/**
+ * Marks a list beside a page. Up and down stay in it and never come into it
+ * from outside; left from the page comes to its entry for what is open.
+ */
+export const remoteColumn = { [COLUMN]: "" };
 
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 function shown(element: Element): boolean {
   const box = element.getBoundingClientRect();
-  return box.width > 0 && box.height > 0 && !element.closest("[inert]");
+  return (
+    box.width > 0 &&
+    box.height > 0 &&
+    // What a closed disclosure holds keeps its box.
+    element.checkVisibility({ visibilityProperty: true }) &&
+    !element.closest("[inert]")
+  );
 }
 
 /** The focusable element in `scope` nearest the rectangle `near`. */
 export function nearestFocusable(
   scope: ParentNode,
   near: { x: number; y: number },
-): HTMLElement | null {
-  let best: HTMLElement | null = null;
+): Control | null {
+  let best: Control | null = null;
   let bestDistance = Infinity;
-  for (const element of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+  for (const element of scope.querySelectorAll<Control>(FOCUSABLE)) {
     if (!shown(element)) continue;
     const box = element.getBoundingClientRect();
     const dx = Math.max(box.left - near.x, 0, near.x - box.right);
@@ -50,13 +82,23 @@ export function nearestFocusable(
 export type Direction = "up" | "down" | "left" | "right";
 
 interface Candidate {
-  element: HTMLElement;
+  element: Control;
   box: DOMRect;
   gap: number;
   across: number;
 }
 
-function clippedAway(element: HTMLElement, from: HTMLElement, box: DOMRect) {
+/** Whether `box` is drawn wholly within `around`. */
+function within(around: DOMRect, box: DOMRect): boolean {
+  return (
+    box.top >= around.top &&
+    box.bottom <= around.bottom &&
+    box.left >= around.left &&
+    box.right <= around.right
+  );
+}
+
+function clippedAway(element: Control, from: Control, box: DOMRect) {
   // Inside an area that focus is not in, only what the area shows is there.
   for (
     let area = element.parentElement?.closest<HTMLElement>(AREA) ?? null;
@@ -78,17 +120,29 @@ function clippedAway(element: HTMLElement, from: HTMLElement, box: DOMRect) {
 /** The control to go to from `from` among those in `scope`, or null. */
 function nextIn(
   scope: ParentNode,
-  from: HTMLElement,
+  from: Control,
   direction: Direction,
-): HTMLElement | null {
+): Control | null {
   const origin = from.getBoundingClientRect();
   const vertical = direction === "up" || direction === "down";
+  const column = from.closest(`[${COLUMN}]`);
   const found: Candidate[] = [];
-  for (const element of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+  for (const element of scope.querySelectorAll<Control>(FOCUSABLE)) {
     if (element === from || element.contains(from) || !shown(element)) continue;
+    if (
+      direction !== "right" &&
+      element.closest(`[${COLUMN}]`) !== column &&
+      (vertical || column === null)
+    )
+      continue;
     const box = element.getBoundingClientRect();
     // What is inside a focused area counts from the side it is entered by.
-    const inside = from.contains(element);
+    // A diagram draws one box over another without nesting them.
+    const inside =
+      from.contains(element) ||
+      (from instanceof SVGElement && within(origin, box));
+    // Left leads out of a row or an area, not to the far end inside it.
+    if (inside && direction === "left") continue;
     const gap =
       direction === "down"
         ? box.top - (inside ? origin.top : origin.bottom)
@@ -120,30 +174,126 @@ function nextIn(
 }
 
 /**
+ * The control in `scope` nearest `from` that `accept` takes, whatever line it
+ * is on, and never one of a list beside the page.
+ */
+function nearestControl(
+  scope: HTMLElement,
+  from: Control,
+  accept: (box: DOMRect) => boolean,
+): Control | null {
+  const origin = from.getBoundingClientRect();
+  let best: Control | null = null;
+  let bestDistance = Infinity;
+  for (const element of scope.querySelectorAll<Control>(FOCUSABLE)) {
+    if (
+      element.hasAttribute(SCROLL_MARK) ||
+      element.contains(from) ||
+      element.closest(`[${COLUMN}]`) !== null ||
+      !shown(element)
+    )
+      continue;
+    const box = element.getBoundingClientRect();
+    if (!accept(box) || clippedAway(element, from, box)) continue;
+    const dx = Math.max(box.left - origin.right, 0, origin.left - box.right);
+    const dy = Math.max(box.top - origin.bottom, 0, origin.top - box.bottom);
+    const distance = dx * dx + dy * dy;
+    if (distance < bestDistance) {
+      best = element;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** A list's entry for the page that is open, else its first control. */
+function listEntry(list: HTMLElement): Control | null {
+  const entries = [...list.querySelectorAll<Control>(FOCUSABLE)].filter(
+    (element) => shown(element) && !element.hasAttribute(SCROLL_MARK),
+  );
+  return (
+    entries.find((element) => element.matches('[aria-current="page"]')) ??
+    entries[0] ??
+    null
+  );
+}
+
+/**
+ * Where left and right go once no control is left on the line: right from the
+ * rail into the page; left in the page to whatever is further left on another
+ * line, from its left-most column to the list beside it, and on to the rail.
+ */
+function acrossRegions(
+  region: HTMLElement,
+  from: Control,
+  direction: Direction,
+): Control | null {
+  const other = (name: RemoteRegion) =>
+    document.querySelector<HTMLElement>(`[${REGION}="${name}"]`);
+  const at = region.getAttribute(REGION);
+  if (at === "rail" && direction === "right") {
+    const page = other("page");
+    const column = page?.querySelector<HTMLElement>(`[${COLUMN}]`);
+    return (
+      (column && listEntry(column)) ??
+      (page && nearestControl(page, from, () => true))
+    );
+  }
+  const list = region.querySelector<HTMLElement>(`[${COLUMN}]`);
+  const inList = list?.contains(from) === true;
+  if (at === "page" && direction === "right" && inList)
+    return nearestControl(region, from, () => true);
+  if (at === "page" && direction === "left") {
+    const edge = from.getBoundingClientRect().left;
+    const rail = other("rail");
+    return (
+      nearestControl(region, from, (box) => box.right <= edge + 1) ??
+      (list && !inList ? listEntry(list) : null) ??
+      (rail && listEntry(rail))
+    );
+  }
+  return null;
+}
+
+function goTo(control: Control) {
+  // Held before it has focus, so that no keyboard starts to open.
+  const field = typedField(control);
+  if (field !== null) hold(field);
+  control.focus();
+}
+
+/**
  * Moves focus from `from` to the next control in `direction`, on screen or
  * scrolled out of sight: first within the scrolling area it is in, then in
- * the areas around that. True when the arrow has been used.
+ * the areas around that, and no further than the rail or the page it is in
+ * unless left or right leads out of it. True when the arrow has been used.
  */
-function moveFocus(from: HTMLElement, direction: Direction): boolean {
+function moveFocus(from: Control, direction: Direction): boolean {
   // Inside a dialog or a menu only its own controls are in reach.
   const limit = from.closest<HTMLElement>(OVERLAY);
-  let scope: HTMLElement | null = from.hasAttribute(SCROLL_MARK)
-    ? from
-    : (from.parentElement?.closest<HTMLElement>(AREA) ?? null);
+  const region =
+    limit === null ? from.closest<HTMLElement>(`[${REGION}]`) : null;
+  let scope: HTMLElement | null =
+    from instanceof HTMLElement && from.hasAttribute(SCROLL_MARK)
+      ? from
+      : (from.parentElement?.closest<HTMLElement>(AREA) ?? null);
   for (;;) {
-    if (scope !== null && limit !== null && !limit.contains(scope))
+    if (limit !== null && (scope === null || !limit.contains(scope)))
       scope = limit;
-    const next = nextIn(scope ?? document, from, direction);
+    const next = nextIn(scope ?? region ?? document, from, direction);
     if (next !== null) {
-      // Held before it has focus, so that no keyboard starts to open.
-      const field = typedField(next);
-      if (field !== null) hold(field);
-      next.focus();
+      goTo(next);
       return true;
     }
     // Text after the last control of an area is read before leaving it.
     if (scope !== null && scope !== limit && readsOn(scope, direction)) {
       scope.scrollBy(scrollStep(scope, direction));
+      return true;
+    }
+    if (scope === null && region !== null) {
+      const beyond = acrossRegions(region, from, direction);
+      if (beyond !== null) goTo(beyond);
+      // At an edge the WebView would go across by itself, so the arrow is kept.
       return true;
     }
     if (scope === null || scope === limit) return false;
@@ -183,7 +333,7 @@ function scrolls(element: HTMLElement): boolean {
 }
 
 /** Whether what has focus needs an arrow for itself. */
-function keepsArrow(control: HTMLElement, direction: Direction): boolean {
+function keepsArrow(control: Control, direction: Direction): boolean {
   if (direction === "up" || direction === "down") return false;
   if (control instanceof HTMLInputElement && control.type === "range")
     return true;
@@ -235,7 +385,7 @@ export function steerRemoteArrows(target: Document = document) {
     if (
       direction === undefined ||
       event.defaultPrevented ||
-      !(focused instanceof HTMLElement) ||
+      !isControl(focused) ||
       !focused.matches(FOCUSABLE) ||
       keepsArrow(focused, direction)
     )
@@ -323,14 +473,14 @@ export function holdKeyboardUntilEnter(target: Document = document) {
 }
 
 /** The numbered row a control is in, such as a download's, by its test id. */
-function rowId(element: HTMLElement): string | null {
+function rowId(element: Control): string | null {
   for (
-    let parent: HTMLElement | null = element;
+    let parent: Element | null = element;
     parent !== null;
     parent = parent.parentElement
   ) {
-    const id = parent.dataset.testid;
-    if (id !== undefined && /[-.:]\d+$/.test(id)) return id;
+    const id = parent.getAttribute("data-testid");
+    if (id !== null && /[-.:]\d+$/.test(id)) return id;
   }
   return null;
 }
@@ -348,14 +498,14 @@ function rowId(element: HTMLElement): string | null {
  */
 export function keepFocusOnRemoval(target: Document = document) {
   let last: {
-    element: HTMLElement;
+    element: Control;
     row: string | null;
-    ancestors: HTMLElement[];
+    ancestors: Element[];
     near: { x: number; y: number };
   } | null = null;
-  const note = (element: HTMLElement) => {
+  const note = (element: Control) => {
     const box = element.getBoundingClientRect();
-    const ancestors: HTMLElement[] = [];
+    const ancestors: Element[] = [];
     for (
       let parent = element.parentElement;
       parent !== null;
@@ -371,7 +521,7 @@ export function keepFocusOnRemoval(target: Document = document) {
   };
   const dropped = () =>
     target.activeElement === null || target.activeElement === target.body;
-  const usable = (element: HTMLElement) =>
+  const usable = (element: Control) =>
     element.isConnected && element.matches(FOCUSABLE) && shown(element);
 
   /** Puts dropped focus back. `wait` leaves a control that is only busy. */
@@ -416,7 +566,7 @@ export function keepFocusOnRemoval(target: Document = document) {
   target.addEventListener(
     "focusin",
     (event) => {
-      if (event.target instanceof HTMLElement) note(event.target);
+      if (isControl(event.target)) note(event.target);
     },
     true,
   );
@@ -424,8 +574,7 @@ export function keepFocusOnRemoval(target: Document = document) {
     "focusout",
     (event) => {
       const lost = event.target;
-      if (!(lost instanceof HTMLElement) || event.relatedTarget !== null)
-        return;
+      if (!isControl(lost) || event.relatedTarget !== null) return;
       note(lost);
       queueMicrotask(() => {
         if (!lost.isConnected) recover(true);
@@ -468,6 +617,25 @@ export function keepFocusOnRemoval(target: Document = document) {
   );
 }
 
+/** Whether the shell has been up since the app loaded the page. */
+let started = false;
+
+/**
+ * Inside the TV app, the first shell drawn after the app opens puts focus on
+ * the rail's entry for the current page, unless something in it already has
+ * focus. Later screens leave focus where the person has it.
+ */
+export function useRemoteStart(rail: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    if (started || androidApp() !== "tv") return;
+    started = true;
+    const focused = document.activeElement;
+    if (focused !== null && focused !== document.body) return;
+    if (rail.current !== null)
+      listEntry(rail.current)?.focus({ preventScroll: true });
+  }, [rail]);
+}
+
 /**
  * Inside the TV app, focus moves into `container` as it opens, and back to
  * whatever had it before once it closes.
@@ -478,16 +646,15 @@ export function useRemoteFocusScope(
 ) {
   useLayoutEffect(() => {
     if (!open || androidApp() !== "tv") return;
-    const opener =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
+    const opener = isControl(document.activeElement)
+      ? document.activeElement
+      : null;
     const node = container.current;
     if (node && !node.contains(document.activeElement)) {
-      // A menu starts on its current choice, the drawer on the current
-      // page, anything else on its first control.
+      // A menu starts on its current choice, a list of screens on the current
+      // one, anything else on its first control.
       const candidates = Array.from(
-        node.querySelectorAll<HTMLElement>(FOCUSABLE),
+        node.querySelectorAll<Control>(FOCUSABLE),
       ).filter(
         (element) => shown(element) && !element.hasAttribute(SCROLL_MARK),
       );
@@ -502,14 +669,14 @@ export function useRemoteFocusScope(
     // The arrows stay inside while it is open: focus that reaches the page
     // behind goes back to where it was. Another dialog or menu opened from
     // inside keeps its own focus.
-    let last =
+    let last: Control | null =
       node?.contains(document.activeElement) &&
-      document.activeElement instanceof HTMLElement
+      isControl(document.activeElement)
         ? document.activeElement
         : null;
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
-      if (!(target instanceof HTMLElement) || !node?.isConnected) return;
+      if (!isControl(target) || !node?.isConnected) return;
       if (node.contains(target)) {
         last = target;
         return;
@@ -520,8 +687,16 @@ export function useRemoteFocusScope(
     document.addEventListener("focusin", onFocusIn);
     return () => {
       document.removeEventListener("focusin", onFocusIn);
-      if (opener?.isConnected && shown(opener))
-        opener.focus({ preventScroll: true });
+      const back = () => {
+        if (opener?.isConnected && shown(opener))
+          opener.focus({ preventScroll: true });
+      };
+      back();
+      // React puts focus back where it was before the change that closed this:
+      // nowhere, when the button pressed was disabled while its action ran.
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) back();
+      });
     };
   }, [open, container]);
 }

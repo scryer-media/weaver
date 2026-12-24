@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ComponentType } from "react";
+import { isDeviceSession } from "@/lib/login-required";
+import { onTv } from "../../../components/tv";
 import {
   availablePanels,
   PANEL_ENTRIES,
@@ -10,6 +12,7 @@ import {
 } from "../panel-list";
 import { BackupPanel } from "./BackupPanel";
 import { CategoriesPanel } from "./CategoriesPanel";
+import { DevicesPanel } from "./DevicesPanel";
 import { GeneralPanel } from "./GeneralPanel";
 import { I2pPanel } from "./I2pPanel";
 import {
@@ -47,6 +50,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   servers: ProvidersPanel,
   shares: SharesPanel,
   security: SecurityPanel,
+  devices: DevicesPanel,
   rss: RssPanel,
   categories: CategoriesPanel,
   "torrents/general": TorrentsPanel,
@@ -81,7 +85,11 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = PANEL_ENTRIES.map(
 
 /** The panels there are, as `availablePanels` says. */
 export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
-  return availablePanels(SETTINGS_PANELS, torrentsAvailable);
+  return availablePanels(
+    SETTINGS_PANELS,
+    torrentsAvailable,
+    onTv() && isDeviceSession(),
+  );
 }
 
 export function findPanel(

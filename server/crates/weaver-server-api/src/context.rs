@@ -223,6 +223,7 @@ pub fn build_schema_with_backup(
     .data(history_delete_manager)
     .data(staged_upload_manager)
     .data(speed_test)
+    .data(weaver_server_core::auth::pairing::PairingService::default())
     .data(crate::smb_discovery::SearchSlot::default());
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {

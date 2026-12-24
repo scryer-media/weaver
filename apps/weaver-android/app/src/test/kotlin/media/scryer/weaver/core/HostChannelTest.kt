@@ -41,6 +41,26 @@ class HostChannelTest {
         assertEquals(HostMessage.SetupComplete, HostChannel.parse(line("""{"type":"setup_complete"}"""), host))
     }
 
+    @Test fun deviceSessionCarriesOneWholeToken() {
+        val token = "0f".repeat(32)
+        val message = HostChannel.parse(line("""{"type":"device_session","token":"$token"}"""), host)
+        assertEquals(HostMessage.DeviceSession(DeviceToken(token)), message)
+        assertTrue(token !in message.toString())
+        for (bad in listOf("\"${token.dropLast(1)}\"", "\"${token}0\"", "\"${token.uppercase()}\"", "\"\"", "7", "null")) {
+            assertNull(bad, HostChannel.parse(line("""{"type":"device_session","token":$bad}"""), host))
+        }
+        assertNull(HostChannel.parse(line("""{"type":"device_session"}"""), host))
+    }
+
+    @Test fun aDeviceSessionThatDidNotOpenSaysWhy() {
+        assertEquals(
+            HostMessage.DeviceSessionUnavailable(DeviceSessionFailure.RANDOM_UNAVAILABLE),
+            HostChannel.parse(line("""{"type":"device_session_unavailable","reason":"random_unavailable"}"""), host),
+        )
+        assertNull(HostChannel.parse(line("""{"type":"device_session_unavailable","reason":"other"}"""), host))
+        assertNull(HostChannel.parse(line("""{"type":"device_session_unavailable"}"""), host))
+    }
+
     @Test fun activityNeedsWholeNonNegativeNumbers() {
         assertEquals(
             HostMessage.Activity(3, 1_000_000, 20, false),

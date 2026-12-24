@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { usePasswordManagerIgnore } from "@/lib/password-manager";
+import { menuMargin } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "./chrome";
 import { Icon, type IconName } from "./icons";
@@ -756,15 +757,16 @@ export function placeMenu(trigger: HTMLElement): MenuPlacement {
   const rect = trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   const right = viewport.clientWidth - rect.right;
-  const maxWidth = rect.right - MENU_MARGIN;
+  const margin = menuMargin(MENU_MARGIN);
+  const maxWidth = rect.right - margin;
   const seen = window.visualViewport;
   const top = seen?.offsetTop ?? 0;
   const bottom = Math.min(
     viewport.clientHeight,
     seen ? seen.offsetTop + seen.height : Infinity,
   );
-  const below = bottom - rect.bottom - MENU_GAP - MENU_MARGIN;
-  const above = rect.top - top - MENU_GAP - MENU_MARGIN;
+  const below = bottom - rect.bottom - MENU_GAP - margin;
+  const above = rect.top - top - MENU_GAP - margin;
   if (below < 160 && above > below) {
     return {
       bottom: viewport.clientHeight - rect.top + MENU_GAP,

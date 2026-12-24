@@ -25,7 +25,7 @@ import { NumberField, TextField } from "./controls";
  * spacing utility counts in, is a share of the width here, so `h-15` is 60 of
  * those 1280 on every TV; type and corners count in the same step.
  */
-const TV_SCALE = { "--spacing": "calc(100vw / 320)" } as CSSProperties;
+export const TV_SCALE = { "--spacing": "calc(100vw / 320)" } as CSSProperties;
 
 /** For ordinary controls inside a TV screen, which are drawn at their own size. */
 export const PAGE_SCALE = { "--spacing": "0.25rem" } as CSSProperties;
@@ -198,6 +198,8 @@ export function TvRow({
   testId,
   chosen,
   switched,
+  trailing,
+  onFocus,
   onClick,
 }: {
   ref?: Ref<HTMLButtonElement>;
@@ -207,6 +209,9 @@ export function TvRow({
   chosen?: boolean;
   /** For a row that is a switch: whether it is on. */
   switched?: boolean;
+  /** What is drawn at the row's end, after its text. */
+  trailing?: ReactNode;
+  onFocus?: () => void;
   onClick: () => void;
 }) {
   return (
@@ -223,6 +228,7 @@ export function TvRow({
       aria-checked={chosen ?? switched}
       data-testid={testId}
       onClick={onClick}
+      onFocus={onFocus}
       className={cn(
         "flex h-17 flex-none cursor-pointer items-center gap-6 border-b border-wv-card-line px-7 text-left last:border-b-0",
         "focus-visible:rounded-[calc(var(--spacing)*4.5)]",
@@ -238,6 +244,7 @@ export function TvRow({
           {text}
         </span>
       ))}
+      {trailing}
     </button>
   );
 }
@@ -327,6 +334,7 @@ export function TvNumberField({
 }
 
 export function TvButton({
+  ref,
   onClick,
   primary = false,
   disabled,
@@ -334,6 +342,7 @@ export function TvButton({
   className,
   children,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   onClick: () => void;
   primary?: boolean;
   disabled?: boolean;
@@ -343,6 +352,7 @@ export function TvButton({
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       data-testid={testId}
       disabled={disabled}

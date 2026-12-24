@@ -48,6 +48,8 @@ fn purpose(consumer: Consumer) -> Purpose {
         | Consumer::Post(_)
         | Consumer::Rss(_)
         | Consumer::Outbound
+        | Consumer::SignIn
+        | Consumer::CrossSeedSearch
         | Consumer::Torrent(_) => Purpose::ShareHost,
     }
 }

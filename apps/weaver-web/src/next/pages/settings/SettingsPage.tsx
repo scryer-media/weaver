@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from "react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell, type NextShellProps } from "../../shell/NextShell";
@@ -45,6 +45,8 @@ import {
 } from "./panels";
 import { SearchRegistry, searchOutcome } from "./search";
 import { settingsIds } from "@/next/testids";
+import { onTv } from "../../components/tv";
+import { TvSettings } from "./TvSettings";
 
 /**
  * The search's answer when no panel has a match: still loading, or nothing.
@@ -150,8 +152,14 @@ const PanelSlot = memo(function PanelSlot({
   );
 });
 
+/**
+ * Settings at its own address and at each panel's. With no panel named the TV
+ * app has a screen of its own; every other browser goes on to General.
+ */
 export function SettingsPage() {
   const { panel: root, "*": nested } = useParams();
+  if (root === undefined && !onTv())
+    return <Navigate to="/settings/general" replace />;
   return <SettingsScreen slug={nested ? `${root}/${nested}` : root} />;
 }
 
@@ -262,6 +270,66 @@ export function SettingsScreen({
       className={className}
     />
   );
+
+  const page = (
+    <SettingsShellProvider
+      search={search}
+      actionsRef={actionsRef}
+      setFlags={setFlags}
+      controlsHost={controlsHost}
+      registry={registry}
+    >
+      {/*
+        One list keyed by slug in both modes, so the open panel is the
+        same instance with or without a query and keeps its unsaved edits.
+      */}
+      {mounted.map((entry) => (
+        <PanelSlot
+          key={entry.slug}
+          entry={entry}
+          active={entry.slug === panel?.slug}
+          title={panelSearchTitle(t, entry)}
+        />
+      ))}
+      {searching ? (
+        <SearchOutcomeState
+          search={search.trim()}
+          registry={registry}
+          slugs={slugs}
+        />
+      ) : null}
+      {!searching && !panel && !awaited ? (
+        <EmptyState
+          title={t("next.settings.noPanel")}
+          body={t("next.settings.noPanelBody")}
+        />
+      ) : null}
+    </SettingsShellProvider>
+  );
+
+  if (onTv()) {
+    return (
+      <TvSettings
+        Frame={Frame}
+        panels={panels}
+        place={
+          slug === undefined
+            ? { kind: "browserSetup" }
+            : { kind: "panel", entry: panel }
+        }
+        bar={{
+          setControlsHost,
+          flags,
+          saveLabel,
+          saveTestId,
+          onSave: () => actionsRef.current?.save(),
+          onRevert: () => actionsRef.current?.revert(),
+        }}
+      >
+        {page}
+      </TvSettings>
+    );
+  }
 
   return (
     <Frame
@@ -381,39 +449,7 @@ export function SettingsScreen({
           touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
         )}
       >
-        <SettingsShellProvider
-          search={search}
-          actionsRef={actionsRef}
-          setFlags={setFlags}
-          controlsHost={controlsHost}
-          registry={registry}
-        >
-          {/*
-            One list keyed by slug in both modes, so the open panel is the
-            same instance with or without a query and keeps its unsaved edits.
-          */}
-          {mounted.map((entry) => (
-            <PanelSlot
-              key={entry.slug}
-              entry={entry}
-              active={entry.slug === panel?.slug}
-              title={panelSearchTitle(t, entry)}
-            />
-          ))}
-          {searching ? (
-            <SearchOutcomeState
-              search={search.trim()}
-              registry={registry}
-              slugs={slugs}
-            />
-          ) : null}
-          {!searching && !panel && !awaited ? (
-            <EmptyState
-              title={t("next.settings.noPanel")}
-              body={t("next.settings.noPanelBody")}
-            />
-          ) : null}
-        </SettingsShellProvider>
+        {page}
       </div>
     </Frame>
   );

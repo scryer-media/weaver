@@ -3057,3 +3057,20 @@ kind = "sql"
 file = "migrations/0194_share_sends/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 195
+description = "Devices paired with the Android app"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0195_paired_devices/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0195_paired_devices/postgres.sql"
+engine = "postgres"
+scope = "all"

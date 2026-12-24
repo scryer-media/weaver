@@ -86,12 +86,10 @@ pub(crate) fn build_nntp_client(
         .filter(|server| server.active)
         .map(|server| server.connections as usize)
         .sum();
-    let effective_memory = profile
-        .memory
-        .cgroup_limit
-        .unwrap_or(profile.memory.available_bytes);
-    let buffer_profile =
-        weaver_nntp::connection::NntpBufferProfile::adaptive(effective_memory, total_connections);
+    let buffer_profile = weaver_nntp::connection::NntpBufferProfile::adaptive(
+        weaver_server_core::runtime::memory_plan::nntp_sizing_memory_bytes(&profile.memory),
+        total_connections,
+    );
     // A list stored past the server limit starts with no pool, so the
     // operator can reach the UI and delete servers; a rebuild then puts the
     // shorter list in force.

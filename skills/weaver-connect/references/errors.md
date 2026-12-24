@@ -87,6 +87,7 @@ schema runs answer `{"code": "...", "error": "..."}`:
 |---|---|---|---|
 | 401 | `INVALID_API_KEY` | A key was sent and refused: unknown, revoked, malformed, or different in `Authorization` and `X-API-Key` | Ask the operator for a new key. No retry. |
 | 401 | `AUTHENTICATION_REQUIRED` | No key reached Weaver | Check `WEAVER_API_KEY` is exported. |
+| 403 | `OTHER_DEVICES_OFF` | Weaver in the Android app takes no other devices, and the request carried no valid key | Check `WEAVER_API_KEY`; a valid key is accepted. |
 | 403 | `BROWSER_VERIFICATION_REQUIRED` | A browser origin or CSRF check failed | Not sent to a request with a key; check a proxy is not stripping the header. |
 | 413 | `REQUEST_TOO_LARGE` | The request body is over the limit | Send less in one request. |
 

@@ -4,10 +4,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canSignOut,
+  isDeviceSession,
+  isPairingOffered,
+  noteAuthStatus,
   recheckLoginRequired,
   signInWaysOf,
   watchForSignOut,
 } from "../src/lib/login-required.ts";
+import { signInActions } from "../src/lib/sign-in-actions.ts";
+
+test("the Android app's own window has nothing to sign out of", () => {
+  noteAuthStatus({ enabled: true, authenticated: true });
+  assert.equal(isDeviceSession(), false);
+  assert.equal(canSignOut(), true);
+
+  noteAuthStatus({ enabled: true, authenticated: true, deviceSession: true });
+  assert.equal(isDeviceSession(), true);
+  assert.equal(canSignOut(), false);
+
+  noteAuthStatus({ enabled: false, authenticated: true, deviceSession: true });
+  assert.equal(canSignOut(), false);
+
+  noteAuthStatus({ enabled: true, authenticated: true, deviceSession: false });
+  assert.equal(isDeviceSession(), false);
+  assert.equal(canSignOut(), true);
+});
+
+test("Security offers the device window no sign-out and no first password", () => {
+  assert.deepEqual(signInActions(true, false), {
+    password: false,
+    signOutEverywhere: false,
+  });
+  assert.deepEqual(signInActions(true, true), {
+    password: true,
+    signOutEverywhere: false,
+  });
+  for (const login of [true, false]) {
+    assert.deepEqual(signInActions(false, login), {
+      password: true,
+      signOutEverywhere: true,
+    });
+  }
+});
 
 test("browser refusals recheck sign-in without replaying the refused request", async (t) => {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -79,4 +118,13 @@ test("the Android app offers no provider, and leaves the password as the server 
       });
     }
   }
+});
+
+test("a browser is offered pairing only while it has no access", () => {
+  noteAuthStatus({ enabled: false, authenticated: false, pairing: false });
+  assert.equal(isPairingOffered(), false);
+  noteAuthStatus({ enabled: false, authenticated: true, pairing: true });
+  assert.equal(isPairingOffered(), false);
+  noteAuthStatus({ enabled: false, authenticated: false, pairing: true });
+  assert.equal(isPairingOffered(), true);
 });

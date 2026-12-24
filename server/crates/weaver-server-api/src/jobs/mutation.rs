@@ -1524,6 +1524,8 @@ fn caller_idempotency_scope(caller: &CallerIdentity) -> String {
         CallerIdentity::ApiKey(value) => format!("graphql:api-key:{}", hex::encode(value)),
         CallerIdentity::ScriptRun(run_id) => format!("graphql:script-run:{run_id}"),
         CallerIdentity::OauthGrant(grant_id) => format!("graphql:oauth-grant:{grant_id}"),
+        CallerIdentity::Device => "graphql:device".to_owned(),
+        CallerIdentity::PairedDevice(id) => format!("graphql:paired-device:{id}"),
     }
 }
 
