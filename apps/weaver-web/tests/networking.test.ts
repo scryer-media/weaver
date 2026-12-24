@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   allocation,
+  blockedRoute,
   directLeg,
   routeInput,
   routeProblem,
   routeTargets,
+  testedPlan,
   adjustWeight,
   appendLeg,
   removeLeg,
@@ -105,6 +107,46 @@ test("legacy direct and blocked routes preserve their meaning", () => {
       legs: [{ ...directLeg(), weight: 99 }],
       failover: "REDISTRIBUTE",
     }),
+  );
+});
+
+test("a path with nothing on it is blocked, not down", () => {
+  const closed: NetworkRoute = {
+    failover: "REDISTRIBUTE",
+    legs: [
+      {
+        ...directLeg(),
+        path: { kind: "LADDER", rungs: [], directFallback: false },
+      },
+    ],
+  };
+  const none = {
+    downLegs: [],
+    downRungs: [],
+    downProxies: [],
+    downEgresses: [],
+  };
+  assert.equal(blockedRoute(closed), true);
+  assert.deepEqual(testedPlan(closed, none, []).legDown, [false]);
+  const mixed = { ...closed, legs: [...closed.legs, directLeg()] };
+  assert.equal(blockedRoute(mixed), false);
+  assert.equal(blockedRoute({ ...closed, legs: [] }), false);
+  const proxied: NetworkRoute = {
+    failover: "REDISTRIBUTE",
+    legs: [
+      {
+        ...directLeg(),
+        path: {
+          kind: "LADDER",
+          rungs: [{ kind: "PROXY", proxyId: 1, poolId: null, chainIds: [] }],
+          directFallback: false,
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    testedPlan(proxied, { ...none, downProxies: [1] }, []).legDown,
+    [true],
   );
 });
 
