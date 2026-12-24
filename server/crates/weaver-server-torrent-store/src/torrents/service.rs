@@ -625,8 +625,11 @@ pub fn remove_history_files(
             std::fs::symlink_metadata(folder).is_ok_and(|found| found.file_type().is_symlink());
         let its = output_dir_owner(folder) == Some(OutputDirOwner::Job(job_id));
         if is_link || !its {
-            // One another job marked is that one's, with what is still in it.
-            if folder == dir
+            // One another job marked is that one's, and stays with what is
+            // still in it. It is said only when nothing went: a removal that
+            // took the listed files did what was asked.
+            if removal.removed == 0
+                && folder == dir
                 && !is_link
                 && matches!(output_dir_owner(dir), Some(OutputDirOwner::Job(_)))
             {
