@@ -9,28 +9,16 @@
 use super::{PUBLIC_PROBE, PUBLIC_PROBE_V6, SocketEgress, usable_address};
 use std::{collections::HashMap, io, net::IpAddr};
 
-/// The interface that limits one family's datagrams, and its MTU.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkMtu {
-    pub interface: String,
-    pub mtu: u16,
-}
-
 impl SocketEgress {
-    /// Per-family (IPv4 then IPv6) upper bounds on a datagram's IP size.
+    /// Per-family (IPv4 then IPv6) upper bounds on a datagram's IP size:
+    /// the MTU of the family's limiting interface. None on a family when
+    /// no eligible interface has evidence. On System, the interface that
+    /// owns the local address the kernel chooses for the family, which
+    /// honours longest-prefix and policy routing; with no route for the
+    /// family, the smallest MTU over every eligible interface, unknown if
+    /// any of them has no evidence.
     /// May read interface metadata and must run on a blocking thread.
     pub fn link_mtu(&self) -> io::Result<[Option<u16>; 2]> {
-        Ok(self.links()?.map(|link| link.map(|link| link.mtu)))
-    }
-
-    /// Per-family (IPv4 then IPv6) limiting interface and its MTU. None on
-    /// a family when no eligible interface has evidence. On System, the
-    /// interface that owns the local address the kernel chooses for the
-    /// family, which honours longest-prefix and policy routing; with no
-    /// route for the family, the smallest MTU over every eligible
-    /// interface, unknown if any of them has no evidence.
-    /// May read interface metadata and must run on a blocking thread.
-    pub fn links(&self) -> io::Result<[Option<LinkMtu>; 2]> {
         let interfaces = if_addrs::get_if_addrs()?;
         let mut mtus = HashMap::new();
         #[cfg(target_os = "macos")]
@@ -72,7 +60,7 @@ impl SocketEgress {
     }
 }
 
-/// Picks each family's limiting interface from `rows` (interface,
+/// The MTU of each family's limiting interface among `rows` (interface,
 /// address, MTU). On System, `chosen` holds the local address the kernel
 /// chose for each family: only the interface that owns it counts, and
 /// none does when no row holds it. A family with no chosen address takes
@@ -81,8 +69,8 @@ fn limits<'a>(
     binding: &SocketEgress,
     chosen: &[Option<IpAddr>; 2],
     rows: impl Iterator<Item = (&'a str, IpAddr, Option<u32>)>,
-) -> [Option<LinkMtu>; 2] {
-    let mut result: [Option<(&str, u16)>; 2] = [None; 2];
+) -> [Option<u16>; 2] {
+    let mut result: [Option<u16>; 2] = [None; 2];
     for (name, address, mtu) in rows {
         let family = usize::from(address.is_ipv6());
         if !usable_address(address)
@@ -97,17 +85,11 @@ fn limits<'a>(
         }
         let n = mtu.unwrap_or(0).min(u16::MAX.into()) as u16;
         let slot = &mut result[family];
-        if slot.is_none_or(|(_, held)| n < held) {
-            *slot = Some((name, n));
+        if slot.is_none_or(|held| n < held) {
+            *slot = Some(n);
         }
     }
-    result.map(|link| {
-        link.filter(|&(_, mtu)| mtu != 0)
-            .map(|(name, mtu)| LinkMtu {
-                interface: name.to_owned(),
-                mtu,
-            })
-    })
+    result.map(|mtu| mtu.filter(|&mtu| mtu != 0))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -186,9 +168,8 @@ mod tests {
         binding: &SocketEgress,
         chosen: [Option<IpAddr>; 2],
         rows: &[(&str, IpAddr, Option<u32>)],
-    ) -> [Option<(String, u16)>; 2] {
+    ) -> [Option<u16>; 2] {
         limits(binding, &chosen, rows.iter().copied())
-            .map(|link| link.map(|l| (l.interface, l.mtu)))
     }
 
     #[test]
@@ -203,7 +184,8 @@ mod tests {
         ];
         let unknown = ("d", IpAddr::from([10, 7, 8, 9]), None);
         let with_unknown: Vec<_> = rows.iter().copied().chain([unknown]).collect();
-        let link = |name: &str, mtu| Some((name.to_owned(), mtu));
+        // The interface named is the one whose limit is expected.
+        let link = |_name: &str, mtu: u16| Some(mtu);
         // No route for a family: every eligible interface bounds it.
         assert_eq!(
             links(&SocketEgress::System, [None, None], &rows),
@@ -276,7 +258,7 @@ mod tests {
         ];
         assert_eq!(
             links(&SocketEgress::System, [Some(wg4), Some(wg6)], &rows),
-            [Some(("wg0".into(), 1420)), Some(("wg0".into(), 1420))]
+            [Some(1420), Some(1420)]
         );
     }
 }
