@@ -55,7 +55,12 @@ pub use backend::{
 };
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 pub(crate) use error::hard_link as link_refusal;
 pub(crate) use error::rename_not_offered;

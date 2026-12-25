@@ -184,7 +184,12 @@ impl std::error::Error for DiskError {
 // What a mount without the exclusive rename answers it (NFS, CIFS, 9p,
 // virtiofs, FUSE without the flag), as systemd's rename_noreplace() reads
 // them (src/basic/fs-util.c).
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 const RENAME_REFUSALS: [i32; 5] = [
     libc::EINVAL,
     libc::ENOSYS,
@@ -193,7 +198,12 @@ const RENAME_REFUSALS: [i32; 5] = [
     libc::ENOTSUP,
 ];
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 pub(crate) fn exclusive_rename(source: io::Error) -> DiskError {
     DiskError::unsupported_when(source, &RENAME_REFUSALS)
 }
@@ -201,11 +211,21 @@ pub(crate) fn exclusive_rename(source: io::Error) -> DiskError {
 // Whether a rename or a link answered by its number that it is not offered
 // here, whatever the call it answered.
 pub(crate) fn rename_not_offered(error: &io::Error) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     return error
         .raw_os_error()
         .is_some_and(|code| RENAME_REFUSALS.contains(&code));
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = error;
         false
@@ -215,7 +235,12 @@ pub(crate) fn rename_not_offered(error: &io::Error) -> bool {
 // A refused link answers the same, or EPERM for a directory or a filesystem
 // without links, and on Android EACCES too, the SELinux policy's answer to
 // an app's link(2).
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 pub(crate) fn hard_link(source: io::Error, android: bool) -> DiskError {
     let refused = source.raw_os_error().is_some_and(|code| {
         RENAME_REFUSALS.contains(&code) || code == libc::EPERM || (android && code == libc::EACCES)
@@ -229,14 +254,24 @@ pub(crate) fn hard_link(source: io::Error, android: bool) -> DiskError {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
 pub(crate) fn hard_link(source: io::Error, _android: bool) -> DiskError {
     source.into()
 }
 
 // What a filesystem that cannot reserve or map a file's space answers.
 // EOPNOTSUPP and ENOTSUP are one code on Linux and two on macOS.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 pub(crate) fn reserve_or_map(source: io::Error) -> DiskError {
     DiskError::unsupported_when(
         source,
@@ -313,7 +348,12 @@ mod tests {
     }
 
     // One code, read by the call that gave it, its number kept.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_code_is_read_by_the_call_that_gave_it() {
         let code = io::Error::from_raw_os_error;

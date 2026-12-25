@@ -56,7 +56,8 @@ pub const CEILING_BYTES: u64 = 64 << 30;
 pub const MAPS: bool = cfg!(any(
     target_os = "linux",
     target_os = "android",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios"
 ));
 
 // What scratch leases took from one disk's free-space reading since it was
@@ -562,7 +563,12 @@ impl AsRef<[u8]> for Lease {
 // For the tests of leases that are mapped.
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 impl Lease {
     pub(crate) fn path(&self) -> &Path {
@@ -747,14 +753,24 @@ fn remove(disk: &Disk, at: &store::Location) {
 // The leases themselves, where they can be mapped.
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+    any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )
 ))]
 mod tests;
 
 // Where no window can be mapped, asking for one is a clean refusal.
 #[cfg(all(
     test,
-    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))
 ))]
 #[test]
 fn a_lease_is_refused_where_it_is_not_supported() {

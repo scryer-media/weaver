@@ -4,7 +4,12 @@
 // A file's bytes as memory. Only the platforms that lend scratch windows
 // make one; elsewhere the type has no value.
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 mod sys {
     use std::fs::File;
     use std::io;
@@ -80,7 +85,12 @@ mod sys {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
 mod sys {
     use std::fs::File;
     use std::io;

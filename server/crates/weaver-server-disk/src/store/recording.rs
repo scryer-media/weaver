@@ -169,9 +169,19 @@ impl Backend for Recording {
     fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()> {
         self.0.note(Op::RenameNoReplace(name(from), name(to)));
         match self.0.script.exclusive_errno {
-            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            ))]
             Some(errno) => Err(error::exclusive_rename(io::Error::from_raw_os_error(errno))),
-            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            )))]
             Some(errno) => Err(io::Error::from_raw_os_error(errno).into()),
             None => LocalBackend.rename_no_replace(from, to),
         }

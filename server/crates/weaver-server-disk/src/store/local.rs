@@ -41,12 +41,12 @@ fn sync_file(file: &File, full: impl Fn(&File) -> io::Result<()>) -> Result<Sync
         // The standard library's syncs ask macOS to empty the disk's own
         // cache, which a network or FUSE mount may refuse where it still
         // takes a plain one.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         &|| plain_sync(file),
     ])
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn plain_sync(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
@@ -552,7 +552,12 @@ impl Backend for LocalBackend {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     // Below the Android release that allows the call it is never made: the
@@ -583,7 +588,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
         )
     };
     // SAFETY: both names are NUL-terminated and outlive the call.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
     if result == 0 {
         Ok(())
@@ -622,6 +627,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
+    target_os = "ios",
     windows
 )))]
 fn rename_no_replace(_from: &Path, _to: &Path) -> Result<()> {
@@ -790,7 +796,7 @@ impl Handle for File {
         Ok(None)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn clone_to(&self, to: &Location) -> Result<()> {
         let none = rustix::fs::CloneFlags::empty();
         rustix::fs::fclonefileat(self, rustix::fs::CWD, path(to)?, none)
@@ -811,7 +817,12 @@ impl Handle for File {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     fn clone_to(&self, _to: &Location) -> Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
@@ -934,7 +945,7 @@ impl Handle for File {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn reserve(&self, len: u64) -> Result<()> {
         use std::os::fd::AsRawFd;
         let mut store = libc::fstore_t {
@@ -951,7 +962,12 @@ impl Handle for File {
         File::set_len(self, len).map_err(error::reserve_or_map)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     fn reserve(&self, _len: u64) -> Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
@@ -965,11 +981,21 @@ impl Handle for File {
     }
 
     fn map(&self, len: usize) -> Result<Mapping> {
-        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        ))]
         {
             Mapping::of(self, len).map_err(error::reserve_or_map)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        )))]
         {
             Ok(Mapping::of(self, len)?)
         }
@@ -1025,10 +1051,15 @@ impl Handle for File {
 // there so a window past 2 GiB is not refused for the type alone.
 #[cfg(target_os = "android")]
 type Off = libc::off64_t;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 type Off = libc::off_t;
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn off(len: u64) -> io::Result<Off> {
     Off::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "window too large"))
 }
@@ -1063,7 +1094,7 @@ fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<Hin
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer> {
     use std::os::fd::AsRawFd;
 
@@ -1086,7 +1117,12 @@ fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<Hin
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
 fn cache_hint(_file: &File, _hint: CacheHint, _offset: u64, _len: u64) -> Result<HintAnswer> {
     Ok(HintAnswer::NotOffered)
 }

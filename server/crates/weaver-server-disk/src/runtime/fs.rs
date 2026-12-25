@@ -80,12 +80,22 @@ fn rename_exclusive_on(
     if src == dst {
         return Ok(());
     }
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     {
         rename_down_the_ladder(disk, src, dst, unlinkable)
     }
     // Elsewhere the exclusive rename is the whole move.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let _ = unlinkable;
         Ok(disk.rename_no_replace_blocking(src, dst)?)
@@ -341,7 +351,12 @@ fn renamed_or_gone(copy: &Location, renamed: io::Result<()>) -> io::Result<()> {
 // rename could overwrite a file created between the two. Directories retain
 // their inode for the working-directory ownership journal; plain rename
 // cannot replace a file or a nonempty directory with a directory.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn rename_down_the_ladder(
     disk: &Disk,
     src: &Location,
@@ -439,7 +454,12 @@ fn rename_down_the_ladder(
 // The target exists. A file whose target is its own inode is a link and
 // unlink cut off between the two: the move finishes by unlinking the
 // source. Any other target is refused.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
     let source = disk.stat_entry_blocking(src)?;
     let target = disk.stat_entry_blocking(dst)?;
@@ -681,7 +701,8 @@ fn exclusive_rename_on(disk: &Disk, src: &Location, dst: &Location) -> crate::st
     if cfg!(any(
         target_os = "linux",
         target_os = "android",
-        target_os = "macos"
+        target_os = "macos",
+        target_os = "ios"
     )) || src.share_key().is_some()
     {
         disk.rename_no_replace_blocking(src, dst)
@@ -887,7 +908,12 @@ fn place_by_rename(
     if let Some(settled) = place_settled(disk, src, dst) {
         return Some(settled);
     }
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     match rename_over_reservation(disk, src, dst, calls.rename) {
         Reservation::Renamed => Some(Ok(Placement::Placed(PlacedBy::ReservedRename {
             exclusive_rename,
@@ -899,7 +925,12 @@ fn place_by_rename(
         }
     }
     // Not taken here: the system's own move refuses an existing target.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
     {
         let unsupported = io::Error::from(io::ErrorKind::Unsupported);
         why.reserved_rename = Some(Refusal::of(&unsupported.into()));
@@ -908,7 +939,12 @@ fn place_by_rename(
 }
 
 // What a rename over a reserved name came to.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 enum Reservation {
     Renamed,
     // The name was taken before it could be reserved.
@@ -925,7 +961,12 @@ enum Reservation {
 // a copy stopped before its first byte does: whoever goes on after an
 // interrupted copy goes on after this. Between the two, an entry another
 // program puts in the reservation's place is replaced.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 fn rename_over_reservation(
     disk: &Disk,
     src: &Location,
@@ -1525,7 +1566,12 @@ mod tests {
     }
 
     use super::*;
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     use crate::store::{
         OpenMode,
         recording::{self, Op, Script},
@@ -1533,12 +1579,22 @@ mod tests {
 
     // How a mount answers the exclusive rename: with an error, or as the
     // filesystem that holds the test does.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     type ExclusiveRename = fn() -> Option<i32>;
 
     // A move on a mount that answers the exclusive rename as `exclusive`
     // says and a link as `link` does, and what the disk was asked.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn moved_on_a_mount(
         src: &Path,
         dst: &Path,
@@ -1560,7 +1616,12 @@ mod tests {
         (moved, record.ops())
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn rename_exclusive_with_link(
         src: &Path,
         dst: &Path,
@@ -1571,14 +1632,24 @@ mod tests {
         moved_on_a_mount(src, dst, exclusive, unlinkable, link).0
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn named(name: &str) -> String {
         name.to_owned()
     }
 
     // Each rung is asked once and in order, and the copy that ends the move
     // is made new before the source goes.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_refused_exclusive_rename_asks_for_a_link_a_reserved_name_and_then_a_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -1686,7 +1757,12 @@ mod tests {
     }
 
     // The same with the links of the filesystem that holds the test.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn rename_exclusive_with(src: &Path, dst: &Path, exclusive: ExclusiveRename) -> io::Result<()> {
         let (disk, _) = recording::disk(Script {
             exclusive_errno: exclusive(),
@@ -1701,7 +1777,12 @@ mod tests {
     }
 
     // A placement by the calls `calls` names, on this machine's disk.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn place_no_overwrite_with(src: &Path, dst: &Path, calls: &NameCalls) -> io::Result<Placement> {
         place_on(
             Disk::local(),
@@ -2022,7 +2103,12 @@ mod tests {
 
     // A file with as many names as its filesystem gives one takes no other,
     // so a move that copies where it cannot link copies it.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_link_answered_emlink_is_copied_where_a_move_may_copy() {
         let dir = tempfile::tempdir().unwrap();
@@ -2421,13 +2507,23 @@ mod tests {
     }
 
     // The exclusive call as a mount that refuses it answers.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn refuse<const ERRNO: i32>() -> Option<i32> {
         Some(ERRNO)
     }
 
     // A step as a mount that refuses it answers.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn step_refused<const ERRNO: i32>(
         _: &Disk,
         _: &Location,
@@ -2436,7 +2532,12 @@ mod tests {
         Err(io::Error::from_raw_os_error(ERRNO).into())
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn refusal(cause: RefusalCause, errno: i32) -> Refusal {
         Refusal {
             cause,
@@ -2445,7 +2546,12 @@ mod tests {
     }
 
     // An app's shared storage: no exclusive rename, and link(2) denied.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     fn shared_storage(first: FirstStep) -> NameCalls {
         NameCalls {
             first,
@@ -2455,7 +2561,12 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_mount_without_exclusive_rename_or_links_places_a_file_by_a_reserved_rename() {
         use std::os::unix::fs::MetadataExt;
@@ -2494,7 +2605,12 @@ mod tests {
 
     // Only "not supported" is answered by a reservation: any other refusal
     // of the exclusive rename goes on to the steps after it.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_name_is_reserved_only_where_the_exclusive_rename_is_unsupported() {
         let answers: [(NameCall, i32, RefusalCause); 8] = [
@@ -2574,7 +2690,12 @@ mod tests {
 
     // A rename over the reservation that fails takes the reservation with
     // it and nothing else, and leaves the file to the steps after it.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_failed_rename_removes_only_its_own_reservation() {
         fn another_took_the_name(
@@ -2693,7 +2814,12 @@ mod tests {
     }
 
     // Between two filesystems only a copy goes, and no name is reserved.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
     #[test]
     fn a_move_across_filesystems_is_left_to_a_copy() {
         for first in [FirstStep::ExclusiveRename, FirstStep::Link] {

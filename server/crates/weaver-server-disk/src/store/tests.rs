@@ -482,7 +482,12 @@ fn an_open_file_outlives_its_name() {
     both_tests::an_open_file_outlives_its_name(Disk::local(), &Location::local(dir.path()));
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+))]
 #[test]
 fn room_set_aside_never_cuts_a_file() {
     let dir = tempfile::tempdir().unwrap();

@@ -1026,7 +1026,7 @@ fn measure_random_read(path: &Path, file_len: u64) -> Option<f64> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let _ = unsafe { libc::posix_fadvise(raw_fd, 0, 0, libc::POSIX_FADV_DONTNEED) };
     // SAFETY: as above; F_NOCACHE only changes caching for this descriptor.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let _ = unsafe { libc::fcntl(raw_fd, libc::F_NOCACHE, 1) };
     let offsets = probe_read_offsets(file_len);
     let mut read_buf = [0u8; PROBE_READ_SIZE];
