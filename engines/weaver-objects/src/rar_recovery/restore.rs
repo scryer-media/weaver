@@ -136,10 +136,15 @@ impl Volumes<'_, '_> {
     fn fill(
         &mut self,
         into: &mut [u8],
+        straight: impl FnOnce(&mut dyn MemberAccess, &mut [u8]) -> Option<bool>,
         read: impl FnOnce(&mut dyn MemberAccess, &mut Vec<u8>) -> bool,
     ) -> usize {
+        let access = &mut **self.access.borrow_mut();
+        if let Some(read) = straight(access, into) {
+            return if read { into.len() } else { 0 };
+        }
         self.buffer.clear();
-        let read = read(&mut **self.access.borrow_mut(), &mut self.buffer);
+        let read = read(access, &mut self.buffer);
         if !read || self.buffer.len() != into.len() {
             return 0;
         }
@@ -154,7 +159,11 @@ impl VolumeSource for Volumes<'_, '_> {
             return Ok(0);
         };
         let range = ByteRange::at(offset, into.len() as u64);
-        Ok(self.fill(into, |access, buffer| access.read(held.from, range, buffer)))
+        Ok(self.fill(
+            into,
+            |access, into| access.read_straight(held.from, range, into),
+            |access, buffer| access.read(held.from, range, buffer),
+        ))
     }
 
     fn read_recovery(
@@ -167,9 +176,11 @@ impl VolumeSource for Volumes<'_, '_> {
             return Ok(0);
         };
         let range = ByteRange::at(offset, into.len() as u64);
-        Ok(self.fill(into, |access, buffer| {
-            access.read_volume(held.from, range, buffer)
-        }))
+        Ok(self.fill(
+            into,
+            |access, into| access.read_volume_straight(held.from, range, into),
+            |access, buffer| access.read_volume(held.from, range, buffer),
+        ))
     }
 }
 

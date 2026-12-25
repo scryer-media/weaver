@@ -16,7 +16,7 @@ import { saveResponseAsDownload } from "@/lib/download";
 import { SecondaryButton, DangerButton } from "../../../components/controls";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Cell } from "../../../components/rows";
-import { onTv } from "../../../components/tv";
+import { onTv } from "../../../components/tv-frame";
 import { RecordStatus } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";
@@ -194,8 +194,6 @@ export function StoredBackups({
       kind: "section",
       id: "automaticBackups",
       title: t("next.backup.automatic"),
-      noteIsHelp: true,
-      note: t("next.backup.retention"),
       fields: [
         {
           id: "autoEnabled",
@@ -218,15 +216,13 @@ export function StoredBackups({
         {
           id: "autoKey",
           label: t("next.backup.autoKey"),
-          help: t(
-            data?.autoBackupSettings.autoBackupKeyPresent
-              ? "next.backup.keyPresent"
-              : "next.backup.keyAbsent",
-          ),
           control: {
             kind: "text",
             type: "password",
             value: key,
+            placeholder: data?.autoBackupSettings.autoBackupKeyPresent
+              ? "••••••••"
+              : undefined,
             onChange: setKey,
           },
         },

@@ -505,7 +505,7 @@ fn insert_sent(h: &TestHarness, id: u64, share: OutputShare, files: &[(&str, u64
         nzb_hash: [0x22; 32],
         nzb_path: PathBuf::from(format!("/data/{id}.nzb")),
         nzb_zstd: weaver_server_core::ingest::compress_nzb_bytes(b"<nzb/>").unwrap(),
-        output_dir: PathBuf::from(format!("/data/{id}")),
+        output_dir: weaver_server_disk::store::Location::local(format!("/data/{id}")),
         created_at: 1_767_000_000,
         category: None,
         metadata: vec![],

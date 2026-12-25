@@ -18,9 +18,9 @@ pub mod durable;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::{Disk, DiskFile, Location};
 
 use weaver_graph::{ByteRange, Coverage, Marks, NodeId, Placement, Provenance, VolumeIndex};
 
@@ -28,7 +28,7 @@ use super::leaf::{FileId, Leaf, LeafError};
 
 #[derive(Debug)]
 pub struct Envelopes {
-    working_dir: PathBuf,
+    working_dir: Location,
     // The writer of the working directory's volume, when the job's files
     // are written through one.
     to: Option<Arc<weaver_server_disk::operations::disk::writer::Submitter>>,
@@ -52,7 +52,7 @@ pub struct Envelopes {
 // One node's envelopes, shared with the run that reads them.
 #[derive(Debug)]
 pub struct Shelf {
-    dir: PathBuf,
+    dir: Location,
     to: Option<Arc<weaver_server_disk::operations::disk::writer::Submitter>>,
     given: Given,
     node: NodeId,
@@ -187,7 +187,7 @@ impl ReadFiles {
 // and the turn is not handed on before the read ends.
 #[derive(Debug, Default)]
 pub(crate) struct RunFiles {
-    pub(crate) open: BTreeMap<u32, Arc<std::fs::File>>,
+    pub(crate) open: BTreeMap<u32, Arc<DiskFile>>,
     pub(crate) reading: weaver_server_disk::operations::disk::reader::Reading,
 }
 
@@ -277,8 +277,8 @@ impl Kept {
         }
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        self.leaf.path()
+    pub(crate) fn location(&self) -> &Location {
+        self.leaf.location()
     }
 
     // Everything submitted for the envelope's file so far, when it is
@@ -293,7 +293,7 @@ impl Kept {
 }
 
 impl Envelopes {
-    pub fn new(working_dir: PathBuf) -> Self {
+    pub fn new(working_dir: Location) -> Self {
         Self {
             working_dir,
             to: None,
@@ -445,7 +445,10 @@ impl Envelopes {
         shelf.update(|state| {
             let kept = shelf.kept(state, envelope)?;
             let mends = provenance.is_verified() && kept.coverage.damaged(range);
-            if from.is_some() && !writes_over() && kept.leaf.file_id(LoopSite::Capture) == from {
+            if from.is_some()
+                && !writes_over()
+                && same_file(kept.leaf.file_id(LoopSite::Capture), from)
+            {
                 kept.leaf.wrote_in_place(offset, range.len(), false);
             } else {
                 kept.leaf
@@ -524,6 +527,16 @@ impl Envelopes {
             covered: kept.coverage.bytes_covered(),
             on_disk: kept.leaf.on_disk(),
         })
+    }
+
+    // The envelope's file is about to be written by another leaf: its handle
+    // is given back first, as a share lets one handle at a time write a file.
+    pub(crate) fn hand_over(&self, node: NodeId, envelope: u32) {
+        if let Some(shelf) = self.shelves.get(&node)
+            && let Some(kept) = shelf.lock().kept.get_mut(&envelope)
+        {
+            kept.leaf.release_handle();
+        }
     }
 
     // The envelope starts in `name`, a file that already holds its bytes at
@@ -622,7 +635,7 @@ impl Envelopes {
     }
 
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    pub fn open_files(&self) -> Vec<PathBuf> {
+    pub fn open_files(&self) -> Vec<Location> {
         self.shelves
             .values()
             .flat_map(|shelf| {
@@ -631,7 +644,7 @@ impl Envelopes {
                     .kept
                     .values()
                     .filter(|kept| kept.leaf.is_open())
-                    .map(|kept| kept.path().to_path_buf())
+                    .map(|kept| kept.leaf.location().clone())
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -660,6 +673,12 @@ impl Drop for Envelopes {
     fn drop(&mut self) {
         self.release_handles();
     }
+}
+
+// Whether two looks found one file. Storage that cannot tell its files apart
+// says nothing, and what is not known to be the same file is another.
+pub fn same_file(one: Option<FileId>, other: Option<FileId>) -> bool {
+    one.zip(other).is_some_and(|(one, other)| one == other)
 }
 
 // Whether this thread writes bytes over themselves, as it did before an
@@ -922,7 +941,7 @@ pub fn envelope_name(node: NodeId, envelope: u32) -> String {
 // Nothing waits here, and a name is asked for once for each new file kept
 // aside, never for each article.
 #[derive(Clone, Debug, Default)]
-pub struct Given(Arc<Mutex<HashMap<PathBuf, HashSet<String>>>>);
+pub struct Given(Arc<Mutex<HashMap<Location, HashSet<String>>>>);
 
 impl Given {
     // `name` under `dir`, or the first free one after it: one no file sits
@@ -931,7 +950,7 @@ impl Given {
     pub fn free(
         &self,
         to: Option<&Arc<weaver_server_disk::operations::disk::writer::Submitter>>,
-        dir: &Path,
+        dir: &Location,
         name: &str,
     ) -> String {
         let Some(to) = to else {
@@ -941,8 +960,8 @@ impl Given {
         if to.barrier().returned() {
             given.remove(dir);
         }
-        let taken = given.entry(dir.to_path_buf()).or_default();
-        let free = |name: &str| !taken.contains(name) && !dir.join(name).exists();
+        let taken = given.entry(dir.clone()).or_default();
+        let free = |name: &str| !taken.contains(name) && !sits(&dir.join(name));
         let found = if free(name) {
             name.to_owned()
         } else {
@@ -959,12 +978,17 @@ impl Given {
 // `name`, or, while a file still sits there, the first free one after it:
 // one a member given back sits at waiting to move, or one that goes once a
 // checkpoint commits. Nothing is written over a file that sits anywhere.
-pub fn free_name(dir: &Path, name: &str) -> String {
-    if !dir.join(name).exists() {
+pub fn free_name(dir: &Location, name: &str) -> String {
+    if !sits(&dir.join(name)) {
         return name.to_owned();
     }
     (1u32..)
         .map(|again| format!("{name}-{again}"))
-        .find(|again| !dir.join(again).exists())
+        .find(|again| !sits(&dir.join(again)))
         .expect("an unbounded counter finds a free name")
+}
+
+// Whether a file is found at `at`; one that cannot be looked at is not.
+fn sits(at: &Location) -> bool {
+    Disk::local().exists_blocking(at).unwrap_or(false)
 }

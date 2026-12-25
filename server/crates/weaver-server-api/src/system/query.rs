@@ -12,11 +12,11 @@ use crate::system::types::{
     MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
     StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_nntp::pool::NntpPool;
 use weaver_server_core::operations::metrics_store::OperationsMetricsStoreQueries;
 use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
+use weaver_server_disk::store::Location;
 
 #[derive(Default)]
 pub(crate) struct SystemQuery;
@@ -132,7 +132,7 @@ impl SystemQuery {
             },
             primary_storage: SystemStorageProfile {
                 storage_class: storage_class_name(&profile.disk.storage_class).to_string(),
-                filesystem: filesystem_name(&profile.disk.filesystem),
+                filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },
             configured_storage,
@@ -350,20 +350,20 @@ impl SystemQuery {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let requested_path = if let Some(path) = explicit_path {
-            std::path::PathBuf::from(path)
+            Location::from_text(&path)
         } else {
             absolutize_default_browse_path(default_path)
                 .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
         };
 
-        let listing = tokio::task::spawn_blocking(move || {
+        let at = requested_path.clone();
+        let listing = crate::observability::request_read(ctx, at, move || {
             weaver_server_core::operations::browse_directories(
                 &requested_path,
                 include_files.unwrap_or(false),
             )
         })
-        .await
-        .map_err(crate::observability::join_error)?
+        .await?
         .map_err(|error| match error {
             weaver_server_core::operations::BrowseDirectoryError::InvalidInput(message) => {
                 graphql_error("INVALID_INPUT", message)
@@ -384,8 +384,8 @@ impl SystemQuery {
     // look of its own at the folder or the nearest folder above it.
     #[graphql(guard = "AdminGuard")]
     async fn path_storage(&self, ctx: &Context<'_>, path: String) -> ConfiguredStorage {
-        let requested = PathBuf::from(path.trim());
-        let label = requested.display().to_string();
+        let requested = Location::from_text(path.trim());
+        let label = requested.to_string();
         let storage = ctx
             .data_opt::<weaver_server_core::SharedPipelineState>()
             .and_then(|state| state.storage_capacity());
@@ -491,20 +491,20 @@ impl SystemQuery {
 #[derive(Debug)]
 struct ConfiguredStorageInput {
     labels: Vec<String>,
-    path: PathBuf,
+    path: Location,
     error: Option<String>,
 }
 
 fn configured_storage_inputs(
     config: &weaver_server_core::settings::Config,
 ) -> Vec<ConfiguredStorageInput> {
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
     let mut inputs = Vec::new();
-    push_storage_input(&mut inputs, "Data", PathBuf::from(&config.data_dir));
+    push_storage_input(&mut inputs, "Data", Location::local(&config.data_dir));
     push_storage_input(
         &mut inputs,
         "Intermediate downloads",
-        PathBuf::from(config.intermediate_dir()),
+        Location::from_text(&config.intermediate_dir()),
     );
     push_storage_input(&mut inputs, "Complete library", complete_dir.clone());
 
@@ -523,7 +523,7 @@ fn configured_storage_inputs(
                 path: category
                     .dest_dir
                     .as_deref()
-                    .map(PathBuf::from)
+                    .map(Location::from_text)
                     .unwrap_or_else(|| complete_dir.join(&category.name)),
                 error: Some(error),
             }),
@@ -535,7 +535,7 @@ fn configured_storage_inputs(
 fn push_storage_input(
     inputs: &mut Vec<ConfiguredStorageInput>,
     label: impl Into<String>,
-    path: PathBuf,
+    path: Location,
 ) {
     let label = label.into();
     if let Some(existing) = inputs
@@ -560,7 +560,7 @@ async fn configured_storage(
     storage: Option<&StorageCapacity>,
     inputs: Vec<ConfiguredStorageInput>,
 ) -> Vec<ConfiguredStorage> {
-    let asks: Vec<(PathBuf, Reach)> = inputs
+    let asks: Vec<(Location, Reach)> = inputs
         .iter()
         .filter(|input| input.error.is_none())
         .map(|input| (input.path.clone(), Reach::Exact))
@@ -569,7 +569,7 @@ async fn configured_storage(
     inputs
         .into_iter()
         .map(|input| {
-            let path = input.path.display().to_string();
+            let path = input.path.to_string();
             match input.error {
                 Some(error) => ConfiguredStorage {
                     labels: input.labels,
@@ -594,7 +594,7 @@ async fn configured_storage(
 // The drive the disk owner holds `path` on, from its memory alone: a path
 // it has not read yet is queued to be read off this thread and answers
 // null until then.
-fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<String> {
+fn drive(storage: Option<&StorageCapacity>, path: &Location) -> Option<String> {
     let volume = storage?.volume(path);
     volume.disk.is_some().then(|| volume.label.clone())
 }
@@ -603,7 +603,7 @@ fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<St
 // owner's memory alone, as `drive` is.
 fn capacity_caveat(
     storage: Option<&StorageCapacity>,
-    path: &std::path::Path,
+    path: &Location,
 ) -> Option<StorageCapacityCaveat> {
     use weaver_server_core::operations::disk::HostShare;
 
@@ -657,9 +657,9 @@ async fn disk_usage_rows(
     storage: Option<&StorageCapacity>,
     dirs: Vec<(String, String)>,
 ) -> Vec<DiskUsage> {
-    let asks: Vec<(PathBuf, Reach)> = dirs
+    let asks: Vec<(Location, Reach)> = dirs
         .iter()
-        .map(|(_, path)| (PathBuf::from(path), Reach::Exact))
+        .map(|(_, path)| (Location::from_text(path), Reach::Exact))
         .collect();
     let spaces = StorageCapacity::spaces(storage, &asks).await;
     dirs.into_iter()
@@ -749,22 +749,6 @@ fn storage_class_name(
         StorageClass::Hdd => "HDD",
         StorageClass::Network => "Network",
         StorageClass::Unknown => "Unknown",
-    }
-}
-
-fn filesystem_name(value: &weaver_server_core::runtime::system_profile::FilesystemType) -> String {
-    use weaver_server_core::runtime::system_profile::FilesystemType;
-    match value {
-        FilesystemType::Ext4 => "ext4".to_string(),
-        FilesystemType::Xfs => "XFS".to_string(),
-        FilesystemType::Zfs => "ZFS".to_string(),
-        FilesystemType::Btrfs => "Btrfs".to_string(),
-        FilesystemType::Apfs => "APFS".to_string(),
-        FilesystemType::Ntfs => "NTFS".to_string(),
-        FilesystemType::Nfs => "NFS".to_string(),
-        FilesystemType::Smb => "SMB".to_string(),
-        FilesystemType::Unknown(name) if !name.is_empty() => name.clone(),
-        FilesystemType::Unknown(_) => "Unknown".to_string(),
     }
 }
 
@@ -968,12 +952,13 @@ fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
         .collect()
 }
 
-fn absolutize_default_browse_path(path: String) -> std::io::Result<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(path);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        std::env::current_dir().map(|cwd| cwd.join(path))
+fn absolutize_default_browse_path(path: String) -> std::io::Result<Location> {
+    let at = Location::from_text(&path);
+    match at.local_path() {
+        Some(path) if !path.is_absolute() => {
+            std::env::current_dir().map(|cwd| Location::local(cwd.join(path)))
+        }
+        Some(_) | None => Ok(at),
     }
 }
 

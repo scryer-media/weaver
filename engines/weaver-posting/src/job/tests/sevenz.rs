@@ -375,7 +375,7 @@ fn each_input_is_opened_once() {
         .outcome
         .expect("the job is posted");
     for file in &plan.files {
-        assert_eq!(reads_of(&file.path), [0], "{}", file.name);
+        assert_eq!(reads_of(&plan.base.join(&file.path)), [0], "{}", file.name);
     }
 }
 
@@ -732,7 +732,9 @@ fn a_stop_inside_a_stored_member_resumes_at_its_offset() {
     let archive = state.archive.clone().expect("the archive's progress");
     let open = archive.writer.unwrap().open.unwrap();
     assert_eq!(open.entry.name, "photo.jpg");
-    let photo = &plan.files[index_of(&plan, "photo.jpg")].path;
+    let photo = &plan
+        .base
+        .join(&plan.files[index_of(&plan, "photo.jpg")].path);
     let before = reads_of(photo).len();
     resume_and_compare(&server, &plan, Some(state), &staging.0, &expected);
     assert_eq!(reads_of(photo)[before..], [open.plaintext_len]);
@@ -758,8 +760,8 @@ fn a_stop_between_stored_members_resumes_at_the_next() {
                 .as_ref()
                 .is_some_and(|writer| writer.entries.len() == 1 && writer.open.is_none())
         });
-    let done = &plan.files[first].path;
-    let next = &plan.files[first + 1].path;
+    let done = &plan.base.join(&plan.files[first].path);
+    let next = &plan.base.join(&plan.files[first + 1].path);
     let (done_before, next_before) = (reads_of(done).len(), reads_of(next).len());
     resume_and_compare(&server, &plan, Some(state), &staging.0, &expected);
     assert_eq!(reads_of(done).len(), done_before, "the finished member");
@@ -798,8 +800,8 @@ fn a_stop_inside_a_compressed_member_codes_it_again() {
         .unwrap();
     partial.write_all(&bytes(5_000, 3)).unwrap();
     drop(partial);
-    let first = &plan.files[coded[0]].path;
-    let second = &plan.files[coded[1]].path;
+    let first = &plan.base.join(&plan.files[coded[0]].path);
+    let second = &plan.base.join(&plan.files[coded[1]].path);
     let (first_before, second_before) = (reads_of(first).len(), reads_of(second).len());
     resume_and_compare(&server, &plan, Some(state), &staging.0, &expected);
     assert_eq!(

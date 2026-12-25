@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { remoteFirst } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
-import { Dialog } from "./Dialog";
+import { Dialog, DismissButton } from "./Dialog";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./controls";
 import { testIds } from "@/next/testids";
 
@@ -58,14 +58,12 @@ export function ConfirmDialog({
       testId={testId}
       footer={
         <>
-          {/* A remote's first OK lands on the way out, whatever the body holds. */}
+          {/* A remote's first OK lands on the way out, whatever the body holds,
+              or on what is asked when it takes nothing away. */}
           <span className="contents" {...(destructive ? remoteFirst : {})}>
-            <SecondaryButton
-              onClick={onDismiss}
-              testId={testIds.confirmDismiss}
-            >
+            <DismissButton onClick={onDismiss} testId={testIds.confirmDismiss}>
               {dismissLabel ?? t("action.cancel")}
-            </SecondaryButton>
+            </DismissButton>
           </span>
           {alternative === undefined ? null : alternative.plain ? (
             <SecondaryButton
@@ -94,13 +92,15 @@ export function ConfirmDialog({
               {confirmLabel ?? t("next.common.remove")}
             </DangerButton>
           ) : (
-            <PrimaryButton
-              onClick={onConfirm}
-              disabled={busy}
-              testId={testIds.confirmAccept}
-            >
-              {confirmLabel ?? t("next.common.remove")}
-            </PrimaryButton>
+            <span className="contents" {...remoteFirst}>
+              <PrimaryButton
+                onClick={onConfirm}
+                disabled={busy}
+                testId={testIds.confirmAccept}
+              >
+                {confirmLabel ?? t("next.common.remove")}
+              </PrimaryButton>
+            </span>
           )}
         </>
       }

@@ -177,12 +177,16 @@ export function normalizeJobData<T extends GraphqlJobData>(
   };
 }
 
+/** A post's name with its dots as spaces; a torrent's as it is, where a dot can be part of a file's name. */
 export function formatJobReleaseName(
-  job: Pick<JobData, "name" | "originalTitle" | "displayTitle">,
+  job: Pick<JobData, "protocol" | "name" | "originalTitle" | "displayTitle">,
 ): string {
   const releaseName = job.originalTitle.trim() || job.name.trim();
   if (!releaseName) {
     return job.displayTitle;
+  }
+  if (job.protocol === "TORRENT") {
+    return releaseName;
   }
 
   return releaseName.replaceAll(".", " ").replace(/\s+/g, " ").trim();

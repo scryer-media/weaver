@@ -259,12 +259,6 @@ export function RouteEditor({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {shared ? (
-        <p className="text-[12.5px] leading-[1.5] text-pretty text-wv-muted">
-          {t("next.networking.route.intro", { count: cap })}
-        </p>
-      ) : null}
-
-      {shared ? (
         <div
           aria-label={t("next.networking.route.distribution")}
           className="flex h-8 min-w-0 border border-wv-control"

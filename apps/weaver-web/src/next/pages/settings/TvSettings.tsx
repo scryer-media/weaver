@@ -9,14 +9,27 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { Link, useBlocker, useLocation, useNavigate } from "react-router";
+import {
+  Link,
+  NavigationType,
+  useBlocker,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router";
 import { leaveLayers, useBackDismiss } from "@/lib/android-back";
-import { remoteColumn, remoteRegion, remoteTabs } from "@/lib/android-focus";
+import {
+  remoteColumn,
+  remoteFirst,
+  remoteRegion,
+  remoteTabs,
+} from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
-import { PAGE_SCALE, TV_SCALE, TvScroll } from "../../components/tv";
-import { STRIP, TvAction, TvTabs } from "../../components/tv-page";
+import { TvScroll } from "../../components/tv";
+import { PAGE_SCALE, TV_SCALE, STRIP } from "../../components/tv-frame";
+import { TvAction, TvTabs } from "../../components/tv-page";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { useUnsavedQuestion } from "../../components/unsaved-question";
 import type { NextShellProps } from "../../shell/NextShell";
@@ -195,6 +208,7 @@ function useDraftQuestion(
 function PanelBody({ children }: { children: ReactNode }) {
   return (
     <div
+      {...remoteFirst}
       style={PAGE_SCALE}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list pb-[var(--wv-safe-y)]"
     >
@@ -228,14 +242,18 @@ function PanelColumn({
         ?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(covering)}"]`)
         ?.focus();
   }, [covering]);
-  useLayoutEffect(() => {
+  // A page of the group that led on to a panel is not what is open now.
+  const ledOn =
+    useNavigationType() === NavigationType.Push && place.kind === "panel";
+  const comeBack = useEffectEvent(() => {
     if (leftGroup === null) return;
     const row = list.current?.querySelector<HTMLElement>(
-      `[data-group="${leftGroup}"]`,
+      ledOn ? '[aria-current="page"]' : `[data-group="${leftGroup}"]`,
     );
     leftGroup = null;
     row?.focus();
-  }, []);
+  });
+  useLayoutEffect(() => comeBack(), []);
   return (
     <nav
       ref={list}

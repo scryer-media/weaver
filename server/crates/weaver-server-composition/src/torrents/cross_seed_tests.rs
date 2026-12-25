@@ -416,7 +416,7 @@ fn a_folder_is_known_by_its_job_and_by_what_is_in_it() {
     );
     let known = |id, dir: &str| {
         StoredTorrents(&db)
-            .known(id, std::path::Path::new(dir))
+            .known(id, &weaver_server_disk::store::Location::local(dir))
             .unwrap()
     };
     let job = |id| Some(JobId(id));

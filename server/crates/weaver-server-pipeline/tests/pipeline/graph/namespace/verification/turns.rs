@@ -15,7 +15,7 @@ fn check(path: std::path::PathBuf, length: u64, volume: Option<Arc<Volume>>) -> 
     Verification {
         node: NodeId(1),
         member: MemberId(0),
-        path,
+        at: weaver_server_disk::store::Location::local(path),
         revision: (0, 0),
         length,
         stated: 0,

@@ -26,6 +26,7 @@ use super::ledger::{Claim, Post, Tries, next_attempt, redial_delay};
 use super::*;
 use crate::cancel::StopSignal;
 use crate::clock::Woken;
+use crate::files::local_files::LocalFiles;
 use crate::geometry::{FileParts, MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES};
 use crate::holds::{PostHold, PostHoldCode};
 use crate::identity::{JobSeed, Obfuscation};
@@ -938,6 +939,16 @@ fn make_files(sizes: &[usize]) -> Files {
     Files { dir, files, data }
 }
 
+// The files of these tests are named by their whole paths.
+pub(crate) static ANYWHERE: LocalFiles = LocalFiles::anywhere();
+
+fn on_disk(job: &PostJob) -> PostInput<'_> {
+    PostInput {
+        job,
+        source: &ANYWHERE,
+    }
+}
+
 fn identity() -> IdentityPlan {
     IdentityPlan {
         seed: JobSeed([7; 32]),
@@ -1018,7 +1029,7 @@ fn gated_reader<'s, 'b>(
         let file = &job.files[0];
         let data = &files.data[0];
         feed.written(u64::MAX);
-        if !feed.open(0, &file.path, file.size)? {
+        if !feed.open(0, &ANYWHERE, &file.path, file.size)? {
             return Ok(());
         }
         let parts = FileParts::new(file.size, job.article_bytes).unwrap();
@@ -1122,7 +1133,7 @@ impl Harness {
 
     fn run_on<L: PostingLanes>(&self, job: &PostJob, lanes: &L) -> Result<PostedJob, PostJobError> {
         post_files(
-            job,
+            on_disk(job),
             lanes,
             &self.clock,
             &self.buffer,
@@ -2218,8 +2229,8 @@ fn the_bench_posts_its_files_to_a_loopback_server() {
         check: false,
         nzb: Some(files.dir.join("bench.nzb")),
     };
-    let client = bench_client(&args).unwrap();
-    let report = run_bench(&args, &client, &crate::clock::SystemClock::new())
+    let client = bench_client(&args, &ANYWHERE).unwrap();
+    let report = run_bench(&args, &ANYWHERE, &client, &crate::clock::SystemClock::new())
         .expect("the bench run completes");
     assert_eq!(report.files, 2);
     assert_eq!(report.bytes, 40_000 + 3 * 65_536);
@@ -2270,10 +2281,10 @@ fn the_bench_checks_what_it_posts_when_asked() {
         check: true,
         nzb: None,
     };
-    let client = bench_client(&args).unwrap();
+    let client = bench_client(&args, &ANYWHERE).unwrap();
     let clock = ManualClock::default();
     std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        let running = scope.spawn(|| run_bench(&args, &ANYWHERE, &client, &clock));
         // The lane goes back once the idle hold passes, before the check.
         drop(server.wait_until(|state| state.articles().len() == 1));
         pass_idle_hold(&clock, Duration::ZERO);
@@ -2326,8 +2337,8 @@ fn bench_with_login(
     use crate::bench::{bench_client, run_bench};
 
     let (server, args) = bench_login_args(files, password_in_file);
-    let client = bench_client(&args).unwrap();
-    let result = run_bench(&args, &client, &crate::clock::SystemClock::new());
+    let client = bench_client(&args, &ANYWHERE).unwrap();
+    let result = run_bench(&args, &ANYWHERE, &client, &crate::clock::SystemClock::new());
     (server, result)
 }
 
@@ -2352,11 +2363,11 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
 
     let files = make_files(&[50_000]);
     let (server, args) = bench_login_args(&files, "wrong-password-2\n");
-    let client = bench_client(&args).unwrap();
+    let client = bench_client(&args, &ANYWHERE).unwrap();
     let clock = ManualClock::default();
     let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
     let result = std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_bench(&args, &client, &clock));
+        let running = scope.spawn(|| run_bench(&args, &ANYWHERE, &client, &clock));
         clock.wait_for_waiter(quiet);
         // The pool's own wait after the refused login runs on real time.
         client.lapse_login_refusal_for_test(ServerId(0));
@@ -3262,7 +3273,7 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
     let result = std::thread::scope(|scope| {
         let running = scope.spawn(|| {
             let result = post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3314,7 +3325,7 @@ fn a_state_saved_after_a_new_id_for_lost_sends_decodes_and_the_job_goes_on() {
 
     let again = Harness::new(Script::default(), 1);
     let posted = post_files_resumable(
-        &job,
+        on_disk(&job),
         &PoolLanes::new(&again.client, ServerId(0)),
         &again.clock,
         &again.buffer,
@@ -3400,7 +3411,7 @@ fn a_save_does_not_hold_the_lane() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3457,7 +3468,7 @@ fn a_saving_job_offers_within_its_mark_and_saves_a_new_id_before_posting_it() {
     };
     let lanes = PoolLanes::new(&harness.client, ServerId(0));
     let posted = post_files_resumable(
-        &job,
+        on_disk(&job),
         &lanes,
         &harness.clock,
         &harness.buffer,
@@ -3528,7 +3539,7 @@ fn failed_saves_move_nothing_and_three_in_a_row_stop_the_job() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -3582,7 +3593,7 @@ fn a_failed_save_is_tried_again_and_the_job_goes_on() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,

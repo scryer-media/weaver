@@ -5,19 +5,33 @@ use std::io;
 use std::path::Path;
 
 #[cfg(unix)]
+use weaver_server_disk::store::{Disk, Location};
+
+#[cfg(unix)]
 pub fn set_file_owner_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let current = std::fs::metadata(path)?.permissions().mode();
-    let mode = if current & 0o111 == 0 { 0o600 } else { 0o700 };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    let disk = Disk::local();
+    let at = Location::local(path);
+    let mut permissions = disk
+        .stat_blocking(&at)?
+        .permissions
+        .ok_or(io::ErrorKind::Unsupported)?;
+    let mode = if permissions.mode() & 0o111 == 0 {
+        0o600
+    } else {
+        0o700
+    };
+    permissions.set_mode(mode);
+    Ok(disk.set_permissions_blocking(&at, permissions)?)
 }
 
 #[cfg(unix)]
 pub fn set_directory_owner_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    let owner_only = std::fs::Permissions::from_mode(0o700);
+    Ok(Disk::local().set_permissions_blocking(&Location::local(path), owner_only)?)
 }
 
 #[cfg(windows)]

@@ -6,14 +6,16 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
-import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
+import { onTv, TvBack, TvFormRows, TvFrame } from "./tv-frame";
+import { SecondaryButton } from "./controls";
 import { useUnsavedQuestion, type FormEdits } from "./unsaved-question";
 import { useTouchLayout } from "./use-touch-layout";
 
@@ -43,6 +45,10 @@ export function anyDialogOpen(): boolean {
  *
  * On a tablet it is a centred card, 560px at most and well rounded, laid out
  * as the sheet is and kept above the keyboard the same way.
+ *
+ * In the TV app it is a whole screen as every other there: the footer is its
+ * bar, turned about so that its main action comes first and its
+ * `DismissButton` last.
  */
 export function Dialog({
   open,
@@ -115,12 +121,35 @@ export function Dialog({
     return null;
   }
 
+  if (onTv()) {
+    return (
+      <>
+        <TvFrame
+          ref={panel}
+          title={title}
+          crumb={note}
+          testId={testId}
+          over={overlay}
+          bar={
+            footer === undefined ? (
+              <TvBack onClick={onDismiss} />
+            ) : (
+              <div className="flex min-w-0 flex-1 flex-row-reverse items-center justify-end gap-4 [&>*]:!basis-auto">
+                {footer}
+              </div>
+            )
+          }
+        >
+          <TvFormRows scrolls>{children}</TvFormRows>
+        </TvFrame>
+        {question}
+      </>
+    );
+  }
+
   return createPortal(
     <div
-      className={cn(
-        "fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0_/_0.55)] p-6 max-sm:items-end max-sm:p-0 max-sm:pt-6",
-        tvSafe("overlay"),
-      )}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgb(0_0_0_/_0.55)] p-6 max-sm:items-end max-sm:p-0 max-sm:pt-6"
       style={touch && keyboard > 0 ? { bottom: keyboard } : undefined}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) {
@@ -172,6 +201,20 @@ export function Dialog({
       {question}
     </div>,
     document.body,
+  );
+}
+
+/** The footer's way out without the dialog's action: "Cancel" or "Close". */
+export function DismissButton({
+  className,
+  ...button
+}: ComponentProps<typeof SecondaryButton>) {
+  return (
+    <SecondaryButton
+      {...button}
+      // The first in the turned-about bar is the one at its right end.
+      className={cn(onTv() && "order-first ml-auto", className)}
+    />
   );
 }
 

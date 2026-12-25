@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::files::local_files::LocalFiles;
 use crate::job::tests::dir;
 
 fn elf() -> Vec<u8> {
@@ -149,7 +150,9 @@ fn the_sniffer_reads_only_the_head_and_skips_a_long_id3_tag() {
     std::fs::write(&path, &bytes).unwrap();
     let mut sniffer = Sniffer::new();
     assert_eq!(
-        sniffer.sniff(&path, bytes.len() as u64).unwrap(),
+        sniffer
+            .sniff(&LocalFiles::anywhere(), &path, bytes.len() as u64)
+            .unwrap(),
         Kind::CompressedMedia
     );
     assert_eq!(sniffer.budget, TOTAL_BYTES - HEAD_BYTES as u64 - 1000);
@@ -161,7 +164,13 @@ fn a_spent_budget_leaves_the_rest_compressed() {
     let path = dir.0.join("image.jpg");
     std::fs::write(&path, [255, 216, 255, 219, 0, 0, 0, 0]).unwrap();
     let mut sniffer = Sniffer { budget: 4 };
-    assert_eq!(sniffer.sniff(&path, 8).unwrap(), Kind::Unknown);
+    assert_eq!(
+        sniffer.sniff(&LocalFiles::anywhere(), &path, 8).unwrap(),
+        Kind::Unknown
+    );
     assert_eq!(sniffer.budget, 0);
-    assert_eq!(sniffer.sniff(&path, 0).unwrap(), Kind::Empty);
+    assert_eq!(
+        sniffer.sniff(&LocalFiles::anywhere(), &path, 0).unwrap(),
+        Kind::Empty
+    );
 }

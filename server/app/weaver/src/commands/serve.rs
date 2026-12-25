@@ -22,6 +22,7 @@ use weaver_server_core::runtime::shutdown_steps::{
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
+use weaver_server_disk::store::Location;
 
 pub(crate) async fn run(
     config: Config,
@@ -148,8 +149,8 @@ pub(crate) async fn run(
         );
     }
     let data_dir = PathBuf::from(&config.data_dir);
-    let intermediate_dir = PathBuf::from(config.intermediate_dir());
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let intermediate_dir = Location::from_text(&config.intermediate_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
 
     // Normalize: ensure leading slash, strip trailing slashes.
     let base_url = format!("/{}", base_url.trim_matches('/'));
@@ -160,7 +161,7 @@ pub(crate) async fn run(
     };
 
     let (profile, late_classification) =
-        weaver_server_core::runtime::detect_startup_profile(&data_dir).await;
+        weaver_server_core::runtime::detect_startup_profile(&Location::local(&data_dir)).await;
     let wiring::RuntimeContext { profile, backlog } = wiring::build_runtime_context(profile);
     let system_profile = Arc::new(std::sync::RwLock::new(profile.clone()));
 
@@ -182,8 +183,8 @@ pub(crate) async fn run(
         db.clone(),
         weaver_server_core::post_processing::quota_events::QuotaEventDirs {
             data: data_dir.clone(),
-            intermediate: intermediate_dir.clone(),
-            complete: complete_dir.clone(),
+            intermediate: PathBuf::from(intermediate_dir.to_string()),
+            complete: PathBuf::from(complete_dir.to_string()),
         },
     );
     let proxy_db = db.clone();
@@ -219,8 +220,8 @@ pub(crate) async fn run(
             db.clone(),
             weaver_server_core::post_processing::quota_events::QuotaEventDirs {
                 data: data_dir.clone(),
-                intermediate: intermediate_dir.clone(),
-                complete: complete_dir.clone(),
+                intermediate: PathBuf::from(intermediate_dir.to_string()),
+                complete: PathBuf::from(complete_dir.to_string()),
             },
         )
     });
@@ -837,7 +838,7 @@ pub(crate) async fn run(
     let _disk_probe_task = {
         let handle = handle.clone();
         let system_profile = Arc::clone(&system_profile);
-        let probe_dir = disk_probe_dir;
+        let probe_dir = Location::local(disk_probe_dir);
         // Opens the gate however this task ends, a failed probe included,
         // so nothing waits on it forever.
         let opener = weaver_server_core::runtime::StartupDiskGateOpener::new(startup_disk_work);
@@ -1172,7 +1173,10 @@ mod restore_ticket_tests {
                     paused_resume_status: None,
                     paused_resume_download_state: None,
                     paused_resume_post_state: None,
-                    working_dir: PathBuf::from(format!("restore-fixture/{}", job_id.0)),
+                    working_dir: Location::local(PathBuf::from(format!(
+                        "restore-fixture/{}",
+                        job_id.0
+                    ))),
                     restart: None,
                 },
             });

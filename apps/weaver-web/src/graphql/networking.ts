@@ -70,7 +70,7 @@ export const NETWORKING_QUERY = gql`
   query Networking {
     egressInterfaces { ${EGRESS_FIELDS} }
     discoverNetworkInterfaces { name index up addresses }
-    platformNetworking { platform egressBindingKinds sourceAddressHint container bridgeNetworkSuspected maxWireguardInstances notes }
+    platformNetworking { platform egressBindingKinds sourceAddressHint container bridgeNetworkSuspected notes }
     proxyProfiles { id name kind enabled host port dnsServers }
     proxyPools { id name kind memberIds enabled }
     servers { id host connections active routing: route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } }

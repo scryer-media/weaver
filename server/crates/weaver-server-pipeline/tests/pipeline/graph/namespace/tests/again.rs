@@ -122,7 +122,7 @@ fn chained(waits: bool) -> (Vec<u64>, u32) {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         Arc::new(HoldsAccountant::new(PLENTY)),
         CapacityReader::unknown(),
     );

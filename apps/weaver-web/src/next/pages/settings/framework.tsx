@@ -23,6 +23,7 @@ import { Eyebrow, EmptyState, SectionHeader } from "@/next/components/chrome";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
 import {
   NumberField,
+  numberUnit,
   PrimaryButton,
   MultiSelect,
   SecondaryButton,
@@ -136,6 +137,8 @@ export type FieldControl =
       max?: number;
       step?: number;
       suffix?: string;
+      /** What stands for the unit while the box holds 0, for a 0 that means no limit. */
+      zeroSuffix?: string;
       /** Decimal places the value keeps; whole numbers when omitted. */
       precision?: number;
     }
@@ -176,6 +179,8 @@ export interface FieldSpec {
   help?: string;
   /** The path `help` names, which wraps between its names. */
   helpPath?: string;
+  /** What the setting does that its label does not say: data leaving, or a loss. */
+  warning?: string;
   /** Extra text the search box should match — a path, a host, a unit. */
   keywords?: string;
   control: FieldControl;
@@ -290,6 +295,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           max={control.max}
           step={control.step}
           suffix={control.suffix}
+          zeroSuffix={control.zeroSuffix}
           precision={control.precision}
           testId={testId}
         />
@@ -367,6 +373,29 @@ function helpOf({ help, helpPath }: FieldSpec): ReactNode {
   );
 }
 
+/** A field's warning as it is drawn beside its control, and under its help. */
+function warningOf({ id, warning }: FieldSpec): ReactNode {
+  return warning === undefined ? undefined : (
+    <span
+      data-testid={testIds.fieldWarning(id)}
+      className="block text-[12px] leading-[1.5] text-wv-warn"
+    >
+      {warning}
+    </span>
+  );
+}
+
+function helpAndWarningOf(field: FieldSpec): ReactNode {
+  return field.warning === undefined ? (
+    helpOf(field)
+  ) : (
+    <>
+      {helpOf(field)}
+      {warningOf(field)}
+    </>
+  );
+}
+
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   const phone = useTouchLayout();
@@ -379,7 +408,7 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   ) : (
     <FormRow
       label={field.label}
-      help={helpOf(field)}
+      help={helpAndWarningOf(field)}
       helpTestId={testIds.fieldHelp(field.id)}
       stacked={field.stacked}
     >
@@ -429,7 +458,7 @@ function sheetSummary(control: FieldControl): string | undefined {
     case "number":
       return control.suffix === undefined
         ? String(control.value)
-        : `${control.value} ${control.suffix}`;
+        : `${control.value} ${numberUnit(control.value, control.suffix, control.zeroSuffix)}`;
     case "textarea":
       return control.secret && control.value !== ""
         ? "••••••••"
@@ -474,7 +503,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <SheetRow
           label={field.label}
           value={summary}
-          help={helpOf(field)}
+          help={helpAndWarningOf(field)}
           below={field.under}
           testId={testIds.fieldRow(field.id)}
           className={PHONE_ROW_EDGE}
@@ -510,6 +539,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
             </div>
           ) : null}
           {under}
+          {warningOf(field)}
           {help}
         </div>
         {field.control.kind === "toggle" ? (
@@ -529,6 +559,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
       {field.wide ? null : (
         <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
       )}
+      {warningOf(field)}
       {help}
       <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:text-left [&>:not(button)]:items-stretch [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
         <FieldControlView spec={field} />
@@ -576,8 +607,6 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -606,7 +635,6 @@ export interface SettingsTableRowModel {
 export interface SettingsTableGroupModel {
   id: string;
   title: string;
-  note?: ReactNode;
   rows: SettingsTableRowModel[];
 }
 
@@ -617,8 +645,6 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -673,8 +699,6 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
   /** At touch width the body draws its own cards, so it is not put in one. */
@@ -723,13 +747,7 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   }
 
   if (loading) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.loadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   if (visible.length === 0) {
@@ -739,11 +757,6 @@ export const SettingsBlocks = memo(function SettingsBlocks({
           !searching
             ? t("next.settings.nothingHere")
             : t("next.settings.noMatch", { search: search.trim() })
-        }
-        body={
-          !searching
-            ? t("next.settings.nothingHereBody")
-            : t("next.settings.noMatchBody")
         }
       />
     );
@@ -805,7 +818,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
       >
         {grouped ? null : (
           <GroupHeading
-            aside={block.noteIsHelp ? undefined : block.note}
+            aside={block.note}
             testId={testIds.sectionNote(block.id)}
           >
             <span className="flex items-center gap-2">
@@ -1063,17 +1076,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
                   {touch && block.touchCards ? (
-                    <GroupHeading aside={group.note}>
-                      {group.title}
-                    </GroupHeading>
+                    <GroupHeading>{group.title}</GroupHeading>
                   ) : (
-                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                    <div className="border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
                       <Eyebrow>{group.title}</Eyebrow>
-                      {group.note === undefined ? null : (
-                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                          {group.note}
-                        </span>
-                      )}
                     </div>
                   )}
                   {group.rows.map(row)}

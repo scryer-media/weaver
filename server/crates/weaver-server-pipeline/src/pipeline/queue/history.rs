@@ -12,6 +12,7 @@ use crate::post_processing::events::PostProcessingEventsScriptStartsInternalQuer
 use crate::{HistoryDeleteBatchOutcome, JobId, SchedulerError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use weaver_server_disk::store::{Disk, Location};
 
 // How many failed jobs one read of the failed-job sweep lists.
 pub(crate) const FAILED_SWEEP_PAGE: usize = 128;
@@ -19,12 +20,16 @@ pub(crate) const FAILED_SWEEP_PAGE: usize = 128;
 pub(crate) async fn clear_restart_artifacts(
     resources: &super::AdmissionResources,
     id: JobId,
-    working_dir: &std::path::Path,
+    working_dir: &Location,
 ) -> Result<(), SchedulerError> {
     // The reservation and memory preflight precede cleanup. History paths
     // alone are never permission to remove an arbitrary directory.
     crate::post_processing::events::wait_for_job_events_stopped(&resources.db, id.0).await?;
-    if tokio::fs::try_exists(working_dir).await? {
+    if Disk::local()
+        .exists(working_dir.clone())
+        .await
+        .map_err(std::io::Error::from)?
+    {
         // A folder the job delivered to, or a destination root, is never
         // taken for its working directory, even when the complete folder is
         // the intermediate one: it goes only on its own output marker.
@@ -43,7 +48,7 @@ pub(crate) async fn clear_restart_artifacts(
                 ));
             }
             let root = resources.intermediate_dir.clone();
-            let path = working_dir.to_path_buf();
+            let path = working_dir.clone();
             let removed = tokio::task::spawn_blocking(move || {
                 crate::jobs::working_dir::remove_job_working_dir_if_there(&root, &path, id)
             })
@@ -57,7 +62,7 @@ pub(crate) async fn clear_restart_artifacts(
         } else {
             // A marker naming another job refuses; one from before markers
             // named their job is the job's own output, as it always was here.
-            let path = working_dir.to_path_buf();
+            let path = working_dir.clone();
             let db = resources.db.clone();
             tokio::task::spawn_blocking(move || {
                 if !crate::jobs::working_dir::output_dir_owner(&path)
@@ -87,12 +92,12 @@ pub(crate) async fn clear_restart_artifacts(
 // not remove goes before the job runs again: the restarted job claims its
 // own, or works in `keep`, and no second directory carries its marker.
 pub(crate) async fn clear_left_working_dirs(
-    intermediate_dir: &std::path::Path,
+    intermediate_dir: &Location,
     id: JobId,
-    keep: &std::path::Path,
+    keep: &Location,
 ) -> Result<(), SchedulerError> {
-    let root = intermediate_dir.to_path_buf();
-    let keep = keep.to_path_buf();
+    let root = intermediate_dir.clone();
+    let keep = keep.clone();
     tokio::task::spawn_blocking(move || {
         let jobs = BTreeSet::from([id]);
         let marked = crate::jobs::working_dir::job_working_dirs(&root, &jobs)?;
@@ -133,22 +138,22 @@ pub(crate) struct SweepPlaces {
     // The sweep's one reading of the intermediate root, by the job each
     // marked directory names. None when the root could not be read: no job
     // is judged, held or stamped.
-    pub(crate) marked: Option<BTreeMap<JobId, Vec<std::path::PathBuf>>>,
+    pub(crate) marked: Option<BTreeMap<JobId, Vec<Location>>>,
     // The reading missed no entry, so finding nothing of a job means there
     // is nothing of it.
     pub(crate) complete: bool,
     // Each other folder a record stands in, and whether it was there: one
     // check per folder per sweep.
-    pub(crate) parents: std::collections::HashMap<std::path::PathBuf, bool>,
+    pub(crate) parents: std::collections::HashMap<Location, bool>,
     // The jobs left waiting, by the place that could not be judged.
-    pub(crate) waiting: BTreeMap<std::path::PathBuf, usize>,
+    pub(crate) waiting: BTreeMap<Location, usize>,
 }
 
 impl SweepPlaces {
     pub(crate) fn new(scan: Option<&crate::jobs::working_dir::RootScan>) -> Self {
         Self {
             marked: scan.map(|scan| {
-                let mut marked = BTreeMap::<JobId, Vec<std::path::PathBuf>>::new();
+                let mut marked = BTreeMap::<JobId, Vec<Location>>::new();
                 for (owner, path) in &scan.marked {
                     marked.entry(*owner).or_default().push(path.clone());
                 }
@@ -379,7 +384,7 @@ impl Queue {
                 .await
                 .map_err(|error| SchedulerError::Internal(error.to_string()))??;
             let working_dir = previous_dir
-                .map(std::path::PathBuf::from)
+                .map(|dir| Location::from_text(&dir))
                 .unwrap_or_else(|| {
                     crate::jobs::working_dir::compute_working_dir(
                         &resources.intermediate_dir,
@@ -498,14 +503,14 @@ impl Queue {
                 .and_then(|scan| scan);
         match &scan {
             Ok(scan) if scan.unreadable > 0 => tracing::warn!(
-                root = %resources.intermediate_dir.display(),
+                root = %resources.intermediate_dir,
                 entries = scan.unreadable,
                 "entries of the intermediate directory could not be read; housekeeping goes on without them and marks no failed job as swept this time"
             ),
             Ok(_) => {}
             // No job can be judged: no failed job is listed, read or held.
             Err(error) => tracing::warn!(
-                root = %resources.intermediate_dir.display(),
+                root = %resources.intermediate_dir,
                 error = %error,
                 "the intermediate directory could not be read; housekeeping leaves failed jobs' files for a later sweep"
             ),
@@ -517,7 +522,7 @@ impl Queue {
                 .await;
             for (place, jobs) in &places.waiting {
                 tracing::warn!(
-                    place = %place.display(),
+                    place = %place,
                     jobs,
                     "a folder failed jobs' files are under cannot be read now; housekeeping leaves those jobs for a later sweep"
                 );
@@ -573,7 +578,7 @@ impl Queue {
             }
             let page = page
                 .into_iter()
-                .map(|(_, id, recorded)| (id, recorded.map(std::path::PathBuf::from)))
+                .map(|(_, id, recorded)| (id, recorded.map(|dir| Location::from_text(&dir))))
                 .collect();
             if !self
                 .clone()
@@ -601,10 +606,10 @@ impl Queue {
     pub(crate) async fn sweep_failed_job(
         self: &Arc<Self>,
         resources: &super::AdmissionResources,
-        staging_roots: &[std::path::PathBuf],
+        staging_roots: &[Location],
         id: JobId,
-        recorded: Option<std::path::PathBuf>,
-        marked: Vec<std::path::PathBuf>,
+        recorded: Option<Location>,
+        marked: Vec<Location>,
     ) -> Option<JobId> {
         let held = self.write(|inner| {
             Change::unchanged(
@@ -676,10 +681,10 @@ impl Queue {
     pub(crate) async fn sweep_failed_page(
         self: Arc<Self>,
         resources: &super::AdmissionResources,
-        staging_roots: &[std::path::PathBuf],
+        staging_roots: &[Location],
         places: &mut SweepPlaces,
         finished_by: i64,
-        page: Vec<(JobId, Option<std::path::PathBuf>)>,
+        page: Vec<(JobId, Option<Location>)>,
     ) -> bool {
         let root = resources.intermediate_dir.clone();
         if places.marked.is_none() {
@@ -688,18 +693,17 @@ impl Queue {
         }
         // Each folder this page's records stand in that the sweep has not
         // judged yet: one check each, off the runtime.
-        let unjudged: BTreeSet<std::path::PathBuf> = page
+        let unjudged: BTreeSet<Location> = page
             .iter()
-            .filter_map(|(_, recorded)| recorded.as_deref()?.parent())
-            .filter(|parent| *parent != root && !places.parents.contains_key(*parent))
-            .map(std::path::Path::to_path_buf)
+            .filter_map(|(_, recorded)| recorded.as_ref()?.parent())
+            .filter(|parent| *parent != root && !places.parents.contains_key(parent))
             .collect();
         if !unjudged.is_empty() {
             match tokio::task::spawn_blocking(move || {
                 unjudged
                     .into_iter()
                     .map(|parent| {
-                        let there = std::fs::symlink_metadata(&parent).is_ok();
+                        let there = Disk::local().stat_entry_blocking(&parent).is_ok();
                         (parent, there)
                     })
                     .collect::<Vec<_>>()
@@ -787,15 +791,15 @@ impl Queue {
             if !ready.contains(&id) {
                 continue;
             }
-            if let Some(parent) = recorded.as_deref().and_then(std::path::Path::parent)
+            if let Some(parent) = recorded.as_ref().and_then(Location::parent)
                 && parent != resources.intermediate_dir
-                && places.parents.get(parent) == Some(&false)
+                && places.parents.get(&parent) == Some(&false)
             {
                 // The record's folder cannot be judged, so the job is not
                 // stamped. What the reading of the root found of it still
                 // goes, with its staging; with nothing found, the job is
                 // passed with no hold and no disk call.
-                *places.waiting.entry(parent.to_path_buf()).or_default() += 1;
+                *places.waiting.entry(parent).or_default() += 1;
                 if let Some(marked) = places.marked.as_mut().and_then(|marked| marked.remove(&id)) {
                     self.sweep_failed_job(resources, staging_roots, id, None, marked)
                         .await;
@@ -846,7 +850,7 @@ impl Queue {
         self: Arc<Self>,
         resources: &super::AdmissionResources,
         marked_before: std::time::SystemTime,
-        marked: Vec<(JobId, std::path::PathBuf)>,
+        marked: Vec<(JobId, Location)>,
     ) {
         if marked.is_empty() {
             return;
@@ -861,11 +865,13 @@ impl Queue {
                     .into_iter()
                     .filter(|(owner, path)| {
                         !known.contains(&owner.0)
-                            && std::fs::metadata(crate::jobs::working_dir::working_dir_marker_path(
-                                path,
-                            ))
-                            .and_then(|marker| marker.modified())
-                            .is_ok_and(|stamped| stamped < marked_before)
+                            && Disk::local()
+                                .stat_blocking(&crate::jobs::working_dir::working_dir_marker_path(
+                                    path,
+                                ))
+                                .ok()
+                                .and_then(|marker| marker.modified)
+                                .is_some_and(|stamped| stamped < marked_before)
                     })
                     .collect::<Vec<_>>(),
             )
@@ -1194,13 +1200,20 @@ mod staging_root_tests {
         let complete = temp.path().join("complete");
         let category = temp.path().join("locked");
         let job_id = JobId(41);
-        let staging = crate::pipeline::queue::staging_dir_for(&complete, job_id);
+        let staging = crate::pipeline::queue::staging_dir_for(&Location::local(&complete), job_id);
         crate::jobs::working_dir::make_job_staging_dir(&staging, job_id).unwrap();
         std::fs::write(staging.join("episode.mkv"), b"staged").unwrap();
         std::fs::create_dir_all(&category).unwrap();
         std::fs::set_permissions(&category, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let result = remove_job_staging(&[complete.clone(), category.clone()], job_id).await;
+        let result = remove_job_staging(
+            &[
+                Location::local(complete.clone()),
+                Location::local(category.clone()),
+            ],
+            job_id,
+        )
+        .await;
         std::fs::set_permissions(&category, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         result.unwrap();
@@ -1219,14 +1232,14 @@ mod staging_root_tests {
         let job_id = JobId(43);
         std::fs::create_dir_all(&intermediate).unwrap();
         std::fs::create_dir_all(&complete).unwrap();
-        let staging = crate::pipeline::queue::staging_dir_for(&category, job_id);
+        let staging = crate::pipeline::queue::staging_dir_for(&Location::local(&category), job_id);
         crate::jobs::working_dir::make_job_staging_dir(&staging, job_id).unwrap();
         std::fs::set_permissions(&category, std::fs::Permissions::from_mode(0o000)).unwrap();
         let locked_out = std::fs::read_dir(&category).is_err();
-        let roots = [complete.clone(), category.clone()];
+        let roots = [Location::local(&complete), Location::local(&category)];
 
         let swept = crate::history::delete_files::sweep_failed_job_files(
-            &intermediate,
+            &Location::local(&intermediate),
             &roots,
             job_id,
             None,
@@ -1241,7 +1254,7 @@ mod staging_root_tests {
             assert!(staging.exists());
         }
         let swept = crate::history::delete_files::sweep_failed_job_files(
-            &intermediate,
+            &Location::local(&intermediate),
             &roots,
             job_id,
             None,
@@ -1262,7 +1275,8 @@ mod staging_root_tests {
         std::fs::set_permissions(&complete, std::fs::Permissions::from_mode(0o000)).unwrap();
         let locked_out = std::fs::read_dir(&complete).is_err();
 
-        let result = remove_job_staging(std::slice::from_ref(&complete), JobId(42)).await;
+        let result =
+            remove_job_staging(std::slice::from_ref(&Location::local(&complete)), JobId(42)).await;
         std::fs::set_permissions(&complete, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         // A user the mode does not hold back (root) reaches it either way.

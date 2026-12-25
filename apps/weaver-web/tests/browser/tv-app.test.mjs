@@ -259,7 +259,10 @@ test("every page's ground reaches the edges, and its content starts 2.5% inside 
     await page.evaluate((path) => window.androidFixture.navigate(path), path);
     await ready(page).waitFor();
     assert.deepEqual(
-      await insetFaults(page, { short: path === "/link" }),
+      // With no provider there is only the button that adds one, in the middle.
+      await insetFaults(page, {
+        short: path === "/link" || path === "/settings/servers",
+      }),
       [],
       path,
     );
@@ -350,6 +353,40 @@ test("a press on a line opens its actions, Back closes them onto the line", asyn
     "Category",
     "Remove",
   ]);
+  await page
+    .getByTestId("context-menu-item-recheck")
+    .locator("svg.lucide-refresh-cw")
+    .waitFor();
+  await close();
+});
+
+test("a line's actions and their choices are whole screens inside the inset", async () => {
+  const { page, close } = await open();
+  await row(page, 2).getByRole("button").focus();
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-open");
+  assert.deepEqual(await insetFaults(page), []);
+  const title = () => page.locator('[role="dialog"] h1').textContent();
+  const name = await title();
+  await page.getByTestId("context-menu-item-category").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("role") === "menuitemradio",
+  );
+  assert.deepEqual(await insetFaults(page), []);
+  assert.equal(await title(), "Category");
+  // The arrows reach the way back, which leads to the actions first.
+  while (
+    await page.evaluate(
+      () => document.activeElement.closest("[data-remote-bar]") === null,
+    )
+  )
+    await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await focusOn(page, "context-menu-item-category");
+  assert.equal(await title(), name);
+  await page.goBack();
+  await focusOn(page, "queue-row-2");
   await close();
 });
 
@@ -506,6 +543,8 @@ test("a delivered file opens in another app, and one sent to a share does not", 
   await focusOn(page, "tv-back");
   await page.keyboard.press("ArrowUp");
   await focusOn(page, "tv-file-2");
+  // A file in a folder of the job's is told with that folder.
+  await page.getByTestId("tv-file-2").getByText("docs/").waitFor();
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   await focusOn(page, "tv-file-0");
@@ -536,8 +575,10 @@ test("a delivered file opens in another app, and one sent to a share does not", 
   await page.getByText("No app opens this file").waitFor();
 
   await page.evaluate(() => window.androidFixture.navigate("/jobs/903"));
-  await page.getByText("\\\\nas.lan\\media\\linux\\alpine").waitFor();
+  await page.getByText("\\\\nas.lan:1445\\media\\linux\\alpine").waitFor();
   await file.waitFor();
+  // Its files are told below that place, folders and all.
+  await page.getByTestId("tv-file-2").getByText("docs\\").waitFor();
   assert.equal(await file.getByRole("button").count(), 0);
   await close();
 });
@@ -1013,7 +1054,7 @@ async function reported(page) {
 test("what a page reports stands at its top right, as wide as its words, clear of every action", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
-    for (const name of ["UpdateJobs", "PauseJob"])
+    for (const name of ["MoveJobToTop", "PauseJob"])
       window.androidFixture.refuse(name, "INTERNAL");
   });
   await row(page, 2).getByRole("button").focus();
@@ -1554,4 +1595,61 @@ test("a day reads the same in Monitoring as in the TV's other lists", async () =
     }
     await close();
   }
+});
+
+test("Top of queue moves the job to the top and leaves its priority, from each place that offers it", async () => {
+  const waiting = async (options) => {
+    const opened = await open(options);
+    await opened.page.evaluate(() => {
+      for (const id of [2, 3])
+        window.androidFixture.editJob(id, { status: "QUEUED" });
+    });
+    return opened;
+  };
+  const moved = async (page) => {
+    await page.waitForFunction(() => window.androidFixture.sent.length > 0);
+    assert.deepEqual(await sent(page), [
+      { name: "MoveJobToTop", variables: { id: 3 } },
+    ]);
+  };
+  /** The rows of the two waiting downloads, in the order they are drawn. */
+  const inOrder = (page, order) =>
+    page.waitForFunction(
+      (order) =>
+        [...document.querySelectorAll('[data-testid^="queue-row-"]')]
+          .map((one) => one.dataset.testid)
+          .filter((id) => /^queue-row-[23]$/.test(id))
+          .join() === order.map((id) => `queue-row-${id}`).join(),
+      order,
+    );
+
+  // The line's own actions.
+  const line = await waiting();
+  await inOrder(line.page, [2, 3]);
+  await row(line.page, 3).getByRole("button").focus();
+  await line.page.keyboard.press("Enter");
+  await line.page.getByTestId("context-menu-item-top").focus();
+  await line.page.keyboard.press("Enter");
+  await moved(line.page);
+  await inOrder(line.page, [3, 2]);
+  await line.close();
+
+  // The job's page.
+  const job = await waiting({ path: "/jobs/3" });
+  await job.page.getByRole("button", { name: "Top of queue" }).focus();
+  await job.page.keyboard.press("Enter");
+  await moved(job.page);
+  await job.page.evaluate(() => window.androidFixture.navigate("/"));
+  await inOrder(job.page, [3, 2]);
+  await job.close();
+
+  // The panel a browser opens beside the list.
+  const beside = await waiting({ form: null });
+  await inOrder(beside.page, [2, 3]);
+  await row(beside.page, 3).click();
+  await beside.page.getByTestId("inspector-close").waitFor();
+  await beside.page.getByRole("button", { name: "Top of queue" }).click();
+  await moved(beside.page);
+  await inOrder(beside.page, [3, 2]);
+  await beside.close();
 });

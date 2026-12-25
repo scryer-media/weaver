@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 #[derive(Clone)]
 pub struct Database {
@@ -346,9 +347,9 @@ pub enum SqliteFileSize {
 
 impl SqliteFileSize {
     fn of(path: &Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(metadata) => Self::Present(metadata.len()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::Absent,
+        match Disk::local().stat_blocking(&Location::local(path)) {
+            Ok(stat) => Self::Present(stat.len),
+            Err(error) if error.cause() == Cause::NotFound => Self::Absent,
             Err(error) => Self::Unreadable(error.to_string()),
         }
     }

@@ -32,6 +32,7 @@ export function tvRowEntries(
           kind: "action",
           id: "recheck",
           label: torrent.recheck,
+          icon: "refresh",
           onSelect: torrent.onRecheck,
         },
         entry,

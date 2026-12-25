@@ -19,7 +19,6 @@
 // every folder's IV are derived from the job's seed, so a resumed run writes
 // the bytes already posted; the password is the run's, never the plan's.
 
-use std::fs::File;
 use std::io::Read;
 
 use sevenz_turbo::Password;
@@ -31,6 +30,7 @@ use sevenz_turbo::{
 use thiserror::Error;
 
 use crate::cancel::PostCancel;
+use crate::files::{SourceFile, SourceFiles};
 use crate::identity::JobSeed;
 use crate::sniff::Sniffer;
 use crate::walk::{OpenWalkedError, WalkedFile, open_walked};
@@ -252,6 +252,7 @@ pub(crate) fn coded_at(files: &[WalkedFile], stored: &[bool], encrypted: bool) -
 // Which members are stored: all of them when the job does not compress,
 // else those a sniff of their head finds empty or compressed.
 pub(crate) fn member_decisions(
+    source: &dyn SourceFiles,
     files: &[WalkedFile],
     settings: SevenZSettings,
 ) -> Result<Vec<bool>, ArchiveError> {
@@ -263,7 +264,7 @@ pub(crate) fn member_decisions(
         .iter()
         .map(|file| {
             sniffer
-                .sniff(&file.path, file.size)
+                .sniff(source, &file.path, file.size)
                 .map(|kind| kind.stored())
                 .map_err(|source| ArchiveError::Read {
                     name: file.name.clone(),
@@ -515,8 +516,9 @@ impl SavedWriter {
 // One input as LZMA2 reads it: opened on its first read, exactly the bytes
 // the plan recorded, and stopped by a cancel.
 pub(crate) struct InputReader<'a> {
+    source: &'a dyn SourceFiles,
     file: &'a WalkedFile,
-    open: Option<File>,
+    open: Option<Box<dyn SourceFile>>,
     // Every byte was read and the file was found to end there.
     done: bool,
     left: u64,
@@ -526,8 +528,13 @@ pub(crate) struct InputReader<'a> {
 }
 
 impl<'a> InputReader<'a> {
-    pub(crate) fn new(file: &'a WalkedFile, cancel: &'a PostCancel) -> Self {
+    pub(crate) fn new(
+        source: &'a dyn SourceFiles,
+        file: &'a WalkedFile,
+        cancel: &'a PostCancel,
+    ) -> Self {
         Self {
+            source,
             file,
             open: None,
             done: false,
@@ -544,17 +551,17 @@ impl<'a> InputReader<'a> {
         if self.cancel.is_cancelled() {
             return Err(ArchiveError::Cancelled);
         }
-        let file = match &mut self.open {
+        let file = match &self.open {
             Some(file) => file,
             None => {
-                let opened = open_input(self.file)?;
+                let opened = open_input(self.source, self.file)?;
                 #[cfg(test)]
-                crate::driver::read_log::read(&self.file.path, 0);
+                crate::driver::read_log::read(&self.source.base().join(&self.file.path), 0);
                 self.open.insert(opened)
             }
         };
         if self.left == 0 {
-            input_ends(self.file, file)?;
+            input_ends(self.file, &**file)?;
             self.open = None;
             self.done = true;
             return Ok(0);
@@ -563,7 +570,7 @@ impl<'a> InputReader<'a> {
             .len()
             .min(usize::try_from(self.left).unwrap_or(usize::MAX));
         let read = file
-            .read(&mut buf[..want])
+            .read_at(self.file.size - self.left, &mut buf[..want])
             .map_err(|source| ArchiveError::Read {
                 name: self.file.name.clone(),
                 source,
@@ -593,8 +600,11 @@ impl Read for InputReader<'_> {
 
 // Open a member to read it: not a regular file of its walked size is a
 // changed input.
-pub(crate) fn open_input(file: &WalkedFile) -> Result<File, ArchiveError> {
-    open_walked(&file.path, file.size).map_err(|error| match error {
+pub(crate) fn open_input(
+    source: &dyn SourceFiles,
+    file: &WalkedFile,
+) -> Result<Box<dyn SourceFile>, ArchiveError> {
+    open_walked(source, &file.path, file.size).map_err(|error| match error {
         OpenWalkedError::Io(source) if source.kind() != std::io::ErrorKind::InvalidData => {
             ArchiveError::Read {
                 name: file.name.clone(),
@@ -610,12 +620,14 @@ pub(crate) fn open_input(file: &WalkedFile) -> Result<File, ArchiveError> {
 }
 
 // The member must end where the plan said it does.
-pub(crate) fn input_ends(file: &WalkedFile, open: &mut File) -> Result<(), ArchiveError> {
+pub(crate) fn input_ends(file: &WalkedFile, open: &dyn SourceFile) -> Result<(), ArchiveError> {
     let mut probe = [0u8; 1];
-    let more = open.read(&mut probe).map_err(|source| ArchiveError::Read {
-        name: file.name.clone(),
-        source,
-    })?;
+    let more = open
+        .read_at(file.size, &mut probe)
+        .map_err(|source| ArchiveError::Read {
+            name: file.name.clone(),
+            source,
+        })?;
     if more != 0 {
         return Err(ArchiveError::InputChanged {
             name: file.name.clone(),

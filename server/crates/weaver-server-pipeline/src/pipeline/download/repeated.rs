@@ -6,8 +6,9 @@
 
 use super::*;
 use crate::MessageId;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Weak;
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 pub struct SharedArticle {
     pub(in crate::pipeline) data: DecodedChunk,
@@ -66,7 +67,7 @@ impl CacheRoot {
 
 impl Drop for CacheRoot {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = Disk::local().remove_dir_all_blocking(&Location::local(&self.path));
     }
 }
 
@@ -160,9 +161,10 @@ impl CachedBody {
                 .try_reserve_exact(self.bytes)
                 .map_err(|error| format!("article cache allocation failed: {error}"))?;
             bytes.resize(self.bytes, 0);
-            let mut file = std::fs::File::open(self.path())
+            let file = Disk::local()
+                .open_blocking(&Location::local(self.path()), OpenMode::Read)
                 .map_err(|error| format!("article cache open failed: {error}"))?;
-            file.read_exact(&mut bytes)
+            file.read_exact_at(0, &mut bytes)
                 .map_err(|error| format!("article cache read failed: {error}"))?;
             if blake3_scryer_media::hash(&bytes) != self.hash {
                 return Err("article cache contents changed".to_string());
@@ -184,7 +186,7 @@ impl CachedBody {
 
 impl Drop for CachedBody {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.path());
+        let _ = Disk::local().remove_file_blocking(&Location::local(self.path()));
     }
 }
 
@@ -252,12 +254,23 @@ pub(in crate::pipeline::download) struct SharedClaim {
     requested_excludes: weaver_nntp::ServerSet,
 }
 
+// The folder a job's cache goes in, always on this machine. Beside the job's
+// own files, not among them: the cache is this process's, and no checkpoint
+// names it. A job whose folder is on a share keeps it in the data folder's
+// scratch folder, which a start sweeps.
+pub(crate) fn cache_dir(working_dir: &Location, data_dir: &Path) -> PathBuf {
+    match working_dir.local_path() {
+        Some(working_dir) => working_dir.join(weaver_graph::names::CACHE_DIR),
+        None => data_dir.join(weaver_server_disk::scratch::SPARE_DIR),
+    }
+}
+
 impl RepeatedArticles {
     // The index of a job whose articles are being built, charged as it
     // stands and never refused, like everything else built then.
     pub(crate) fn new(
         spec: &crate::jobs::JobSpec,
-        root: &Path,
+        scratch_root: &Path,
         memory: Arc<ProcessMemoryBudget>,
     ) -> Result<Option<Arc<Self>>, String> {
         let count: usize = spec.files.iter().map(|file| file.segments.len()).sum();
@@ -291,16 +304,14 @@ impl RepeatedArticles {
             .map(|(id, _)| (MessageId::new(id), Arc::new(tokio::sync::Mutex::new(None))))
             .collect();
         drop(scratch);
-        // Beside the job's own files, not among them: the cache is this
-        // process's, and no checkpoint names it.
-        let scratch_root = root.join(weaver_graph::names::CACHE_DIR);
-        match std::fs::create_dir(&scratch_root) {
+        let scratch_at = Location::local(scratch_root);
+        match Disk::local().create_dir_blocking(&scratch_at) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !std::fs::symlink_metadata(&scratch_root)
+            Err(error) if error.cause() == Cause::Exists => {
+                if !Disk::local()
+                    .stat_entry_blocking(&scratch_at)
                     .map_err(|error| error.to_string())?
-                    .file_type()
-                    .is_dir()
+                    .is_folder()
                 {
                     return Err("article cache scratch path is not a directory".to_string());
                 }
@@ -308,7 +319,7 @@ impl RepeatedArticles {
             Err(error) => return Err(format!("article cache scratch creation failed: {error}")),
         }
         let root = tempfile::Builder::new()
-            .prefix("article-cache-")
+            .prefix(weaver_server_disk::scratch::ARTICLE_CACHE_PREFIX)
             .tempdir_in(scratch_root)
             .map_err(|error| format!("article cache directory creation failed: {error}"))?
             .keep();

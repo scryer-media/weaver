@@ -27,13 +27,16 @@ use weaver_server_core::post_processing::instances::{
 };
 use weaver_server_core::post_processing::listing::resolve_script;
 use weaver_server_core::post_processing::model::{
-    OptionName, OptionValue, PipelineOutcome, PostProcessingSettings, PostProcessingSummary,
-    ResolvedOption, ScriptAdapter, ScriptName, ScriptStatus, SecretOptionValue,
+    DirectoryKind, OptionName, OptionValue, PipelineOutcome, PostProcessingSettings,
+    PostProcessingSummary, QueueEvent, ResolvedOption, ScriptAdapter, ScriptEventLabel, ScriptName,
+    ScriptStatus, SecretOptionValue,
 };
 use weaver_server_core::post_processing::runner::{
-    CompatibilityFacts, ExecutionDisposition, InterpreterConfig, JobExecutionContext,
-    MAX_SCRIPT_OUTPUT_BYTES, RunIdentity, ScriptExecutionRequest, execute_script,
+    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
+    JobExecutionContext, MAX_SCRIPT_OUTPUT_BYTES, RunIdentity, ScriptExecutionRequest,
+    execute_script, execute_spec,
 };
+use weaver_server_disk::store::Location;
 
 fn supervisor() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_weaver"))
@@ -1520,4 +1523,63 @@ async fn cancelling_a_job_stops_a_script_nothing_waits_for() {
     assert_eq!(recorded[0].script, detached);
     assert!(recorded[0].background);
     assert_eq!(recorded[0].status, ScriptStatus::Cancelled);
+}
+
+// No process starts in a folder on a share: an unconfined script told of one
+// starts in Weaver's data folder, and in its own folder when there is no data
+// folder on this machine. One told of a folder here starts in it.
+#[tokio::test]
+async fn a_script_told_of_a_folder_on_a_share_starts_in_a_folder_on_this_machine() {
+    use weaver_server_core::post_processing::confinement::ConfinementMode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let job = dir.path().join("job");
+    let data = dir.path().join("data");
+    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    let script = write_script(dir.path(), "where.sh", "#!/bin/sh\npwd -P\n");
+    let scripts = dir.path().join("scripts");
+    let away = PathBuf::from("/smb/nas/media/complete/job");
+    let data_away = PathBuf::from("/smb/nas/media/data");
+
+    for (folder, data_dir, starts_in) in [
+        (&job, Some(&data), &job),
+        (&away, Some(&data), &data),
+        (&away, None, &scripts),
+        (&away, Some(&data_away), &scripts),
+    ] {
+        let facts = CompatibilityFacts {
+            data_dir: data_dir.cloned(),
+            directory_kind: DirectoryKind::of(&Location::from_text(folder.to_str().unwrap())),
+            ..Default::default()
+        };
+        let starts_in = format!("{}\n", starts_in.canonicalize().unwrap().display());
+
+        let mut request = request(dir.path(), &script, folder.clone(), None);
+        request.context.compatibility = facts.clone();
+        request.confinement.mode = ConfinementMode::Off;
+        let spec = ExecutionSpec {
+            manifest: request.manifest.clone(),
+            root: request.root.clone(),
+            options: vec![],
+            cwd: folder.clone(),
+            env: Default::default(),
+            argv: vec![],
+            timeout: None,
+            termination_grace: request.termination_grace,
+            kind: ScriptEventLabel::Queue(QueueEvent::NzbMarked),
+            run_id: "run-1".into(),
+            identity: request.identity.clone(),
+            facts,
+            interpreters: request.interpreters.clone(),
+            confinement: request.confinement.clone(),
+            supervisor_executable: request.supervisor_executable.clone(),
+        };
+        let as_post_processing = execute_script(request, None).await.unwrap();
+        let as_queue_event = execute_spec(spec, None, None).await.unwrap();
+        for result in [as_post_processing, as_queue_event] {
+            assert_eq!(result.exit_code, Some(0), "{result:?}");
+            assert_eq!(String::from_utf8(result.output).unwrap(), starts_in);
+        }
+    }
 }

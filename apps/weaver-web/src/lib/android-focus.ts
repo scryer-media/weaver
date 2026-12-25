@@ -49,6 +49,14 @@ const TABS = "data-remote-tabs";
 /** Marks a strip of tabs: up and down come into it at the tab that is open. */
 export const remoteTabs = { [TABS]: "" };
 
+const BAR = "data-remote-bar";
+
+/**
+ * Marks the buttons at the foot of a screen: up and down come into them at the
+ * first, or at the one marked `remoteFirst`.
+ */
+export const remoteBar = { [BAR]: "" };
+
 const HEADING = "data-heading";
 
 /** Marks a heading among what scrolls: the arrows never leave it cut in two. */
@@ -61,6 +69,16 @@ export const remoteFirst = { [FIRST]: "" };
 
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+/** The dialog or menu a control is in, with every one drawn inside it. */
+function overlayOf(control: Control): HTMLElement | null {
+  let outer = control.closest<HTMLElement>(OVERLAY);
+  for (let at = outer; at !== null;) {
+    at = at.parentElement?.closest<HTMLElement>(OVERLAY) ?? null;
+    outer = at ?? outer;
+  }
+  return outer;
+}
 
 function shown(element: Element): boolean {
   const box = element.getBoundingClientRect();
@@ -312,13 +330,8 @@ function acrossRegions(
   }
   const list = region.querySelector<HTMLElement>(`[${COLUMN}]`);
   const inList = list?.contains(from) === true;
-  if (at === "page" && direction === "right" && inList) {
-    const first = region.querySelector<HTMLElement>(`[${FIRST}]`);
-    return (
-      (first && controlsOf(first)[0]) ??
-      nearestControl(region, from, () => true)
-    );
-  }
+  if (at === "page" && direction === "right" && inList)
+    return nearestControl(region, from, () => true);
   if (at === "page" && direction === "left") {
     const edge = from.getBoundingClientRect().left;
     const rail = other("rail");
@@ -331,10 +344,40 @@ function acrossRegions(
   return null;
 }
 
-/** The open tab of the strip `control` is in when `from` is outside that strip, else `control`. */
-function openTab(control: Control, from: Control): Control {
-  const strip = control.closest(`[${TABS}]`);
+/**
+ * Where right leads from a list beside a page: the first control of what is
+ * marked `remoteFirst` there, past any tabs, or null where it has none.
+ */
+function pageEntry(region: HTMLElement): Control | null {
+  const page = region.querySelector<HTMLElement>(`[${FIRST}]`);
+  const rows = page?.querySelector<HTMLElement>(`[${FIRST}]`) ?? page;
+  if (rows === null) return null;
+  const controls = controlsOf(rows).filter(
+    (control) => shown(control) && !control.hasAttribute(SCROLL_MARK),
+  );
+  return (
+    controls.find((control) => control.closest(`[${TABS}]`) === null) ??
+    controls[0] ??
+    null
+  );
+}
+
+/**
+ * Where a strip is come into from outside it, when `control` is in one: tabs
+ * at the open one, a screen's buttons at the first.
+ */
+function entryOf(control: Control, from: Control): Control {
+  const strip = control.closest(`[${TABS}], [${BAR}]`);
   if (strip === null || strip.contains(from)) return control;
+  if (strip.hasAttribute(BAR)) {
+    const buttons = controlsOf(strip).filter(shown);
+    return (
+      buttons.find((button) => button.closest(`[${FIRST}]`) !== null) ??
+      buttons.reduce((a, b) =>
+        b.getBoundingClientRect().left < a.getBoundingClientRect().left ? b : a,
+      )
+    );
+  }
   return (
     strip.querySelector<HTMLElement>(
       'button[aria-pressed="true"]:not(:disabled)',
@@ -355,36 +398,125 @@ export function goTo(control: Control) {
     area !== null;
     area = area.parentElement
   )
-    if (scrolls(area)) wholeHeading(area, control);
+    if (scrolls(area)) wholeTop(area, control);
 }
 
 /**
- * Moves an area by the part of a heading its top edge cuts off. A held one
- * that the next pushes out goes the rest of the way, or comes back at the end
- * of the area; any other comes whole into view. `control` stays in sight.
+ * Moves an area so that nothing is cut in two at its top: neither a heading,
+ * nor the row under one that is held there. `control` stays in sight. Without
+ * one the area is being read, and its text does not go back.
  */
-function wholeHeading(area: HTMLElement, control: Control | null) {
+function wholeTop(area: HTMLElement, control: Control | null) {
+  const below = area.scrollHeight - area.clientHeight - area.scrollTop;
+  // Room made at the end goes once it is out of sight.
+  if (area.hasAttribute(ROOM) && below >= roomOf(area)) {
+    area.removeAttribute(ROOM);
+    area.style.removeProperty(ROOM_SIZE);
+  }
+  wholeHeading(area, control);
+  wholeRow(area, control);
+}
+
+const ROOM = "data-remote-room";
+const ROOM_SIZE = "--wv-remote-room";
+/** The most an area is given at its end, a row's height. */
+const MOST_ROOM = 120;
+
+const roomOf = (area: HTMLElement) =>
+  parseFloat(area.style.getPropertyValue(ROOM_SIZE)) || 0;
+
+/**
+ * Moves an area by the first of `steps`, in pixels of the screen, that keeps
+ * `control` in sight. At its end the area is given the room a step forward
+ * still needs.
+ */
+function moveBy(
+  area: HTMLElement,
+  control: Control | null,
+  steps: readonly number[],
+) {
   const seen = area.getBoundingClientRect();
   const box = control?.getBoundingClientRect();
+  // What is drawn larger scrolls in steps of its own size.
+  const scale = area.offsetHeight / seen.height;
   const below = area.scrollHeight - area.clientHeight - area.scrollTop;
+  // The room kept under a control that has focus, as the browser keeps it.
+  const kept =
+    (parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0) / scale;
+  const inSight = steps.filter(
+    (by) =>
+      (by > 0 || control !== null) &&
+      (box === undefined ||
+        (box.top - by >= seen.top &&
+          box.bottom - by <= seen.bottom - (by < 0 ? kept : 0))),
+  );
+  const step = inSight.find((by) => by * scale <= below) ?? inSight[0];
+  if (step === undefined) return;
+  const missing = Math.ceil(step * scale - below);
+  if (missing > 0) {
+    const room = roomOf(area) + missing;
+    if (room > MOST_ROOM) return;
+    area.style.setProperty(ROOM_SIZE, `${room}px`);
+    area.setAttribute(ROOM, "");
+  }
+  area.scrollBy(0, step * scale);
+}
+
+/**
+ * A heading that the top edge cuts: a held one that the next pushes out goes
+ * the rest of the way, or comes back at the end of the area; any other comes
+ * whole into view, or goes where that would hide the control.
+ */
+function wholeHeading(area: HTMLElement, control: Control | null) {
+  const edge = area.getBoundingClientRect().top;
   for (const heading of area.querySelectorAll<HTMLElement>(`[${HEADING}]`)) {
     const { top, bottom } = heading.getBoundingClientRect();
     // A held one stands a pixel over the edge.
-    if (top >= seen.top - 1.5 || bottom <= seen.top - 0.5) continue;
-    const back = top - seen.top;
-    const steps =
-      getComputedStyle(heading).position === "sticky"
-        ? [bottom - seen.top + 1, back]
-        : [back];
-    const step = steps.find(
-      (by) =>
-        by <= below &&
-        (box === undefined ||
-          (box.top - by >= seen.top && box.bottom - by <= seen.bottom)),
+    if (top >= edge - 1.5 || bottom <= edge - 0.5) continue;
+    const back = top - edge;
+    const out = bottom - edge + 1;
+    moveBy(
+      area,
+      control,
+      control === null || getComputedStyle(heading).position === "sticky"
+        ? [out, back]
+        : [back, out],
     );
-    if (step !== undefined) area.scrollBy(0, step);
     return;
   }
+}
+
+/** A row that the heading held at the top covers in part: it comes out whole, or goes. */
+function wholeRow(area: HTMLElement, control: Control | null) {
+  const seen = area.getBoundingClientRect();
+  const held = [...area.querySelectorAll<HTMLElement>(`[${HEADING}]`)].find(
+    (heading) =>
+      getComputedStyle(heading).position === "sticky" &&
+      Math.abs(heading.getBoundingClientRect().top - seen.top) <= 1.5,
+  );
+  if (held === undefined) return;
+  const line = held.getBoundingClientRect().bottom;
+  let row: Element | null = null;
+  for (
+    let at = document.elementFromPoint(
+      (seen.left + seen.right) / 2,
+      line + 0.5,
+    );
+    at !== null && at !== area && area.contains(at);
+    at = at.parentElement
+  ) {
+    const { top, bottom } = at.getBoundingClientRect();
+    if (bottom - top > MOST_ROOM) break;
+    // One laid out through its children has no box of its own.
+    if (top < line - 1 && bottom > line + 1) row = at;
+  }
+  if (row === null) return;
+  const { top, bottom } = row.getBoundingClientRect();
+  moveBy(
+    area,
+    control,
+    control === null ? [bottom - line] : [top - line, bottom - line],
+  );
 }
 
 /**
@@ -395,9 +527,20 @@ function wholeHeading(area: HTMLElement, control: Control | null) {
  */
 function moveFocus(from: Control, direction: Direction): boolean {
   // Inside a dialog or a menu only its own controls are in reach.
-  const limit = from.closest<HTMLElement>(OVERLAY);
+  const limit = overlayOf(from);
   const region =
     limit === null ? from.closest<HTMLElement>(`[${REGION}]`) : null;
+  if (
+    region !== null &&
+    direction === "right" &&
+    from.closest(`[${COLUMN}]`) !== null
+  ) {
+    const entry = pageEntry(region);
+    if (entry !== null) {
+      goTo(entry);
+      return true;
+    }
+  }
   let scope: HTMLElement | null =
     from instanceof HTMLElement && from.hasAttribute(SCROLL_MARK)
       ? from
@@ -417,7 +560,7 @@ function moveFocus(from: Control, direction: Direction): boolean {
       unseen(scope, direction) >= LINE;
     if (next !== null && !readsOn) {
       goTo(
-        direction === "up" || direction === "down" ? openTab(next, from) : next,
+        direction === "up" || direction === "down" ? entryOf(next, from) : next,
       );
       return true;
     }
@@ -426,10 +569,9 @@ function moveFocus(from: Control, direction: Direction): boolean {
     if (scope !== null && scope !== limit) {
       const more = unseen(scope, direction);
       if (more > 0) scope.scrollBy(scrollStep(scope, direction));
-      if (more > 0 && more < LINE) wholeHeading(scope, from);
+      if (more > 0 && more < LINE) wholeTop(scope, from);
       if (more >= LINE) {
-        // The end of the text comes before the heading at its top.
-        if (unseen(scope, direction) >= LINE) wholeHeading(scope, null);
+        if (direction === "down") wholeTop(scope, null);
         if (readsOn && inView(scope, next)) goTo(next);
         // Focus stays in sight: the area has it once its text has moved the
         // control away.
@@ -440,7 +582,7 @@ function moveFocus(from: Control, direction: Direction): boolean {
     }
     if (scope === null && region !== null) {
       const beyond = acrossRegions(region, from, direction);
-      if (beyond !== null) goTo(openTab(beyond, from));
+      if (beyond !== null) goTo(entryOf(beyond, from));
       // At an edge the WebView would go across by itself, so the arrow is kept.
       return true;
     }
@@ -600,6 +742,13 @@ function release(field: Field) {
   field.readOnly = false;
 }
 
+/** Whether a key puts a character in a field. */
+const writes = (event: KeyboardEvent) =>
+  [...event.key].length === 1 &&
+  !event.ctrlKey &&
+  !event.altKey &&
+  !event.metaKey;
+
 /**
  * Started once inside the TV app: a field reached with the arrows does not
  * call up the on-screen keyboard, which would take the arrows from the page
@@ -632,8 +781,14 @@ export function holdKeyboardUntilEnter(target: Document = document) {
     "keydown",
     (event) => {
       const field = typedField(event.target);
-      if (event.key !== "Enter" || field === null || !field.hasAttribute(HELD))
+      if (field === null || !field.hasAttribute(HELD)) return;
+      // Text sent without a keyboard on the screen goes in, its first letter too.
+      if (writes(event)) {
+        release(field);
+        opened = field;
         return;
+      }
+      if (event.key !== "Enter") return;
       // OK calls up the keyboard; it does not also submit the field's form.
       event.preventDefault();
       event.stopPropagation();

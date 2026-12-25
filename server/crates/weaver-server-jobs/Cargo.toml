@@ -15,10 +15,7 @@ zstd = { workspace = true }
 unicase = { version = "2.10.0", default-features = false }
 unicode-normalization = { workspace = true }
 blake3 = { workspace = true }
-cap-std = { workspace = true }
-cap-fs-ext = { workspace = true }
 tokio = { workspace = true }
-libc = { workspace = true }
 weaver-graph = { path = "../../../engines/weaver-graph" }
 chrono = { workspace = true }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
@@ -31,3 +28,4 @@ bitvec = { workspace = true }
 url = "2"
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }

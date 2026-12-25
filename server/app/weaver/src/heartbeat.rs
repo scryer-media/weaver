@@ -125,10 +125,14 @@ fn sample_and_record_rss() -> Option<u64> {
 // refused sample must not disturb the run it is describing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn resident_set_bytes() -> Option<u64> {
+    use weaver_server_disk::store::{Disk, Location};
+
     // `/proc/self/statm` is a single line of page counts; the second field is
     // the resident set. Cheaper than `/proc/self/status`, which formats every
     // field as text with units.
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let statm = Disk::local()
+        .read_to_string_blocking(&Location::local("/proc/self/statm"))
+        .ok()?;
     let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if page_size <= 0 {

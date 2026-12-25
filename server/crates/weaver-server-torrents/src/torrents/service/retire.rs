@@ -32,9 +32,9 @@ use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use weaver_server_disk::store::Location;
 pub use weaver_server_pipeline::torrents::service::resolved;
 pub(in crate::torrents) use weaver_server_pipeline::torrents::service::{
     Deletion, FilesFolder, delete_written, deletion, listed_files,
@@ -705,7 +705,7 @@ impl TorrentService {
         let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
         written.deletion.download_dir = moves
             .and(torrent.record.save_path.as_deref())
-            .map(PathBuf::from);
+            .map(Location::from_text);
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -1014,7 +1014,7 @@ pub(in crate::torrents) struct WrittenOf {
     job_id: JobId,
     store: Option<Arc<TorrentStore>>,
     folder: FilesFolder,
-    work: PathBuf,
+    work: Location,
     // What its row says its unpacking placed, when its batch read that for
     // all of them at once (`Database::torrents_made`); read here otherwise.
     made: Option<MadeRead>,
@@ -1080,7 +1080,7 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
 // them once its files were `deleted`. Its unpacking's names are listed as
 // its row keeps them; a reader looks at each on disk.
 fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> CompletedList {
-    let root = super::files_dir(torrent).to_string_lossy().into_owned();
+    let root = super::files_dir(torrent).to_string();
     if deleted {
         return CompletedList {
             root,

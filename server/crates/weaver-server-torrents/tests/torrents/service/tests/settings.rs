@@ -110,6 +110,12 @@ async fn an_unfinished_torrent_restarted_with_torrents_off_reads_as_queued() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_completed_torrent_restarted_with_torrents_off_reads_as_complete() {
     let seeded = seeded().await;
+    // It seeds before its completion is written: a stop between the two
+    // leaves the completion to the next start.
+    view_once(&seeded.rig.service, seeded.job_id, |view| {
+        view.completed_at_ms.is_some()
+    })
+    .await;
     let again = restarted_off(&seeded.rig).await;
     assert_eq!(
         shown_off(&again, seeded.job_id).await,

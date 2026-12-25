@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{BTreeMap, BTreeSet};
+use weaver_server_disk::store::Location;
 
 use super::harness::{ARTICLE, Post, Scenario, par2_set, payload, run};
 use super::rar::posts as volumes;
@@ -1273,7 +1274,7 @@ async fn a_job_with_no_checkpoint_is_admitted_afresh_at_restore() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await;
@@ -1353,7 +1354,7 @@ async fn a_restart_resumes_the_downloaded_bytes_the_run_counted_not_the_posts_en
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1544,7 +1545,7 @@ fn request_for(
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         restart: None,
     }
 }

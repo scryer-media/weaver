@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use weaver_server_composition::operations::StorageRoot;
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON;
 use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
@@ -64,9 +65,13 @@ async fn split_job(complete: u64) -> Split {
     let (_temp_dir, pipeline, complete_dir) =
         admit_split_move(&scenario, room, Arc::clone(&complete_room)).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(intermediate_directory(&pipeline), &working_dir, JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     Split {
         _temp_dir,
         pipeline,

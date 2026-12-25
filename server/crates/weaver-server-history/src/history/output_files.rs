@@ -8,9 +8,12 @@
 //! and the scratch folders at the top of a working folder are not output
 //! and are left out.
 
+use std::borrow::Cow;
 use std::collections::BinaryHeap;
 use std::io;
-use std::path::Path;
+use std::path::PathBuf;
+
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 /// How many files a history entry keeps the record of when it is archived.
 /// The totals always cover the whole folder.
@@ -117,8 +120,9 @@ impl Selection {
 /// no more than `keep` of them at a time. A symbolic link is neither listed
 /// nor walked, so the listing is what an archive records. A folder that
 /// cannot be read is an error; an entry whose metadata cannot be read is
-/// passed over. Blocks: call it off the async runtime.
-pub fn list_output_files(dir: &Path, keep: usize) -> io::Result<OutputFileListing> {
+/// passed over. A share that goes away part-way is an error, never a short
+/// listing. Blocks: call it off the async runtime.
+pub fn list_output_files(dir: &Location, keep: usize) -> io::Result<OutputFileListing> {
     list_output_files_after(dir, None, keep).map(|page| page.listing)
 }
 
@@ -127,7 +131,7 @@ pub fn list_output_files(dir: &Path, keep: usize) -> io::Result<OutputFileListin
 /// files however deep into the folder it starts. The totals still count
 /// every file.
 pub fn list_output_files_after(
-    dir: &Path,
+    dir: &Location,
     after: Option<&ListingKey>,
     keep: usize,
 ) -> io::Result<OutputFilePage> {
@@ -157,19 +161,26 @@ pub(crate) fn is_scratch_dir(name: &str) -> bool {
     weaver_server_jobs::jobs::dir_markers::SCRATCH_DIRS.contains(&name)
 }
 
-fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+fn walk(root: &Location, dir: &Location, selection: &mut Selection) -> io::Result<()> {
+    let listing = Disk::local().list_blocking(dir)?;
+    for entry in listing {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.cause() == Cause::Offline => return Err(error.into()),
+            Err(_) => continue,
+        };
+        // Looked at one by one only where the listing did not say.
+        let Ok(meta) = entry.stat_blocking() else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if meta.is_link() {
             continue;
         }
+        let path = dir.join(entry.name());
         let name = path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
-        if meta.is_dir() {
+        if meta.is_folder() {
             if dir == root && is_scratch_dir(&name) {
                 continue;
             }
@@ -179,19 +190,23 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
         if is_ownership_marker(&name) {
             continue;
         }
-        let rel = path.trim_prefix(root);
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or_else(|| Cow::Owned(PathBuf::from(path.to_string())));
         let key = ListingKey {
             name: name.to_ascii_lowercase(),
             rel_path: rel.to_string_lossy().into_owned(),
             raw: rel.as_os_str().as_encoded_bytes().to_vec(),
         };
-        selection.offer(key, name, meta.len());
+        selection.offer(key, name, meta.len);
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn write(root: &Path, rel: &str, bytes: usize) {
@@ -219,7 +234,7 @@ mod tests {
         write(dir.path(), ".weaver-cache/run/block", 100);
         write(dir.path(), "extras/.weaver-chunks/kept.bin", 5);
 
-        let listing = list_output_files(dir.path(), 10).unwrap();
+        let listing = list_output_files(&Location::local(dir.path()), 10).unwrap();
         let listed: Vec<&str> = listing
             .files
             .iter()
@@ -259,7 +274,7 @@ mod tests {
             9,
         );
 
-        let all = list_output_files(dir.path(), 100).unwrap();
+        let all = list_output_files(&Location::local(dir.path()), 100).unwrap();
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             names(&all),
@@ -278,7 +293,7 @@ mod tests {
         // A smaller keep is the first files of the same order, and the same
         // totals.
         for keep in 0..=5 {
-            let some = list_output_files(dir.path(), keep).unwrap();
+            let some = list_output_files(&Location::local(dir.path()), keep).unwrap();
             assert_eq!(some.files, all.files[..keep]);
             assert_eq!((some.total_count, some.total_bytes), (5, 15));
         }
@@ -299,7 +314,7 @@ mod tests {
         )
         .unwrap();
 
-        let skipped = list_output_files(dir.path(), 10).unwrap();
+        let skipped = list_output_files(&Location::local(dir.path()), 10).unwrap();
         assert_eq!(names(&skipped), ["real.mkv"]);
         assert_eq!((skipped.total_count, skipped.total_bytes), (1, 2));
     }
@@ -316,12 +331,14 @@ mod tests {
         {
             write(dir.path(), rel, n + 1);
         }
-        let all = list_output_files(dir.path(), 100).unwrap();
+        let all = list_output_files(&Location::local(dir.path()), 100).unwrap();
         for keep in 1..=6 {
             let mut after = None;
             let mut seen = Vec::new();
             loop {
-                let page = list_output_files_after(dir.path(), after.as_ref(), keep).unwrap();
+                let page =
+                    list_output_files_after(&Location::local(dir.path()), after.as_ref(), keep)
+                        .unwrap();
                 assert_eq!(
                     (page.listing.total_count, page.listing.total_bytes),
                     (5, 15)
@@ -346,17 +363,19 @@ mod tests {
         for rel in ["a.mkv", "b.mkv", "c.mkv", "d.mkv", "e.mkv"] {
             write(dir.path(), rel, 1);
         }
-        let first = list_output_files_after(dir.path(), None, 2).unwrap();
+        let first = list_output_files_after(&Location::local(dir.path()), None, 2).unwrap();
         assert!(first.more);
         std::fs::remove_file(dir.path().join("a.mkv")).unwrap();
         std::fs::remove_file(dir.path().join("b.mkv")).unwrap();
-        let second = list_output_files_after(dir.path(), first.last.as_ref(), 2).unwrap();
+        let second =
+            list_output_files_after(&Location::local(dir.path()), first.last.as_ref(), 2).unwrap();
         assert_eq!(names(&second.listing), ["c.mkv", "d.mkv"]);
         // Three files are left and two are past the page's position of
         // four, yet "e.mkv" is still to come.
         assert_eq!(second.listing.total_count, 3);
         assert!(second.more);
-        let third = list_output_files_after(dir.path(), second.last.as_ref(), 2).unwrap();
+        let third =
+            list_output_files_after(&Location::local(dir.path()), second.last.as_ref(), 2).unwrap();
         assert_eq!(names(&third.listing), ["e.mkv"]);
         assert!(!third.more);
     }
@@ -396,6 +415,49 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(list_output_files(&dir.path().join("absent"), 10).is_err());
+        assert!(list_output_files(&Location::local(dir.path().join("absent")), 10).is_err());
+    }
+
+    use weaver_server_disk::store::test_shares::TestShare;
+
+    fn put(root: &Location, rel: &str, bytes: usize) {
+        let at = root.join(rel);
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&at.parent().unwrap()).unwrap();
+        disk.write_blocking(&at, &vec![b'x'; bytes]).unwrap();
+    }
+
+    // The files of one folder in listing order, with the totals of all.
+    fn a_folder_is_listed(root: &Location) {
+        put(root, "b.mkv", 3);
+        put(root, "Sub/A.nfo", 2);
+        put(root, ".weaver-chunks/graph-envelope-2-0", 100);
+        put(
+            root,
+            weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER,
+            9,
+        );
+        let page = list_output_files_after(root, None, 1).unwrap();
+        let first = &page.listing.files[0];
+        assert_eq!(Path::new(&first.rel_path), Path::new("Sub/A.nfo"));
+        assert_eq!((first.name.as_str(), first.size_bytes), ("A.nfo", 2));
+        assert_eq!((page.listing.total_count, page.listing.total_bytes), (2, 5));
+        assert!(page.more);
+        let rest = list_output_files_after(root, page.last.as_ref(), 1).unwrap();
+        assert_eq!(names(&rest.listing), ["b.mkv"]);
+        assert!(!rest.more);
+        assert!(list_output_files(&root.join("absent"), 10).is_err());
+    }
+
+    #[test]
+    fn a_local_folder_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        a_folder_is_listed(&Location::local(dir.path()));
+    }
+
+    #[test]
+    fn a_folder_on_a_share_is_listed() {
+        let share = TestShare::installed(1 << 20);
+        a_folder_is_listed(&share.root().join("complete/lantern"));
     }
 }

@@ -129,7 +129,6 @@ export const tvNetworking = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
   proxyProfiles: profiles,

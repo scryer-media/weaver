@@ -6,6 +6,7 @@ use crate::jobs::repository::JobsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
+use weaver_server_disk::store::Location;
 
 // The one file of `dir`'s tree.
 fn only_file(dir: &Path) -> PathBuf {
@@ -634,7 +635,10 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     assert_eq!(record.move_to, text(&rig.dir.path().join("complete")));
     assert_eq!(record.content_layout, Some(ContentLayout::Subfolder));
     assert_eq!(record.storage_dir, text(&folder.join("first")));
-    assert_eq!(output_dir_owner(&folder), Some(OutputDirOwner::Job(first)));
+    assert_eq!(
+        output_dir_owner(&Location::local(&folder)),
+        Some(OutputDirOwner::Job(first))
+    );
 
     let mut settings = rig.service.settings();
     settings.categories.edit(|list| {
@@ -923,10 +927,11 @@ async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
 
     let db = rig.db.clone();
     let work = rig.dir.path().join("work");
-    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
-        .await
-        .unwrap()
-        .unwrap();
+    let finished =
+        tokio::task::spawn_blocking(move || finish_retiring(&db, &Location::local(&work)))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(finished.len(), 1);
     assert!(!folder.exists(), "its own folder went with its files");
     assert!(sibling.is_dir() && empty.is_dir(), "unmarked folders stay");
@@ -1531,7 +1536,7 @@ fn relative_paths_resolve_under_the_default_save_path() {
                 layout: Some(ContentLayout::NoSubfolder),
                 seed_mode: false,
             },
-            &default,
+            &Location::local(&default),
         );
         assert_eq!(placement.layout, Some(ContentLayout::NoSubfolder));
         (placement.save_path, placement.download_path)

@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 use tokio::sync::{Notify, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::StateError;
 use weaver_server_base::operations::instrumentation::{
@@ -645,8 +646,8 @@ fn record_pass(
     metrics
         .copied_frames
         .store(u64::from(copied), Ordering::Relaxed);
-    if let Ok(file) = std::fs::metadata(wal_path) {
-        metrics.wal_bytes.store(file.len(), Ordering::Relaxed);
+    if let Ok(file) = Disk::local().stat_blocking(&Location::local(wal_path)) {
+        metrics.wal_bytes.store(file.len, Ordering::Relaxed);
     }
     if elapsed >= SLOW_PASS {
         tracing::warn!(

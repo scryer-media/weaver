@@ -59,7 +59,7 @@ pub use facts::{
 pub use known::known_type;
 pub use marks::{Marked, Marks};
 pub use member::{Coverage, Member, MemberId, Namespace, Run};
-pub use names::NameLedger;
+pub use names::{NameLedger, NameRules};
 pub use object::{
     Beside, Carried, Claim, Clean, Extent, Kind, Located, Object, ObjectId, Placement,
     PlacementMoves, Placements, Posting, Standing, WANTS_MOST,

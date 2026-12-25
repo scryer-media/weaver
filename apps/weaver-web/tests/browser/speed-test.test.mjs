@@ -587,8 +587,7 @@ test("the route editor has no speed test of its own: the speed test page runs ev
       exact: true,
     });
     await editor.waitFor();
-    // A server's route splits its connections, and says so above the legs and on each one.
-    await editor.getByText(/^Split up to 20 connections/).waitFor();
+    // A server's route splits its connections, and says so on each leg.
     await editor
       .getByText(/^Target: /)
       .first()

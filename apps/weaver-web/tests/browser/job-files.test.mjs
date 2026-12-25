@@ -76,7 +76,7 @@ test("inside the app each output file opens in another app, and a refusal shows 
   assert.equal(sent.length, 1);
   assert.equal(
     sent[0].path,
-    "/storage/Download/Weaver/Films/Tears of Steel 2160p.mkv",
+    "/storage/Download/Weaver/Films/Extras/Tears of Steel 2160p.mkv",
   );
   await page.evaluate(
     (text) => window.androidHost.deliver(text),
@@ -93,6 +93,18 @@ test("inside the app each output file opens in another app, and a refusal shows 
     .waitFor();
   assert.equal(errors.length, 0, errors.join("\n"));
   await context.close();
+});
+
+test("a file in a folder of the job's is told with that folder, by touch and by mouse", async () => {
+  for (const touch of [true, false]) {
+    const { page, context } = await open({
+      app: false,
+      ...(touch ? {} : { viewport: { width: 1280, height: 800 }, touch }),
+    });
+    await page.getByText("Extras/", { exact: true }).waitFor();
+    assert.equal(await page.getByText("Films/", { exact: true }).count(), 0);
+    await context.close();
+  }
 });
 
 test("in any other browser an output file has no Open button and posts nothing", async () => {

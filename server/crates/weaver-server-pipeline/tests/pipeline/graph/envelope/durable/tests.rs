@@ -30,7 +30,9 @@ fn a_missing_recorded_envelope_does_not_adopt_a_neighbor_or_advertise_bytes() {
         b"unrecorded",
     )
     .unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     envelopes.restore(&record(None)).unwrap();
     assert!(!envelopes.shelf(NODE).has_bytes());
     assert!(envelopes.records(NODE)[0].runs.is_empty());
@@ -57,7 +59,9 @@ fn a_truncated_recorded_envelope_keeps_only_its_surviving_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let file = "recorded-volume";
     std::fs::write(dir.path().join(file), b"first").unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     envelopes.restore(&record(Some(file))).unwrap();
     let kept = envelopes.records(NODE);
     assert_eq!(kept[0].file.as_deref(), Some(file));
@@ -91,7 +95,9 @@ fn a_recorded_envelope_at_another_name_preserves_its_owned_bytes() {
     std::fs::write(dir.path().join(file), b"recorded-ok!").unwrap();
     std::fs::create_dir_all(dir.path().join(".weaver-chunks")).unwrap();
     std::fs::write(dir.path().join(envelope_name(NODE, 0)), b"wrong-bytes!").unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     envelopes.restore(&record(Some(file))).unwrap();
     let mut bytes = Vec::new();
     assert!(envelopes.read(

@@ -92,6 +92,11 @@ pub enum StateFault {
     MoveFailed(Shared<MoveError>),
     #[error("the torrent was not removed: its removal could not be recorded ({0})")]
     RemovalUnmarked(Shared<StateError>),
+    #[error("the torrent's names for its new folder could not be read: {0}")]
+    NamesEnded(Shared<JoinError>),
+    // Its metainfo did not read, for the names a folder would keep.
+    #[error("the torrent's names for its new folder could not be read: {0}")]
+    NamesUnread(Box<AddError>),
     // Bytes did not copy out of its side store.
     #[error("{0}")]
     Relevel(Shared<std::io::Error>),

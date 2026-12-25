@@ -52,7 +52,6 @@ export type NetworkingData = {
     sourceAddressHint: string | null;
     container: boolean;
     bridgeNetworkSuspected: boolean;
-    maxWireguardInstances: number;
     notes: string[];
   };
   servers: {

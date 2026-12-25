@@ -1103,6 +1103,7 @@ mod tests {
                     &[],
                     Some(&written),
                     &[],
+                    &Default::default(),
                 )
                 .map(|paths| paths == crate::torrents::file_paths::PathsWritten::Written)
             }));

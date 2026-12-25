@@ -20,7 +20,6 @@
 // sent back is read again from staging, as any other.
 
 use std::cell::RefCell;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use weaver_nntp::post_article::{PostHeaders, write_headers};
@@ -32,6 +31,7 @@ use super::ledger::{Claim, Ledger, Post, Task, check_regular, next_task};
 use super::{PostJob, PostJobError, PostProgress, WholeFileHashes};
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
+use crate::files::{SourceFile, SourceFiles};
 use crate::geometry::{FileParts, GeometryError};
 use crate::identity::FileRef;
 use crate::resume::RecoveryFile;
@@ -67,11 +67,18 @@ pub(crate) struct Feed<'r, 'b, C> {
     owner: u32,
     cancel: &'r PostCancel,
     // Where each of its opened files is read from.
-    paths: RefCell<Vec<(u32, PathBuf)>>,
+    opened: RefCell<Vec<Opened<'b>>>,
     // The yEnc name of the file last shipped out of order.
     name: RefCell<Option<(u32, String)>>,
     // Buffers for an article measured out of order.
     measure: RefCell<(Vec<u8>, Vec<u8>)>,
+}
+
+// An opened file's place: its name below the folder it is in.
+struct Opened<'b> {
+    index: u32,
+    files: &'b dyn SourceFiles,
+    name: PathBuf,
 }
 
 // One file's hashes as it is read in order.
@@ -89,7 +96,7 @@ struct Reader {
     measure: Vec<u8>,
     head: Vec<u8>,
     // The file last read, kept open for its next part.
-    open: Option<(u32, File)>,
+    open: Option<(u32, Box<dyn SourceFile>)>,
     // The yEnc name of the file last named.
     name: Option<(u32, String)>,
 }
@@ -112,7 +119,7 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
             encoder,
             owner,
             cancel,
-            paths: RefCell::new(Vec::new()),
+            opened: RefCell::new(Vec::new()),
             name: RefCell::new(None),
             measure: RefCell::new((Vec::new(), Vec::new())),
         }
@@ -236,12 +243,19 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
         self.cancel
     }
 
-    // Open file `index`, the worker's next file, read from `path` at
-    // `size`. False when the job is stopping.
-    pub(crate) fn open(&self, index: u32, path: &Path, size: u64) -> Result<bool, PostJobError> {
+    // Open file `index`, the worker's next file, read from `name`
+    // below `files` at `size`. False when the job is stopping.
+    pub(crate) fn open(
+        &self,
+        index: u32,
+        files: &'b dyn SourceFiles,
+        name: &Path,
+        size: u64,
+    ) -> Result<bool, PostJobError> {
         self.open_cut(
             index,
-            path,
+            files,
+            name,
             size,
             FileParts::new(size, self.job.article_bytes),
         )
@@ -252,13 +266,15 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     pub(crate) fn open_par2(
         &self,
         index: u32,
-        path: &Path,
+        files: &'b dyn SourceFiles,
+        name: &Path,
         size: u64,
         recovery_starts: &[u64],
     ) -> Result<bool, PostJobError> {
         self.open_cut(
             index,
-            path,
+            files,
+            name,
             size,
             FileParts::par2_aligned(size, self.job.article_bytes, recovery_starts),
         )
@@ -267,7 +283,8 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     fn open_cut(
         &self,
         index: u32,
-        path: &Path,
+        files: &'b dyn SourceFiles,
+        at: &Path,
         size: u64,
         parts: Result<FileParts, GeometryError>,
     ) -> Result<bool, PostJobError> {
@@ -275,13 +292,17 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
             return Ok(false);
         }
         let name = &self.job.files[index as usize].name;
-        check_regular(name, path, size)?;
+        check_regular(name, files, at, size)?;
         let parts = parts.map_err(|source| PostJobError::Geometry {
             name: name.clone(),
             source,
         })?;
         self.ledger.open(self.job, self.progress, index, parts)?;
-        self.paths.borrow_mut().push((index, path.to_path_buf()));
+        self.opened.borrow_mut().push(Opened {
+            index,
+            files,
+            name: at.to_path_buf(),
+        });
         Ok(true)
     }
 
@@ -457,44 +478,47 @@ impl<'r, 'b, C: Clock> Feed<'r, 'b, C> {
     ) -> Result<(), Option<PostJobError>> {
         let name = &self.job.files[post.file as usize].name;
         if reader.open.as_ref().is_none_or(|(at, _)| *at != post.file) {
-            let paths = self.paths.borrow();
-            let path = paths
+            let opened = self.opened.borrow();
+            let at = opened
                 .iter()
-                .find(|(index, _)| *index == post.file)
-                .map(|(_, path)| path)
+                .find(|opened| opened.index == post.file)
                 .expect("a worker reads only its opened files");
-            let opened = open_walked(path, parts.file_size()).map_err(|error| match error {
-                OpenWalkedError::SizeChanged { found } => PostJobError::SizeChanged {
-                    name: name.clone(),
-                    expected: parts.file_size(),
-                    found,
-                },
-                OpenWalkedError::Io(source) => PostJobError::Open {
-                    name: name.clone(),
-                    source,
-                },
-            })?;
+            let opened =
+                open_walked(at.files, &at.name, parts.file_size()).map_err(
+                    |error| match error {
+                        OpenWalkedError::SizeChanged { found } => PostJobError::SizeChanged {
+                            name: name.clone(),
+                            expected: parts.file_size(),
+                            found,
+                        },
+                        OpenWalkedError::Io(source) => PostJobError::Open {
+                            name: name.clone(),
+                            source,
+                        },
+                    },
+                )?;
             reader.open = Some((post.file, opened));
         }
         let (_, file) = reader.open.as_ref().expect("opened above");
         let range = parts.range(post.part);
         #[cfg(test)]
-        if let Some((_, path)) = self
-            .paths
+        if let Some(at) = self
+            .opened
             .borrow()
             .iter()
-            .find(|(index, _)| *index == post.file)
+            .find(|opened| opened.index == post.file)
         {
-            super::read_log::read(path, range.start);
+            super::read_log::read(&at.files.base().join(&at.name), range.start);
         }
         reader.input.clear();
         reader.input.resize((range.end - range.start) as usize, 0);
-        read_at(file, &mut reader.input, range.start).map_err(|source| {
-            Some(PostJobError::Read {
-                name: name.clone(),
-                source,
+        file.read_exact_at(range.start, &mut reader.input)
+            .map_err(|source| {
+                Some(PostJobError::Read {
+                    name: name.clone(),
+                    source,
+                })
             })
-        })
     }
 
     // The file's yEnc name.
@@ -612,26 +636,4 @@ fn fold(before: Option<u32>, next: u32, len: u64) -> u32 {
         Some(before) => crc32_combine(before, next, len),
         None => next,
     }
-}
-
-// Fill `buf` from `file` at `offset`, without moving a shared position.
-#[cfg(unix)]
-pub(crate) fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-}
-
-#[cfg(windows)]
-pub(crate) fn read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
-    while !buf.is_empty() {
-        match std::os::windows::fs::FileExt::seek_read(file, buf, offset) {
-            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            Ok(read) => {
-                buf = &mut buf[read..];
-                offset += read as u64;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }

@@ -44,7 +44,7 @@ import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {
@@ -2128,12 +2128,7 @@ export const NetworkFlow = memo(function NetworkFlow({
   }
 
   if (consumers.length === 0 && egresses.length === 0) {
-    return (
-      <EmptyState
-        title={t("next.networking.flow.emptyTitle")}
-        body={t("next.networking.flow.emptyBody")}
-      />
-    );
+    return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
   }
 
   return (
@@ -3251,11 +3246,9 @@ export const NetworkFlow = memo(function NetworkFlow({
             </g>
           ))}
 
-          {layout.rows.length ? null : (
+          {layout.rows.length || grouped ? null : (
             <text x={LEGS.x} y="85" fill={INK.muted} fontSize="12">
-              {grouped
-                ? t("next.networking.flow.expandGroup")
-                : t("next.networking.flow.noLegs")}
+              {t("next.networking.flow.noLegs")}
             </text>
           )}
           {single ? null : (

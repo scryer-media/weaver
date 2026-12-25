@@ -141,11 +141,7 @@ test("a profile's editor shows who answers first and only what that who allows",
   assert.equal(await trust.getAttribute("aria-checked"), "false");
   await fallback.waitFor();
   assert.equal(await fallback.getAttribute("aria-checked"), "false");
-  // copy-is-claim: off, a route with a direct leg or fallback cannot take the profile.
-  assert.equal(
-    await editor.getByTestId("help-dnsSystemFallback").textContent(),
-    "Off: a route with a direct leg or a direct fallback cannot use this profile.",
-  );
+  assert.equal(await editor.getByTestId("help-dnsSystemFallback").count(), 0);
   await fallback.click();
   assert.equal(await fallback.getAttribute("aria-checked"), "true");
   await trust.click();
@@ -294,7 +290,7 @@ test("a proxy name profile has no proxy answer, no transit and no fallback, and 
   const { page, errors } = await open();
   await page.getByTestId("row-dnsNameProfiles-6").click();
   const stored = dialog(page, "Proxy names");
-  // copy-is-claim: finding a proxy, the system is the host, and its help says who that is.
+  // copy-is-claim: finding a proxy, the system is the host.
   assert.deepEqual(
     await stored
       .getByTestId("field-dnsWho")
@@ -303,10 +299,7 @@ test("a proxy name profile has no proxy answer, no transit and no fallback, and 
     ["The host", "Weaver"],
   );
   await option(stored, "The host").click();
-  assert.equal(
-    await stored.getByTestId("help-dnsWho").textContent(),
-    "The host looks this proxy up. Inside a chain, the proxy that carries it does.",
-  );
+  assert.equal(await stored.getByTestId("help-dnsWho").count(), 0);
   assert.equal(await stored.getByTestId("field-dnsTransit").count(), 0);
   assert.equal(await stored.getByTestId("field-dnsSystemFallback").count(), 0);
   await stored.getByTestId("editor-cancel").click();

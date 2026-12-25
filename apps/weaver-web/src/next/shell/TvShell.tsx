@@ -13,8 +13,7 @@ import { useNextData, useNextDataSelector } from "../data/next-data";
 import { useTorrentsEnabled } from "../data/use-torrents-shown";
 import { formatCount, splitSpeed } from "../data/format";
 import { Icon, type IconName } from "../components/icons";
-import { TV_SCALE } from "../components/tv";
-import { STRIP } from "../components/tv-page";
+import { TV_SCALE, STRIP } from "../components/tv-frame";
 import type { NextShellProps } from "./NextShell";
 import { Snackbar } from "./PhoneShell";
 

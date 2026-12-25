@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use weaver_server_disk::store::{Disk, Location};
 
 use super::StateError;
 use super::connection::Database;
@@ -583,6 +584,6 @@ fn wal_path_for(path: &Path) -> PathBuf {
 }
 
 fn file_size_bytes(path: Option<&Path>) -> Option<u64> {
-    path.and_then(|path| fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
+    path.and_then(|path| Disk::local().stat_blocking(&Location::local(path)).ok())
+        .map(|stat| stat.len)
 }

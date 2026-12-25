@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::categories::CategoryConfig;
 
 /// The settings torrents are kept under.
@@ -238,6 +239,11 @@ pub const SCOPE: Field<TorrentScope> = Field {
 };
 
 impl TorrentSettings {
+    // The folder finished torrents go under, on this machine or a share.
+    pub fn complete_root(&self) -> Location {
+        Location::from_text(&self.complete_dir.to_string_lossy())
+    }
+
     pub fn of(config: &Config) -> Self {
         Self {
             complete_dir: PathBuf::from(config.complete_dir()),

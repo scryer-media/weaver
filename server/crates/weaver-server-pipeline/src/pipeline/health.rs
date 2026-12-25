@@ -4,10 +4,11 @@
 use super::*;
 use crate::pipeline::completion::finalize::StagedReturn;
 use weaver_server_base::events::model::StagedLeft;
+use weaver_server_disk::store::Location;
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) type FailedReleaseHook =
-    Box<dyn FnOnce(&std::path::Path, Option<&super::graph::job::GraphJob>) + Send>;
+    Box<dyn FnOnce(&Location, Option<&super::graph::job::GraphJob>) + Send>;
 
 // Runs with a failed job's working directory, and its graph if it has one,
 // as the release of that directory starts.
@@ -245,7 +246,7 @@ impl Pipeline {
         job_id: JobId,
         error: &str,
         preserve_staging: bool,
-    ) -> Option<(PathBuf, Option<PathBuf>)> {
+    ) -> Option<(Location, Option<Location>)> {
         let (staging_dir, working_dir, released) = if let Some(state) = self.jobs.get_mut(&job_id) {
             let released = state.post_state;
             state.queued_repair_at_epoch_ms = None;
@@ -303,7 +304,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         error: String,
-        release: Option<(PathBuf, Option<PathBuf>)>,
+        release: Option<(Location, Option<Location>)>,
     ) {
         let Some((working_dir, staging)) = release else {
             self.record_failed_job(job_id, error);
@@ -340,7 +341,7 @@ impl Pipeline {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,
                     &dir,
-                    staging.as_deref(),
+                    staging.as_ref(),
                     job_id,
                 )
             })
@@ -356,7 +357,7 @@ impl Pipeline {
                 Err(error) => {
                     tracing::warn!(
                         job_id = job_id.0,
-                        dir = %working_dir.display(),
+                        dir = %working_dir,
                         %error,
                         "a failed job's staged delivery did not go back to its working directory"
                     );
@@ -366,7 +367,7 @@ impl Pipeline {
             if let (Some(left), Some(staged)) = (left, staged) {
                 tracing::warn!(
                     job_id = job_id.0,
-                    dir = %staged.display(),
+                    dir = %staged,
                     ?left,
                     "a failed job's staging directory stays with what is left in it"
                 );
@@ -374,7 +375,7 @@ impl Pipeline {
             if let Err(error) = freed {
                 tracing::warn!(
                     job_id = job_id.0,
-                    dir = %working_dir.display(),
+                    dir = %working_dir,
                     %error,
                     "failed to release a failed job's working directory"
                 );

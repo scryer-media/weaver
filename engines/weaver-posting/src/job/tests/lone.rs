@@ -33,7 +33,7 @@ fn plans(root: &Path, folder: &str, input: &str, settings: JobSettings) -> (JobP
     let direct = plan_job("big", &at, &[PathBuf::from("big.bin")], settings).unwrap();
     assert_eq!(below.files.len(), 1);
     assert_eq!(below.files[0].posted, "big.bin");
-    assert_eq!(below.files[0].path, at.join("big.bin"));
+    assert_eq!(below.files[0].path, Path::new(folder).join("big.bin"));
     let set_name = Path::new(folder)
         .strip_prefix(input)
         .ok()
@@ -43,7 +43,14 @@ fn plans(root: &Path, folder: &str, input: &str, settings: JobSettings) -> (JobP
         });
     assert_eq!(below.files[0].name, set_name);
     if set_name == "big.bin" {
-        assert_eq!(below.files, direct.files);
+        // The one file, read from the same place.
+        let mut from_folder = direct.files.clone();
+        assert_eq!(
+            direct.base.join(&from_folder[0].path),
+            root.join(&below.files[0].path)
+        );
+        from_folder[0].path = below.files[0].path.clone();
+        assert_eq!(below.files, from_folder);
     }
     (below, direct)
 }
@@ -165,7 +172,7 @@ fn a_job_of_many_files_loads_and_posts_as_walked() {
     let plan = loaded(&walked);
     assert_eq!(plan, walked);
     for file in &plan.files {
-        assert_eq!(file.path, root.0.join("set").join(&file.name));
+        assert_eq!(file.path, Path::new("set").join(&file.name));
     }
     let nzb = posted_nzb(&plan);
     assert_eq!(nzb, posted_nzb(&walked));

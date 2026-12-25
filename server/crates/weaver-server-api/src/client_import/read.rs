@@ -8,6 +8,7 @@ use std::path::Path;
 use async_graphql::Result;
 use base64::Engine as _;
 use weaver_server_core::settings::TorrentLimit;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_import::path_map::{PathMap, PathPair, SourcePath};
 use weaver_server_import::{
     CategoryPriority, CategoryScripts, CertificateCheck, EncryptionMode, ImportInput, ImportPlan,
@@ -307,9 +308,17 @@ impl Skipped {
     }
 }
 
+// Where a folder may be for Weaver to use it.
+#[derive(Clone, Copy)]
+enum Reach {
+    // Jobs work in it or are delivered to it: this machine or a share.
+    JobFolder,
+    ThisMachine,
+}
+
 // Whether a folder is there is asked of the disk itself. A path still relative
 // here could not be completed, so it is no folder.
-fn look_up(map: &PathMap, path: String) -> FolderAt {
+fn look_up(map: &PathMap, path: String, reach: Reach) -> FolderAt {
     let mapped = SourcePath::read(&path)
         .and_then(|path| map.of(&path))
         .map(|path| path.to_string_lossy().into_owned());
@@ -318,12 +327,17 @@ fn look_up(map: &PathMap, path: String) -> FolderAt {
         mapped,
         state: ImportFolderState::Missing,
     };
-    let folder = Path::new(at.here());
-    at.state = if !folder.is_absolute() {
+    let folder = Location::from_text(at.here());
+    let within_reach = match (folder.local_path(), reach) {
+        (Some(path), Reach::JobFolder | Reach::ThisMachine) => path.is_absolute(),
+        (None, Reach::JobFolder) => true,
+        (None, Reach::ThisMachine) => false,
+    };
+    at.state = if !within_reach {
         ImportFolderState::Missing
     } else {
-        match std::fs::metadata(folder) {
-            Ok(found) if found.is_dir() => ImportFolderState::Usable,
+        match Disk::local().stat_blocking(&folder) {
+            Ok(found) if found.is_folder() => ImportFolderState::Usable,
             Ok(_) => ImportFolderState::NotAFolder,
             Err(_) => ImportFolderState::Missing,
         }
@@ -338,15 +352,23 @@ fn folders(
     skipped: &mut Skipped,
 ) -> Vec<ConfigFolder> {
     let mut found: Vec<ConfigFolder> = [
-        (ImportFolderKind::Complete, folders.complete),
-        (ImportFolderKind::Incomplete, folders.incomplete),
-        (ImportFolderKind::Watch, folders.watch),
+        (
+            ImportFolderKind::Complete,
+            folders.complete,
+            Reach::JobFolder,
+        ),
+        (
+            ImportFolderKind::Incomplete,
+            folders.incomplete,
+            Reach::JobFolder,
+        ),
+        (ImportFolderKind::Watch, folders.watch, Reach::ThisMachine),
     ]
     .into_iter()
-    .filter_map(|(kind, path)| {
+    .filter_map(|(kind, path, reach)| {
         Some(ConfigFolder {
             kind,
-            at: look_up(map, roots.complete(path?)),
+            at: look_up(map, roots.complete(path?), reach),
         })
     })
     .collect();
@@ -369,7 +391,7 @@ fn folders(
         }
         found.push(ConfigFolder {
             kind: ImportFolderKind::Scripts,
-            at: look_up(map, path),
+            at: look_up(map, path, Reach::ThisMachine),
         });
     }
     found
@@ -404,9 +426,13 @@ fn categories(
             };
             Some(ConfigCategory {
                 name: category.name.clone(),
-                folder: folder
-                    .clone()
-                    .map(|folder| look_up(map, roots.complete_category(complete, folder))),
+                folder: folder.clone().map(|folder| {
+                    look_up(
+                        map,
+                        roots.complete_category(complete, folder),
+                        Reach::JobFolder,
+                    )
+                }),
             })
         })
         .collect()
@@ -562,7 +588,7 @@ fn torrent_changes(
         inactive_seeding_minutes_limit.map(TorrentChange::InactiveSeedingMinutesLimit),
         limit_action.map(TorrentChange::LimitAction),
         limit_match.map(TorrentChange::LimitMatch),
-        temp_path.map(|path| TorrentChange::TempPath(look_up(map, path))),
+        temp_path.map(|path| TorrentChange::TempPath(look_up(map, path, Reach::ThisMachine))),
         max_connections.map(TorrentChange::MaxConnections),
         max_uploads.map(TorrentChange::MaxUploads),
         dht.map(TorrentChange::Dht),

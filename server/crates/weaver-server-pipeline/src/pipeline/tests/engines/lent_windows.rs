@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use weaver_server_disk::store::Location;
 
 use weaver_graph::holds::HoldBudgets;
 use weaver_graph::{Emit, NodeId, Why};
@@ -137,10 +138,10 @@ fn disks_reading(pipeline: &mut Pipeline, folder: Arc<AtomicU64>, room: Arc<Atom
     let complete = pipeline.complete_dir.clone();
     let probe = {
         let (intermediate, complete) = (intermediate.clone(), complete.clone());
-        Arc::new(move |path: &Path| {
-            let available_bytes = if path == intermediate {
+        Arc::new(move |path: &Location| {
+            let available_bytes = if *path == intermediate {
                 RESERVE + folder.load(Ordering::Acquire)
-            } else if path == complete {
+            } else if *path == complete {
                 RESERVE * 4
             } else {
                 RESERVE + room.load(Ordering::Acquire)
@@ -151,7 +152,11 @@ fn disks_reading(pipeline: &mut Pipeline, folder: Arc<AtomicU64>, room: Arc<Atom
             })
         })
     };
-    let capacity = StorageCapacity::with_probe([data, intermediate, complete], NEVER, probe);
+    let capacity = StorageCapacity::with_probe(
+        [Location::local(data), intermediate, complete],
+        NEVER,
+        probe,
+    );
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
     }
@@ -274,7 +279,7 @@ fn leftover(pipeline: &Pipeline, room: u64) -> Left {
     let spare_files = std::fs::read_dir(&dir).map_or(0, |entries| entries.count());
     let check = tempfile::tempdir().unwrap();
     let fresh = Arc::new(Scratch::new(
-        check.path().to_path_buf(),
+        &Location::local(check.path().to_path_buf()),
         pipeline.storage_capacity.reader(StorageRoot::Data),
         pipeline.window_ledgers.data.clone(),
         Arc::clone(&pipeline.graph_holds),

@@ -22,7 +22,7 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
-import { Dialog } from "@/next/components/Dialog";
+import { Dialog, DismissButton } from "@/next/components/Dialog";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { Cell, GridHeader, GridRow } from "@/next/components/rows";
 import {
@@ -294,9 +294,9 @@ function DirectoryBrowserSession({
           >
             {createError ?? selected ?? currentPath}
           </span>
-          <SecondaryButton onClick={onClose} testId={testIds.pickerCancel}>
+          <DismissButton onClick={onClose} testId={testIds.pickerCancel}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           {files ? (
             <PrimaryButton
               disabled={busy || selected === null}

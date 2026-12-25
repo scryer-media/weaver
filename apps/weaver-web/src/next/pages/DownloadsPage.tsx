@@ -42,7 +42,7 @@ import {
   SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_QUEUE_ITEMS_PRIORITY_MUTATION,
   STORAGE_VOLUMES_QUERY,
-  UPDATE_JOBS_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
 } from "@/graphql/queries";
 import {
   formatJobReleaseName,
@@ -202,7 +202,7 @@ import {
   TvQueueControls,
 } from "./downloads/TvDownloads";
 import { tvRowEntries, tvRowNote } from "./downloads/tv-row";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import {
   isPageIndex,
   leaveFromRow,
@@ -554,7 +554,7 @@ export function DownloadsPage() {
   const [, cancelJob] = useMutation<{ cancelJob: boolean }>(
     CANCEL_JOB_MUTATION,
   );
-  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
@@ -1174,7 +1174,7 @@ export function DownloadsPage() {
         onPause: () => pauseRow(id, true),
         onResume: () => pauseRow(id, false),
         onTop: () =>
-          void updateJobs({ ids: [id], priority: "HIGH" }).then((result) => {
+          void moveToTop({ id }).then((result) => {
             if (result.error) setReport(torrentErrorText(result.error));
             refreshQueue();
           }),
@@ -2061,22 +2061,12 @@ export function DownloadsPage() {
             />
           ) : null}
           {page.isLoading ? (
-            <EmptyState
-              loading
-              title={t("next.common.loading")}
-              body={t("next.downloads.loadingBody")}
-            />
+            <EmptyState loading title={t("next.common.loading")} />
           ) : queue.summary.totalItems === 0 && jobs.length === 0 ? (
             <EmptyState
               centered
               testId={testIds.queueEmpty}
-              help
               title={t("next.downloads.emptyTitle")}
-              body={t(
-                torrentAdds
-                  ? "next.downloads.emptyBody"
-                  : "next.downloads.emptyBodyNzb",
-              )}
               action={
                 <PrimaryButton icon="add" onClick={() => setUploadOpen(true)}>
                   {t("next.addNzb.title")}
@@ -2084,10 +2074,7 @@ export function DownloadsPage() {
               }
             />
           ) : jobs.length === 0 ? (
-            <EmptyState
-              title={t("next.downloads.noMatchTitle")}
-              body={t("next.downloads.noMatchBody")}
-            />
+            <EmptyState title={t("next.downloads.noMatchTitle")} />
           ) : (
             <QueueEtaContext value={etaById}>
               {visibleGroups.map((group) => (

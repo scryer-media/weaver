@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::{Database, StateError};
 use crate::proxies::{
@@ -47,7 +48,11 @@ pub fn open_for_scripts(
 ) -> Result<ScriptRuntimes, StateError> {
     let runtimes = ScriptRuntimes::open(
         data_dir,
-        Platform::current(in_container(), Path::exists),
+        Platform::current(in_container(), |at| {
+            Disk::local()
+                .exists_blocking(&Location::local(at))
+                .unwrap_or(false)
+        }),
         Arc::new(RoutedSource::new(proxies)),
         Arc::new(weaver_server_db::persistence::connection::Database::clone(
             db,

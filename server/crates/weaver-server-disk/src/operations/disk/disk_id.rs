@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use crate::store::ShareKey;
+
 // One disk, as accounting, write lanes, admission and room waits count it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiskId {
@@ -17,6 +19,8 @@ pub enum DiskId {
     Device(u64),
     // A disk of the Mac behind a Docker Desktop share.
     Mac(MacDisk),
+    // A share of the network Weaver speaks to itself.
+    Share(ShareKey),
 }
 
 // A disk of the Mac that Docker Desktop shares a folder from.
@@ -29,12 +33,12 @@ pub enum MacDisk {
 }
 
 // Where a directory lies, as one read of it found: its disk, the device id
-// the OS gave it, and the mount it lies on where the mount table was read
+// the OS gave it (none on a share Weaver speaks to itself), and the mount it lies on where the mount table was read
 // (Linux): two mounts of one disk take no rename between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub disk: DiskId,
-    pub device: u64,
+    pub device: Option<u64>,
     // The mount id `/proc/self/mountinfo` gives the directory's mount.
     pub mount: Option<u64>,
 }
@@ -45,8 +49,25 @@ impl Place {
     pub fn on_device(device: u64) -> Self {
         Self {
             disk: DiskId::Device(device),
-            device,
+            device: Some(device),
             mount: None,
+        }
+    }
+
+    // On a share, whichever folder of it.
+    pub fn on_share(key: ShareKey) -> Self {
+        Self {
+            disk: DiskId::Share(key),
+            device: None,
+            mount: None,
+        }
+    }
+
+    // One device id, or one share, which has none.
+    pub(crate) fn same_device(&self, other: &Self) -> bool {
+        match (self.device, other.device) {
+            (Some(first), Some(second)) => first == second,
+            _ => self.disk == other.disk,
         }
     }
 }
@@ -58,7 +79,7 @@ pub(crate) fn one_filesystem(a: Option<&Place>, b: Option<&Place>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => match (a.mount, b.mount) {
             (Some(first), Some(second)) => first == second,
-            _ => a.device == b.device,
+            _ => a.same_device(b),
         },
         _ => true,
     }

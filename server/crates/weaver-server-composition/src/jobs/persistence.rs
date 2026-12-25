@@ -25,6 +25,7 @@ mod tests {
     use crate::operations::recovery::credentials::StoredCredentialQueries;
     use crate::post_processing::effects::PostProcessingEffectsQueries;
     use std::path::PathBuf;
+    use weaver_server_disk::store::Location;
 
     fn sample_active_job(id: u64) -> ActiveJob {
         ActiveJob {
@@ -32,7 +33,7 @@ mod tests {
             nzb_hash: [0xAA; 32],
             nzb_path: PathBuf::from(format!("/tmp/queue_order_test_{id}.nzb")),
             nzb_zstd: Vec::new(),
-            output_dir: PathBuf::from(format!("/tmp/queue_order_test_out_{id}")),
+            output_dir: Location::local(PathBuf::from(format!("/tmp/queue_order_test_out_{id}"))),
             created_at: 1_700_000_000 + id,
             category: None,
             metadata: vec![],

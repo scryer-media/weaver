@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
 
@@ -52,7 +53,7 @@ fn writer(dir: &Path) -> NamespaceWriter {
     };
     NamespaceWriter::new(
         1,
-        dir.to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.to_path_buf()),
         Arc::new(HoldsAccountant::new(budgets)),
         CapacityReader::unknown(),
     )
@@ -71,7 +72,7 @@ fn a_pass_keeps_what_a_fresh_read_of_the_files_gives() {
         let mut holders = Vec::new();
         for _ in 0..12 {
             let holder = (NodeId(draw.below(3) as u32), MemberId(draw.below(6) as u32));
-            let mut leaf = Leaf::at(dir.path(), draw.name());
+            let mut leaf = Leaf::at(&Location::local(dir.path()), draw.name());
             if draw.below(3) > 0 {
                 leaf.intend(draw.name());
             }
@@ -99,7 +100,7 @@ fn a_pass_keeps_what_a_fresh_read_of_the_files_gives() {
                 let leaf = writer.files_mut(node).leaves.get_mut(&member).unwrap();
                 let left = leaf.move_on().expect("move").expect("a name it left");
                 held.moved(&left);
-                let mut leaf = Leaf::at(dir.path(), &waits);
+                let mut leaf = Leaf::at(&Location::local(dir.path()), &waits);
                 if draw.below(2) == 0 {
                     leaf.intend(draw.name());
                 }
@@ -220,7 +221,7 @@ fn the_kept_count_stays_a_fresh_read_while_new_files_are_answered() {
             let (node, member) = (NodeId(draw.below(3) as u32), MemberId(draw.below(8) as u32));
             match draw.below(10) {
                 0..=3 => {
-                    let mut leaf = Leaf::at(dir.path(), draw.name());
+                    let mut leaf = Leaf::at(&Location::local(dir.path()), draw.name());
                     if draw.below(2) == 0 {
                         leaf.intend(draw.name());
                     }
@@ -267,7 +268,7 @@ fn new_files_read_each_file_once_while_a_move_waits() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut writer = writer(dir.path());
     for member in 0..N {
-        let leaf = Leaf::at(dir.path(), &format!("f{member}.bin"));
+        let leaf = Leaf::at(&Location::local(dir.path()), &format!("f{member}.bin"));
         writer
             .files_mut(NodeId::ROOT)
             .leaves
@@ -281,7 +282,12 @@ fn new_files_read_each_file_once_while_a_move_waits() {
     let before = TALLY.with(std::cell::Cell::get);
     for member in N..2 * N {
         let at = (NodeId::ROOT, MemberId(member));
-        let leaf = writer.new_leaf(at, &format!("g{member}.bin"), false, dir.path());
+        let leaf = writer.new_leaf(
+            at,
+            &format!("g{member}.bin"),
+            false,
+            &weaver_server_disk::store::Location::local(dir.path()),
+        );
         assert_eq!(leaf.name(), format!("g{member}.bin"));
         writer
             .files_mut(NodeId::ROOT)

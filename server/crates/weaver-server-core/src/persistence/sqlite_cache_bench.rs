@@ -315,7 +315,7 @@ fn seed(path: &Path) {
             nzb_hash: random(32).try_into().unwrap(),
             nzb_path: format!("/data/nzb/{index}.nzb").into(),
             nzb_zstd: random(16 * 1024),
-            output_dir: format!("/data/work/{index}").into(),
+            output_dir: weaver_server_disk::store::Location::local(format!("/data/work/{index}")),
             created_at: NOW as u64 - index,
             category: Some(format!("category-{}", index % 6)),
             metadata: vec![("priority".to_string(), "NORMAL".to_string())],

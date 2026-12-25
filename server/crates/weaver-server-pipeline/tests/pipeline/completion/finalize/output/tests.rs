@@ -3,6 +3,16 @@
 
 use super::*;
 use crate::jobs::queries::JobsInternalQueries;
+use weaver_server_disk::runtime::fs::{
+    FirstStep, NameCalls, Placement, Placing, StepsRefused, place_for_delivery,
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use weaver_server_disk::runtime::fs::{Refusal, RefusalCause};
+use weaver_server_disk::store::{Disk, Location};
+
+fn at(path: impl Into<PathBuf>) -> Location {
+    Location::local(path)
+}
 
 #[test]
 fn safe_move_uses_rename_without_copy_on_the_same_filesystem() {
@@ -15,13 +25,16 @@ fn safe_move_uses_rename_without_copy_on_the_same_filesystem() {
     let copy_calls = std::cell::Cell::new(0usize);
 
     move_path_with_safe_rename_or_copy_fallback_using(
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         b"renamed payload".len() as u64,
         Arc::clone(&counters),
         |src, dst| {
             rename_calls.set(rename_calls.get() + 1);
-            weaver_server_disk::runtime::fs::place_no_overwrite(src, dst)
+            weaver_server_disk::runtime::fs::place_no_overwrite(
+                &Location::local(src.on_this_machine()?),
+                &Location::local(dst.on_this_machine()?),
+            )
         },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
@@ -50,11 +63,18 @@ fn same_filesystem_directory_publication_renames_without_copy() {
     let copy_calls = std::cell::Cell::new(0usize);
 
     move_path_with_safe_rename_or_copy_fallback_using(
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         b"renamed payload".len() as u64,
         Arc::new(PhaseCounters::default()),
-        rename_path_for_publication,
+        |src, dst| {
+            Ok(place_for_delivery(
+                Disk::local(),
+                src,
+                dst,
+                Placing::ByName,
+            )?)
+        },
         |_, _, _| {
             copy_calls.set(copy_calls.get() + 1);
             Ok(1)
@@ -81,8 +101,8 @@ fn safe_move_uses_exactly_one_copy_after_cross_device_rename_failure() {
     let copy_calls = std::cell::Cell::new(0usize);
 
     move_path_with_safe_rename_or_copy_fallback_using(
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         b"copied payload".len() as u64,
         Arc::clone(&counters),
         |_, _| {
@@ -119,8 +139,8 @@ fn safe_move_does_not_copy_after_an_unrelated_rename_failure() {
     let copy_calls = std::cell::Cell::new(0usize);
 
     let error = move_path_with_safe_rename_or_copy_fallback_using(
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         b"unmoved payload".len() as u64,
         counters,
         |_, _| {
@@ -153,7 +173,7 @@ fn copy_fallback_copies_file_then_removes_source() {
     std::fs::write(&src, b"copied payload").unwrap();
 
     let counters = PhaseCounters::default();
-    move_path_with_copy_fallback(&src, &dst, &counters).unwrap();
+    move_path_with_copy_fallback(&at(&src), &at(&dst), &counters).unwrap();
 
     assert!(!src.exists());
     assert_eq!(std::fs::read(&dst).unwrap(), b"copied payload");
@@ -172,7 +192,7 @@ fn copy_fallback_does_not_overwrite_destination() {
     std::fs::write(&dst, b"existing payload").unwrap();
 
     let counters = PhaseCounters::default();
-    let error = move_path_with_copy_fallback(&src, &dst, &counters).unwrap_err();
+    let error = move_path_with_copy_fallback(&at(&src), &at(&dst), &counters).unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&src).unwrap(), b"source payload");
@@ -201,7 +221,7 @@ fn copy_cleanup_does_not_remove_replaced_parent_destination() {
     std::fs::create_dir(&parent).unwrap();
     std::fs::write(&dst, b"new occupant").unwrap();
 
-    file_cache::discard_created_file(created, &dst);
+    file_cache::discard_created_file(created, &Location::local(&dst));
 
     assert_eq!(std::fs::read(&dst).unwrap(), b"new occupant");
     assert_eq!(
@@ -218,9 +238,14 @@ async fn destination_claim_skips_a_directory_populated_by_another_process() {
     std::fs::create_dir_all(&occupied).unwrap();
     std::fs::write(occupied.join("blocked.exe"), b"existing payload").unwrap();
 
-    let claimed = claim_complete_destination_path(&parent, "release", JobId(42), &HashSet::new())
-        .await
-        .unwrap();
+    let claimed = claim_complete_destination_path(
+        &Location::local(&parent),
+        "release",
+        JobId(42),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(claimed, parent.join("release.#42"));
     assert_eq!(
@@ -274,11 +299,19 @@ async fn completed_output_folder_is_named_after_the_original_release_title() {
     for (job, (display, metadata, expected)) in cases.into_iter().enumerate() {
         let folder = crate::ingest::completed_folder_name(display, &metadata);
         assert_eq!(folder, expected);
-        let claimed =
-            claim_complete_destination_path(&parent, &folder, JobId(job as u64), &HashSet::new())
-                .await
-                .unwrap();
-        assert_eq!(claimed.parent(), Some(parent.as_path()), "{expected}");
+        let claimed = claim_complete_destination_path(
+            &Location::local(&parent),
+            &folder,
+            JobId(job as u64),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            claimed.parent(),
+            Some(Location::local(&parent)),
+            "{expected}"
+        );
         assert_eq!(claimed.file_name().unwrap(), expected);
     }
 }
@@ -290,12 +323,22 @@ async fn a_second_job_with_the_same_release_title_gets_its_own_folder() {
     let metadata = original_title("Copper.Meadow.S06.1080p.WEB.h264-GRP");
     let folder = crate::ingest::completed_folder_name("Copper Meadow", &metadata);
 
-    let first = claim_complete_destination_path(&parent, &folder, JobId(41), &HashSet::new())
-        .await
-        .unwrap();
-    let second = claim_complete_destination_path(&parent, &folder, JobId(42), &HashSet::new())
-        .await
-        .unwrap();
+    let first = claim_complete_destination_path(
+        &Location::local(&parent),
+        &folder,
+        JobId(41),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
+    let second = claim_complete_destination_path(
+        &Location::local(&parent),
+        &folder,
+        JobId(42),
+        &HashSet::new(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(first, parent.join("Copper.Meadow.S06.1080p.WEB.h264-GRP"));
     assert_eq!(
@@ -320,9 +363,9 @@ async fn final_move_does_not_overwrite_existing_destination_file() {
 
     let error = match run_move_to_complete(
         JobId(1),
-        working,
-        Some(staging),
-        dest,
+        at(working),
+        Some(at(staging)),
+        at(dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -350,7 +393,7 @@ fn copy_fallback_moves_nested_directory_contents() {
     std::fs::write(nested.join("payload.bin"), b"nested payload").unwrap();
 
     let counters = PhaseCounters::default();
-    move_path_with_copy_fallback(&src, &dst, &counters).unwrap();
+    move_path_with_copy_fallback(&at(&src), &at(&dst), &counters).unwrap();
 
     assert!(!src.exists());
     assert_eq!(
@@ -370,7 +413,7 @@ fn copy_fallback_does_not_overwrite_destination_directory() {
     std::fs::write(dst.join("existing.bin"), b"existing payload").unwrap();
 
     let counters = PhaseCounters::default();
-    let error = move_path_with_copy_fallback(&src, &dst, &counters).unwrap_err();
+    let error = move_path_with_copy_fallback(&at(&src), &at(&dst), &counters).unwrap_err();
 
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(
@@ -396,7 +439,7 @@ fn copy_fallback_preserves_nested_symlink_entries() {
     std::os::unix::fs::symlink(&target, nested.join("linked.bin")).unwrap();
 
     let counters = PhaseCounters::default();
-    move_path_with_copy_fallback(&src, &dst, &counters).unwrap();
+    move_path_with_copy_fallback(&at(&src), &at(&dst), &counters).unwrap();
 
     assert!(!src.exists());
     let placed = dst.join("nested").join("linked.bin");
@@ -425,9 +468,9 @@ async fn final_move_refuses_symlink_entries_and_releases_its_empty_destination_c
 
     let result = run_move_to_complete(
         JobId(1),
-        working,
-        Some(staging),
-        dest.clone(),
+        at(working),
+        Some(at(staging)),
+        at(&dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -463,9 +506,9 @@ async fn the_rename_pass_sees_staging_and_working_output_as_one_delivery() {
 
     let result = run_move_to_complete(
         JobId(1),
-        working,
-        Some(staging),
-        dest.clone(),
+        at(working),
+        Some(at(staging)),
+        at(&dest),
         Arc::new(PhaseCounters::default()),
         Some(DeliveryNamingPlan {
             job_display_name: "Silver Horizon 2024".to_string(),
@@ -503,9 +546,9 @@ async fn a_disabled_rename_pass_places_the_obfuscated_names_untouched() {
 
     let result = run_move_to_complete(
         JobId(1),
-        working,
+        at(working),
         None,
-        dest.clone(),
+        at(&dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -533,9 +576,9 @@ async fn final_move_removes_the_working_directory_with_its_chunk_workspace() {
 
     run_move_to_complete(
         JobId(1),
-        working.clone(),
+        at(&working),
         None,
-        dest.clone(),
+        at(&dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -567,8 +610,13 @@ fn prepublication_scan_checks_both_delivery_roots() {
     }
     .normalized()
     .unwrap();
-    let error = validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new())
-        .unwrap_err();
+    let error = validate_delivery_sources(
+        &at(&working),
+        Some(&at(&staging)),
+        &settings,
+        &HashSet::new(),
+    )
+    .unwrap_err();
 
     assert_eq!(
         error.to_string(),
@@ -601,8 +649,13 @@ fn prepublication_scan_removes_unwanted_files_under_the_delete_action() {
     }
     .normalized()
     .unwrap();
-    let validation =
-        validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new()).unwrap();
+    let validation = validate_delivery_sources(
+        &at(&working),
+        Some(&at(&staging)),
+        &settings,
+        &HashSet::new(),
+    )
+    .unwrap();
 
     assert_eq!(validation.total_bytes, 8);
     let mut left: Vec<PathBuf> = walkdir_files(temp.path());
@@ -642,8 +695,13 @@ fn prepublication_scan_removes_folders_the_delete_action_empties() {
     }
     .normalized()
     .unwrap();
-    let validation =
-        validate_delivery_sources(&working, Some(&staging), &settings, &HashSet::new()).unwrap();
+    let validation = validate_delivery_sources(
+        &at(&working),
+        Some(&at(&staging)),
+        &settings,
+        &HashSet::new(),
+    )
+    .unwrap();
 
     assert_eq!(validation.total_bytes, 4);
     assert!(!working.join("show/extras").exists());
@@ -664,7 +722,7 @@ fn prepublication_scan_keeps_folders_under_the_fail_action() {
     std::fs::write(working.join("show/episode.mkv"), b"kept").unwrap();
 
     let validation = validate_delivery_sources(
-        &working,
+        &at(&working),
         None,
         &PostProcessingSettings::default(),
         &HashSet::new(),
@@ -704,9 +762,9 @@ fn ordinary_files_and_directories_are_not_treated_as_links() {
     std::fs::create_dir(&directory).unwrap();
 
     for path in [&file, &directory] {
-        let metadata = std::fs::symlink_metadata(path).unwrap();
+        let look = Disk::local().stat_entry_blocking(&at(path)).unwrap();
         assert!(
-            !metadata_is_link_or_reparse(&metadata),
+            !look.redirects,
             "{} was refused as a link or reparse point",
             path.display()
         );
@@ -731,7 +789,8 @@ fn prepublication_scan_refuses_symlinked_directories() {
         ..PostProcessingSettings::default()
     };
 
-    let error = validate_delivery_sources(&working, None, &settings, &HashSet::new()).unwrap_err();
+    let error =
+        validate_delivery_sources(&at(&working), None, &settings, &HashSet::new()).unwrap_err();
     assert!(matches!(error, ScanFailure::Refused(_)), "{error:?}");
     assert!(error.to_string().contains("link or reparse point"));
 }
@@ -748,7 +807,7 @@ fn prepublication_scan_handles_deep_output_trees_iteratively() {
     std::fs::write(nested.join("payload.mkv"), b"safe").unwrap();
 
     let validation = validate_delivery_sources(
-        &working,
+        &at(&working),
         None,
         &PostProcessingSettings::default(),
         &HashSet::new(),
@@ -779,9 +838,9 @@ async fn final_move_publishes_the_staged_delivery_without_its_marker_and_joins_s
 
     run_move_to_complete(
         JobId(1),
-        working.clone(),
-        Some(staging.clone()),
-        dest.clone(),
+        at(&working),
+        Some(at(&staging)),
+        at(&dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -821,8 +880,8 @@ fn a_failed_job_s_staged_delivery_returns_to_its_working_directory() {
     std::fs::write(working.join("Sample/sample.srt"), b"subs").unwrap();
 
     return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     )
     .unwrap();
@@ -886,8 +945,8 @@ fn a_whole_staged_file_replaces_its_copy_cut_short_in_the_working_directory() {
     std::fs::write(working.join("movie.mkv"), b"the whole").unwrap();
 
     let returned = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     );
 
@@ -916,8 +975,8 @@ fn a_folder_both_hold_loses_no_staged_file_whose_name_is_taken() {
     std::fs::write(staging.join("Sample/free.srt"), b"subs").unwrap();
 
     let returned = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     );
 
@@ -950,8 +1009,8 @@ fn a_staged_file_whose_name_another_file_took_stays_staged() {
     std::fs::write(working.join("movie.mkv"), b"worked").unwrap();
 
     let returned = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     );
 
@@ -966,8 +1025,8 @@ fn a_staged_file_whose_name_another_file_took_stays_staged() {
     // Tried again once the name is free, it goes back.
     std::fs::rename(working.join("movie.mkv"), working.join("other.mkv")).unwrap();
     let returned = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     );
     assert_eq!(returned.unwrap(), StagedReturn::Whole);
@@ -985,8 +1044,8 @@ fn a_staged_file_already_copied_whole_goes() {
     std::fs::write(working.join("movie.mkv"), b"movie").unwrap();
 
     let returned = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     );
 
@@ -1004,14 +1063,14 @@ fn a_staging_directory_goes_only_with_what_is_its_own() {
     std::fs::create_dir_all(staging.join(".weaver-chunks/movie")).unwrap();
     std::fs::write(staging.join("movie.mkv"), b"movie").unwrap();
 
-    assert_eq!(remove_emptied_staging(&staging).unwrap(), 1);
+    assert_eq!(remove_emptied_staging(&at(&staging)).unwrap(), 1);
     assert_eq!(std::fs::read(staging.join("movie.mkv")).unwrap(), b"movie");
     assert!(staging.join(WORKING_DIR_MARKER).is_file());
 
     std::fs::remove_file(staging.join("movie.mkv")).unwrap();
-    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+    assert_eq!(remove_emptied_staging(&at(&staging)).unwrap(), 0);
     assert!(!staging.exists());
-    assert_eq!(remove_emptied_staging(&staging).unwrap(), 0);
+    assert_eq!(remove_emptied_staging(&at(&staging)).unwrap(), 0);
 }
 
 // A staged delivery that cannot all go back still releases the working
@@ -1027,7 +1086,12 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     std::fs::create_dir_all(working.join(weaver_graph::names::INTERNAL_DIR)).unwrap();
     std::fs::create_dir_all(working.join(weaver_graph::names::CACHE_DIR)).unwrap();
     std::fs::create_dir_all(&staging).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_working_dir(&root, &working, JobId(31)).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(
+        &Location::local(&root),
+        &Location::local(&working),
+        JobId(31),
+    )
+    .unwrap();
     std::fs::write(
         working.join(weaver_graph::names::INTERNAL_DIR).join("0"),
         b"chunk",
@@ -1040,11 +1104,11 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     // The first entry moves; the second finds the disk full.
     let moved = std::cell::RefCell::new(Vec::new());
     let released = release_failed_delivery_using(
-        &root,
-        &working,
-        Some(&staging),
+        &Location::local(&root),
+        &Location::local(&working),
+        Some(&at(&staging)),
         JobId(31),
-        |src: &Path, dst: &Path, bytes: u64, counters: Arc<PhaseCounters>| {
+        |src: &Location, dst: &Location, bytes: u64, counters: Arc<PhaseCounters>| {
             if !moved.borrow().is_empty() {
                 return Err(EntryNotMoved::Copy {
                     step: std::io::Error::from(std::io::ErrorKind::CrossesDevices),
@@ -1074,7 +1138,7 @@ fn a_failed_return_still_releases_the_working_directory_and_keeps_the_rest_stage
     assert!(!working.join(weaver_graph::names::INTERNAL_DIR).exists());
     assert!(!working.join(weaver_graph::names::CACHE_DIR).exists());
     assert!(crate::jobs::working_dir::is_weaver_owned_working_dir(
-        &working
+        &Location::local(&working)
     ));
 }
 
@@ -1149,7 +1213,7 @@ async fn deliver_one_file(pipeline: &Pipeline, job_id: JobId, category: Option<&
     if let Some(staging) = staging {
         assert!(!staging.exists(), "{job_id:?}");
     }
-    dest
+    dest.into_local().unwrap()
 }
 
 // A job stages on the device of the folder it delivers to: its category's
@@ -1199,7 +1263,7 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
         add_and_start(&mut pipeline, job_id, category).await;
         let expected = staging_root
             .as_deref()
-            .map(|root| crate::pipeline::queue::staging_dir_for(root, job_id));
+            .map(|root| crate::pipeline::queue::staging_dir_for(&Location::local(root), job_id));
         let staging = pipeline.jobs.get(&job_id).unwrap().staging_dir.clone();
         assert_eq!(staging, expected, "{job_id:?}");
         pipeline.db.flush_write_queue().await.unwrap();
@@ -1212,7 +1276,7 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
             .clone()
             .unwrap_or_else(|| pipeline.jobs.get(&job_id).unwrap().working_dir.clone());
         assert!(
-            weaver_server_disk::runtime::fs::same_device(&source, &dest_parent),
+            weaver_server_disk::runtime::fs::same_device(&source, &Location::local(&dest_parent)),
             "{job_id:?}"
         );
         let dest = deliver_one_file(&pipeline, job_id, category).await;
@@ -1221,8 +1285,109 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
     // The movies folder is on another device from the complete folder, so a
     // job staged under the complete folder would have been copied there.
     assert!(!weaver_server_disk::runtime::fs::same_device(
-        &complete, &movies
+        &Location::local(&complete),
+        &Location::local(&movies)
     ));
+}
+
+// A job whose category's folder takes only Windows' names is given such
+// names as it is admitted, although it writes nothing there: its staging
+// directory could not be made, so it works and delivers from a volume that
+// takes any name. A job of a category on a plain volume keeps its names.
+// Devices: intermediate 1, movies 3, shows 4.
+#[tokio::test]
+async fn a_job_takes_the_names_the_folder_it_delivers_to_does() {
+    use weaver_server_disk::operations::disk::NameRules;
+    use weaver_server_disk::runtime::fs::test_devices;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate, _) = crate::pipeline::tests::new_direct_pipeline(&temp).await;
+    let (movies, shows) = (temp.path().join("movies"), temp.path().join("shows"));
+    test_devices::assign(&intermediate, 1);
+    test_devices::assign(&movies, 3);
+    test_devices::assign(&shows, 4);
+    test_devices::assign_names(temp.path(), NameRules::Portable);
+    test_devices::assign_names(&movies, NameRules::Windows);
+    for folder in [&movies, &shows] {
+        std::fs::create_dir_all(folder).unwrap();
+        // No staging directory can be made under a file.
+        std::fs::write(folder.join(".weaver-staging"), b"").unwrap();
+    }
+    pipeline.storage_capacity.reread_roots();
+    pipeline.config.write().await.categories = vec![
+        staging_category("movies", Some(&movies)),
+        staging_category("shows", Some(&shows)),
+    ];
+
+    let plain = if cfg!(windows) { "a_b.bin" } else { "a:b.bin" };
+    for (job_id, category, expected) in [
+        (JobId(41021), "movies", "a_b.bin"),
+        (JobId(41022), "shows", plain),
+    ] {
+        let mut spec = crate::pipeline::tests::segmented_job_spec(category, "a:b.bin", &[100]);
+        spec.category = Some(category.to_string());
+        let nzb_zstd = crate::pipeline::tests::nzb_zstd_for(&spec);
+        pipeline
+            .add_job(
+                job_id,
+                spec,
+                PathBuf::from(format!("{category}.nzb")),
+                nzb_zstd,
+                crate::jobs::AddJobOptions::default(),
+            )
+            .await
+            .unwrap();
+        crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
+        assert_eq!(pipeline.jobs.get(&job_id).unwrap().staging_dir, None);
+        let job = pipeline.graph_jobs.get(&job_id).unwrap();
+        let names: Vec<_> = job
+            .tree()
+            .namespace(weaver_graph::NodeId::ROOT)
+            .unwrap()
+            .members()
+            .map(|member| member.output_name.clone())
+            .collect();
+        assert_eq!(names, [expected], "{category}");
+        assert_eq!(
+            job.disk().unwrap().working().volume().name_rules(),
+            NameRules::HOST
+        );
+    }
+}
+
+// An entry is refused for its name when the destination says so itself, or
+// answers that an argument was wrong while a name left in the entry is none
+// it takes. Any other failure is not about the name.
+#[tokio::test]
+async fn a_destination_that_does_not_take_a_name_is_told_from_other_failures() {
+    use weaver_server_disk::operations::disk::NameRules;
+    use weaver_server_disk::runtime::fs::test_devices;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (strict, plain) = (temp.path().join("strict"), temp.path().join("plain"));
+    test_devices::assign_names(&strict, NameRules::Windows);
+    test_devices::assign_names(&plain, NameRules::HOST);
+    let (unfit, fit) = (temp.path().join("unfit"), temp.path().join("fit"));
+    for (folder, name) in [(&unfit, "aux.txt"), (&fit, "movie.mkv")] {
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        // Not a name a Windows host can hold itself.
+        if cfg!(not(windows)) {
+            std::fs::write(folder.join("sub").join(name), b"x").unwrap();
+        }
+    }
+    let wrong_argument = || std::io::Error::from_raw_os_error(if cfg!(windows) { 87 } else { 22 });
+    let said = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+    assert!(name_refused(&at(&fit), &at(&plain), &said).await);
+    assert_eq!(
+        name_refused(&at(&unfit), &at(&strict), &wrong_argument()).await,
+        cfg!(not(windows))
+    );
+    assert!(!name_refused(&at(&fit), &at(&strict), &wrong_argument()).await);
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(!name_refused(&at(&unfit), &at(&strict), &full).await);
+    if cfg!(not(windows)) {
+        assert!(!name_refused(&at(&unfit), &at(&plain), &wrong_argument()).await);
+    }
 }
 
 // A category changed while the job waits stages the job on the new folder's
@@ -1277,7 +1442,10 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
     crate::pipeline::tests::activate_job(&mut pipeline, queued).await;
     assert_eq!(
         pipeline.jobs.get(&queued).unwrap().staging_dir,
-        Some(crate::pipeline::queue::staging_dir_for(&shows, queued))
+        Some(crate::pipeline::queue::staging_dir_for(
+            &Location::local(&shows),
+            queued
+        ))
     );
     let dest = deliver_one_file(&pipeline, queued, Some("shows")).await;
     assert_eq!(dest.parent(), Some(shows.as_path()));
@@ -1286,7 +1454,7 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
     // still delivers into the shows folder.
     let started = JobId(41012);
     add_and_start(&mut pipeline, started, Some("movies")).await;
-    let staging = crate::pipeline::queue::staging_dir_for(&movies, started);
+    let staging = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), started);
     assert_eq!(
         pipeline.jobs.get(&started).unwrap().staging_dir,
         Some(staging.clone())
@@ -1308,7 +1476,8 @@ async fn a_category_change_still_delivers_into_the_new_folder() {
         Some("shows")
     );
     assert!(!weaver_server_disk::runtime::fs::same_device(
-        &staging, &shows
+        &staging,
+        &Location::local(&shows)
     ));
     let dest = deliver_one_file(&pipeline, started, Some("shows")).await;
     assert_eq!(dest.parent(), Some(shows.as_path()));
@@ -1328,47 +1497,39 @@ async fn a_part_moved_directory_needs_room_for_what_is_left_of_it() {
     std::fs::write(dir.join("two.bin"), vec![2u8; 200]).unwrap();
     std::fs::write(dir.join("extras").join("three.bin"), vec![3u8; 50]).unwrap();
     let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-    assert_eq!(left_to_copy(&dir, &full).await, 950);
+    assert_eq!(left_to_copy(&at(&dir), &full).await, 950);
 
     // The first file moved before the disk filled.
     std::fs::remove_file(dir.join("one.bin")).unwrap();
-    assert_eq!(left_to_copy(&dir, &full).await, 250);
-    assert_eq!(left_to_copy(&dir.join("two.bin"), &full).await, 200);
+    assert_eq!(left_to_copy(&at(&dir), &full).await, 250);
+    assert_eq!(left_to_copy(&at(dir.join("two.bin")), &full).await, 200);
 
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(left_to_copy(&dir, &denied).await, 0);
+    assert_eq!(left_to_copy(&at(&dir), &denied).await, 0);
 }
 
 // A mount that refuses every call a file is placed by: only a copy can
 // place it.
-fn links_refused(src: &Path, dst: &Path) -> std::io::Result<Placement> {
-    let denied =
-        |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-    rename_path_for_publication_with(
-        src,
-        dst,
-        &NameCalls {
-            first: FirstStep::Link,
-            exclusive_rename: denied,
-            rename: denied,
-            link: denied,
-        },
-    )
+const LINKS_REFUSED: Placing = Placing::By(NameCalls {
+    first: FirstStep::Link,
+    exclusive_rename: denied,
+    rename: denied,
+    link: denied,
+});
+
+fn denied(_: &Disk, _: &Location, _: &Location) -> weaver_server_disk::store::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
 }
 
 // An app's shared storage on Android: links denied and no exclusive rename.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn shared_storage(src: &Path, dst: &Path) -> std::io::Result<Placement> {
-    rename_path_for_publication_with(
-        src,
-        dst,
-        &NameCalls {
-            first: FirstStep::ExclusiveRename,
-            exclusive_rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
-            link: |_, _| Err(std::io::Error::from_raw_os_error(libc::EACCES)),
-            ..NameCalls::system()
-        },
-    )
+fn shared_storage() -> Placing {
+    Placing::By(NameCalls {
+        first: FirstStep::ExclusiveRename,
+        exclusive_rename: |_, _, _| Err(std::io::Error::from_raw_os_error(libc::EINVAL).into()),
+        link: |_, _, _| Err(std::io::Error::from_raw_os_error(libc::EACCES).into()),
+        ..NameCalls::system()
+    })
 }
 
 // Each entry of a delivery tells the step that placed it: on a mount with
@@ -1386,21 +1547,21 @@ fn a_move_tells_by_which_step_each_entry_went() {
     std::fs::write(working.join("lantern.mkv"), b"film").unwrap();
     std::fs::write(working.join("extras/one.mkv"), b"one").unwrap();
     std::fs::write(working.join("extras/two.mkv"), b"two").unwrap();
-    let moved = |name: &str, place: fn(&Path, &Path) -> std::io::Result<Placement>| {
+    let moved = |name: &str, placing: Placing| {
         move_path_through_using(
             None,
-            &working.join(name),
-            &complete.join(name),
+            &at(working.join(name)),
+            &at(complete.join(name)),
             0,
             Arc::new(PhaseCounters::default()),
-            place,
+            placing,
             move_path_with_copy_fallback,
         )
         .unwrap()
     };
 
     assert_eq!(
-        moved("lantern.mkv", shared_storage),
+        moved("lantern.mkv", shared_storage()),
         MoveTally {
             reserved_rename: 1,
             reserved_why: Some(Refusal {
@@ -1411,7 +1572,7 @@ fn a_move_tells_by_which_step_each_entry_went() {
         }
     );
     assert_eq!(
-        moved("extras", shared_storage),
+        moved("extras", shared_storage()),
         MoveTally {
             folder_rename: 1,
             ..MoveTally::default()
@@ -1428,16 +1589,10 @@ fn a_move_tells_by_which_step_each_entry_went() {
 
     // The same folder on another filesystem.
     std::fs::rename(complete.join("extras"), working.join("extras")).unwrap();
-    let other_filesystem = |src: &Path, dst: &Path| {
-        rename_path_for_publication_with(
-            src,
-            dst,
-            &NameCalls {
-                rename: |_, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV)),
-                ..NameCalls::system()
-            },
-        )
-    };
+    let other_filesystem = Placing::By(NameCalls {
+        rename: |_, _, _| Err(std::io::Error::from_raw_os_error(libc::EXDEV).into()),
+        ..NameCalls::system()
+    });
     assert_eq!(
         moved("extras", other_filesystem),
         MoveTally {
@@ -1479,7 +1634,7 @@ fn destination_writer() -> (
 // What the writer runs for `other` has run.
 fn writer_runs(other: &weaver_server_disk::operations::disk::writer::Submitter) {
     let (ran, heard) = std::sync::mpsc::channel();
-    other.ask(PathBuf::from("other"), move || {
+    other.after_writes(move || {
         let _ = ran.send(());
     });
     heard.recv().expect("the volume's writer ran the operation");
@@ -1512,11 +1667,11 @@ fn a_delivery_only_a_copy_can_place_is_copied_off_the_volumes_thread() {
         move || {
             move_path_through_using(
                 Some(&renames),
-                &src,
-                &dst,
+                &at(&src),
+                &at(&dst),
                 total,
                 counters,
-                links_refused,
+                LINKS_REFUSED,
                 move |src, dst, counters| {
                     let mut hold = Some((started, gate_heard));
                     move_path_by_copy(src, dst, &mut |copied| {
@@ -1566,11 +1721,11 @@ fn a_delivery_only_a_copy_can_place_never_overwrites_its_destination() {
 
     let error = move_path_through_using(
         Some(&renames),
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         14,
         Arc::new(PhaseCounters::default()),
-        links_refused,
+        LINKS_REFUSED,
         |src, dst, counters| {
             copies.set(copies.get() + 1);
             move_path_with_copy_fallback(src, dst, counters)
@@ -1606,11 +1761,11 @@ fn a_delivery_to_another_spelling_of_its_source_copies_nothing_and_keeps_its_nam
 
     move_path_through_using(
         Some(&renames),
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         9,
         Arc::new(PhaseCounters::default()),
-        links_refused,
+        LINKS_REFUSED,
         |_, _, _| {
             copies.set(copies.get() + 1);
             Ok(1)
@@ -1643,11 +1798,11 @@ fn a_delivery_cut_off_between_link_and_unlink_finishes_without_a_copy() {
 
     move_path_through_using(
         Some(&renames),
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         14,
         Arc::new(PhaseCounters::default()),
-        links_refused,
+        LINKS_REFUSED,
         |_, _, _| {
             copies.set(copies.get() + 1);
             Ok(1)
@@ -1680,11 +1835,11 @@ fn a_delivery_copy_that_fails_removes_only_the_file_it_created() {
 
     let error = move_path_through_using(
         Some(&renames),
-        &src,
-        &dst,
+        &at(&src),
+        &at(&dst),
         payload.len() as u64,
         Arc::new(PhaseCounters::default()),
-        links_refused,
+        LINKS_REFUSED,
         |src, dst, _| {
             // The disk fills once the first piece has landed.
             move_path_by_copy(src, dst, &mut |_| {
@@ -1727,9 +1882,9 @@ async fn move_two_folders(
 ) -> Result<MoveToCompleteResult, MoveToCompleteFailure> {
     run_move_to_complete(
         JobId(1),
-        working.to_path_buf(),
-        Some(staging.to_path_buf()),
-        dest.to_path_buf(),
+        at(working),
+        Some(at(staging)),
+        at(dest),
         Arc::new(PhaseCounters::default()),
         None,
         DeliveryPolicySource::Job(Arc::new(PostProcessingSettings::default())),
@@ -1757,7 +1912,7 @@ async fn a_delivery_folder_not_read_to_its_end_fails_the_move_with_its_error() {
         SOURCE_LISTING_FAILS
             .lock()
             .unwrap()
-            .insert(folder.clone(), (after, EIO));
+            .insert(at(&folder), (after, EIO));
 
         let error = move_two_folders(&working, &staging, &dest)
             .await
@@ -1767,7 +1922,7 @@ async fn a_delivery_folder_not_read_to_its_end_fails_the_move_with_its_error() {
             matches!(
                 &error,
                 MoveToCompleteFailure::Unread(unread)
-                    if unread.path == folder && unread.error.raw_os_error() == Some(EIO)
+                    if unread.path == at(&folder) && unread.error.raw_os_error() == Some(EIO)
             ),
             "{error:?}"
         );
@@ -1803,7 +1958,7 @@ async fn a_folder_the_scan_cannot_read_fails_the_move_with_its_error() {
         matches!(
             &error,
             MoveToCompleteFailure::Unscanned(unread)
-                if unread.path == shut
+                if unread.path == at(&shut)
                     && unread.error.kind() == std::io::ErrorKind::PermissionDenied
                     && unread.error.raw_os_error().is_some()
         ),
@@ -1826,8 +1981,8 @@ fn a_return_that_could_not_rename_says_the_refusal() {
     std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     let error = return_staged_delivery_using(
-        &staging,
-        &working,
+        &at(&staging),
+        &at(&working),
         move_path_with_safe_rename_or_copy_fallback,
     )
     .unwrap_err();

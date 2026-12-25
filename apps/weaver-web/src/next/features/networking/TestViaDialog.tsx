@@ -33,8 +33,8 @@ import {
   type TestSubject,
 } from "@/lib/test-via";
 import { SectionHeader } from "../../components/chrome";
-import { Dialog } from "../../components/Dialog";
-import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import { Dialog, DismissButton } from "../../components/Dialog";
+import { PrimaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { FieldRows } from "../../pages/settings/framework";
 import type { NetworkingData } from "./data";
@@ -281,9 +281,9 @@ export function TestViaDialog({
       onDismiss={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose}>
+          <DismissButton onClick={onClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="test"
             disabled={

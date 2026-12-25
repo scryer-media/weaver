@@ -36,7 +36,7 @@ struct Backing {
     node: NodeId,
     member: MemberId,
     bound: Option<(NodeId, VolumeIndex)>,
-    path: Option<PathBuf>,
+    at: Option<Place>,
     leaf: Option<(u64, u64)>,
     scratch: Option<(u64, u64)>,
     // The member's spill file: any write or emptying of it moves this.
@@ -61,6 +61,7 @@ impl Replay {
 
     pub fn run_with(mut self, shutdown: &Shutdown, mut chunk_read: impl FnMut()) -> Replayed {
         self.access.begin(shutdown);
+        self.access.look();
         let mut provenance = Vec::new();
         let staged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // A write the staging refused ends it: nothing more is read.
@@ -94,6 +95,7 @@ impl Replay {
                             self.access
                                 .repaired
                                 .write(MemberId(volume.0), piece.start, &bytes);
+                            self.access.look_at_refusal();
                             if self.access.repaired.failed.is_some() {
                                 break 'staging;
                             }
@@ -108,11 +110,11 @@ impl Replay {
         if staged.is_err() {
             self.access.repaired.failed = Some(LeafError::Io {
                 device: crate::pipeline::graph::limits::Device::Working,
-                path: self.access.repaired.output.path().to_path_buf(),
+                path: self.access.repaired.output.location().clone(),
                 source: std::io::Error::other("posted-input reconstruction worker panicked"),
             });
         }
-        let stopped = self.stop.raised() || self.access.stopped();
+        let stopped = self.stop.raised() || self.access.look();
         let access = self.access;
         Replayed {
             node: self.node,
@@ -126,7 +128,7 @@ impl Replay {
                     node: *node,
                     member: *member,
                     bound: taken.bound,
-                    path: taken.path.clone(),
+                    at: taken.at.clone(),
                     leaf: taken.revision,
                     scratch: taken.scratch_revision,
                     spill: taken.spill_revision,
@@ -204,7 +206,7 @@ impl NamespaceWriter {
                 settled: self.unsettled(),
                 scratch_later: BTreeMap::new(),
                 unwritten: false,
-                internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+                internal: self.working_at.join(weaver_graph::names::INTERNAL_DIR),
                 gone: std::cell::Cell::new(false),
                 members: BTreeMap::new(),
                 homes: BTreeMap::new(),
@@ -219,7 +221,7 @@ impl NamespaceWriter {
                 open: RefCell::new(None),
                 reads: 0,
                 shared_reads: Default::default(),
-                repaired: Repaired::new(&self.working_dir, namespace, node)?,
+                repaired: Repaired::new(&self.working_at, namespace, node)?,
                 found: Vec::new(),
                 diagnostics: Vec::new(),
                 shutdown: Shutdown::default(),
@@ -274,7 +276,7 @@ impl NamespaceWriter {
             let files = self.files.get(&backing.node);
             let held = files.and_then(|files| files.leaves.get(&backing.member));
             let leaf = held.map(Leaf::revision);
-            let path = held.map(Leaf::path);
+            let at = held.map(Leaf::location);
             let scratch = files
                 .and_then(|files| files.scratch.as_ref())
                 .map(Leaf::revision);
@@ -291,7 +293,7 @@ impl NamespaceWriter {
                     record.length != backing.length || record.coverage != backing.coverage
                 });
             leaf != backing.leaf
-                || path != backing.path.as_deref()
+                || at != backing.at.as_ref()
                 || scratch != backing.scratch
                 || spill != backing.spill
                 || bound != backing.bound

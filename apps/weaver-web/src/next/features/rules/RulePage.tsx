@@ -32,11 +32,7 @@ export function RulesPending({
 }) {
   const t = useTranslate();
   return failure === null ? (
-    <EmptyState
-      loading
-      title={t("next.common.loading")}
-      body={t("next.settings.loadingBody")}
-    />
+    <EmptyState loading title={t("next.common.loading")} />
   ) : (
     <EmptyState
       title={t("next.settings.panel.rules")}

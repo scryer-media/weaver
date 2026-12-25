@@ -13,11 +13,11 @@ use weaver_server_torrents::torrents::service::cross_seed::Unseen;
 struct NoneOf(Vec<PathBuf>);
 
 impl Links for NoneOf {
-    fn clone_file(&self, _: &File, _: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, _: &DiskFile, _: &Location) -> io::Result<Linked> {
         Ok(Linked::Unsupported)
     }
 
-    fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
         if self.0.iter().any(|dir| source.starts_with(dir)) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }

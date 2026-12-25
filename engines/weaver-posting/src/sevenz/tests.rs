@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
+use crate::files::local_files::LocalFiles;
 use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::job::tests::{bytes, dir};
 
@@ -96,7 +97,11 @@ fn the_tee_ships_each_whole_middle_part_before_the_coded_folders() {
             }),
         })));
         let mut tee = Tee {
-            file: File::create(&path).unwrap(),
+            file: {
+                let file = LocalFiles::anywhere().open_to_write(&path).unwrap();
+                file.set_len(0).unwrap();
+                Cursor::new(file)
+            },
             pos: 0,
             parts: Rc::clone(&shared),
         };

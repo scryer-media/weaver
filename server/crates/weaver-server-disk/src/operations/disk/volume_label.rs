@@ -6,8 +6,13 @@
 //
 // Read once, when a volume is first seen, through the same mount reads the
 // kind of storage uses ([`super::storage_kind`]). Never read for a write.
+//
+// disk-guard: walks the mounts of this machine by device number.
+// Host inspection, not work on a stored file.
 
 use std::path::Path;
+
+use crate::store::Location;
 
 // The mount path or drive root of the volume `path` lies on, read at the
 // nearest of its ancestors that exists.
@@ -16,10 +21,13 @@ use std::path::Path;
 // device beside it, as `/ (device 1a2b)`: the bare root is the label of the
 // volume really mounted there, and two volumes must never share a label, as
 // each label is one series in the metrics and one row in the interface.
-pub(crate) fn volume_label(path: &Path) -> String {
+pub(crate) fn volume_label(at: &Location) -> String {
+    let Some(path) = at.local_path() else {
+        return share_label(at);
+    };
     let mount = path.ancestors().find(|at| at.exists()).and_then(mount_path);
     label_from(mount, path, || {
-        super::nearest_device(path).map(|place| place.device)
+        super::nearest_device(at).and_then(|place| place.device)
     })
 }
 
@@ -32,13 +40,25 @@ fn label_from(mount: Option<String>, path: &Path, device: impl FnOnce() -> Optio
     }
     match device() {
         Some(device) => format!("{} (device {device:x})", root_of(path)),
-        None => unread_label(path),
+        None => unknown_label(path),
     }
 }
 
 // The label of a volume whose device is not known: the path's own root,
 // marked so. Made from the path alone; no disk is looked at.
-pub(super) fn unread_label(path: &Path) -> String {
+pub(super) fn unread_label(at: &Location) -> String {
+    at.local_path()
+        .map_or_else(|| share_label(at), unknown_label)
+}
+
+// A share is its own root, whatever folder of it was asked after.
+fn share_label(at: &Location) -> String {
+    let mut root = at.clone();
+    while root.pop() {}
+    root.to_string()
+}
+
+fn unknown_label(path: &Path) -> String {
     format!("{} (device unknown)", root_of(path))
 }
 
@@ -123,9 +143,12 @@ mod tests {
     #[test]
     fn a_folder_not_yet_made_takes_its_nearest_ancestors_label() {
         let root = tempfile::tempdir().expect("temp dir");
-        let label = volume_label(root.path());
+        let label = volume_label(&Location::local(root.path()));
         assert!(!label.is_empty());
-        assert_eq!(volume_label(&root.path().join("not/yet/made")), label);
+        assert_eq!(
+            volume_label(&Location::local(root.path().join("not/yet/made"))),
+            label
+        );
     }
 
     // The label is a mount the folder lies under, not the folder itself.
@@ -135,7 +158,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temp dir");
         let inside = root.path().join("inside");
         std::fs::create_dir(&inside).expect("a folder");
-        let label = volume_label(&inside);
+        let label = volume_label(&Location::local(&inside));
         assert!(label.starts_with('/'), "{label}");
         let inside = std::fs::canonicalize(&inside).expect("a real path");
         assert_ne!(Path::new(&label), inside);

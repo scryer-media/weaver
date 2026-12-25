@@ -32,7 +32,7 @@ const files: OutputFile[] = [
   },
   {
     name: "Tears of Steel 2160p.mkv",
-    path: "/storage/Download/Weaver/Films/Tears of Steel 2160p.mkv",
+    path: "/storage/Download/Weaver/Films/Extras/Tears of Steel 2160p.mkv",
     sizeBytes: 6.3 * 1024 ** 3,
   },
   {

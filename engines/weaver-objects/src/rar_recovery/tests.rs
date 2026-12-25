@@ -328,6 +328,44 @@ fn a_rar5_header_reads_from_one_delivery_past_a_front_bound_short() {
     assert_eq!(read.sizes, vec![300, 300, 120]);
 }
 
+// What states a RAR 3.0 recovery volume, and the count of data volumes it
+// states of the set bound.
+fn counted(object: &RarRecovery) -> Option<u32> {
+    match object.revs[0].source(object.bound_stem().as_ref()) {
+        Source::Name(Some(named)) => Some(named.data),
+        Source::Name(None) | Source::Header | Source::Footer => None,
+    }
+}
+
+#[test]
+fn what_states_a_recovery_volume_follows_its_front_its_name_and_the_set_bound() {
+    let mut job = job();
+    let volume = rev(&mut job, "b713_2_1.rev", &payload(3, 200)).unwrap();
+    assert_eq!(job.object.revs[0].source(None), Source::Name(None));
+
+    // The set's name says where the count starts.
+    data(&mut job, "b7.part1.rar");
+    bind(&mut job);
+    assert_eq!(job.object.bound_stem().as_deref(), Some("b7"));
+    assert_eq!(counted(&job.object), Some(13));
+    data(&mut job, "b71.part1.rar");
+    bind(&mut job);
+    assert_eq!(job.object.bound_stem().as_deref(), Some("b71"));
+    assert_eq!(counted(&job.object), Some(3));
+
+    job.object.renamed(volume, "b714_2_1.rev", &mut Vec::new());
+    assert_eq!(counted(&job.object), Some(4));
+
+    // A front still too short to tell is a header's to come.
+    let mut rev = Rev {
+        name: "b713_2_1.rev".to_owned(),
+        ..Rev::new()
+    };
+    assert_eq!(rev.source(None), Source::Header);
+    rev.take(0, &payload(3, 64), false);
+    assert_eq!(rev.source(None), Source::Name(None));
+}
+
 #[test]
 fn a_rar3_footer_gives_the_set_and_its_width() {
     let bytes = rev3(4, 250);

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use tracing::warn;
 use weaver_graph::{ByteRange, Segment, VolumeIndex};
@@ -48,10 +49,7 @@ impl Pipeline {
     pub(crate) fn admit_graph_job(
         &mut self,
         job_id: JobId,
-        volumes: &[(
-            std::path::PathBuf,
-            Arc<weaver_server_disk::operations::disk::volume::Volume>,
-        )],
+        volumes: &crate::pipeline::graph::disk::ReadVolumes,
         adopted: &std::collections::HashSet<SegmentId>,
     ) {
         // Read before the job is borrowed, in the order they are tried, each
@@ -81,9 +79,9 @@ impl Pipeline {
         };
         let storage = Storage {
             working_dir: state.working_dir.clone(),
-            output: state.staging_dir.clone().map(|dir| {
+            output: state.staging_dir.as_ref().map(|dir| {
                 (
-                    dir,
+                    dir.clone(),
                     self.storage_capacity
                         .reader(crate::operations::StorageRoot::Complete),
                 )
@@ -113,7 +111,7 @@ impl Pipeline {
                 &self.volume_probes,
                 job_id.0,
                 &state.working_dir,
-                state.staging_dir.as_deref(),
+                state.staging_dir.as_ref(),
                 &self.volume_buffers,
                 volumes,
             )),
@@ -792,7 +790,7 @@ impl Pipeline {
     // folder it waits on, what it owes there that must fit above the
     // reserve before it goes on, what the cached reading shows free, and
     // the reserve.
-    fn say_disk_wait(&self, job_id: JobId, wait: &limits::DiskWait, dir: &std::path::Path) {
+    fn say_disk_wait(&self, job_id: JobId, wait: &limits::DiskWait, dir: &Location) {
         use crate::support::human_bytes;
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         DISK_WAITS_SAID.with(|said| said.set(said.get() + 1));
@@ -807,7 +805,7 @@ impl Pipeline {
             job_id = job_id.0,
             job = name,
             disk,
-            folder = %dir.display(),
+            folder = %dir,
             owes = %human_bytes(wait.owes),
             free = %wait.free.map_or_else(|| "unknown".to_owned(), human_bytes),
             reserve = %human_bytes(wait.reserve),

@@ -31,7 +31,7 @@ import {
 } from "@/lib/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
-import { onTv } from "@/next/components/tv";
+import { onTv } from "@/next/components/tv-frame";
 import {
   CheckBox,
   DangerButton,

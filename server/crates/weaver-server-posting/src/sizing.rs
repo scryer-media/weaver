@@ -12,6 +12,7 @@ use weaver_posting::{
     CutStyle, FileParts, JobPlan, Par2Shape, PostCheckpoint, par2_names, par3_names,
     par3_peak_bytes,
 };
+use weaver_server_disk::store::{Disk, Location, Stat};
 
 // A PAR2 packet's header.
 const PACKET_HEADER: u64 = 64;
@@ -187,13 +188,14 @@ pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &P
     let left = |names: &[String], most: u64| {
         let (mut whole, mut held) = (true, 0u64);
         for name in names {
-            let found = std::fs::symlink_metadata(dir.join(name))
+            let found = Disk::local()
+                .stat_entry_blocking(&Location::local(dir.join(name)))
                 .ok()
-                .filter(std::fs::Metadata::is_file);
+                .filter(Stat::is_plain_file);
             whole &= found.as_ref().is_some_and(|found| {
                 listed
                     .iter()
-                    .any(|file| &file.name == name && file.size == found.len())
+                    .any(|file| &file.name == name && file.size == found.len)
             });
             held = held.saturating_add(found.as_ref().map_or(0, on_disk));
         }
@@ -221,41 +223,46 @@ pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &P
 // folders' included; a folder that is not there holds none. Links are not
 // followed.
 pub(crate) fn held_on_disk(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let disk = Disk::local();
+    let Ok(entries) = disk.list_blocking(&Location::local(dir)) else {
         return 0;
     };
     entries
         .flatten()
         .filter_map(|entry| {
-            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if meta.is_dir() {
-                Some(held_on_disk(&entry.path()))
+            let found = entry.stat_blocking().ok()?;
+            if found.is_folder() {
+                Some(held_on_disk(&dir.join(entry.name())))
             } else {
-                meta.is_file().then(|| on_disk(&meta))
+                found.is_plain_file().then(|| on_disk(&found))
             }
         })
         .sum()
 }
 
-fn on_disk(meta: &std::fs::Metadata) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.len().min(meta.blocks().saturating_mul(512))
-    }
-    #[cfg(not(unix))]
-    meta.len()
+fn on_disk(found: &Stat) -> u64 {
+    found
+        .allocated
+        .map_or(found.len, |allocated| found.len.min(allocated))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use weaver_posting::recovery::{Par2Request, create_par2};
+
     use weaver_posting::{
         IdentityPlan, JobSeed, JobSettings, MIN_ARTICLE_BYTES, Obfuscation, PostCancel, Recovery,
-        RecoveryFile, plan_job,
+        RecoveryFile, SourceFiles,
     };
 
     use super::*;
+    use crate::sources::{JobFolder, StagingFolder};
+
+    // The job of all that is in `root`.
+    fn plan_job(root: &Path, settings: JobSettings) -> JobPlan {
+        weaver_posting::plan_job("set", &JobFolder::new(root), &["".into()], settings).unwrap()
+    }
 
     // A plan over `files` of the given sizes, PAR2 only, with
     // `recovery_blocks` recovery blocks in the volumes par2-rs lays out.
@@ -273,7 +280,7 @@ mod tests {
         let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 0, 1);
         settings.article_bytes = MIN_ARTICLE_BYTES;
         settings.recovery = Recovery::Par2;
-        let mut plan = plan_job("set", root, &[root.to_path_buf()], settings).unwrap();
+        let mut plan = plan_job(root, settings);
         let shape = plan.par2.as_mut().unwrap();
         shape.recovery_blocks = volumes.iter().sum();
         shape.volumes = volumes.to_vec();
@@ -289,13 +296,7 @@ mod tests {
         let sizes = [900_000_u64, 3 * MIN_ARTICLE_BYTES + 17, 70_000];
         let mut plan = plan(root.path(), &sizes, &[1]);
         plan.settings.recovery = Recovery::Par3;
-        let plan = plan_job(
-            "set",
-            root.path(),
-            &[root.path().to_path_buf()],
-            plan.settings,
-        )
-        .unwrap();
+        let plan = plan_job(root.path(), plan.settings);
         assert_eq!(plan.par2, None);
         let shape = plan.par3.clone().unwrap();
         let wanted = (shape.input_blocks * u64::from(plan.settings.recovery_percent))
@@ -334,10 +335,12 @@ mod tests {
             let plan = plan(root.path(), sizes, volumes);
             let (estimate, _) = recovery_sizes(&plan, &posted(&plan));
             let shape = plan.par2.clone().unwrap();
+            let source: Arc<dyn SourceFiles> = Arc::new(JobFolder::new(root.path()));
             let written = create_par2(
                 &plan.files,
                 &Par2Request {
-                    staging: staging.path(),
+                    source: &source,
+                    staging: &StagingFolder::new(staging.path()),
                     stem: "set",
                     shape: &shape,
                     memory_limit: 16 * 1024 * 1024,
@@ -403,7 +406,10 @@ mod tests {
         // Not listed, the set is written again, over its own room.
         let held: u64 = names
             .iter()
-            .map(|name| on_disk(&std::fs::metadata(dir.join(name)).unwrap()))
+            .map(|name| {
+                let at = Location::local(dir.join(name));
+                on_disk(&Disk::local().stat_blocking(&at).unwrap())
+            })
             .sum();
         assert_eq!(staging_left(&plan, None, dir), whole.saturating_sub(held));
         for name in &names {

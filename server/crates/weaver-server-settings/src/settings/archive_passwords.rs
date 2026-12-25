@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::io::Read;
-
 use weaver_server_db::persistence::encryption::{decrypt_value, encrypt_value, is_encrypted};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_db::persistence::{StateError, connection::Database, error::LoadError};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 use weaver_server_jobs::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 
 pub const PASSWORDS: &str = "archive_passwords";
@@ -168,7 +167,7 @@ impl SettingsArchivePasswordsInternalQueries for Database {
             .collect();
         if let Some(file) = file {
             match read_password_file(&file) {
-                Ok(passwords) => {
+                Some(passwords) => {
                     for password in passwords {
                         if candidates.len() >= keep {
                             break;
@@ -184,7 +183,7 @@ impl SettingsArchivePasswordsInternalQueries for Database {
                         }
                     }
                 }
-                Err(_) => tracing::warn!("could not read archive password file"),
+                None => tracing::warn!("could not read archive password file"),
             }
         }
         Ok(candidates)
@@ -202,27 +201,21 @@ fn ordered_passwords(passwords: Vec<String>) -> Vec<String> {
     result
 }
 
-fn read_password_file(path: &str) -> std::io::Result<Vec<String>> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+// The passwords in the file at `path`, one to a line; none when it cannot be
+// read, is not a regular file, is past `MAX_FILE_BYTES` or is not text.
+fn read_password_file(path: &str) -> Option<Vec<String>> {
+    let file = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::ReadNoWait)
+        .ok()?;
+    if !file.stat().ok()?.is_plain_file() {
+        return None;
     }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other(
-            "password file must be a regular file",
-        ));
-    }
-    let mut contents = String::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut contents)?;
+    let contents = file.read_up_to(MAX_FILE_BYTES + 1).ok()?;
     if contents.len() as u64 > MAX_FILE_BYTES {
-        return Err(std::io::Error::other("password file is too large"));
+        return None;
     }
-    Ok(ordered_passwords(
+    let contents = String::from_utf8(contents).ok()?;
+    Some(ordered_passwords(
         contents.lines().map(str::to_owned).collect(),
     ))
 }

@@ -60,7 +60,7 @@ pub(in crate::pipeline::graph::job) fn archives() -> Archives {
     }));
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant,
         CapacityReader::unknown(),
     );
@@ -200,7 +200,7 @@ fn owed_rows(nested: bool, backwards: bool) {
     }));
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant,
         CapacityReader::unknown(),
     );
@@ -294,7 +294,7 @@ fn ciphertext_past_the_cap_waits_in_the_ledger_until_a_slot_comes() {
     }));
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant,
         CapacityReader::unknown(),
     );
@@ -396,7 +396,7 @@ fn damaged_plain(mail: &RunMail) -> (GraphJob, Vec<u8>, tempfile::TempDir) {
     }));
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant,
         CapacityReader::unknown(),
     );

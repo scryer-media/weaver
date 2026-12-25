@@ -12,7 +12,7 @@
 // - with several, a picked folder's files are named from the folder, its
 //   own name first.
 //
-// A file is still read from its path. Files are in byte order of the set
+// A file is still read from its own place. Files are in byte order of the set
 // name. Empty files and empty folders are listed apart: PAR2 cannot describe
 // either, and they are not posted. Files and folders an operating system
 // keeps beside the payload (see `is_os_metadata`) are left out, a folder
@@ -22,6 +22,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
+
+use crate::files::{Entry, EntryKind, SourceFile, SourceFiles};
 
 // A modified time, to the nanosecond, as seconds and nanoseconds from the
 // Unix epoch.
@@ -60,7 +62,8 @@ impl FileTime {
 // One file of the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkedFile {
-    // Where the file is read from, inside the job's base folder.
+    // Where the file is read from, below the folder it is in: the job's
+    // base folder, or its staging folder for a file it made.
     pub path: PathBuf,
     // Its set name: what its recovery sets and archive name it.
     pub name: String,
@@ -76,7 +79,7 @@ pub struct Walked {
     pub files: Vec<WalkedFile>,
     // Names of files with no bytes, in name order.
     pub empty_files: Vec<String>,
-    // Where each of `empty_files` is, inside the job's base folder.
+    // Where each of `empty_files` is, below the job's base folder.
     pub empty_paths: Vec<PathBuf>,
     // Names of folders with no entry, in name order.
     pub empty_dirs: Vec<String>,
@@ -145,6 +148,7 @@ pub(crate) struct RawNames {
     pub empty_dirs: Vec<Vec<u8>>,
 }
 
+// A path is the input as given, or one below the job's base folder.
 #[derive(Debug, Error)]
 pub enum WalkError {
     #[error("the job has no input")]
@@ -244,10 +248,10 @@ pub fn check_job_size(walked: &Walked) -> Result<(), WalkError> {
     Ok(())
 }
 
-// Walk `inputs`, each a file or folder inside `base` (a relative input is
-// taken from `base`). Names are cleaned by the rules every job takes
+// Walk `inputs`, each the path below `source` of a file or folder, or an
+// empty path for the folder itself. Names are cleaned by the rules every job takes
 // (`names::Rules::BASIC`); `plan_job` names them again for its settings.
-pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError> {
+pub fn walk_inputs(source: &dyn SourceFiles, inputs: &[PathBuf]) -> Result<Walked, WalkError> {
     if inputs.is_empty() {
         return Err(WalkError::NoInputs);
     }
@@ -257,44 +261,40 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
     // Folders still to read, with their names.
     let mut folders: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for input in inputs {
-        let path = if input.is_absolute() {
-            input.clone()
-        } else {
-            base.join(input)
-        };
-        let relative = relative_name(base, &path)?;
+        let path = plain_name(input)?;
+        let is_base = path.as_os_str().is_empty();
         // The input's own name: what its entries are named from when the
         // job has several inputs.
-        let own = match path.file_name() {
+        let named = if is_base { source.base() } else { &path };
+        let own = match named.file_name() {
             Some(part) => raw_part(part, &path)?,
             None => Vec::new(),
         };
         if is_os_metadata(&own) {
             return Err(WalkError::OsMetadata { path });
         }
-        if relative.is_empty() {
+        if is_base {
             folders.push((path, if single { Vec::new() } else { own }));
         } else {
-            refuse_linked_folders(base, &path)?;
-            visit(path, own, &mut found, &mut folders)?;
+            refuse_linked_folders(source, &path)?;
+            let entry = source.look(&path);
+            visit(path, entry, own, &mut found, &mut folders)?;
             // One picked folder: its entries are named from inside it.
             if single && let Some((_, name)) = folders.last_mut() {
                 name.clear();
             }
         }
         while let Some((folder, name)) = folders.pop() {
-            let entries = std::fs::read_dir(&folder).map_err(|source| WalkError::Unreadable {
+            let unreadable = |source| WalkError::Unreadable {
                 path: folder.clone(),
                 source,
-            })?;
+            };
+            let entries = source.list(&folder).map_err(unreadable)?;
             let mut any = false;
             for entry in entries {
-                let entry = entry.map_err(|source| WalkError::Unreadable {
-                    path: folder.clone(),
-                    source,
-                })?;
-                let path = entry.path();
-                let part = raw_part(&entry.file_name(), &path)?;
+                let listed = entry.map_err(unreadable)?;
+                let path = folder.join(&listed.name);
+                let part = raw_part(&listed.name, &path)?;
                 let child = if name.is_empty() {
                     part
                 } else {
@@ -309,7 +309,7 @@ pub fn walk_inputs(base: &Path, inputs: &[PathBuf]) -> Result<Walked, WalkError>
                 }
                 // A folder that holds only what is left out is empty.
                 any = true;
-                visit(path, child, &mut found, &mut folders)?;
+                visit(path, listed.entry, child, &mut found, &mut folders)?;
                 found.check_size()?;
             }
             if !any && !name.is_empty() {
@@ -416,45 +416,45 @@ pub(crate) enum OpenWalkedError {
     Io(std::io::Error),
 }
 
-// Open a walked file to read it, confirming from the open handle that it is
+// Open a walked file to read it, confirming from the open file that it is
 // still a regular file of the `size` the walk found.
-pub(crate) fn open_walked(path: &Path, size: u64) -> Result<std::fs::File, OpenWalkedError> {
+pub(crate) fn open_walked(
+    files: &dyn SourceFiles,
+    name: &Path,
+    size: u64,
+) -> Result<Box<dyn SourceFile>, OpenWalkedError> {
     #[cfg(test)]
-    crate::driver::read_log::opened(path);
-    let file = std::fs::File::open(path).map_err(OpenWalkedError::Io)?;
-    let metadata = file.metadata().map_err(OpenWalkedError::Io)?;
-    if !metadata.file_type().is_file() {
-        return Err(OpenWalkedError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "not a regular file",
-        )));
+    crate::driver::read_log::opened(&files.base().join(name));
+    let file = files.open(name).map_err(OpenWalkedError::Io)?;
+    let entry = file.entry().map_err(OpenWalkedError::Io)?;
+    if entry.kind != EntryKind::File {
+        return Err(OpenWalkedError::Io(not_a_file()));
     }
-    if metadata.len() != size {
-        return Err(OpenWalkedError::SizeChanged {
-            found: metadata.len(),
-        });
+    if entry.len != size {
+        return Err(OpenWalkedError::SizeChanged { found: entry.len });
     }
     Ok(file)
 }
 
-// Refuse an input reached through a symbolic link: each folder between
-// `base` and the input at `path` (the input itself is checked when it is
-// visited).
-fn refuse_linked_folders(base: &Path, path: &Path) -> Result<(), WalkError> {
-    let Ok(relative) = path.strip_prefix(base) else {
+pub(crate) fn not_a_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file")
+}
+
+// Refuse an input reached through a symbolic link: each folder between the
+// job's folder and the input at `path` (the input itself is checked when it
+// is visited).
+fn refuse_linked_folders(source: &dyn SourceFiles, path: &Path) -> Result<(), WalkError> {
+    let Some(folders) = path.parent() else {
         return Ok(());
     };
-    let Some(folders) = relative.parent() else {
-        return Ok(());
-    };
-    let mut at = base.to_path_buf();
+    let mut at = PathBuf::new();
     for part in folders.components() {
         at.push(part);
-        let metadata = std::fs::symlink_metadata(&at).map_err(|source| WalkError::Unreadable {
+        let entry = source.look(&at).map_err(|source| WalkError::Unreadable {
             path: at.clone(),
             source,
         })?;
-        if metadata.file_type().is_symlink() {
+        if entry.kind == EntryKind::Link {
             return Err(WalkError::Symlink { path: at });
         }
     }
@@ -464,64 +464,60 @@ fn refuse_linked_folders(base: &Path, path: &Path) -> Result<(), WalkError> {
 // Record a file, or queue a folder to read.
 fn visit(
     path: PathBuf,
+    entry: std::io::Result<Entry>,
     name: Vec<u8>,
     found: &mut Found,
     folders: &mut Vec<(PathBuf, Vec<u8>)>,
 ) -> Result<(), WalkError> {
-    let metadata = std::fs::symlink_metadata(&path).map_err(|source| WalkError::Unreadable {
+    let unreadable = |source| WalkError::Unreadable {
         path: path.clone(),
         source,
-    })?;
-    let kind = metadata.file_type();
-    if kind.is_symlink() {
-        return Err(WalkError::Symlink { path });
+    };
+    let entry = entry.map_err(unreadable)?;
+    match entry.kind {
+        EntryKind::Link => return Err(WalkError::Symlink { path }),
+        EntryKind::Folder => {
+            folders.push((path, name));
+            return Ok(());
+        }
+        EntryKind::Other => return Err(WalkError::NotFileOrFolder { path }),
+        EntryKind::File => {}
     }
-    if kind.is_dir() {
-        folders.push((path, name));
-        return Ok(());
-    }
-    if !kind.is_file() {
-        return Err(WalkError::NotFileOrFolder { path });
-    }
-    if metadata.len() == 0 {
+    if entry.len == 0 {
         found.empty_files.push((name, path));
         return Ok(());
     }
-    let modified = metadata
-        .modified()
-        .map_err(|source| WalkError::Unreadable {
-            path: path.clone(),
-            source,
-        })?;
+    let modified = entry.modified().map_err(unreadable)?;
     found.files.push((
         name,
         WalkedFile {
             path,
             name: String::new(),
             posted: String::new(),
-            size: metadata.len(),
+            size: entry.len,
             modified: FileTime::of(modified),
         },
     ));
     Ok(())
 }
 
-// `path` relative to `base`, its parts joined with `/`; empty for `base`
-// itself.
-fn relative_name(base: &Path, path: &Path) -> Result<Vec<u8>, WalkError> {
-    let outside = || WalkError::OutsideBase {
-        path: path.to_path_buf(),
-    };
-    let relative = path.strip_prefix(base).map_err(|_| outside())?;
-    let mut name = Vec::new();
-    for component in relative.components() {
-        let Component::Normal(part) = component else {
-            return Err(outside());
-        };
-        if !name.is_empty() {
-            name.push(b'/');
+// An input's path below the job's folder, its parts all plain names; empty
+// for the folder itself.
+fn plain_name(input: &Path) -> Result<PathBuf, WalkError> {
+    let mut name = PathBuf::new();
+    for component in input.components() {
+        match component {
+            Component::Normal(part) => {
+                raw_part(part, input)?;
+                name.push(part);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(WalkError::OutsideBase {
+                    path: input.to_path_buf(),
+                });
+            }
         }
-        name.extend_from_slice(&raw_part(part, path)?);
     }
     Ok(name)
 }

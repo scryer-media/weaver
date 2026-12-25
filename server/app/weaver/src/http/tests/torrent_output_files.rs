@@ -74,7 +74,7 @@ async fn brought(torrents: &TorrentService, dir: &Path, name: &str, data: &[u8])
             names: vec![None],
             priorities: vec![ImportPriority::Normal],
         },
-        files_dir: Some(dir.to_path_buf()),
+        files_dir: Some(weaver_server_disk::store::Location::local(dir)),
         final_dir: ImportFinal::InPlace,
         name: None,
         category_id: None,

@@ -11,7 +11,7 @@ This skill sends only `name`, `destDir`, `aliases` and `shareDest`.
 | Field | Type | Default | Left out on update | Meaning |
 |---|---|---|---|---|
 | `name` | String! | – | required | Trimmed; empty is refused. Unique, ignoring letter case. Without `destDir` it must be one safe folder name (below). |
-| `destDir` | String | null | **cleared** | The category's own folder. Empty = none. Not checked: Weaver trusts it as admin input. |
+| `destDir` | String | null | **cleared** | The category's own folder. Empty = none. A folder on the Weaver machine is not checked: Weaver trusts it as admin input. A folder on an SMB share is written `/smb/<host>[:port]/<share>/...`; the share has to answer when it is set, otherwise `INVALID_INPUT`. |
 | `aliases` | String! | `""` | → `""` | Comma-separated patterns, `*` and `?` wildcards, letter case ignored. |
 | `shareDest` | `{shareId, folder}` | null | kept | The SMB share its finished Usenet jobs are sent to (`shares.md`). null = they stay on Weaver's machine. |
 | `seeding`, `torrentRoute`, `unpack`, `uploadCap`, `contentLayout`, `incompleteDir`, `incompleteOff` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |

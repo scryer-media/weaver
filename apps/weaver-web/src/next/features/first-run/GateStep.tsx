@@ -41,10 +41,6 @@ export function GateStep({
           </PrimaryButton>
         </>
       }
-    >
-      <p className="text-[13px] leading-[1.55] text-wv-muted">
-        {t("next.firstRun.gate.body")}
-      </p>
-    </StepBody>
+    ></StepBody>
   );
 }

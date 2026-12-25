@@ -10,6 +10,7 @@ use std::time::Duration;
 use notify::{RecursiveMode, Watcher};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::settings::SharedConfig;
 use crate::{Database, SchedulerHandle, StateError};
@@ -269,7 +270,12 @@ async fn refresh_watch_paths(
     let desired_set = desired_paths.iter().cloned().collect::<HashSet<_>>();
     let stale_paths = watched_paths
         .iter()
-        .filter(|path| !desired_set.contains(*path) || !path.exists())
+        .filter(|path| {
+            !desired_set.contains(*path)
+                || !Disk::local()
+                    .exists_blocking(&Location::local(*path))
+                    .unwrap_or(false)
+        })
         .cloned()
         .collect::<Vec<_>>();
     for path in stale_paths {
@@ -350,7 +356,10 @@ async fn watch_paths(config: &SharedConfig, settings: &WatchFolderConfig) -> Vec
         };
         for category in categories {
             let path = root.join(category.name);
-            if path.is_dir() {
+            if Disk::local()
+                .stat_blocking(&Location::local(&path))
+                .is_ok_and(|stat| stat.is_folder())
+            {
                 paths.push(path);
             }
         }

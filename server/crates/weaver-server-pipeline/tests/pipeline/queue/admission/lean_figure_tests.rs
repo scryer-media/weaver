@@ -4,6 +4,7 @@
 use super::*;
 use crate::jobs::model::{FileSpec, FileSummaries, FileSummary, MessageIds, SegmentSpec};
 use weaver_model::files::FileRole;
+use weaver_server_disk::store::Location;
 
 fn file(name: &str, sizes: &[u32]) -> FileSpec {
     FileSpec {
@@ -95,7 +96,7 @@ fn a_job_that_ran_counts_what_its_summaries_hold_in_hand() {
         &spec,
         Some(&summaries),
         [0; 32],
-        Path::new("/work"),
+        &Location::local(Path::new("/work")),
         true,
     );
     assert_eq!(info.optional_recovery_bytes, 140);

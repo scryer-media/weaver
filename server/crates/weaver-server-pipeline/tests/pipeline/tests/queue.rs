@@ -7,6 +7,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::JobSpec;
 use weaver_server_composition::post_processing::effects::PostProcessingEffectsQueries;
 use weaver_server_composition::{JobStatus, SchedulerError};
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 use weaver_server_pipeline::jobs::feed_verdict::FeedStop;
@@ -282,7 +283,11 @@ async fn rename_waits_for_job_quiescence_and_preserves_written_payload() {
         std::fs::read(new.join("payload.bin")).unwrap(),
         b"partial payload"
     );
-    assert!(weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(new));
+    assert!(
+        weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(&Location::local(
+            &new
+        ))
+    );
     assert!(!rename_pending(&pipeline, id));
     assert_eq!(
         database(&pipeline).load_active_jobs().unwrap()[&id].output_dir,
@@ -314,7 +319,11 @@ async fn retry_waits_for_cancelled_directory_cleanup_before_readmission() {
     apply_intents(&mut pipeline).await;
     let new = working_dir(&pipeline, id);
     assert!(new.exists());
-    assert!(weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(new));
+    assert!(
+        weaver_server_pipeline::jobs::working_dir::is_weaver_owned_working_dir(&Location::local(
+            &new
+        ))
+    );
     assert!(database(&pipeline).get_job_history(id.0).unwrap().is_none());
 }
 

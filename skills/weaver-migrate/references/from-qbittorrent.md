@@ -71,7 +71,7 @@ into a file); then `script-needs.sh --command <file>`.
 | `%L` category | `NZBNA_CATEGORY` (also `WEAVER_CATEGORY`) |
 | `%G` tags | `NZBNA_TAGS`, comma separated |
 | `%F` content path | `NZBNA_DIRECTORY`: the file of a single-file torrent named as the torrent, else its folder |
-| `%D` save path | `WEAVER_DIRECTORY`, also the working directory (Weaver's complete folder before the torrent is placed) |
+| `%D` save path | `WEAVER_DIRECTORY`, also the working directory unless it is on a share (Weaver's complete folder before the torrent is placed) |
 | `%I` info hash v1 | `WEAVER_INFOHASH_V1`, empty when none |
 | `%J` info hash v2 | `WEAVER_INFOHASH_V2`, empty when none |
 | `%T` current tracker | `WEAVER_TRACKER`: the tracker last announced to, else the first. Can hold a passkey: the wrapper must never print it |

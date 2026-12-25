@@ -50,6 +50,7 @@ fn action_refusal(error: &ActionError) -> (&'static str, String) {
             let error = StateError::Database(fault.to_string());
             return (crate::observability::state_code(&error), error.to_string());
         }
+        ActionError::Unanswered(unanswered) => unanswered.code(),
         ActionError::Stopping => "INTERNAL",
         ActionError::Forbidden(_) => "FORBIDDEN",
         ActionError::Conflict(_) => "CONFLICT",

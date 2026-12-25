@@ -17,12 +17,11 @@ pub(crate) fn plan() -> JobPlan {
     let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 1_700, 4);
     settings.check_delay = Duration::new(5, 250);
     settings.keep_staging = true;
-    let base = PathBuf::from("/data/jobs");
     JobPlan {
         name: "set".into(),
         files: vec![
             WalkedFile {
-                path: base.join("set/a b.bin"),
+                path: PathBuf::from("set/a b.bin"),
                 name: "set/a b.bin".into(),
                 posted: "a b.bin".into(),
                 size: 70 * 716_800,
@@ -32,16 +31,16 @@ pub(crate) fn plan() -> JobPlan {
                 },
             },
             WalkedFile {
-                path: base.join("set/ünï.bin"),
+                path: PathBuf::from("set/ünï.bin"),
                 name: "set/ünï.bin".into(),
                 posted: "ünï.bin".into(),
                 size: 1,
                 modified: FileTime { secs: 7, nanos: 0 },
             },
         ],
-        base,
+        base: PathBuf::from("/data/jobs"),
         empty_files: vec!["set/empty".into()],
-        empty_paths: vec![PathBuf::from("/data/jobs/set/empty")],
+        empty_paths: vec![PathBuf::from("set/empty")],
         empty_dirs: vec!["set/nothing".into()],
         renames: Renames::default(),
         left_out: LeftOut::default(),
@@ -770,12 +769,11 @@ fn a_count_past_what_the_bytes_left_can_hold_is_refused() {
 fn a_plan_at_the_job_bound_encodes() {
     let walked = crate::walk::tests::seeded(crate::walk::MAX_JOB_FILES, 0, 0);
     let mut plan = plan();
-    let base = plan.base.clone();
     plan.files = walked
         .files
         .into_iter()
         .map(|file| WalkedFile {
-            path: base.join(&file.name),
+            path: PathBuf::from(&file.name),
             ..file
         })
         .collect();
@@ -823,7 +821,7 @@ fn lone_plan() -> JobPlan {
     let mut plan = plan();
     let mut file = plan.files.remove(0);
     file.name = "a b.bin".into();
-    file.path = plan.base.join("deep/er/a b.bin");
+    file.path = PathBuf::from("deep/er/a b.bin");
     plan.files = vec![file];
     plan.empty_files.clear();
     plan.empty_paths.clear();
@@ -990,7 +988,7 @@ fn as_format_3(plan: &JobPlan) -> Vec<u8> {
 // below its folder, as that format saved a lone file below its base.
 fn lone_as_format_4(plan: &JobPlan, path: &[u8]) -> Vec<u8> {
     let mut at_name = plan.clone();
-    at_name.files[0].path = at_name.base.join(&at_name.files[0].name);
+    at_name.files[0].path = PathBuf::from(&at_name.files[0].name);
     let mut bytes = as_format_4(&at_name);
     let at = files_at_before_5(plan) + 4 + plan.files[0].name.len();
     assert_eq!(bytes[at], 0);
@@ -1013,7 +1011,7 @@ fn a_lone_file_below_the_base_is_read_from_its_path_after_a_load() {
     let decoded = decode(&plan).unwrap();
     assert_eq!(decoded, plan);
     assert_eq!(decoded.files[0].name, "a b.bin");
-    assert_eq!(decoded.files[0].path, plan.base.join("deep/er/a b.bin"));
+    assert_eq!(decoded.files[0].path, PathBuf::from("deep/er/a b.bin"));
 }
 
 // A file read from its name below the root saves no read path, and one
@@ -1058,10 +1056,10 @@ fn cleaned_names_keep_their_read_paths_and_renames() {
     let mut plan = plan();
     plan.files[0].name = "set/a_b.bin".into();
     plan.files[0].posted = "a_b.bin".into();
-    plan.files[0].path = plan.base.join("set/a\u{1}b.bin");
+    plan.files[0].path = PathBuf::from("set/a\u{1}b.bin");
     plan.files[1].posted = "u.bin".into();
     plan.empty_files = vec!["set/_mpty".into()];
-    plan.empty_paths = vec![plan.base.join("elsewhere/\u{1}mpty")];
+    plan.empty_paths = vec![PathBuf::from("elsewhere/\u{1}mpty")];
     let mut reasons = RenameReasons::default();
     reasons.insert(crate::names::RenameReason::ControlCharacter);
     plan.renames = Renames {
@@ -1118,9 +1116,7 @@ fn a_read_path_that_is_not_utf8_is_saved_as_bytes() {
     use std::os::unix::ffi::OsStrExt;
     let mut plan = plan();
     plan.files[0].name = "set/bad_.bin".into();
-    plan.files[0].path = plan
-        .base
-        .join(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
+    plan.files[0].path = PathBuf::from(std::ffi::OsStr::from_bytes(b"set/bad\xff\xfe.bin"));
     let bytes = encode_plan(&plan).unwrap();
     assert!(bytes.windows(4).any(|window| window == b"\xff\xfe.b"));
     assert_eq!(decode_plan(&bytes).unwrap(), plan);
@@ -1136,7 +1132,7 @@ fn a_format_3_plan_reads_each_file_from_its_name() {
     let decoded = decode_plan(&bytes).unwrap();
     assert_eq!(decoded, posted_as_named(&plan));
     for file in &decoded.files {
-        assert_eq!(file.path, plan.base.join(&file.name));
+        assert_eq!(file.path, Path::new(&file.name));
     }
     // A cut format 3 plan is refused like a cut format 4 one.
     for len in 0..bytes.len() {
@@ -1154,7 +1150,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
     // Saved over a read path of the same length, `..`, `.` and empty parts
     // are refused, in a file's read path and in the root.
     let mut elsewhere = plan();
-    elsewhere.files[1].path = elsewhere.base.join("deep/er/a b.bin");
+    elsewhere.files[1].path = PathBuf::from("deep/er/a b.bin");
     let lone = encode_plan(&lone_plan()).unwrap();
     for (bytes, good) in [
         (encode_plan(&elsewhere).unwrap(), &b"deep/er/a b.bin"[..]),
@@ -1197,7 +1193,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
     );
 
     // A file outside the base is not saved at all.
-    for outside in ["/elsewhere/a b.bin", "/data/jobs/../a b.bin"] {
+    for outside in ["/elsewhere/a b.bin", "../a b.bin"] {
         let mut plan = plan();
         plan.files[1].path = PathBuf::from(outside);
         assert_eq!(

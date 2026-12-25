@@ -12,13 +12,14 @@ use weaver_server_db::persistence::{
     connection::Database,
     sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine},
 };
+use weaver_server_disk::store::Location;
 
 type PersistedNzbRecord = (PathBuf, Option<Vec<u8>>);
 
 // What `Database::load_install_row_facts` reads for one job.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstallRowFacts {
-    pub staging_dir: Option<PathBuf>,
+    pub staging_dir: Option<Location>,
     pub server_attribution: Option<String>,
     pub support_facts: Option<String>,
     pub has_checkpoint: bool,
@@ -231,7 +232,7 @@ pub fn load_install_row_facts(
                         staging_dir: row
                             .opt_text("staging_dir")?
                             .filter(|dir| !dir.is_empty())
-                            .map(PathBuf::from),
+                            .map(|dir| Location::from_text(&dir)),
                         server_attribution: row.opt_text("server_attribution")?,
                         support_facts: row.opt_text("support_facts")?,
                         has_checkpoint: row.bool("has_checkpoint")?,
@@ -591,7 +592,7 @@ impl JobsLocalQueries for SqlDatabase {
                     job_id,
                     nzb_hash: nzb_hash_from_bytes(row.bytes("nzb_hash")?),
                     nzb_path: PathBuf::from(row.text("nzb_path")?),
-                    output_dir: PathBuf::from(row.text("output_dir")?),
+                    output_dir: Location::from_text(&row.text("output_dir")?),
                     detected_archives: HashMap::new(),
                     file_identities: HashMap::new(),
                     complete_files: HashSet::new(),
@@ -752,7 +753,7 @@ pub trait JobsInternalQueries {
         job_ids: &[JobId],
     ) -> Result<HashMap<JobId, InstallRowFacts>, StateError>;
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError>;
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError>;
 }
 
 impl JobsInternalQueries for SqlDatabase {
@@ -786,7 +787,7 @@ impl JobsInternalQueries for SqlDatabase {
     // Where the job's row says it stages the files it delivers: None when
     // the row names no staging directory, or there is no row.
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError> {
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             Ok(SqlRuntime::fetch_optional(
@@ -799,7 +800,7 @@ impl JobsInternalQueries for SqlDatabase {
             .transpose()?
             .flatten()
             .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from))
+            .map(|dir| Location::from_text(&dir)))
         })
     }
 }

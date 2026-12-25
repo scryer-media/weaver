@@ -12,6 +12,7 @@ test-support = []
 [dependencies]
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-net-runtime = { path = "../weaver-server-net-runtime" }
 weaver-server-postproc = { path = "../weaver-server-postproc" }
 weaver-server-settings = { path = "../weaver-server-settings" }

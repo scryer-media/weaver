@@ -174,7 +174,6 @@ export function NetworkConnectionStep({
           <ProxyEditor
             id="new"
             profile={null}
-            helperLines={false}
             onSaved={onSaved}
             onClose={() => setOpen(null)}
             onChanged={() => {
@@ -188,7 +187,6 @@ export function NetworkConnectionStep({
       {open === "account" ? (
         <LinkAccountDialog
           account={null}
-          helperLines={false}
           onClose={() => setOpen(null)}
           onDone={() => {
             setOpen(null);

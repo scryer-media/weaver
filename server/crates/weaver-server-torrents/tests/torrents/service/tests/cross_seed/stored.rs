@@ -125,11 +125,11 @@ struct Gate {
 }
 
 impl Links for Gate {
-    fn clone_file(&self, source: &File, to: &Path) -> io::Result<Linked> {
+    fn clone_file(&self, source: &DiskFile, to: &Location) -> io::Result<Linked> {
         HARD_LINKS.clone_file(source, to)
     }
 
-    fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
+    fn hard_link(&self, source: &Location, to: &Location) -> io::Result<Linked> {
         let _ = self.began.send(());
         // Closed once it is let.
         let _ = self.go.lock().unwrap().recv();
@@ -177,17 +177,17 @@ async fn a_cross_seed_asked_for_as_it_is_placed_is_here_once_it_is() {
 async fn a_folder_kept_without_its_torrent_has_no_mark() {
     let held = Held::new().await;
     let (added, dir) = held.seeded(HARD_LINKS, false).await;
-    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert!(!is_unfinished_output_dir(&Location::local(&dir)).unwrap());
     // As a process that died right after the torrent was stored leaves it.
     std::fs::write(dir.join(UNFINISHED_DIR_MARK), b"").unwrap();
     held.rig.service.remove(added.job_id, false).await.unwrap();
     assert_placed(&dir);
-    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert!(!is_unfinished_output_dir(&Location::local(&dir)).unwrap());
 
     std::fs::write(dir.join(UNFINISHED_DIR_MARK), b"").unwrap();
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &held.rig.db,
-        held.rig.dir.path(),
+        &Location::local(held.rig.dir.path()),
         &[],
         std::collections::BTreeSet::from([added.job_id]),
         false,
@@ -197,7 +197,7 @@ async fn a_folder_kept_without_its_torrent_has_no_mark() {
     outcome.unwrap();
     assert!(deleted.contains(&added.job_id));
     assert_placed(&dir);
-    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert!(!is_unfinished_output_dir(&Location::local(&dir)).unwrap());
     held.rig.service.stop().await;
 }
 
@@ -212,8 +212,9 @@ async fn a_folder_kept_by_a_removal_finished_at_a_start_has_no_mark() {
     let db = held.rig.db.clone();
     db.mark_torrent_retiring(added.job_id, false).unwrap();
     let work = held.rig.dir.path().join("work");
-    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work));
+    let finished =
+        tokio::task::spawn_blocking(move || finish_retiring(&db, &Location::local(&work)));
     assert_eq!(finished.await.unwrap().unwrap().len(), 1);
     assert_placed(&dir);
-    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert!(!is_unfinished_output_dir(&Location::local(&dir)).unwrap());
 }

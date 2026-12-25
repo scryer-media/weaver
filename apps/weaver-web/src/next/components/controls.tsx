@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { Eyebrow } from "./chrome";
 import { Icon, type IconName } from "./icons";
 import { Menu, MenuCheckItem, MenuItem } from "./Menu";
+import { onTv } from "./tv-frame";
 import { testIds } from "@/next/testids";
 
 /* ------------------------------------------------------------------ buttons */
@@ -771,21 +772,24 @@ export function placeMenu(trigger: HTMLElement): MenuPlacement {
   );
   const below = bottom - rect.bottom - MENU_GAP - margin;
   const above = rect.top - top - MENU_GAP - margin;
+  // Beside what is drawn larger, a menu is placed in pixels as large.
+  const own = 1 / (trigger.currentCSSZoom ?? 1);
+  const sides = {
+    right: right * own,
+    minWidth: rect.width * own,
+    maxWidth: maxWidth * own,
+  };
   if (below < 160 && above > below) {
     return {
-      bottom: viewport.clientHeight - rect.top + MENU_GAP,
-      right,
-      minWidth: rect.width,
-      maxWidth,
-      maxHeight: Math.min(MENU_MAX_HEIGHT, above),
+      ...sides,
+      bottom: (viewport.clientHeight - rect.top + MENU_GAP) * own,
+      maxHeight: Math.min(MENU_MAX_HEIGHT, above * own),
     };
   }
   return {
-    top: rect.bottom + MENU_GAP,
-    right,
-    minWidth: rect.width,
-    maxWidth,
-    maxHeight: Math.min(MENU_MAX_HEIGHT, below),
+    ...sides,
+    top: (rect.bottom + MENU_GAP) * own,
+    maxHeight: Math.min(MENU_MAX_HEIGHT, below * own),
   };
 }
 
@@ -935,6 +939,13 @@ export function Slider({
 
 /* --------------------------------------------------------------- number box */
 
+/** The unit beside a number, or `zeroUnit` for a 0 that means no limit. */
+export const numberUnit = (
+  value: number,
+  unit: string,
+  zeroUnit: string | undefined,
+): string => (value === 0 && zeroUnit !== undefined ? zeroUnit : unit);
+
 /**
  * A number box, whole unless `precision` asks for decimal places.
  *
@@ -954,6 +965,7 @@ export function NumberField({
   max,
   step = 1,
   suffix,
+  zeroSuffix,
   className,
   disabled,
   precision = 0,
@@ -967,6 +979,8 @@ export function NumberField({
   max?: number;
   step?: number;
   suffix?: string;
+  /** What stands for the unit while the box holds 0. */
+  zeroSuffix?: string;
   className?: string;
   disabled?: boolean;
   /** Decimal places the committed value keeps. */
@@ -1042,7 +1056,9 @@ export function NumberField({
             narrow ? "pl-0.5" : "pl-2",
           )}
         >
-          {suffix}
+          {draft?.trim() === ""
+            ? suffix
+            : numberUnit(Number(draft ?? value), suffix, zeroSuffix)}
         </span>
       )}
     </label>
@@ -1098,7 +1114,9 @@ export function TextArea({
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       className={cn(
-        "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        "w-[268px] max-w-full border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus disabled:text-wv-disabled wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        // The grip is for a mouse.
+        onTv() ? "resize-none" : "resize-y",
         invalid && INVALID,
         className,
       )}

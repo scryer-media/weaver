@@ -3,9 +3,7 @@
 
 use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use std::collections::HashSet;
-use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -15,6 +13,7 @@ use crate::persistence::sql_runtime::SqlEngine;
 use crate::runtime::StartupDiskGate;
 use crate::settings::SharedConfig;
 use weaver_server_db::persistence::maintenance::DbMaintenanceOptions;
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location, Stat};
 use weaver_server_rules_jobs::Rules;
 
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -26,7 +25,7 @@ const STALE_STAGING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 // would skew the probe and stall the disk while the service comes up.
 pub fn spawn_maintenance_worker(
     db: Database,
-    complete_dir: PathBuf,
+    complete_dir: Location,
     handle: SchedulerHandle,
     config: SharedConfig,
     startup_disk_work: StartupDiskGate,
@@ -139,11 +138,11 @@ async fn prune_rule_actions(rules: &Rules, days: u32, now_ms: i64) {
 
 // Every directory a job stages under: the complete directory and each
 // category's folder.
-async fn staging_roots(complete_dir: &Path, config: &SharedConfig) -> Vec<PathBuf> {
+async fn staging_roots(complete_dir: &Location, config: &SharedConfig) -> Vec<Location> {
     crate::pipeline::queue::destination_roots(complete_dir, &config.read().await.categories)
 }
 
-async fn run_maintenance_pass(db: Database, staging_roots: Vec<PathBuf>) {
+async fn run_maintenance_pass(db: Database, staging_roots: Vec<Location>) {
     match db.datastore().engine() {
         SqlEngine::Sqlite => {
             let sqlite_db = db.clone();
@@ -224,7 +223,7 @@ async fn run_job_files_sweep(handle: &SchedulerHandle, config: &SharedConfig) {
 
 fn run_staging_cleanup(
     db: &Database,
-    staging_roots: &[PathBuf],
+    staging_roots: &[Location],
 ) -> Result<StagingCleanupReport, String> {
     let recorded_job_ids = db.recorded_job_ids().map_err(|error| error.to_string())?;
     let mut report = StagingCleanupReport::default();
@@ -256,7 +255,7 @@ struct StagingCleanupReport {
 const SWEPT_STAGING_ROOTS: [&str; 2] = [".weaver-staging", ".weaver-direct-unpack"];
 
 fn cleanup_stale_staging_dirs(
-    complete_dir: &Path,
+    complete_dir: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
 ) -> io::Result<StagingCleanupReport> {
@@ -264,7 +263,7 @@ fn cleanup_stale_staging_dirs(
 }
 
 fn cleanup_stale_staging_dirs_at(
-    complete_dir: &Path,
+    complete_dir: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
     now: SystemTime,
@@ -279,29 +278,29 @@ fn cleanup_stale_staging_dirs_at(
 }
 
 fn cleanup_stale_staging_root(
-    staging_root: &Path,
+    staging_root: &Location,
     recorded_job_ids: &HashSet<u64>,
     ttl: Duration,
     now: SystemTime,
 ) -> io::Result<StagingCleanupReport> {
     let mut report = StagingCleanupReport::default();
-    let entries = match fs::read_dir(staging_root) {
+    let disk = Disk::local();
+    let entries = match disk.list_blocking(staging_root) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(report),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
     };
 
     for entry in entries {
         let entry = entry?;
-        let path = entry.path();
-        let metadata = match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => metadata,
+        let stat = match entry.stat_blocking() {
+            Ok(stat) if stat.is_folder() => stat,
             Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) if error.cause() == Cause::NotFound => continue,
+            Err(error) => return Err(error.into()),
         };
         let Some(job_id) = entry
-            .file_name()
+            .name()
             .to_str()
             .and_then(|name| name.parse::<u64>().ok())
         else {
@@ -310,14 +309,14 @@ fn cleanup_stale_staging_root(
         if recorded_job_ids.contains(&job_id) {
             continue;
         }
-        let age = match metadata.modified().and_then(|modified| {
+        let age = match modified(&stat).and_then(|modified| {
             now.duration_since(modified)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
         }) {
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %path.display(),
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because directory mtime is uncertain"
                 );
@@ -328,11 +327,11 @@ fn cleanup_stale_staging_root(
             continue;
         }
 
-        let scan = match scan_staging_tree(&path, &metadata) {
+        let scan = match scan_staging_tree(&entry.at(), &stat) {
             Ok(scan) => scan,
             Err(error) => {
                 tracing::warn!(
-                    path = %path.display(),
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because staging tree scan failed"
                 );
@@ -343,7 +342,7 @@ fn cleanup_stale_staging_root(
             Ok(age) => age,
             Err(error) => {
                 tracing::debug!(
-                    path = %path.display(),
+                    path = %entry.at(),
                     error = %error,
                     "skipping stale staging cleanup because staging tree mtime is in the future"
                 );
@@ -355,7 +354,7 @@ fn cleanup_stale_staging_root(
         }
 
         let removed_bytes = scan.bytes;
-        fs::remove_dir_all(&path)?;
+        disk.remove_dir_all_blocking(&entry.at())?;
         report.removed_count += 1;
         report.removed_bytes = report.removed_bytes.saturating_add(removed_bytes);
     }
@@ -369,24 +368,31 @@ struct StagingTreeScan {
     newest_modified: SystemTime,
 }
 
-fn scan_staging_tree(path: &Path, root_metadata: &fs::Metadata) -> io::Result<StagingTreeScan> {
+// When it last changed, or that the filesystem does not say.
+fn modified(stat: &Stat) -> io::Result<SystemTime> {
+    stat.modified
+        .ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
+fn scan_staging_tree(root: &Location, root_stat: &Stat) -> io::Result<StagingTreeScan> {
+    let disk = Disk::local();
     let mut scan = StagingTreeScan {
         bytes: 0,
-        newest_modified: root_metadata.modified()?,
+        newest_modified: modified(root_stat)?,
     };
-    let mut stack = vec![path.to_path_buf()];
+    let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in disk.list_blocking(&dir)? {
             let entry = entry?;
-            let metadata = entry.metadata()?;
-            let modified = metadata.modified()?;
+            let stat = entry.stat_blocking()?;
+            let modified = modified(&stat)?;
             if modified > scan.newest_modified {
                 scan.newest_modified = modified;
             }
-            if metadata.is_dir() {
-                stack.push(entry.path());
-            } else if metadata.is_file() {
-                scan.bytes = scan.bytes.saturating_add(metadata.len());
+            match stat.kind {
+                EntryKind::Folder => stack.push(entry.at().into_owned()),
+                EntryKind::File => scan.bytes = scan.bytes.saturating_add(stat.len),
+                EntryKind::Link | EntryKind::Other => {}
             }
         }
     }

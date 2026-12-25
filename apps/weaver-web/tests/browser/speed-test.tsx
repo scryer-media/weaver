@@ -168,7 +168,6 @@ const data: NetworkingData = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
   servers: [

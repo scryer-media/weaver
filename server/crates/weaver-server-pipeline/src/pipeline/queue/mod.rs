@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 
@@ -271,8 +272,8 @@ impl Globals {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     pub data: std::path::PathBuf,
-    pub intermediate: std::path::PathBuf,
-    pub complete: std::path::PathBuf,
+    pub intermediate: Location,
+    pub complete: Location,
 }
 
 pub struct JobRow {

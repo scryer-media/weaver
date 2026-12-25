@@ -547,7 +547,9 @@ impl<'de> Deserialize<'de> for ScriptOption {
 
 #[path = "script_events.rs"]
 mod script_events;
-pub use script_events::{QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars};
+pub use script_events::{
+    DirectoryKind, QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars,
+};
 
 // Validated internal representation of a discovered script manifest.
 //
@@ -1288,8 +1290,12 @@ pub struct PostProcessingFacts {
     // moment the move begins: a restart goes on from it wherever the temp
     // folder points by then, and takes the move for finished only when it
     // is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<std::path::PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "location_text"
+    )]
+    pub source: Option<weaver_server_disk::store::Location>,
     // The delivery-relative path, lowercased, of the largest delivered file
     // a PAR2 or PAR3 set with readable names describes, kept from the moment
     // the final move begins: a resumed move's rename pass keeps that file's
@@ -1302,6 +1308,26 @@ pub struct PostProcessingFacts {
         deserialize_with = "recovery_named_path"
     )]
     pub recovery_named: Option<String>,
+}
+
+// A location as its text form, which a path on this machine always was.
+mod location_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
+    use weaver_server_disk::store::Location;
+
+    pub fn serialize<S: Serializer>(at: &Option<Location>, to: S) -> Result<S::Ok, S::Error> {
+        at.as_ref()
+            .map(|at| {
+                at.exact_text()
+                    .ok_or_else(|| ser::Error::custom("path contains invalid UTF-8 characters"))
+            })
+            .transpose()?
+            .serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Location>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.map(|text| Location::from_text(&text)))
+    }
 }
 
 // The longest `PostProcessingFacts::recovery_named` kept: PATH_MAX on Linux.

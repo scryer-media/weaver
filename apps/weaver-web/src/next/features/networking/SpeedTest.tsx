@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils";
 import { networkIds } from "@/next/testids";
 import { Eyebrow, MetricCell, MetricStrip } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import {
   DangerButton,
   NumberField,

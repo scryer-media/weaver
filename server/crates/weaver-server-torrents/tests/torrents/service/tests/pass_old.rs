@@ -20,6 +20,7 @@ use crate::torrents::service::disk_room::DiskHeld;
 use std::sync::PoisonError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
+use weaver_server_disk::store::Location;
 
 // Trackers on loopback, one a torrent (a loopback tracker is asked only at
 // `/announce`), answering every announce with no peers. They keep, in the
@@ -497,9 +498,9 @@ async fn a_short_disk_holds_a_start() {
     const RESERVE: u64 = 100;
     let roots = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| roots.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(roots.path())),
         Duration::from_secs(365 * 24 * 60 * 60),
-        Arc::new(|_: &Path| {
+        Arc::new(|_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE,

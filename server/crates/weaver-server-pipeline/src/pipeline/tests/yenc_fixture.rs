@@ -32,7 +32,7 @@ pub async fn setup(temp: &TempDir, id: u64, sizes: &[u32]) -> (Pipeline, NzbFile
             job_id,
             file_index: 0,
         },
-        path,
+        path.into_local().unwrap(),
     )
 }
 

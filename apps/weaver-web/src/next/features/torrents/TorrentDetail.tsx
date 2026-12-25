@@ -1652,7 +1652,6 @@ function FilesBlock({
                     {
                       id: "path",
                       label: t("next.torrent.path"),
-                      help: t("next.torrent.pathHelp"),
                       under:
                         renamingFile.file.path ===
                         renamingFile.file.originalPath
@@ -1736,7 +1735,6 @@ function FilesBlock({
                     {
                       id: "to",
                       label: t("next.torrent.path"),
-                      help: t("next.torrent.pathHelp"),
                       control: {
                         kind: "text" as const,
                         value: renamingFolder.to,

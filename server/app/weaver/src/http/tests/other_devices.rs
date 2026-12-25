@@ -513,9 +513,9 @@ fn mounted(
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE,
         // The gate stays closed, so no disk is read.
         disk_space: Arc::new(StorageCapacity::start(
-            dir.join("data"),
-            dir.join("intermediate"),
-            dir.join("complete"),
+            weaver_server_disk::store::Location::local(dir.join("data")),
+            weaver_server_disk::store::Location::local(dir.join("intermediate")),
+            weaver_server_disk::store::Location::local(dir.join("complete")),
             weaver_server_core::runtime::StartupDiskGate::closed(),
         )),
         http_metrics: http_metrics.clone(),

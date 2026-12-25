@@ -11,7 +11,6 @@
 // Each step is on the disk before the next: a toolchain is whole before it has
 // its name, and has its name before `current` says it.
 
-use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +18,7 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use weaver_server_base::runtime::panic_trap::spawn_blocking;
+use weaver_server_disk::store::{self, Cause, Disk, EntryKind, Location, OpenMode};
 
 use crate::error::{ArchiveFault, FetchError, InstallError};
 use crate::listing::Release;
@@ -64,18 +64,16 @@ impl Home {
 
     // The version in use, none when nothing whole is installed.
     pub fn installed(&self, runtime: Runtime) -> io::Result<Option<Version>> {
-        let text = match fs::read_to_string(self.runtime_dir(runtime).join(CURRENT_FILE)) {
+        let pointer = Location::local(self.runtime_dir(runtime).join(CURRENT_FILE));
+        let text = match Disk::local().read_to_string_blocking(&pointer) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) if error.cause() == Cause::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
         let Ok(version) = text.trim().parse() else {
             return Ok(None);
         };
-        Ok(runtime
-            .interpreter_in(&self.version_dir(runtime, version))
-            .is_file()
-            .then_some(version))
+        Ok(has_interpreter(runtime, &self.version_dir(runtime, version)).then_some(version))
     }
 
     // Sets aside every version but `keep`, and names all that is left over
@@ -91,7 +89,7 @@ impl Home {
                 continue;
             }
             let aside = self.staging(runtime)?;
-            fs::rename(&path, aside.join("old"))?;
+            rename(&path, &aside.join("old"))?;
             leftovers.push(aside);
         }
         Ok(leftovers)
@@ -100,8 +98,9 @@ impl Home {
     // Takes `runtime` out of use. Its versions stay for `retire`.
     pub fn take_out(&self, runtime: Runtime) -> io::Result<()> {
         let dir = self.runtime_dir(runtime);
-        match fs::remove_file(dir.join(CURRENT_FILE)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        let pointer = Location::local(dir.join(CURRENT_FILE));
+        match Disk::local().remove_file_blocking(&pointer) {
+            Err(error) if error.cause() != Cause::NotFound => Err(error.into()),
             _ => sync_dir(&dir),
         }
     }
@@ -109,8 +108,10 @@ impl Home {
     // Whether all of the archive `sha256` is unpacked as `version` already.
     fn holds(&self, runtime: Runtime, version: Version, sha256: [u8; 32]) -> bool {
         let dir = self.version_dir(runtime, version);
-        fs::read_to_string(dir.join(COMPLETE_FILE)).is_ok_and(|held| held == hex::encode(sha256))
-            && runtime.interpreter_in(&dir).is_file()
+        Disk::local()
+            .read_to_string_blocking(&Location::local(dir.join(COMPLETE_FILE)))
+            .is_ok_and(|held| held == hex::encode(sha256))
+            && has_interpreter(runtime, &dir)
     }
 
     // A new folder of its own beside the toolchains, on their file system.
@@ -118,7 +119,7 @@ impl Home {
         let mut unique = [0; 16];
         getrandom::fill(&mut unique).map_err(io::Error::other)?;
         let dir = self.partial_dir(runtime).join(hex::encode(unique));
-        fs::create_dir_all(&dir)?;
+        Disk::local().create_dir_all_blocking(&Location::local(&dir))?;
         Ok(dir)
     }
 
@@ -133,15 +134,15 @@ impl Home {
     ) -> io::Result<()> {
         let dir = self.version_dir(runtime, version);
         let runtime_dir = self.runtime_dir(runtime);
-        fs::create_dir_all(&runtime_dir)?;
+        Disk::local().create_dir_all_blocking(&Location::local(&runtime_dir))?;
         write_synced(&tree.join(COMPLETE_FILE), &hex::encode(sha256))?;
         sync_dirs(tree)?;
         // Left by an install that ended before it was put in use.
-        match fs::rename(&dir, staging.join("old")) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        match rename(&dir, &staging.join("old")) {
+            Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
             _ => {}
         }
-        fs::rename(tree, &dir)?;
+        rename(tree, &dir)?;
         // The folders above may be new as well.
         for dir in runtime_dir.ancestors().take(3) {
             sync_dir(dir)?;
@@ -154,25 +155,39 @@ impl Home {
         let pointer = staging.join(CURRENT_FILE);
         write_synced(&pointer, &format!("{version}\n"))?;
         let dir = self.runtime_dir(runtime);
-        fs::rename(pointer, dir.join(CURRENT_FILE))?;
+        rename(&pointer, &dir.join(CURRENT_FILE))?;
         sync_dir(&dir)
     }
 }
 
+fn rename(from: &Path, to: &Path) -> store::Result<()> {
+    Disk::local().rename_blocking(&Location::local(from), &Location::local(to))
+}
+
+// Whether the toolchain in `dir` has the program scripts are run with.
+fn has_interpreter(runtime: Runtime, dir: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(runtime.interpreter_in(dir)))
+        .is_ok_and(|found| found.is_plain_file())
+}
+
 fn write_synced(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = fs::File::create_new(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+    let at = Location::local(path);
+    let file = Disk::local().open_blocking(&at, OpenMode::CreateNew)?;
+    file.write_all_at(0, text.as_bytes())?;
+    file.sync()?.noted(&at);
+    Ok(())
 }
 
 // Syncs `dir` and every folder in it, following no link.
 fn sync_dirs(dir: &Path) -> io::Result<()> {
     let mut todo = vec![dir.to_owned()];
     while let Some(dir) = todo.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in Disk::local().list_blocking(&Location::local(&dir))? {
             let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                todo.push(entry.path());
+            match entry.kind_blocking()? {
+                EntryKind::Folder => todo.push(entry.at().into_owned().into_local()?),
+                EntryKind::File | EntryKind::Link | EntryKind::Other => {}
             }
         }
         sync_dir(&dir)?;
@@ -182,7 +197,9 @@ fn sync_dirs(dir: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> io::Result<()> {
-    fs::File::open(dir)?.sync_all()
+    let at = Location::local(dir);
+    Disk::local().sync_blocking(&at)?.noted(&at);
+    Ok(())
 }
 
 // Toolchains are installed on Linux alone.
@@ -192,10 +209,12 @@ fn sync_dir(_: &Path) -> io::Result<()> {
 }
 
 fn children(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    match fs::read_dir(dir) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
+    match Disk::local().list_blocking(&Location::local(dir)) {
+        Ok(entries) => entries
+            .map(|entry| entry?.at().into_owned().into_local())
+            .collect(),
+        Err(error) if error.cause() == Cause::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -203,8 +222,8 @@ fn children(dir: &Path) -> io::Result<Vec<PathBuf>> {
 // again before the next install and at the next start.
 pub(crate) fn delete(leftovers: &[PathBuf]) {
     for path in leftovers {
-        if let Err(error) = fs::remove_dir_all(path)
-            && error.kind() != io::ErrorKind::NotFound
+        if let Err(error) = Disk::local().remove_dir_all_blocking(&Location::local(path))
+            && error.cause() != Cause::NotFound
         {
             tracing::warn!(path = %path.display(), %error, "could not delete a leftover toolchain folder");
         }
@@ -273,13 +292,17 @@ async fn install_in(
     let (home, staging) = (home.clone(), staging.to_owned());
     off_runtime(move || {
         if digest != expected {
-            fs::remove_file(&archive).map_err(InstallError::disk)?;
+            Disk::local()
+                .remove_file_blocking(&Location::local(&archive))
+                .map_err(|error| InstallError::disk(error.into()))?;
             return Err(InstallError::HashMismatch);
         }
         let tree = staging.join("tree");
-        fs::create_dir(&tree).map_err(InstallError::disk)?;
+        Disk::local()
+            .create_dir_blocking(&Location::local(&tree))
+            .map_err(|error| InstallError::disk(error.into()))?;
         unpack(&archive, &tree, runtime.archive_root(), Bounds::default())?;
-        if !runtime.interpreter_in(&tree).is_file() {
+        if !has_interpreter(runtime, &tree) {
             return Err(InstallError::ArchiveUnsafe(ArchiveFault::NoInterpreter));
         }
         home.place(runtime, version, expected, &staging, &tree)
@@ -360,7 +383,8 @@ fn too_long(expected: Option<u64>, received: u64) -> InstallError {
 }
 
 fn write_hashed(path: &Path, mut queue: mpsc::Receiver<Bytes>) -> io::Result<[u8; 32]> {
-    let mut file = BufWriter::with_capacity(256 * 1024, fs::File::create_new(path)?);
+    let file = Disk::local().open_blocking(&Location::local(path), OpenMode::CreateNew)?;
+    let mut file = BufWriter::with_capacity(256 * 1024, file.cursor(0));
     let mut hash = Sha256::new();
     while let Some(chunk) = queue.blocking_recv() {
         hash.update(&chunk);

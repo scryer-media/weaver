@@ -7,11 +7,12 @@
 // its totals here and never in an announce. The one change on disk is to the
 // names that client gave unfinished and unwanted files, which are taken off.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
+use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_torrent_store::torrents::metainfo::tracker;
 use weaver_torrent::FilePriority;
 use weaver_torrent::core::hash_id::InfoHashes;
@@ -47,7 +48,7 @@ pub struct ImportAdd {
     pub content: ImportContent,
     /// The folder the names of its files are under. None when it is not
     /// known where that is here.
-    pub files_dir: Option<PathBuf>,
+    pub files_dir: Option<Location>,
     /// Where its files go once it is finished.
     pub final_dir: ImportFinal,
     /// The name it was given, when it was.
@@ -84,7 +85,7 @@ pub enum ImportFinal {
     /// To this folder, which that move makes when it is not there: as its
     /// first check finds a finished torrent whole, or as the download of any
     /// other ends.
-    MovesTo(PathBuf),
+    MovesTo(Location),
     /// To a folder it is not known where that is here.
     NotMapped,
 }
@@ -294,12 +295,12 @@ impl Planned {
             first_last_piece_first: add.first_last_piece_first,
             super_seeding: add.super_seeding,
             i2p: false,
-            save_path: add.files_dir.as_deref().map(shown),
+            save_path: add.files_dir.as_ref().map(Location::to_string),
             content_layout: Some(ContentLayout::Original),
             files_dir: None,
             seed_mode: false,
             move_to: match &add.final_dir {
-                ImportFinal::MovesTo(dir) => Some(shown(dir)),
+                ImportFinal::MovesTo(dir) => Some(dir.to_string()),
                 ImportFinal::InPlace | ImportFinal::NotMapped => None,
             },
             queue_position,
@@ -318,10 +319,6 @@ const fn final_known(to: &ImportFinal) -> Result<(), ImportRefusal> {
     }
 }
 
-fn shown(dir: &Path) -> String {
-    dir.to_string_lossy().into_owned()
-}
-
 // Off the runtime: what is of the torrent under its folder.
 struct Found {
     folder: ImportFolder,
@@ -331,7 +328,11 @@ struct Found {
 
 // One metadata read for a file, a second for one that is to be renamed and
 // is not there.
-fn find(dir: Option<&Path>, layout: Option<&PieceLayout>, names: &[Option<ImportName>]) -> Found {
+fn find(
+    dir: Option<&Location>,
+    layout: Option<&PieceLayout>,
+    names: &[Option<ImportName>],
+) -> Found {
     let mut found = Found {
         folder: folder(dir),
         files: 0,
@@ -352,33 +353,38 @@ fn find(dir: Option<&Path>, layout: Option<&PieceLayout>, names: &[Option<Import
     found
 }
 
-fn folder(dir: Option<&Path>) -> ImportFolder {
-    match dir.map(std::fs::metadata) {
+fn folder(dir: Option<&Location>) -> ImportFolder {
+    match dir.map(|dir| Disk::local().stat_blocking(dir)) {
         None => ImportFolder::NotMapped,
-        Some(Ok(there)) if there.is_dir() => ImportFolder::Usable,
+        Some(Ok(there)) if there.is_folder() => ImportFolder::Usable,
         Some(Ok(_)) => ImportFolder::NotAFolder,
         Some(Err(_)) => ImportFolder::Missing,
     }
 }
 
-fn is_file(dir: &Path, name: &str) -> bool {
-    valid_name(name)
-        .is_ok_and(|name| std::fs::metadata(dir.join(name)).is_ok_and(|there| there.is_file()))
+fn is_file(dir: &Location, name: &str) -> bool {
+    valid_name(name).is_ok_and(|name| {
+        Disk::local()
+            .stat_blocking(&dir.join(name))
+            .is_ok_and(|there| there.is_plain_file())
+    })
 }
 
 // Whether a file to rename has its clean name already, as one an import that
 // ended half way renamed has: it is not there under the other, and what is
 // under the clean one is no longer than the file.
-fn clean_already(dir: &Path, name: &ImportName, length: u64) -> bool {
+fn clean_already(dir: &Location, name: &ImportName, length: u64) -> bool {
     if name.on_disk == name.clean {
         return false;
     }
     let (Ok(on_disk), Ok(clean)) = (valid_name(&name.on_disk), valid_name(&name.clean)) else {
         return false;
     };
-    std::fs::symlink_metadata(dir.join(on_disk)).is_err()
-        && std::fs::symlink_metadata(dir.join(clean))
-            .is_ok_and(|there| there.is_file() && there.len() <= length)
+    let disk = Disk::local();
+    disk.stat_entry_blocking(&dir.join(on_disk)).is_err()
+        && disk
+            .stat_entry_blocking(&dir.join(clean))
+            .is_ok_and(|there| there.is_plain_file() && there.len <= length)
 }
 
 // The torrent's files under their clean names.
@@ -394,7 +400,7 @@ fn clean(
     db: &Database,
     roots: &KeptRoots,
     job_id: JobId,
-    dir: &Path,
+    dir: &Location,
     layout: &PieceLayout,
     names: &[Option<ImportName>],
 ) -> Result<Cleaned, ImportRefusal> {
@@ -419,11 +425,9 @@ fn clean(
     }
     // Checks every name.
     let files =
-        Files::new(layout, &on_disk, dir.to_path_buf()).map_err(|_| ImportRefusal::InvalidName)?;
+        Files::new(layout, &on_disk, dir.clone()).map_err(|_| ImportRefusal::InvalidName)?;
     if !changes.is_empty() {
-        let emptied = back
-            .iter()
-            .filter_map(|(_, name)| Some(dir.join(name).parent()?.to_path_buf()));
+        let emptied = back.iter().filter_map(|(_, name)| dir.join(name).parent());
         let folders = Protected::read(db, roots.as_ref(), &[job_id], emptied);
         files
             .rename(
@@ -456,12 +460,17 @@ const fn rename_refused(code: RenameCode) -> ImportRefusal {
 }
 
 // The files `clean` renamed get back the names they had.
-async fn give_names_back(job_id: JobId, dir: &Path, layout: &Arc<PieceLayout>, cleaned: Cleaned) {
+async fn give_names_back(
+    job_id: JobId,
+    dir: &Location,
+    layout: &Arc<PieceLayout>,
+    cleaned: Cleaned,
+) {
     let Cleaned { renamed, back } = cleaned;
     if back.is_empty() {
         return;
     }
-    let (dir, layout) = (dir.to_path_buf(), Arc::clone(layout));
+    let (dir, layout) = (dir.clone(), Arc::clone(layout));
     let given = tokio::task::spawn_blocking(move || {
         Files::new(&layout, &renamed, dir)
             .map_err(|error| error.to_string())?
@@ -631,16 +640,23 @@ impl TorrentService {
     pub async fn import_look(&self, add: ImportAdd) -> Result<ImportLook, ImportRefusal> {
         let planned = Arc::new(plan(add).await?);
         let found = {
+            let at = planned.add.files_dir.clone();
             let planned = Arc::clone(&planned);
-            tokio::task::spawn_blocking(move || {
+            let look = move || {
                 let layout = match &planned.content {
                     Content::Read { parsed, .. } => Some(&*parsed.layout),
                     Content::Unfetched(_) => None,
                 };
-                find(planned.add.files_dir.as_deref(), layout, planned.names())
-            })
-            .await
-            .map_err(|error| failed(&error))?
+                find(planned.add.files_dir.as_ref(), layout, planned.names())
+            };
+            match at {
+                Some(at) => {
+                    StorageCapacity::request_read(self.inner.env.capacity.as_deref(), at, look)
+                        .await
+                        .map_err(|unanswered| failed(&unanswered))?
+                }
+                None => look(),
+            }
         };
         let refusal = match self.admitted_import(&planned).await {
             Ok(()) => match found.folder {
@@ -788,7 +804,7 @@ impl TorrentService {
         &self,
         planned: &Planned,
         mut record: TorrentRecord,
-        dir: &Path,
+        dir: &Location,
     ) -> Result<(), ImportRefusal> {
         let Content::Read {
             parsed,
@@ -802,14 +818,14 @@ impl TorrentService {
         let job_id = record.job_id;
         let cleaned = {
             let (db, roots) = (self.inner.db.clone(), self.roots());
-            let (dir, layout) = (dir.to_path_buf(), Arc::clone(&parsed.layout));
+            let (dir, layout) = (dir.clone(), Arc::clone(&parsed.layout));
             let names = names.clone();
             tokio::task::spawn_blocking(move || clean(&db, &roots, job_id, &dir, &layout, &names))
                 .await
                 .unwrap_or_else(|error| Err(failed(&error)))
         }?;
         // Its files sit in a folder that is not its own, and it has none.
-        record.files_dir = Some(shown(dir));
+        record.files_dir = Some(dir.to_string());
         let tops = held_tops(names.iter().flatten().map(|name| name.clean.as_str()));
         let held = held_at(&record, tops).await;
         let begins = Begins {

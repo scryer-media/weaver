@@ -99,7 +99,7 @@ fn made(par2: Option<u64>) -> Two {
     let directory = tempfile::tempdir().unwrap();
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant(),
         CapacityReader::unknown(),
     );
@@ -169,7 +169,7 @@ async fn a_restored_job_has_its_hashers_before_any_article() {
         &files,
         1,
         Storage {
-            working_dir: directory.path().to_owned(),
+            working_dir: weaver_server_disk::store::Location::local(directory.path().to_owned()),
             output: None,
             accountant: accountant(),
             decode: DecodePool::unbounded(),

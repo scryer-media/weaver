@@ -75,7 +75,7 @@ impl Rig {
         }));
         let writer = NamespaceWriter::new(
             1,
-            directory.path().to_owned(),
+            weaver_server_disk::store::Location::local(directory.path().to_owned()),
             accountant,
             CapacityReader::unknown(),
         );

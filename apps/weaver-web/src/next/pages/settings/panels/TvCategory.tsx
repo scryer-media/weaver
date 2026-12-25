@@ -3,14 +3,13 @@
 
 import { useRef } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { sharePlace, type SmbShare } from "@/lib/smb-shares";
+import { shareFolderLabel, sharePlace, type SmbShare } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
 import {
   EditorSections,
   type EditorSection,
 } from "../../../components/RecordEditor";
 import {
-  PAGE_SCALE,
   TvAlert,
   TvButton,
   TvCard,
@@ -20,7 +19,7 @@ import {
   TvScroll,
   TvSection,
 } from "../../../components/tv";
-import { STRIP } from "../../../components/tv-page";
+import { STRIP, TvFormRows } from "../../../components/tv-frame";
 import { testIds } from "../../../testids";
 
 /** What the screen itself edits of a category. */
@@ -86,7 +85,7 @@ export function TvCategoryScreen({
             {t("action.save")}
           </TvButton>
           {onRemove === undefined ? null : (
-            <TvButton testId={testIds.editorDelete} onClick={onRemove}>
+            <TvButton removes testId={testIds.editorDelete} onClick={onRemove}>
               {t("next.categories.remove")}
             </TvButton>
           )}
@@ -143,13 +142,17 @@ export function TvCategoryScreen({
           {shareId === "" ? null : (
             <TvField
               testId={testIds.field("shareFolder")}
-              label={t("next.folders.folder")}
+              label={shareFolderLabel(
+                t("next.folders.folder"),
+                shareId,
+                shares,
+              )}
               value={folder}
               onChange={(shareFolder) => onChange({ shareFolder })}
             />
           )}
         </div>
-        <div style={PAGE_SCALE} className="wv-tv-page flex flex-none flex-col">
+        <TvFormRows>
           <EditorSections
             sections={sections.map((section) => ({
               ...section,
@@ -159,7 +162,7 @@ export function TvCategoryScreen({
               })),
             }))}
           />
-        </div>
+        </TvFormRows>
       </TvScroll>
       {error === null ? null : <TvAlert>{error}</TvAlert>}
     </TvScreen>

@@ -19,7 +19,7 @@ use crate::deliver::{Emit, Handed, Provenance, Why};
 use crate::engine::{Engine, Extraction};
 use crate::evidence::Evidenced;
 use crate::member::{Coverage, FIRST_BYTES, Member, MemberId, Namespace};
-use crate::names::{Moved, NameLedger, Position};
+use crate::names::{Moved, NameLedger, NameRules, Position};
 use crate::object::{
     Carried, Claim, Clean, Extent, Kind, Located, Object, ObjectId, Placement, Posting, WANTS_MOST,
 };
@@ -923,6 +923,16 @@ impl Tree {
             layers: BTreeMap::new(),
             lent_waits: lent::LentWaits::default(),
             wants: wants::Kept::default(),
+        }
+    }
+
+    // The names the job's folders take. The owner sets it, as it sets the
+    // nesting; a tree it never set gives the names the machine itself takes.
+    // Members a rebuilt tree already named keep their names.
+    pub fn name_rules(&mut self, rules: NameRules) {
+        if self.names.rules() != rules {
+            self.names.follow(rules);
+            self.rebuild_names();
         }
     }
 

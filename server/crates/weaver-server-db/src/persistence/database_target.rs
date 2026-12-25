@@ -6,6 +6,8 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use weaver_server_disk::store::{Disk, Location};
+
 use crate::persistence::StateError;
 
 pub const DATABASE_URL_ENV: &str = "WEAVER_DATABASE_URL";
@@ -77,7 +79,9 @@ pub fn is_explicit_config_file(config_path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.ends_with(".toml.migrated"))
-        || config_path.is_file()
+        || Disk::local()
+            .stat_blocking(&Location::local(config_path))
+            .is_ok_and(|stat| stat.is_plain_file())
 }
 
 pub fn resolve_database_paths(config_path: &Path) -> (PathBuf, Option<PathBuf>) {
@@ -87,7 +91,10 @@ pub fn resolve_database_paths(config_path: &Path) -> (PathBuf, Option<PathBuf>) 
     } else {
         let dir = config_path;
         let toml_candidate = dir.join("weaver.toml");
-        let toml_path = toml_candidate.exists().then_some(toml_candidate);
+        let toml_path = Disk::local()
+            .exists_blocking(&Location::local(toml_candidate.as_path()))
+            .unwrap_or(false)
+            .then_some(toml_candidate);
         (dir.join("weaver.db"), toml_path)
     }
 }

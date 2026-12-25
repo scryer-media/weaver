@@ -21,7 +21,7 @@ import {
 } from "@codemirror/view";
 import { useTranslate } from "@/lib/context/translate-context";
 import { regoLanguage } from "./rego-language";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import type { RegoDiagnostic } from "./rules-model";
 
 export type RegoEditorProps = {

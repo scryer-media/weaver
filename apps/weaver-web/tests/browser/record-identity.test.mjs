@@ -171,7 +171,10 @@ test(
         .click();
       await host(page).fill("held-provider.example");
       const enabled = toggle(page, "Enabled");
-      const killSwitch = toggle(page, "Kill switch");
+      const killSwitch = toggle(
+        page,
+        "Save switched off, with the kill switch on",
+      );
       const testConnection = page.getByRole("button", {
         name: "Test connection",
         exact: true,
@@ -251,7 +254,13 @@ test(
       });
       await edit(page, 3);
       await host(page).waitFor();
-      assert.equal(await toggle(page, "Kill switch").count(), 0);
+      assert.equal(
+        await toggle(
+          page,
+          "Save switched off, with the kill switch on",
+        ).count(),
+        0,
+      );
       assert.equal(await toggle(page, "Enabled").isDisabled(), false);
       const tested = (count) =>
         page.waitForFunction(
@@ -301,7 +310,10 @@ test(
         .getByLabel("URL", { exact: true })
         .fill("https://feed.example/rss");
       const enabled = toggle(page, "Enabled");
-      const killSwitch = toggle(page, "Kill switch");
+      const killSwitch = toggle(
+        page,
+        "Save switched off, with the kill switch on",
+      );
       assert.equal(await enabled.getAttribute("aria-checked"), "true");
       await killSwitch.click();
       await enabled.and(page.locator("[aria-checked='false']")).waitFor();

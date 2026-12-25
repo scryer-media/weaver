@@ -10,12 +10,12 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::read::GzDecoder;
 use tar::EntryType;
+use weaver_server_disk::store::{Cause, Disk, DiskError, LinkTo, Location, OpenMode};
 
 use crate::error::{ArchiveFault, InstallError};
 
@@ -75,7 +75,10 @@ pub(crate) fn unpack(
     root: &str,
     bounds: Bounds,
 ) -> Result<(), InstallError> {
-    let file = File::open(archive).map_err(InstallError::disk)?;
+    let file = Disk::local()
+        .open_blocking(&Location::local(archive), OpenMode::Read)
+        .map_err(on_disk)?
+        .cursor(0);
     let left = Cell::new(bounds.headers);
     let mut archive = tar::Archive::new(Metered {
         from: GzDecoder::new(BufReader::new(file)),
@@ -100,7 +103,9 @@ pub(crate) fn unpack(
         let path = inside(&entry.path().map_err(unreadable)?, root)?;
         match kind {
             EntryType::Directory => {
-                fs::create_dir_all(dest.join(path)).map_err(written)?;
+                Disk::local()
+                    .create_dir_all_blocking(&Location::local(dest.join(path)))
+                    .map_err(written)?;
             }
             EntryType::Regular | EntryType::Continuous => {
                 if entry.size() > bounds.bytes - unpacked {
@@ -119,13 +124,18 @@ pub(crate) fn unpack(
             }
             // Its target is named from the top of the archive, and came first.
             EntryType::Link => {
-                let target = dest.join(inside(&link_target(&entry)?, root)?);
-                if !fs::symlink_metadata(&target).is_ok_and(|held| held.is_file()) {
+                let target = Location::local(dest.join(inside(&link_target(&entry)?, root)?));
+                if !Disk::local()
+                    .stat_entry_blocking(&target)
+                    .is_ok_and(|held| held.is_plain_file())
+                {
                     return Err(refused(ArchiveFault::LinkEscapes));
                 }
                 let path = dest.join(path);
                 make_parent(&path)?;
-                fs::hard_link(target, path).map_err(written)?;
+                Disk::local()
+                    .hard_link_blocking(&target, &Location::local(path))
+                    .map_err(written)?;
             }
             _ => return Err(refused(ArchiveFault::EntryKind)),
         }
@@ -136,7 +146,9 @@ pub(crate) fn unpack(
         }
         let path = dest.join(path);
         make_parent(&path)?;
-        symlink(target, &path).map_err(written)?;
+        Disk::local()
+            .symlink_blocking(target, &Location::local(path), LinkTo::File)
+            .map_err(written)?;
     }
     Ok(())
 }
@@ -150,13 +162,25 @@ fn unreadable(_: io::Error) -> InstallError {
 }
 
 // The folder was empty: what is in the way came from the archive.
-fn written(error: io::Error) -> InstallError {
-    match error.kind() {
-        io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
+fn written(error: DiskError) -> InstallError {
+    match error.cause() {
+        Cause::Exists | Cause::Other(io::ErrorKind::NotADirectory) => {
             refused(ArchiveFault::DuplicatePath)
         }
-        _ => InstallError::disk(error),
+        Cause::NotFound
+        | Cause::NoSpace
+        | Cause::Quota
+        | Cause::Permission
+        | Cause::Unsupported
+        | Cause::CrossDevice
+        | Cause::TooManyLinks
+        | Cause::Offline
+        | Cause::Other(_) => on_disk(error),
     }
+}
+
+fn on_disk(error: DiskError) -> InstallError {
+    InstallError::disk(error.into())
 }
 
 // `path` without the archive's top folder, by plain names alone.
@@ -187,45 +211,43 @@ fn link_target<R: Read>(entry: &tar::Entry<'_, R>) -> Result<PathBuf, InstallErr
 
 fn make_parent(path: &Path) -> Result<(), InstallError> {
     match path.parent() {
-        Some(parent) => fs::create_dir_all(parent).map_err(written),
+        Some(parent) => Disk::local()
+            .create_dir_all_blocking(&Location::local(parent))
+            .map_err(written),
         None => Ok(()),
     }
 }
 
 fn write_file(from: &mut impl Read, path: &Path, mode: u32) -> Result<(), InstallError> {
     make_parent(path)?;
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    let at = Location::local(path);
+    let file = Disk::local()
+        .open_blocking(&at, OpenMode::CreateNew)
+        .map_err(written)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(if mode & 0o111 == 0 { 0o644 } else { 0o755 });
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if mode & 0o111 == 0 { 0o644 } else { 0o755 };
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(on_disk)?;
     }
     #[cfg(not(unix))]
     let _ = mode;
-    let mut file = options.open(path).map_err(written)?;
+    let mut end = 0;
     let mut buffer = vec![0; 64 * 1024];
     loop {
         let read = match from.read(&mut buffer) {
-            Ok(0) => return file.sync_all().map_err(InstallError::disk),
+            Ok(0) => {
+                file.sync().map_err(on_disk)?.noted(&at);
+                return Ok(());
+            }
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(unreadable(error)),
         };
-        file.write_all(&buffer[..read])
-            .map_err(InstallError::disk)?;
+        file.write_all_at(end, &buffer[..read]).map_err(on_disk)?;
+        end += read as u64;
     }
-}
-
-#[cfg(unix)]
-fn symlink(target: &Path, path: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, path)
-}
-
-// Toolchains are installed on Linux alone.
-#[cfg(not(unix))]
-fn symlink(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
 }
 
 // Whether following the link at `path`, and every link on its way, never

@@ -10,9 +10,9 @@ import { isActiveStatus, statusToken } from "@/lib/status-tokens";
 import type { TorrentSummaryData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { useJobProgress } from "@/next/components/PhaseBars";
+import { STRIP } from "@/next/components/tv-frame";
 import {
   leaveFromRow,
-  STRIP,
   TvAction,
   TvBar,
   TvLine,

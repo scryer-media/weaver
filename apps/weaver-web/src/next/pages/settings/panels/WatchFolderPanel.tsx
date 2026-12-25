@@ -173,7 +173,6 @@ export function WatchFolderPanel() {
         {
           id: "mode",
           label: t("next.watchFolder.watching"),
-          help: t("next.watchFolder.watchingHelp"),
           keywords: "off polling realtime inotify",
           control: {
             kind: "segmented",
@@ -188,7 +187,6 @@ export function WatchFolderPanel() {
         {
           id: "path",
           label: t("next.watchFolder.folder"),
-          help: t("next.watchFolder.folderHelp"),
           keywords: values.path,
           control: {
             kind: "path",
@@ -216,7 +214,6 @@ export function WatchFolderPanel() {
         {
           id: "stabilitySecs",
           label: t("next.watchFolder.settleTime"),
-          help: t("next.watchFolder.settleTimeHelp"),
           control: {
             kind: "number",
             value: values.stabilitySecs,
@@ -228,7 +225,6 @@ export function WatchFolderPanel() {
         {
           id: "categoryFromSubfolders",
           label: t("next.watchFolder.categoryFromSubfolder"),
-          help: t("next.watchFolder.categoryFromSubfolderHelp"),
           control: {
             kind: "toggle",
             value: values.categoryFromSubfolders,

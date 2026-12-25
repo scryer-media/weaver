@@ -36,7 +36,6 @@ import {
 } from "../framework";
 import {
   scheduleActionFields,
-  scheduleActionHelp,
   scheduleSpeedSections,
   scheduleTimingFields,
   useScheduleTargets,
@@ -45,7 +44,6 @@ import {
   NEW_SCHEDULE_OPTIONS,
   SCHEDULE_ACTIONS,
   SCHEDULE_DAYS,
-  isOneShot,
   optionsFromSchedule,
   scheduleActionKey,
   scheduleActionOfKey,
@@ -320,8 +318,6 @@ export function SchedulesPanel() {
       kind: "table",
       id: "schedules",
       title: t("next.settings.panel.schedules"),
-      noteIsHelp: true,
-      note: t("next.schedules.trackNote"),
       columns: "96px minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1fr) 44px",
       headers: [
         t("next.schedules.time"),
@@ -344,10 +340,6 @@ export function SchedulesPanel() {
         id: track.value,
         title: t(track.label),
         // The one group whose rules do not hold says so in place of the list's note.
-        note:
-          track.value === "ONE_SHOT"
-            ? t("next.schedules.oneShotNote")
-            : undefined,
         // A torrent-only rule is hidden with torrent things. Each rule saves
         // on its own, so a hidden one is left as it is.
         rows: withoutTorrentOnly(
@@ -366,8 +358,6 @@ export function SchedulesPanel() {
     onChange: (options: ScheduleOptionsForm) =>
       setForm((current) => ({ ...current, options })),
   };
-  // The editor says how long a rule lasts in the words its group uses in the list.
-  const runsOnce = isOneShot(form.actionType);
 
   return (
     <>
@@ -396,11 +386,6 @@ export function SchedulesPanel() {
           {
             id: "when",
             title: t("next.schedules.when"),
-            note: t(
-              runsOnce
-                ? "next.schedules.oneShotNote"
-                : "next.schedules.trackNote",
-            ),
             fields: [
               {
                 id: "time",
@@ -416,7 +401,6 @@ export function SchedulesPanel() {
               {
                 id: "days",
                 label: t("next.schedules.days"),
-                help: t("next.schedules.daysHelp"),
                 control: {
                   kind: "custom",
                   control: (
@@ -465,7 +449,6 @@ export function SchedulesPanel() {
               {
                 id: "actionType",
                 label: t("next.schedules.action"),
-                help: scheduleActionHelp(t, form.actionType),
                 control: {
                   kind: "select",
                   value: form.actionType,
@@ -491,7 +474,6 @@ export function SchedulesPanel() {
                     {
                       id: "hardwareProfile",
                       label: t("next.schedules.profile"),
-                      help: t("next.schedules.profileHelp"),
                       control: {
                         kind: "select" as const,
                         value: formProfile ?? "",
@@ -511,7 +493,6 @@ export function SchedulesPanel() {
               {
                 id: "label",
                 label: t("next.schedules.label"),
-                help: t("next.schedules.labelHelp"),
                 control: {
                   kind: "text",
                   mono: false,

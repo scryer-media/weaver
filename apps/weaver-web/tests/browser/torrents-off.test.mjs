@@ -63,11 +63,7 @@ for (const [presence, title] of [
     const { page, errors } = await open("downloads", presence);
     const empty = page.getByTestId("queue-empty");
     await empty.waitFor();
-    await empty
-      .getByText("Add an NZB, or drop one anywhere on this list.", {
-        exact: true,
-      })
-      .waitFor();
+    assert.equal(await empty.textContent(), "No active downloadsAdd");
     assert.equal(
       await page
         .getByRole("button", { name: "Pause torrents", exact: true })
@@ -101,15 +97,10 @@ for (const [presence, title] of [
     await page.close();
   });
 
-test("with torrents off but some still seeding, Downloads shows those torrents' controls but asks for NZBs alone", async () => {
+test("with torrents off but some still seeding, Downloads shows those torrents' controls", async () => {
   const { page, errors } = await open("downloads", "offJobs");
   const empty = page.getByTestId("queue-empty");
   await empty.waitFor();
-  await empty
-    .getByText("Add an NZB, or drop one anywhere on this list.", {
-      exact: true,
-    })
-    .waitFor();
   await page
     .getByRole("button", { name: "Pause torrents", exact: true })
     .waitFor();
@@ -118,15 +109,10 @@ test("with torrents off but some still seeding, Downloads shows those torrents' 
   await page.close();
 });
 
-test("with torrents on, Downloads asks for an NZB or a torrent", async () => {
+test("with torrents on, Downloads has a Seeding tab after Downloading", async () => {
   const { page, errors } = await open("downloads", "onIdle");
   const empty = page.getByTestId("queue-empty");
   await empty.waitFor();
-  await empty
-    .getByText("Add an NZB or torrent, or drop one anywhere on this list.", {
-      exact: true,
-    })
-    .waitFor();
   // Seeding sits among the tabs while torrents are on, after Downloading.
   await page.getByTestId("queue-tab-seeding").waitFor();
   assert.deepEqual(
@@ -286,17 +272,11 @@ test("the question says a forced or goal-less torrent seeds on while seeding is 
   await page.close();
 });
 
-for (const [presence, line] of [
-  ["offJobs", FORCED_LINE],
-  ["offFinishDownloads", "Every torrent stops at once."],
-]) {
-  test(`a wind-down under way (${presence}) says beside Stop now what it leaves running`, async () => {
+for (const presence of ["offJobs", "offFinishDownloads"]) {
+  test(`a wind-down under way (${presence}) offers Stop now`, async () => {
     const { page, errors } = await open("panel", presence);
     await page.getByTestId("field-stopNow").waitFor();
-    await page
-      .getByTestId("section-enabled")
-      .getByText(line, { exact: true })
-      .waitFor();
+    assert.equal(await page.getByTestId("help-stopNow").count(), 0);
     assert.equal(errors.length, 0, errors.join("\n"));
     await page.close();
   });

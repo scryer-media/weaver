@@ -13,6 +13,7 @@ pub mod repository;
 mod schedules;
 pub use schedules::SettingsSchedulesQueries;
 pub use weaver_server_net_runtime::settings::service;
+pub use weaver_server_settings::settings::folders;
 pub use weaver_server_settings::settings::tracker_file;
 
 pub use model::{

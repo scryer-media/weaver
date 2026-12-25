@@ -181,7 +181,7 @@ fn a_file_with_another_name_is_copied_before_it_is_made_longer() {
         .set_len(100)
         .unwrap();
     shim.store
-        .relocate(|dir| Ok::<_, ()>((dir.to_path_buf(), ())), |_| false)
+        .relocate(|dir| Ok::<_, ()>((dir.clone(), ())), |_| false)
         .unwrap();
     shim.store.grow(1, 2500).unwrap();
     assert_eq!(std::fs::read(&other).unwrap(), torrent[1000..1100]);
@@ -281,7 +281,7 @@ fn a_file_moved_while_its_side_pieces_wait_is_looked_at_again() {
     }
     // A move waits for the look that copied it.
     shim.store
-        .relocate(|dir| Ok::<_, ()>((dir.to_path_buf(), ())), |_| false)
+        .relocate(|dir| Ok::<_, ()>((dir.clone(), ())), |_| false)
         .unwrap();
     let later = others.path().join("later");
     std::fs::hard_link(&b, &later).unwrap();
@@ -310,7 +310,7 @@ fn nothing_is_copied_for_a_torrent_gone() {
         .set_len(100)
         .unwrap();
     shim.store
-        .relocate(|dir| Ok::<_, ()>((dir.to_path_buf(), ())), |_| false)
+        .relocate(|dir| Ok::<_, ()>((dir.clone(), ())), |_| false)
         .unwrap();
     let was = inode(&b);
     drop(shim.store.writes().retire());

@@ -13,6 +13,7 @@ mod retention;
 mod runner;
 mod service;
 mod sizing;
+mod sources;
 
 #[cfg(test)]
 mod tests;

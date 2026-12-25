@@ -4,8 +4,8 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-/** The parts of the Monitoring shell a dashboard fills: title note, title controls, the row under the nav, the footer figure. */
-export type ShellSlot = "note" | "controls" | "strip" | "status";
+/** The parts of the Monitoring shell a dashboard fills: title controls, the row under the nav, the footer figure. */
+export type ShellSlot = "controls" | "strip" | "status";
 
 export type ShellHosts = Record<ShellSlot, HTMLElement | null>;
 

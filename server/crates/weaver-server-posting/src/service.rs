@@ -19,15 +19,16 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, LeftOut, PLAN_FORMAT_VERSION, Packaging,
-    PostCancel, PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan,
-    encode_plan, par2_names, par3_names, plan_job, plan_renames,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, JobSettings, LeftOut, PLAN_FORMAT_VERSION,
+    Packaging, PostCancel, PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal,
+    decode_plan, encode_plan, par2_names, par3_names, plan_job, plan_renames,
 };
 use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
 use weaver_server_base::runtime::system_profile::SystemProfile;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_disk::scratch::SPARE_DIR;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
     JobFailure, JobPassword, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
@@ -41,6 +42,7 @@ use crate::clock::PostingClock;
 use crate::files;
 use crate::retention;
 use crate::sizing::PlanSize;
+use crate::sources::{JobFolder, location_of};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -94,10 +96,37 @@ pub type NntpSource = Arc<dyn Fn() -> Option<Arc<NntpClient>> + Send + Sync>;
 // The folders a job's files go in, as the settings name them now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostingFolders {
-    // Staging goes under `posting/{job id}` here.
+    // Staging goes under `posting/{job id}` here, when it is on this
+    // machine.
     pub intermediate: PathBuf,
     // NZBs go under `posting/nzb` here.
+    // On this machine. Staging goes under `posting/{job id}` in its scratch
+    // folder when the intermediate folder is on a share.
     pub data: PathBuf,
+}
+
+impl PostingFolders {
+    // The folder every staging goes in that starts while these stand.
+    pub(crate) fn staging_root(&self) -> PathBuf {
+        let on_share = location_of(&self.intermediate).share_key().is_some();
+        if on_share {
+            self.data.join(SPARE_DIR)
+        } else {
+            self.intermediate.clone()
+        }
+    }
+
+    // Where a job started now stages.
+    pub(crate) fn staging_dir(&self, id: u64) -> PathBuf {
+        files::staging_dir(&self.staging_root(), id)
+    }
+
+    // The folder whose disk a job started now is booked on, when that is
+    // not the intermediate folder's.
+    pub(crate) fn staging_aside(&self) -> Option<PathBuf> {
+        let root = self.staging_root();
+        (root != self.intermediate).then(|| root.join("posting"))
+    }
 }
 
 // Read on a blocking thread, at each job start and each staging delete.
@@ -835,13 +864,10 @@ impl PostingService {
         blocking(move || {
             let Chosen { settings, servers } = resolved(&inner, &request)?;
             let date = inner.env.clock.unix_time().as_secs();
-            let plan = plan_job(
-                &request.name,
-                &request.base_dir,
-                &request.inputs,
+            let plan = plan_of(
+                &request,
                 job_settings(&request, &settings, JobSeed([0; 32]), date)?,
-            )
-            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            )?;
             check_par3_memory(&inner, &plan)?;
             Ok(PlanPreview {
                 size: PlanSize::of(&plan),
@@ -888,13 +914,10 @@ impl PostingService {
             let Chosen { settings, servers } = resolved(&inner, &request)?;
             let clock = &inner.env.clock;
             let seed = JobSeed((inner.env.seeds)().map_err(PostingError::Seed)?);
-            let plan = plan_job(
-                &request.name,
-                &request.base_dir,
-                &request.inputs,
+            let plan = plan_of(
+                &request,
                 job_settings(&request, &settings, seed, clock.unix_time().as_secs())?,
-            )
-            .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
+            )?;
             check_par3_memory(&inner, &plan)?;
             let size = PlanSize::of(&plan);
             let encoded =
@@ -1296,17 +1319,29 @@ pub(crate) fn delete_staging(inner: &Inner, id: u64, staging: &Path) {
     files::delete_staged(staging, &names);
 }
 
+// The job `request` asks for, from what is in its folder now.
+fn plan_of(request: &CreateRequest, settings: JobSettings) -> Result<JobPlan, PostingError> {
+    let folder = JobFolder::new(&request.base_dir);
+    plan_job(
+        &request.name,
+        &folder,
+        &folder.names(&request.inputs),
+        settings,
+    )
+    .map_err(|error| PostingError::PlanInvalid(folder.shown(error).to_string()))
+}
+
 // Refuse a plan whose PAR3 set this machine cannot make: `par3-rs` plans
 // and writes the set in the repair memory a run is given, spilling the
 // recovery blocks to staging past it, and states from the set's counts the
 // least memory it makes the set in. The job's staging folder is not known
-// yet; the figure is taken for the longest one this intermediate folder
-// gives. Refused here, the job is never made.
+// yet; the figure is taken for the longest one the folders now give.
+// Refused here, the job is never made.
 // The LZMA2 coder of a 7z job is held to the same memory.
 fn check_par3_memory(inner: &Inner, plan: &JobPlan) -> Result<(), PostingError> {
     let memory_limit = (inner.env.memory)().par2_bytes;
     let limit = u64::try_from(memory_limit).unwrap_or(u64::MAX);
-    let staging = files::staging_dir(&(inner.env.folders)().intermediate, u64::MAX);
+    let staging = (inner.env.folders)().staging_dir(u64::MAX);
     let need = plan
         .par3_memory_bytes(&staging, memory_limit)
         .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;

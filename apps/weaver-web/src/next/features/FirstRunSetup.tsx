@@ -50,7 +50,6 @@ import { Icon } from "../components/icons";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { HardwareProfilePicker } from "../components/HardwareProfilePicker";
 import { LanguagePicker } from "../components/LanguagePicker";
-import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import {
@@ -1117,8 +1116,6 @@ function FoldersStep({
   const [, addCategory] = useMutation(ADD_CATEGORY_MUTATION);
   const [, removeCategory] = useMutation(REMOVE_CATEGORY_MUTATION);
   const storage = useStorageCheck();
-  // On touch the field itself shows where the files go by default.
-  const touch = useTouchLayout();
 
   const [folders, setFolders] = useState<{
     intermediateDir: string;
@@ -1282,10 +1279,7 @@ function FoldersStep({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          <FormField
-            label={t("next.general.workingDir")}
-            help={t("next.general.workingDirHelp")}
-          >
+          <FormField label={t("next.general.workingDir")}>
             <PathField
               label={t("next.general.workingDir")}
               value={folders.intermediateDir}
@@ -1296,10 +1290,7 @@ function FoldersStep({
               className="w-full"
             />
           </FormField>
-          <FormField
-            label={t("next.general.completeDir")}
-            help={t("next.general.completeDirHelp")}
-          >
+          <FormField label={t("next.general.completeDir")}>
             <PathField
               label={t("next.general.completeDir")}
               value={folders.completeDir}
@@ -1315,12 +1306,7 @@ function FoldersStep({
       {volumes ? <StorageMounts volumes={volumes} /> : null}
 
       <div className="flex flex-col gap-3 border-t border-wv-hairline pt-5">
-        <div className="flex flex-col gap-1.5">
-          <Eyebrow tone="rail">{t("next.firstRun.categories.title")}</Eyebrow>
-          <p className="text-[12.5px] leading-[1.55] text-wv-muted wv-touch:hidden">
-            {t("next.firstRun.categories.body")}
-          </p>
-        </div>
+        <Eyebrow tone="rail">{t("next.firstRun.categories.title")}</Eyebrow>
 
         {categories.length === 0 ? (
           <div className="text-[12px] text-wv-muted">
@@ -1378,15 +1364,12 @@ function FoldersStep({
           </FormField>
           <FormField
             label={`${t("next.categories.destination")} (${t("next.common.optional")})`}
-            help={t("next.categories.destinationHelp", {
-              path: `${completeDir || t("next.categories.completedFolder")}/${categoryName.trim() || t("next.categories.namePlaceholder")}`,
-            })}
           >
             <PathField
               label={t("next.categories.destination")}
               value={categoryDest}
               placeholder={
-                touch && completeDir
+                completeDir
                   ? `${completeDir}/${categoryName.trim() || t("next.categories.namePlaceholder")}`
                   : undefined
               }
@@ -1457,7 +1440,6 @@ function PerformanceStep({
   return (
     <StepBody
       title={t("next.performance.title")}
-      body={t("next.performance.body")}
       footer={
         <>
           <SecondaryButton onClick={onBack} disabled={saving}>
@@ -1801,7 +1783,6 @@ function DoneStep({
   return (
     <StepBody
       title={t("next.firstRun.done.title")}
-      body={t("next.firstRun.done.body")}
       footer={
         <>
           <SecondaryButton onClick={onBack} disabled={finishing}>

@@ -29,7 +29,6 @@ import {
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "../components/chrome";
-import { useTouchLayout } from "../components/use-touch-layout";
 import {
   DangerButton,
   PrimaryButton,
@@ -52,14 +51,13 @@ export default function SetupPage({
   environment?: SetupEnvironment | null;
 }) {
   const form = useSetupForm(environment);
-  const touch = useTouchLayout();
 
   if (form.restart) {
     return (
       <SetupFrame>
         <SetupHeading
           title="Setup complete"
-          body="Your choices are saved. Weaver is still listening only on this machine until it restarts — restart it now, then open it at its network address."
+          body="Weaver listens only on this machine until it restarts."
         />
         <RestartActions
           supported={form.restart.supported}
@@ -71,14 +69,7 @@ export default function SetupPage({
 
   return (
     <SetupFrame>
-      <SetupHeading
-        title="Set up Weaver"
-        body={
-          form.authenticatedAccess || touch
-            ? undefined
-            : "Two decisions, changeable later in Settings → Security."
-        }
-      />
+      <SetupHeading title="Set up Weaver" />
 
       {!form.authenticatedAccess ? (
         <fieldset role="radiogroup" className="flex flex-col gap-2">
@@ -90,7 +81,6 @@ export default function SetupPage({
               key={candidate.id}
               name="access-mode"
               title={candidate.title}
-              body={candidate.body}
               checked={form.mode === candidate.id}
               onSelect={() => form.setMode(candidate.id)}
             />
@@ -143,9 +133,8 @@ export default function SetupPage({
 
       {form.codeFieldShown ? (
         <FormField
-          label="One-time setup code"
+          label="One-time setup code, shown when Weaver started"
           htmlFor="setup-code"
-          help="Enter the code shown when Weaver started. It is accepted only while setup is pending."
         >
           <input
             id="setup-code"
@@ -170,8 +159,7 @@ export default function SetupPage({
             <Choice
               key={choice}
               name="bind"
-              title={BIND_CHOICES[choice].title}
-              body={BIND_CHOICES[choice].body}
+              title={BIND_CHOICES[choice]}
               checked={form.bindWide === (choice === "network")}
               onSelect={() => form.setBindWide(choice === "network")}
             />
@@ -310,12 +298,10 @@ export function SetupHeading({
 function FormField({
   label,
   htmlFor,
-  help,
   children,
 }: {
   label: string;
   htmlFor: string;
-  help?: string;
   children: ReactNode;
 }) {
   return (
@@ -327,11 +313,6 @@ function FormField({
         {label}
       </label>
       {children}
-      {help ? (
-        <span className="text-[11.5px] leading-[1.45] text-wv-muted">
-          {help}
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -355,14 +336,12 @@ export function ErrorLine({ children }: { children: ReactNode }) {
 export function Choice({
   name,
   title,
-  body,
   checked,
   disabledReason,
   onSelect,
 }: {
   name: string;
   title: string;
-  body: string;
   checked: boolean;
   disabledReason?: string | null;
   onSelect: () => void;
@@ -402,7 +381,6 @@ export function Choice({
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="text-[13px] font-medium text-wv-fg">{title}</span>
-        <span className="text-[12px] leading-[1.5] text-wv-muted">{body}</span>
         {disabledReason ? (
           <span className="text-[12px] leading-[1.5] text-wv-warn">
             {disabledReason}

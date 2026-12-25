@@ -27,6 +27,7 @@ mod restore;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,11 @@ struct Rev {
     front: Vec<u8>,
     // Derived only from front. Rebuild once on first use after a restart.
     #[serde(skip)]
-    row: std::sync::OnceLock<Read<u16>>,
+    row: OnceLock<Read<u16>>,
+    // What states its set (`source`), and the stem it was read against: read
+    // again once the name, the front or the stem is another.
+    #[serde(skip)]
+    sourced: OnceLock<(Option<Arc<str>>, Source)>,
     // How much of the front the header needs; zero once it is read or the
     // volume is no RAR5 one.
     wanted: usize,
@@ -131,7 +136,7 @@ impl Rev {
     // Whether the volume, of the set called `stem`, brings a place `seen`
     // does not hold yet, which it then joins. One whose place is not known
     // counts as one of its own.
-    fn adds_place(&self, stem: Option<&str>, seen: &mut BTreeSet<Place>) -> bool {
+    fn adds_place(&self, stem: Option<&Arc<str>>, seen: &mut BTreeSet<Place>) -> bool {
         match self.source(stem) {
             Source::Header => match self.recovery_row() {
                 Read::Header(row) => seen.insert(Place::Row(*row)),
@@ -161,6 +166,7 @@ impl Rev {
             self.front
                 .extend_from_slice(&fresh[..fresh.len().min(room)]);
             self.row.take();
+            self.sourced.take();
             self.wanted = match self.recovery_row() {
                 Read::Short(needed) => *needed,
                 Read::Header(_) | Read::Not => 0,
@@ -183,7 +189,18 @@ impl Rev {
 
     // What states the volume's set, read against the set called `stem` once
     // one is bound. UnRAR too tells a RAR 3.0 volume by its name alone.
-    fn source(&self, stem: Option<&str>) -> Source {
+    fn source(&self, stem: Option<&Arc<str>>) -> Source {
+        let (against, source) = self
+            .sourced
+            .get_or_init(|| (stem.cloned(), self.read_source(stem.map(|stem| &**stem))));
+        if against.as_ref() == stem {
+            *source
+        } else {
+            self.read_source(stem.map(|stem| &**stem))
+        }
+    }
+
+    fn read_source(&self, stem: Option<&str>) -> Source {
         if self.front.starts_with(REV5_SIGN) || matches!(self.recovery_row(), Read::Short(_)) {
             return Source::Header;
         }
@@ -210,7 +227,7 @@ impl Rev {
     // recovery volume has: no RAR recovery volume at all, whatever its name.
     // Read from the footer the volume carries in any case; nothing more of it
     // is read. One that ends in no footer is refuted by none.
-    fn refutes(&self, stem: Option<&str>) -> bool {
+    fn refutes(&self, stem: Option<&Arc<str>>) -> bool {
         let (Some(footer), Some(length)) = (self.tail(), self.length) else {
             return false;
         };
@@ -225,7 +242,7 @@ impl Rev {
     // Where a volume's footer starts while it is still to come: a volume
     // that ends in one says what it is there, so that much of it is wanted
     // however the rest waits.
-    fn footer_wanted(&self, stem: Option<&str>) -> Option<u64> {
+    fn footer_wanted(&self, stem: Option<&Arc<str>>) -> Option<u64> {
         let length = self.length?;
         match self.source(stem) {
             Source::Footer => self
@@ -236,7 +253,7 @@ impl Rev {
         }
     }
 
-    fn header(&self, stem: Option<&str>) -> Option<Header> {
+    fn header(&self, stem: Option<&Arc<str>>) -> Option<Header> {
         match self.source(stem) {
             Source::Header => match header::rar5(&self.front) {
                 Read::Header(header) => Some(header),
@@ -252,7 +269,7 @@ impl Rev {
 
     // Where the volume stands in the set called `stem`, as it states it.
     // `None` when it states nothing a restore can place.
-    fn stated(&self, stem: Option<&str>) -> Option<Stated> {
+    fn stated(&self, stem: Option<&Arc<str>>) -> Option<Stated> {
         match self.source(stem) {
             Source::Header => {
                 let Read::Header(row) = self.recovery_row() else {
@@ -324,6 +341,10 @@ pub struct RarRecovery {
     names: BTreeMap<MemberId, String>,
     // A data volume's name, to name the ones no member carries after.
     reference: Option<String>,
+    // The set `reference` is a volume of (`bound_stem`): read again once it
+    // is another.
+    #[serde(skip)]
+    reference_stem: OnceLock<Option<Arc<str>>>,
     // The bound volumes every byte of which had come clean at the last
     // bind: the only ones a ruling judges by what arrived, and a change to
     // them takes the ruling back.
@@ -416,6 +437,7 @@ impl RarRecovery {
             newly: Vec::new(),
             names: BTreeMap::new(),
             reference: None,
+            reference_stem: OnceLock::new(),
             whole: BTreeSet::new(),
             grid: Grid::default(),
             last: None,
@@ -444,7 +466,7 @@ impl RarRecovery {
         let stem = self.bound_stem();
         let mut found: Option<(u8, Header)> = None;
         for rev in &self.revs {
-            let Some(header) = rev.header(stem.as_deref()) else {
+            let Some(header) = rev.header(stem.as_ref()) else {
                 continue;
             };
             let rank = match (header.sizes.is_empty(), header.last_described) {
@@ -477,7 +499,7 @@ impl RarRecovery {
             if rev.standing == Standing::Unsound {
                 continue;
             }
-            let Some(stated) = rev.stated(stem.as_deref()) else {
+            let Some(stated) = rev.stated(stem.as_ref()) else {
                 unread |= !rev.closed;
                 continue;
             };
@@ -593,7 +615,7 @@ impl RarRecovery {
             && fitting(&stem)
             && self.proved(self.judged())
         {
-            return Some(stem);
+            return Some(stem.to_string());
         }
         sets.iter()
             .filter(|(stem, (fits, sized, fresh))| {
@@ -648,9 +670,9 @@ impl RarRecovery {
         let fitting = |stem: &str| sets.get(stem).is_some_and(|set| set.0 && set.1);
         if let Some(stem) = self.bound_stem()
             && fitting(&stem)
-            && self.proven.as_deref() == Some(stem.as_str())
+            && self.proven.as_deref() == Some(&*stem)
         {
-            return Some(stem);
+            return Some(stem.to_string());
         }
         sets.iter()
             .filter(|(stem, (fits, sized, fresh))| {
@@ -661,15 +683,19 @@ impl RarRecovery {
     }
 
     // The set the volumes bound are of, by the set's naming.
-    fn bound_stem(&self) -> Option<String> {
-        let reference = naming::parse(self.reference.as_deref()?)?;
-        Some(reference.stem().to_owned())
+    fn bound_stem(&self) -> Option<Arc<str>> {
+        self.reference_stem
+            .get_or_init(|| {
+                let reference = naming::parse(self.reference.as_deref()?)?;
+                Some(Arc::from(reference.stem()))
+            })
+            .clone()
     }
 
     // Whether every recovery volume's own footer refutes it.
     fn footers_refute(&self) -> bool {
         let stem = self.bound_stem();
-        self.revs.iter().all(|rev| rev.refutes(stem.as_deref()))
+        self.revs.iter().all(|rev| rev.refutes(stem.as_ref()))
     }
 
     // A set its own footers refute lets its members go once each is in
@@ -691,7 +717,7 @@ impl RarRecovery {
     // a volume it rebuilt (`proven`): its footer states no checksum of any.
     fn proved(&self, judged: &BTreeMap<u32, bool>) -> bool {
         if self.unnamed {
-            return self.proven.is_some() && self.proven == self.bound_stem();
+            return self.proven.is_some() && self.proven.as_deref() == self.bound_stem().as_deref();
         }
         if self.stem.is_some() || judged.values().any(|whole| *whole) {
             return true;
@@ -781,8 +807,7 @@ impl RarRecovery {
             .iter()
             .filter(|rev| {
                 let pending = include_pending && !rev.closed && !rev.lost;
-                (Self::counted(rev, coming) || pending)
-                    && rev.adds_place(stem.as_deref(), &mut seen)
+                (Self::counted(rev, coming) || pending) && rev.adds_place(stem.as_ref(), &mut seen)
             })
             .count() as u64
     }
@@ -800,14 +825,14 @@ impl RarRecovery {
         let coming = self.coming();
         let mut seen = BTreeSet::new();
         for rev in self.revs.iter().filter(|rev| Self::counted(rev, coming)) {
-            rev.adds_place(stem.as_deref(), &mut seen);
+            rev.adds_place(stem.as_ref(), &mut seen);
         }
         let (fresh, copies): (Vec<_>, Vec<_>) = self
             .revs
             .iter()
             .enumerate()
             .filter(|(_, rev)| !rev.closed && !rev.lost)
-            .partition(|(_, rev)| rev.adds_place(stem.as_deref(), &mut seen));
+            .partition(|(_, rev)| rev.adds_place(stem.as_ref(), &mut seen));
         fresh
             .into_iter()
             .chain(copies)
@@ -879,7 +904,7 @@ impl RarRecovery {
                 continue;
             }
             let stated = rev
-                .stated(stem.as_deref())
+                .stated(stem.as_ref())
                 .filter(|stated| stated.position < stated.rec_count);
             let holds = match (stated, rev.length) {
                 (Some(stated), Some(length)) => {
@@ -905,7 +930,7 @@ impl RarRecovery {
                 continue;
             };
             if rev.standing == Standing::Unsound
-                || !matches!(rev.source(stem.as_deref()), Source::Name(Some(_)))
+                || !matches!(rev.source(stem.as_ref()), Source::Name(Some(_)))
             {
                 continue;
             }
@@ -1050,7 +1075,7 @@ impl RarRecovery {
             .filter(|(_, rev)| rev.usable() && rev.standing != Standing::Unsound)
             .filter_map(|(index, rev)| {
                 Some((
-                    rev.stated(stem.as_deref())?,
+                    rev.stated(stem.as_ref())?,
                     Held {
                         from: VolumeIndex(index as u32),
                         length: rev.length?,
@@ -1415,11 +1440,14 @@ impl Object for RarRecovery {
         }
         let rev = self.rev(volume);
         rev.name = name.to_owned();
+        rev.sourced.take();
         rev.take(0, front, false);
     }
 
     fn renamed(&mut self, volume: VolumeIndex, name: &str, _out: &mut Vec<Emit>) {
-        self.rev(volume).name = name.to_owned();
+        let rev = self.rev(volume);
+        rev.name = name.to_owned();
+        rev.sourced.take();
     }
 
     fn recovery(&self) -> Option<&dyn Recovery> {
@@ -1543,7 +1571,14 @@ impl Recovery for RarRecovery {
                 self.grid.forget(*member);
             }
         }
-        self.reference = names.values().next().cloned();
+        let reference = names.values().next();
+        if reference != self.reference.as_ref() {
+            self.reference = reference.cloned();
+            self.reference_stem.take();
+            for rev in &mut self.revs {
+                rev.sourced.take();
+            }
+        }
         self.refused_bound = names
             .keys()
             .filter(|member| self.refused.contains(member))
@@ -1718,7 +1753,7 @@ impl Recovery for RarRecovery {
             if rev.front.is_empty() || self.unnamed {
                 continue;
             }
-            let end = match rev.footer_wanted(stem.as_deref()) {
+            let end = match rev.footer_wanted(stem.as_ref()) {
                 Some(start) => {
                     out.push(Seek::recovery(
                         volume,
@@ -1747,7 +1782,7 @@ impl Recovery for RarRecovery {
         }
         let (outcome, judged, proved) = self.rule(access, &budget);
         if proved {
-            self.proven = self.bound_stem();
+            self.proven = self.bound_stem().map(|stem| stem.to_string());
         }
         // A set its table or its width bound that the ruling could not
         // prove is passed over, on the volumes whole now, for the next that
@@ -1763,7 +1798,7 @@ impl Recovery for RarRecovery {
                 .iter()
                 .filter_map(|index| self.bound.get(index).copied())
                 .collect();
-            self.passed.insert(stem, whole);
+            self.passed.insert(stem.to_string(), whole);
         }
         let ruling = match outcome {
             RepairOutcome::Waiting => Ruling::Short {

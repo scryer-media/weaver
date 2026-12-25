@@ -90,7 +90,7 @@ import {
   startOfDay,
 } from "../data/format";
 import { statusColor, WV } from "../data/palette";
-import { onTv } from "../components/tv";
+import { onTv } from "../components/tv-frame";
 import {
   isPageIndex,
   leaveFromRow,
@@ -1349,11 +1349,6 @@ export function HistoryPage() {
               fetching
                 ? t("next.common.loading")
                 : t("next.downloads.noMatchTitle")
-            }
-            body={
-              fetching
-                ? t("next.completed.loadingBody")
-                : t("next.completed.noMatchBody")
             }
           />
         ) : (

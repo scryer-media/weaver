@@ -660,6 +660,7 @@ pub(crate) fn writer_counts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Location;
 
     const MIB: u64 = 1024 * 1024;
 
@@ -1231,9 +1232,9 @@ mod tests {
     fn owner(dir: &std::path::Path) -> StorageCapacity {
         StorageCapacity::with_probe(
             [
-                dir.join("data"),
-                dir.join("intermediate"),
-                dir.join("complete"),
+                Location::local(dir.join("data")),
+                Location::local(dir.join("intermediate")),
+                Location::local(dir.join("complete")),
             ],
             Duration::from_secs(3600),
             Arc::new(|_| {
@@ -1276,7 +1277,8 @@ mod tests {
         let storage = owner(dir.path());
         // Device ids no real root here can hold: the real one with a high
         // bit turned over.
-        let real = super::super::nearest_device(dir.path()).map(|place| place.device);
+        let real = super::super::nearest_device(&Location::local(dir.path()))
+            .and_then(|place| place.device);
         let held = real.unwrap_or(0) ^ (1 << 63);
         let other = real.unwrap_or(0) ^ (1 << 62);
         assert_ne!(Some(held), real);

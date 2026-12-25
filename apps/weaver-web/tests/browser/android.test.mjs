@@ -469,20 +469,30 @@ test("the TV app has the rail and no drawer button at any width", async () => {
   }
 });
 
-test("on a TV a dialog's scrim covers the screen and its panel is centred in the safe area", async () => {
+test("on a TV a dialog is the whole screen, with its title and its buttons in the safe area", async () => {
   const { page, context, errors } = await open();
   await page.getByTestId("tv-speed-limit").click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
-  const scrim = await dialog.evaluate((panel) => {
-    const { x, y, right, bottom } = panel.parentElement.getBoundingClientRect();
-    return [x, y, right, bottom];
+  assert.deepEqual(await dialog.boundingBox(), {
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 720,
   });
-  assert.deepEqual(scrim, [0, 0, 1280, 720]);
-  const panel = await dialog.boundingBox();
-  assert.equal(panel.x + panel.width / 2, 640);
-  assert.equal(panel.y + panel.height / 2, 360);
-  assert.ok(panel.y >= 18, `the panel starts at ${panel.y}`);
+  const title = await dialog.getByRole("heading").boundingBox();
+  assert.deepEqual([title.x, title.y], [32, 18]);
+  const buttons = await Promise.all(
+    (await dialog.locator("[data-remote-bar] button").all()).map((button) =>
+      button.boundingBox(),
+    ),
+  );
+  const ends = buttons.map((button) => button.x + button.width);
+  assert.deepEqual(
+    [Math.min(...buttons.map((button) => button.x)), Math.max(...ends)],
+    [32, 1248],
+  );
+  assert.ok(buttons.every((button) => button.y + button.height === 702));
   assert.deepEqual(errors, []);
   await context.close();
 });

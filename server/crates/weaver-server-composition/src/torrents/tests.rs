@@ -19,6 +19,7 @@ use crate::torrents::{
     TorrentRecord, TorrentSource, TrackerEntry,
 };
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::Location;
 
 pub(crate) use super::test_fixture::torrent;
 
@@ -355,6 +356,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -401,6 +403,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -645,6 +648,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -2051,6 +2055,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             &[],
             None,
             &[],
+            &Default::default(),
         )
         .unwrap(),
         crate::torrents::file_paths::PathsWritten::Written
@@ -2408,7 +2413,7 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         nzb_hash: [0xBC; 32],
         nzb_path: std::path::PathBuf::from(format!("/invented/job-{job_id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: std::path::PathBuf::from(format!("/invented/job-{job_id}")),
+        output_dir: Location::local(std::path::PathBuf::from(format!("/invented/job-{job_id}"))),
         created_at: 1_700_000_000,
         category: None,
         metadata,
@@ -3010,8 +3015,8 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
     let rows = crate::torrents::service::finish_retiring(
         &db,
         crate::torrents::protected::Roots {
-            complete: work.path(),
-            work: work.path(),
+            complete: &weaver_server_disk::store::Location::local(work.path()),
+            work: &weaver_server_disk::store::Location::local(work.path()),
         },
     )
     .unwrap();
@@ -3058,6 +3063,7 @@ fn metainfo_with_no_folder_for_its_files_is_refused() {
         &[],
         None,
         &[],
+        &Default::default(),
     );
     assert!(matches!(
         refused,

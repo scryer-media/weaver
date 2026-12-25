@@ -203,26 +203,6 @@ export function StatusMark({
   );
 }
 
-/** A sentence of guidance under a section header. */
-export function Hint({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <p
-      className={cn(
-        "border-b border-wv-hairline px-4 py-3 text-[12.5px] leading-[1.5] text-pretty text-wv-muted wv-touch:hidden sm:px-6",
-        className,
-      )}
-    >
-      {children}
-    </p>
-  );
-}
-
 /** A full-width band for something the reader should know before acting. */
 export function NoticeBand({
   tone,

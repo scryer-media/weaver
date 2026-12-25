@@ -679,7 +679,7 @@ async fn a_landing_waits_for_the_placing_of_unpacked_files() {
     let (reached, placing) = oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let mut reached = Some(reached);
-    *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |_: &Path| {
+    *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |_: &Location| {
         if let Some(reached) = reached.take() {
             reached.send(()).unwrap();
             released.recv().unwrap();

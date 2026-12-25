@@ -248,7 +248,7 @@ fn a_row_reads_from_its_totals_what_its_files_give() {
             ),
             (
                 wanted_and_left(&bare, totals),
-                root_path(&bare, totals),
+                root_path(&bare.paths_as(totals.one_file).1, totals).to_owned(),
                 bare.paths_as(totals.one_file)
             ),
             "{index}"

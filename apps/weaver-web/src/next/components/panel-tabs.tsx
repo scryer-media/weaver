@@ -3,7 +3,7 @@
 
 import type { ReactNode } from "react";
 import { Tabs, type TabDefinition } from "./Tabs";
-import { onTv, TV_SCALE } from "./tv";
+import { onTv, TV_SCALE } from "./tv-frame";
 import { TvTabs } from "./tv-page";
 
 /** The tabs inside a settings panel: the TV app's own there, the filter bar's elsewhere. */

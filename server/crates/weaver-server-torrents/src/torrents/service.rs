@@ -54,8 +54,9 @@ use crate::torrents::{
     TorrentState, TrackerEntry,
 };
 use weaver_server_base::clock::{Clock, SystemClock};
-use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity};
+use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, Unanswered};
 use weaver_server_disk::scratch::ScratchLedger;
+use weaver_server_disk::store::Location;
 
 pub mod fingerprint;
 pub mod listing;
@@ -287,7 +288,7 @@ pub struct JobEnv {
     pub written: mpsc::UnboundedSender<Said>,
     pub outside: Arc<Outside>,
     // Where a torrent's tee unpacks, each in a directory of its own.
-    pub work: PathBuf,
+    pub work: Location,
     // The repair slots every torrent job shares, as the pipeline's jobs
     // share theirs.
     pub repairs: Arc<Mutex<RepairSlots>>,
@@ -323,16 +324,16 @@ impl JobEnv {
             limits: budget.limits,
             decode: budget.decode,
             window_ledger: budget.window_ledger,
-            data_dir: Some(budget.data_dir),
             mail: budget.mail,
             written: budget.written,
             outside: budget.outside,
             work: budget.work,
+            data_dir: Some(budget.data_dir),
             repairs: Arc::default(),
             alone: Arc::default(),
             script_dirs: ScriptDirs {
                 data: Some(pipeline.script_data_dir.clone()),
-                intermediate: Some(pipeline.intermediate_dir.clone()),
+                intermediate: Some(PathBuf::from(pipeline.intermediate_dir.to_string())),
                 complete: Some(pipeline.complete_dir.clone()),
             },
         }
@@ -343,11 +344,11 @@ impl JobEnv {
     pub fn unbounded() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mail = RunMail::default();
-        let work = std::env::temp_dir().join(format!(
+        let work = Location::local(std::env::temp_dir().join(format!(
             "weaver-torrent-work-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        )));
         Self {
             accountant: Arc::new(HoldsAccountant::new(HoldBudgets {
                 resident_limit: u64::MAX,
@@ -463,6 +464,9 @@ pub enum ActionError {
     // A move, a rename or a placing of its files is under way.
     #[error("the torrent is already moving")]
     Moving,
+    // The torrent's storage did not answer a read made for a request.
+    #[error("{0}")]
+    Unanswered(Unanswered),
     // The service stops: it begins nothing more.
     #[error("the torrent service is stopping")]
     Stopping,
@@ -1885,7 +1889,7 @@ fn held_by(error: SessionError) -> Held {
 // Give back a directory claimed for a torrent that was not added, when
 // nothing went into it.
 async fn give_back(dir: &str, job_id: JobId) {
-    let path = PathBuf::from(dir);
+    let path = Location::from_text(dir);
     let removed = tokio::task::spawn_blocking(move || {
         crate::jobs::working_dir::remove_emptied_output_dir(&path, job_id)
     })
@@ -1907,7 +1911,7 @@ impl TorrentService {
     // add named is the caller's, and one something else is in use for stays
     // (`Protected`). Off the runtime.
     async fn drop_download_dir(&self, dir: String, job_id: JobId) {
-        let path = PathBuf::from(&dir);
+        let path = Location::from_text(&dir);
         let (db, roots) = (self.inner.db.clone(), self.roots());
         let removed = tokio::task::spawn_blocking(move || {
             use crate::jobs::working_dir::{
@@ -1934,7 +1938,7 @@ impl TorrentService {
     // defaults.
     fn roots(&self) -> KeptRoots {
         KeptRoots {
-            complete: self.settings().complete_dir,
+            complete: self.settings().complete_root(),
             work: self.inner.env.work.clone(),
         }
     }
@@ -1942,8 +1946,8 @@ impl TorrentService {
 
 // `Roots`, for a thread that may block.
 struct KeptRoots {
-    complete: PathBuf,
-    work: PathBuf,
+    complete: Location,
+    work: Location,
 }
 
 impl KeptRoots {
@@ -1991,17 +1995,17 @@ fn ignored_of(levels: &[FilePriority]) -> Vec<bool> {
 
 // The directory the torrent's files are in: where they were placed, or else
 // the directory claimed for it.
-pub fn files_dir(torrent: &Live) -> PathBuf {
+pub fn files_dir(torrent: &Live) -> Location {
     files_dir_of(&torrent.record)
 }
 
 // `files_dir` of a torrent with `record`.
-pub(crate) fn files_dir_of(record: &TorrentRecord) -> PathBuf {
-    PathBuf::from(
+pub(crate) fn files_dir_of(record: &TorrentRecord) -> Location {
+    Location::from_text(
         record
             .files_dir
-            .clone()
-            .or_else(|| record.storage_dir.clone())
+            .as_deref()
+            .or(record.storage_dir.as_deref())
             .unwrap_or_default(),
     )
 }
@@ -2252,7 +2256,7 @@ impl Seams {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub type OutputMeets = Box<dyn FnMut(&std::path::Path) + Send>;
+pub type OutputMeets = Box<dyn FnMut(&Location) + Send>;
 
 // The bytes in hand of the files that go to disk: the progress over the
 // torrent's total, which leaves padding out as the session's own does

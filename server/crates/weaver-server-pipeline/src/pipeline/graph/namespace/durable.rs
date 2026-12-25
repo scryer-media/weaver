@@ -252,8 +252,8 @@ impl NamespaceWriter {
             if named > 0 {
                 self.files_mut(node).holds.keep_scratch_to(named);
             }
-            let scratch = Leaf::found(&self.working_dir, &scratch_name(node))?
-                .through(self.disk_under(&self.working_dir).as_ref());
+            let scratch = Leaf::found(&self.working_at, &scratch_name(node))?
+                .through(self.disk_under(&self.working_at).as_ref());
             let written = scratch.len(LoopSite::Durable).unwrap_or(0);
             // The file's bytes are already on disk, so the disk reserve
             // judges them against the space they would leave if absent.
@@ -368,8 +368,8 @@ impl NamespaceWriter {
         {
             return Ok(());
         }
-        let spill = Leaf::found(&self.working_dir, &super::spill_name(node, member))?
-            .through(self.disk_under(&self.working_dir).as_ref());
+        let spill = Leaf::found(&self.working_at, &super::spill_name(node, member))?
+            .through(self.disk_under(&self.working_at).as_ref());
         self.files_mut(node).spills.insert(member, spill);
         Ok(())
     }
@@ -412,7 +412,7 @@ impl NamespaceWriter {
             return Ok(());
         };
         if state.has_file {
-            let root = self.root_for(tree, node, member).to_path_buf();
+            let root = self.root_for(tree, node, member).clone();
             let device = self.device_for(tree, node, member);
             let mut leaf = self
                 .restored_leaf(

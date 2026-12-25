@@ -42,6 +42,18 @@ const sent = (page) =>
   page.evaluate(() => structuredClone(window.torrentsFixture.sent));
 const METAINFO = "d4:infod4:name7:fixturee";
 const COMPRESSIONS = ["gz", "xz", "zst"];
+/** Archives whose NZBs are staged one by one. */
+const NZB_ARCHIVES = [
+  ".zip",
+  ".tar",
+  ".tar.gz",
+  ".tgz",
+  ".tar.bz2",
+  ".tbz2",
+  ".tar.xz",
+  ".txz",
+  ".7z",
+];
 
 test("only a torrent carries a protocol chip", async () => {
   const { page, errors } = await open("tag");
@@ -94,7 +106,7 @@ test("a seeding row fills its ratio goal over the finished download, and a seed 
   await page.close();
 });
 
-test("a wait reason that is a sentence is shown as the daemon wrote it", async () => {
+test("a wait reason that is a sentence is shown as the daemon wrote it, and an unknown code as unknown", async () => {
   const { page, errors } = await open("detail");
   const items = page
     .getByRole("list", { name: "details", exact: true })
@@ -103,7 +115,7 @@ test("a wait reason that is a sentence is shown as the daemon wrote it", async (
   assert.deepEqual(await items.allInnerTexts(), [
     "Not seeding: route down",
     "propagation delay",
-    "some new code",
+    "Unknown: some_new_code",
   ]);
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
@@ -226,7 +238,10 @@ test("the Add picker offers only supported file extensions for its torrent capab
       await page.getByTestId(torrentIds.addDrop).click();
       const picker = await opened;
       const advertised = await picker.element().getAttribute("accept");
-      assert.deepEqual(advertised.split(",").sort(), accepted.sort());
+      assert.deepEqual(
+        advertised.split(",").sort(),
+        [...accepted, ...NZB_ARCHIVES].sort(),
+      );
       assert.equal(picker.isMultiple(), true);
       assert.equal(errors.length, 0, errors.join("\n"));
     } finally {

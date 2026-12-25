@@ -21,7 +21,7 @@ import {
   Select,
   TextField,
 } from "../../components/controls";
-import { onTv } from "../../components/tv";
+import { onTv } from "../../components/tv-frame";
 import { EM_DASH } from "../../data/format";
 import {
   INHERIT,
@@ -220,7 +220,6 @@ export function HostPicker({
   known,
   locked,
   lockedBy,
-  helperLines,
 }: {
   t: Translate;
   value: readonly string[];
@@ -229,7 +228,6 @@ export function HostPicker({
   locked: readonly string[];
   lockedBy: string | null;
   /** Whether the sentences that explain the list and a chosen file are shown. */
-  helperLines: boolean;
 }) {
   const [source, setSource] = useState<HostSource>(
     known.length > 0 ? "known" : "custom",
@@ -469,24 +467,11 @@ export function HostPicker({
           {fileError ? (
             <span className="text-[12px] text-wv-error-text">{fileError}</span>
           ) : null}
-          {helperLines && file && !fileError ? (
-            <span className="text-[12px] leading-[1.45] text-pretty text-wv-muted">
-              {t(
-                file.private
-                  ? "next.torrents.trackerRuleFilePrivate"
-                  : "next.torrents.trackerRuleFilePublic",
-              )}
-            </span>
-          ) : null}
         </>
       )}
-      {helperLines ? (
+      {value.length === 0 ? (
         <span className="text-[12px] leading-[1.45] text-pretty text-wv-muted">
-          {t(
-            value.length === 0
-              ? "next.torrents.trackerRuleHostsNone"
-              : "next.torrents.trackerRuleCovers",
-          )}
+          {t("next.torrents.trackerRuleHostsNone")}
         </span>
       ) : null}
     </div>

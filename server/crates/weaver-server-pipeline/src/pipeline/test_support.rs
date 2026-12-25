@@ -63,8 +63,8 @@ pub async fn idle_pipeline(
             },
         },
         root,
-        intermediate,
-        complete,
+        Location::local(intermediate),
+        Location::local(complete),
         0,
         4,
         vec![],
@@ -235,8 +235,8 @@ pub fn admission_resources(
 ) -> queue::AdmissionResources {
     queue::AdmissionResources {
         db,
-        intermediate_dir: root.join("intermediate"),
-        complete_dir: root.join("complete"),
+        intermediate_dir: Location::local(root.join("intermediate")),
+        complete_dir: Location::local(root.join("complete")),
         config: Arc::new(tokio::sync::RwLock::new(crate::settings::Config {
             data_dir: root.display().to_string(),
             hardware_profile: None,

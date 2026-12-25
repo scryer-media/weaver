@@ -4019,9 +4019,9 @@ dependencies = [
 
 [[package]]
 name = "par2-rs"
-version = "0.15.4"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3bea9aae1ce3a6c7f3553baabb79fd48fc658c6e6099a791ba04a458b2f6961"
+checksum = "08aaf0410b1244a9969ff03165bde6901bd89dc7873c1a4f8ef5031db3f35291"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -4040,9 +4040,9 @@ dependencies = [
 
 [[package]]
 name = "par3-rs"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a56f9496ef2580678e6e812a5e84481c7cdecfe4e6be38228b019b4b2a9eb01c"
+checksum = "a9fc6cc61269e397dba4355c84c92d54a1264ae327f34c65ba9ac39f71e63b8b"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -7171,6 +7171,7 @@ dependencies = [
  "weaver-nzb",
  "weaver-server-api",
  "weaver-server-core",
+ "weaver-server-disk",
  "weaver-server-import",
  "weaver-server-import-torrents",
  "weaver-server-oidc",
@@ -7430,6 +7431,7 @@ dependencies = [
  "weaver-rules",
  "weaver-server-core",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-import",
  "weaver-server-oidc",
  "weaver-server-rules",
@@ -7627,6 +7629,7 @@ dependencies = [
  "weaver-server-base",
  "weaver-server-composition",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-migrations",
  "weaver-server-oidc",
  "weaver-server-orchestration",
@@ -7690,12 +7693,14 @@ name = "weaver-server-disk"
 version = "0.18.2"
 dependencies = [
  "bytes",
+ "cap-fs-ext",
  "cap-std",
  "getrandom 0.4.4",
  "libc",
  "rustix",
  "serde",
  "sevenz-turbo",
+ "smb-share",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7718,6 +7723,7 @@ dependencies = [
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-settings",
 ]
@@ -7777,10 +7783,7 @@ version = "0.18.2"
 dependencies = [
  "bitvec",
  "blake3",
- "cap-fs-ext",
- "cap-std",
  "chrono",
- "libc",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -7795,6 +7798,7 @@ dependencies = [
  "weaver-model",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "zstd",
 ]
 
@@ -7816,6 +7820,7 @@ dependencies = [
  "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-history",
  "weaver-server-ingest",
  "weaver-server-jobs",
@@ -7879,6 +7884,7 @@ dependencies = [
  "weaver-nzb",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-history",
  "weaver-server-ingest",
  "weaver-server-jobs",
@@ -8086,6 +8092,7 @@ dependencies = [
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-history",
  "weaver-server-ingest",
  "weaver-server-jobs",
@@ -8133,6 +8140,7 @@ dependencies = [
  "url",
  "weaver-rules",
  "weaver-server-composition",
+ "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-pipeline",
  "weaver-server-posting",
@@ -8172,6 +8180,7 @@ dependencies = [
  "weaver-json",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-net-runtime",
  "weaver-server-postproc",
  "weaver-server-settings",
@@ -8184,7 +8193,6 @@ dependencies = [
  "blake3",
  "crc-turbo",
  "getrandom 0.4.4",
- "libc",
  "psl",
  "rcgen",
  "serde",

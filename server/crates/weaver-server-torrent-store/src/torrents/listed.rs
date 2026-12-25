@@ -13,13 +13,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
-use std::path::{Path, PathBuf};
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, StoreDatastore, max_rows_for_engine,
 };
+use weaver_server_disk::store::Location;
 
 use super::file_index::IndexedFile;
 use super::model::LinkKind;
@@ -70,10 +70,10 @@ pub type PartnerFile = IndexedFile;
 pub fn listed_by_others<D: TorrentDatabase>(
     db: &D,
     job_id: JobId,
-    dir: &Path,
-    files: &[(usize, PathBuf)],
+    dir: &Location,
+    files: &[(usize, Location)],
 ) -> Result<Listed, ListersUnknown> {
-    let paths: Vec<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+    let paths: Vec<Location> = files.iter().map(|(_, path)| path.clone()).collect();
     let unknown = |why: &dyn std::fmt::Display| {
         tracing::warn!(
             job_id = job_id.0,
