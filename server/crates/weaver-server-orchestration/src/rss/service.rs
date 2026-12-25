@@ -210,22 +210,22 @@ pub enum ItemFault {
 // no new jobs now, or it failed.
 #[derive(Debug)]
 pub(super) enum NotAdded {
-    Ignored(ItemFault),
+    Ignored(Box<ItemFault>),
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
     Waiting(AddRefusal),
     // Its file did not come, and is to be asked for again.
-    Unfetched(ItemFault),
+    Unfetched(Box<ItemFault>),
     // Its file did not come before, and is not to be asked for again yet.
     NotYet,
-    Failed(ItemFault),
+    Failed(Box<ItemFault>),
 }
 
 impl From<AddRefusal> for NotAdded {
     fn from(refusal: AddRefusal) -> Self {
         match refusal.reason {
             RefusalReason::Duplicate(_) | RefusalReason::Removing => {
-                Self::Ignored(ItemFault::Refused(refusal))
+                Self::Ignored(Box::new(ItemFault::Refused(refusal)))
             }
             RefusalReason::Off | RefusalReason::Unavailable => Self::Waiting(refusal),
             RefusalReason::NotRunning
@@ -234,14 +234,14 @@ impl From<AddRefusal> for NotAdded {
             | RefusalReason::Refused
             | RefusalReason::FilesLeaving
             | RefusalReason::NoNetwork
-            | RefusalReason::State => Self::Failed(ItemFault::Refused(refusal)),
+            | RefusalReason::State => Self::Failed(Box::new(ItemFault::Refused(refusal))),
         }
     }
 }
 
 impl From<ItemFault> for NotAdded {
     fn from(fault: ItemFault) -> Self {
-        Self::Failed(fault)
+        Self::Failed(Box::new(fault))
     }
 }
 

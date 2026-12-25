@@ -318,7 +318,7 @@ async fn a_source_shows_its_last_fault() {
             })
         );
     }
-    let other = update(&format!(r#"url: "https://other.test/{{query}}""#));
+    let other = update(r#"url: "https://other.test/{query}""#);
     assert_no_errors(&h.execute(&other).await);
     assert_eq!(read().await, json!(null));
 }

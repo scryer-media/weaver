@@ -498,13 +498,13 @@ impl From<Unmatched> for NotAdded {
             | Unmatched::NotATorrent
             | Unmatched::TooLarge(_)
             | Unmatched::NoSizeAlike
-            | Unmatched::AskedBefore => Self::Ignored(ItemFault::Unmatched(why)),
+            | Unmatched::AskedBefore => Self::Ignored(Box::new(ItemFault::Unmatched(why))),
             Unmatched::NotYet => Self::NotYet,
             Unmatched::Unsent(_) | Unmatched::Unfetched { .. } => {
-                Self::Unfetched(ItemFault::Unmatched(why))
+                Self::Unfetched(Box::new(ItemFault::Unmatched(why)))
             }
             Unmatched::Cancelled | Unmatched::GaveUp(_) | Unmatched::Store(_) => {
-                Self::Failed(ItemFault::Unmatched(why))
+                Self::Failed(Box::new(ItemFault::Unmatched(why)))
             }
         }
     }

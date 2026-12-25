@@ -586,7 +586,7 @@ impl RssService {
                                 return self.keep_cut_short(rows, report);
                             }
                             report.items_ignored += 1;
-                            report.errors.push(SyncFault::Item(Arc::new(error)));
+                            report.errors.push(SyncFault::Item(Arc::from(error)));
                             seen.insert(item.item_id.clone());
                         }
                         Err(NotAdded::NotYet) => {
@@ -599,7 +599,7 @@ impl RssService {
                             }
                             report.items_ignored += 1;
                             let words = error.to_string();
-                            report.errors.push(SyncFault::Item(Arc::new(error)));
+                            report.errors.push(SyncFault::Item(Arc::from(error)));
                             record!(&item, RssSeenDecision::Error, None, Some(&words));
                         }
                     }
