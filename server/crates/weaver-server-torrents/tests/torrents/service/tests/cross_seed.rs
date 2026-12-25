@@ -1215,6 +1215,7 @@ async fn a_cross_seed_a_feed_asked_for_is_reported_apart() {
 }
 
 mod announces;
+mod controls;
 mod feeds;
 mod full_check;
 mod in_place;

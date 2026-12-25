@@ -14,20 +14,28 @@ use weaver_server_db::persistence::{StateError, TorrentColumn};
 pub use weaver_server_history::history::cross_seed_sources::SourceFile;
 use weaver_torrent::core::Id32;
 
-use super::file_index::totals_about;
+use super::exclusions::usenet_not_excluded;
+use super::file_index::SaidSize;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, corrupt, count};
 use super::title_key::{keyed_args, keyed_sql};
 
-/// The files of a length, in order past one: the length, the job and the
+/// The files of a length, of jobs not left out, in order past one: the length, the job and the
 /// index of the file to begin past, and the most to read.
-pub const USENET_OF_LENGTH_SQL: &str = "SELECT job_id, file_index FROM cross_seed_usenet_files \
-      WHERE length = {} AND (job_id, file_index) > ({}, {}) \
-      ORDER BY job_id, file_index LIMIT {}";
+pub const USENET_OF_LENGTH_SQL: &str = concat!(
+    "SELECT job_id, file_index FROM cross_seed_usenet_files f \
+      WHERE length = {} AND (job_id, file_index) > ({}, {})",
+    usenet_not_excluded!("f"),
+    " ORDER BY job_id, file_index LIMIT {}"
+);
 
-/// Whether a job's files come to a total within a range.
-pub const USENET_OF_TOTAL_SQL: &str = "SELECT job_id FROM cross_seed_usenet_jobs \
-      WHERE total_length BETWEEN {} AND {} LIMIT 1";
+/// Whether the files of a job not left out come to a total within a range.
+pub const USENET_OF_TOTAL_SQL: &str = concat!(
+    "SELECT job_id FROM cross_seed_usenet_jobs j \
+      WHERE total_length BETWEEN {} AND {}",
+    usenet_not_excluded!("j"),
+    " LIMIT 1"
+);
 
 /// The files of a job, in the order their indexes stand for.
 pub const USENET_FILES_SQL: &str = "SELECT file_index, rel_path, length \
@@ -37,10 +45,14 @@ const PLACE_SQL: &str = "SELECT h.output_dir AS output_dir, h.category AS catego
        FROM cross_seed_usenet_jobs j JOIN job_history h ON h.job_id = j.job_id \
       WHERE j.job_id = {}";
 
-/// The jobs that have either of two keys, as either of theirs; `sized` ones,
+/// The jobs not left out that have either of two keys, as either of theirs; `sized` ones,
 /// those whose total is within a range.
 pub fn usenet_by_title_sql(sized: bool) -> String {
-    keyed_sql("cross_seed_usenet_jobs", "", sized)
+    keyed_sql(
+        "cross_seed_usenet_jobs",
+        usenet_not_excluded!("cross_seed_usenet_jobs"),
+        sized,
+    )
 }
 
 /// Where a finished Usenet job's files are.
@@ -59,11 +71,11 @@ pub trait UsenetSourceQueries {
     /// None for a job that has nothing for a cross-seed, or whose folder is
     /// not known.
     fn usenet_source(&self, job_id: JobId) -> Result<Option<UsenetSource>, StateError>;
-    /// Whether a job's files come to about `size` bytes.
-    fn holds_usenet_job_of_about(&self, size: u64) -> Result<bool, StateError>;
+    /// Whether a job's files come to about `size`.
+    fn holds_usenet_job_of_about(&self, size: SaidSize) -> Result<bool, StateError>;
     /// Whether a job is called `name` or what that is without its ending, and
-    /// is of about `size` bytes when it is known.
-    fn usenet_job_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError>;
+    /// is of about `size` when it is known.
+    fn usenet_job_titled(&self, name: &str, size: Option<SaidSize>) -> Result<bool, StateError>;
 }
 
 fn files_of<T: TorrentDatabase + ?Sized>(
@@ -115,14 +127,14 @@ impl<T: TorrentDatabase> UsenetSourceQueries for T {
         }))
     }
 
-    fn holds_usenet_job_of_about(&self, size: u64) -> Result<bool, StateError> {
-        let args = <[i64; 2]>::from(totals_about(size)).map(SqlArg::I64);
+    fn holds_usenet_job_of_about(&self, size: SaidSize) -> Result<bool, StateError> {
+        let args = <[i64; 2]>::from(size.totals()).map(SqlArg::I64);
         let datastore = self.borrow().datastore();
         self.borrow()
             .run_sql_blocking_read(async move { any(&datastore, USENET_OF_TOTAL_SQL, &args).await })
     }
 
-    fn usenet_job_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError> {
+    fn usenet_job_titled(&self, name: &str, size: Option<SaidSize>) -> Result<bool, StateError> {
         let Some(args) = keyed_args(name, size, 1) else {
             return Ok(false);
         };

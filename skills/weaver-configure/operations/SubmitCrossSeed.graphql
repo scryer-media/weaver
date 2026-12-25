@@ -6,6 +6,7 @@
 # Variables: {"input": {"source": {"metainfoBase64": "<base64>"}, "matchMode": "STRICT"}}
 # A torrent held here already gains its new trackers: trackersAdded, or
 # trackersLeftOut when all of them are of another network.
+# With crossSeedDryRun on nothing is added: wouldAdd says what would have been.
 # A refusal is an answer: the others are null, refusal has code and reason.
 mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
   submitCrossSeed(input: $input) {
@@ -15,6 +16,13 @@ mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
       sourceId
       proof
       link
+      start
+      bytesLeft
+    }
+    wouldAdd {
+      sourceKind
+      sourceId
+      proof
       start
       bytesLeft
     }

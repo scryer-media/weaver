@@ -326,3 +326,50 @@ async fn an_archived_job_is_no_source() {
         assert_eq!(count(db, table).await, 0, "{table}");
     }
 }
+
+// In a dry run a finished job's files are matched, and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dry_run_makes_nothing_of_a_finished_job() {
+    let (held, dir) = finished(true).await;
+    let service = &held.rig.service;
+    let mut settings = service.settings();
+    settings.torrent.cross_seed_dry_run = true;
+    service.set_settings(settings).await;
+    let came = asked_for(service, of_job(None), CrossSeedAsker::OPERATOR).await;
+    let Ok(CrossSeedOutcome::WouldAdd(would)) = came else {
+        panic!("it would be added: {came:?}");
+    };
+    assert_eq!(
+        (would.source_kind, would.source, would.start),
+        (CrossSeedSourceKind::Usenet, JOB, CrossSeedStart::Checks)
+    );
+    held.assert_nothing_added().await;
+    let jobs = dir.parent().unwrap();
+    assert_eq!(std::fs::read_dir(jobs).unwrap().count(), 1);
+    assert_job_whole(&dir);
+    service.stop().await;
+}
+
+// A finished job of a category left out is no source.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_of_a_category_left_out_is_no_source() {
+    use crate::torrents::exclusions::{CrossSeedExclusions, Exclusions};
+    use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+
+    let (held, dir) = finished(true).await;
+    let db = &held.rig.db;
+    let category = held.rig.service.settings().categories[0].clone();
+    db.insert_category(&category).unwrap();
+    let out = Exclusions {
+        categories: [category.id].into(),
+        ..Exclusions::default()
+    };
+    assert_eq!(db.set_cross_seed_exclusions(out).unwrap(), Ok(()));
+    let refused = held.refused(of_job(None), HARD_LINKS).await;
+    assert!(
+        matches!(refused, CrossSeedRefusal::NothingAlike { .. }),
+        "{refused:?}"
+    );
+    held.assert_nothing_added().await;
+    assert_job_whole(&dir);
+}

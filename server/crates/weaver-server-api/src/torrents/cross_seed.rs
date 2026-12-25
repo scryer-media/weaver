@@ -18,7 +18,7 @@ use weaver_server_core::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind, 
 use weaver_server_core::torrents::service::cross_seed::{
     CrossSeedOutcome, CrossSeedProof, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch,
     MatchRefusal, PlaceRefusal, Proof, ProofRefusal, Reached, ReadCause, SnatchDecision,
-    SnatchPlace, SnatchState, Unseen,
+    SnatchPlace, SnatchState, Unseen, WouldBeCrossSeed,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource, StateFault};
@@ -299,6 +299,14 @@ pub enum CrossSeedSnatchDecisionGql {
     /// It was added lacking more than it downloads unasked: it waits to be
     /// resumed.
     AddedWaiting,
+    /// A dry run: it would be added as a cross-seed. Nothing was placed on the
+    /// disk or added.
+    WouldAdd,
+    /// A dry run: it would be added lacking a little, which it would download
+    /// once checked.
+    WouldAddPartly,
+    /// A dry run: it would be added lacking more than it downloads unasked.
+    WouldAddWaiting,
     /// The torrent is here already.
     AlreadyHeld,
     /// No complete torrent here is of about the size the item says.
@@ -341,6 +349,9 @@ impl From<SnatchDecision> for CrossSeedSnatchDecisionGql {
             SnatchDecision::Added => Self::Added,
             SnatchDecision::AddedPartly => Self::AddedPartly,
             SnatchDecision::AddedWaiting => Self::AddedWaiting,
+            SnatchDecision::WouldAdd => Self::WouldAdd,
+            SnatchDecision::WouldAddPartly => Self::WouldAddPartly,
+            SnatchDecision::WouldAddWaiting => Self::WouldAddWaiting,
             SnatchDecision::AlreadyHeld => Self::AlreadyHeld,
             SnatchDecision::NoSizeAlike => Self::NoSizeAlike,
             SnatchDecision::NothingAlike => Self::NothingAlike,
@@ -550,18 +561,55 @@ pub struct CrossSeedAddedGql {
 
 impl From<CrossSeeded> for CrossSeedAddedGql {
     fn from(added: CrossSeeded) -> Self {
-        let (start, bytes_left) = match added.start {
-            CrossSeedStart::Seeds => (CrossSeedStartGql::Seeds, 0),
-            CrossSeedStart::Checks => (CrossSeedStartGql::Checks, 0),
-            CrossSeedStart::Fetches { left } => (CrossSeedStartGql::Downloads, left),
-            CrossSeedStart::Waits { left } => (CrossSeedStartGql::Waits, left),
-        };
+        let (start, bytes_left) = started(added.start);
         Self {
             id: added.job_id.0,
             source_kind: added.source_kind.into(),
             source_id: added.source.0,
             proof: added.proof.into(),
             link: added.link.into(),
+            start,
+            bytes_left,
+        }
+    }
+}
+
+// What it does first, and the bytes it has to download.
+const fn started(start: CrossSeedStart) -> (CrossSeedStartGql, u64) {
+    match start {
+        CrossSeedStart::Seeds => (CrossSeedStartGql::Seeds, 0),
+        CrossSeedStart::Checks => (CrossSeedStartGql::Checks, 0),
+        CrossSeedStart::Fetches { left } => (CrossSeedStartGql::Downloads, left),
+        CrossSeedStart::Waits { left } => (CrossSeedStartGql::Waits, left),
+    }
+}
+
+/// A cross-seed that `TorrentSettings.crossSeedDryRun` kept from being added:
+/// nothing was placed on the disk. Whether its files can be linked where they
+/// would go is not known.
+#[derive(Clone, Copy, Debug, SimpleObject)]
+#[graphql(name = "CrossSeedWouldAdd")]
+pub struct CrossSeedWouldAddGql {
+    /// Whether the files it would seed are a torrent's or a Usenet job's.
+    pub source_kind: CrossSeedSourceKindGql,
+    /// The job id of the torrent or the finished Usenet job whose files it
+    /// would seed.
+    pub source_id: u64,
+    /// How its files were proven to be its own, or would be.
+    pub proof: CrossSeedProofGql,
+    /// What it would do first.
+    pub start: CrossSeedStartGql,
+    /// How many bytes it would have to download.
+    pub bytes_left: u64,
+}
+
+impl From<WouldBeCrossSeed> for CrossSeedWouldAddGql {
+    fn from(would: WouldBeCrossSeed) -> Self {
+        let (start, bytes_left) = started(would.start);
+        Self {
+            source_kind: would.source_kind.into(),
+            source_id: would.source.0,
+            proof: would.proof.into(),
             start,
             bytes_left,
         }
@@ -945,12 +993,14 @@ impl From<PlaceRefusal> for Why {
     }
 }
 
-/// What an add of a cross-seed answers: exactly one of the four.
+/// What an add of a cross-seed answers: exactly one of the five.
 #[derive(Clone, Copy, Debug, SimpleObject)]
 #[graphql(name = "SubmitCrossSeedResult")]
 pub struct SubmitCrossSeedResultGql {
     /// The cross-seed, when it was added.
     pub added: Option<CrossSeedAddedGql>,
+    /// The cross-seed it would be, when a dry run added nothing.
+    pub would_add: Option<CrossSeedWouldAddGql>,
     /// The torrent already here, when it gained trackers instead.
     pub trackers_added: Option<CrossSeedTrackersAddedGql>,
     /// The torrent already here, when every tracker it lacks was left out.
@@ -984,6 +1034,7 @@ pub(super) async fn submit(
         .await;
     let mut result = SubmitCrossSeedResultGql {
         added: None,
+        would_add: None,
         trackers_added: None,
         trackers_left_out: None,
         refusal: None,
@@ -991,6 +1042,7 @@ pub(super) async fn submit(
     let counted = |count| u32::try_from(count).unwrap_or(u32::MAX);
     match asked.came {
         Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
+        Ok(CrossSeedOutcome::WouldAdd(would)) => result.would_add = Some(would.into()),
         Ok(CrossSeedOutcome::TrackersAdded {
             job_id,
             count,

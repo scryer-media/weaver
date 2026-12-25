@@ -1970,8 +1970,8 @@ pub enum TorrentCrossSeedMatchGql {
     Strict,
     /// Files may be named and laid out otherwise.
     Flexible,
-    /// As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
-    /// is downloaded.
+    /// As `FLEXIBLE`, and as much of the content may be missing as
+    /// `crossSeedPartialMaxMissingPercent` says: it is downloaded.
     Partial,
 }
 
@@ -2092,6 +2092,15 @@ pub struct TorrentSettings {
     /// too. A job's files are listed as it finishes, and only while this is
     /// on; every piece of such a torrent is checked before it seeds.
     pub cross_seed_usenet_jobs: bool,
+    /// The most of a torrent's content, in percent, that may be missing from
+    /// a partial match.
+    pub cross_seed_partial_max_missing_percent: u8,
+    /// The most bytes a torrent matched so downloads by itself: one that
+    /// lacks more waits to be resumed.
+    pub cross_seed_partial_max_missing_bytes: u32,
+    /// Whether cross-seeds are only told of: each is matched and proven, and
+    /// nothing is placed on the disk or added.
+    pub cross_seed_dry_run: bool,
 }
 
 #[async_graphql::ComplexObject]
@@ -2160,6 +2169,9 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             cross_seed_search: value.cross_seed_search,
             cross_seed_full_check: value.cross_seed_full_check,
             cross_seed_usenet_jobs: value.cross_seed_usenet_jobs,
+            cross_seed_partial_max_missing_percent: value.cross_seed_partial_max_missing_percent,
+            cross_seed_partial_max_missing_bytes: value.cross_seed_partial_max_missing_bytes,
+            cross_seed_dry_run: value.cross_seed_dry_run,
         }
     }
 }
@@ -2221,6 +2233,11 @@ pub struct TorrentSettingsInput {
     pub cross_seed_search: Option<bool>,
     pub cross_seed_full_check: Option<bool>,
     pub cross_seed_usenet_jobs: Option<bool>,
+    /// From 0 to 10.
+    pub cross_seed_partial_max_missing_percent: Option<u8>,
+    /// From 0 to 1073741824, 1 GiB.
+    pub cross_seed_partial_max_missing_bytes: Option<u32>,
+    pub cross_seed_dry_run: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2403,6 +2420,15 @@ impl TorrentSettingsInput {
         }
         if let Some(usenet) = self.cross_seed_usenet_jobs {
             torrent.cross_seed_usenet_jobs = usenet;
+        }
+        if let Some(percent) = self.cross_seed_partial_max_missing_percent {
+            torrent.cross_seed_partial_max_missing_percent = percent;
+        }
+        if let Some(bytes) = self.cross_seed_partial_max_missing_bytes {
+            torrent.cross_seed_partial_max_missing_bytes = bytes;
+        }
+        if let Some(dry) = self.cross_seed_dry_run {
+            torrent.cross_seed_dry_run = dry;
         }
     }
 }

@@ -12,6 +12,8 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCategory`, `UpdateCategory`: `destDir` starts with `/smb/` and names no share folder, or its share is not set up or does not answer | Nothing saved. Report the message; the share is the operator's to fix. |
 | `NAME_TAKEN` | `AddCategory`, `UpdateCategory`: the name exists, ignoring letter case | Pick another, or update the existing one. |
 | `INVALID_INPUT` | `AddCrossSeedSearchSource`, `UpdateCrossSeedSearchSource`: `extensions.reason` names what is wrong | See "Search sources" below. |
+| `INVALID_INPUT` | `SetCrossSeedPartialLimits`: `percent` over 10 or `bytes` over 1073741824 | Ask for one within the bound. |
+| `INVALID_INPUT` | `SetCrossSeedExclusions`: `extensions.reason` is `CATEGORY_UNKNOWN` or `TAG_UNKNOWN` (one named is not here), or `TOO_MANY_EXCLUSIONS` (over 1,000 of one kind) | Nothing saved. Read `ListCategories` or the tags again and send the lists whole. |
 | `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |
 | `NOT_FOUND` | A server, category or search source id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedSearchSources`. |
 | `NAME_TAKEN` | `AddSmbShare`, `UpdateSmbShare`: another share has the name | Pick another. |
@@ -51,7 +53,7 @@ and `reason` the exact cause.
 | `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |
 | `NOTHING_ALIKE` | No torrent held has a file as long as its largest | It is not held here; an ordinary add would download it. |
 | `NOT_ALL_SEEN` | None looked at has its files, and not all could be looked at. `FILES_BEING_INDEXED`: Weaver started lately and still reads what files the torrents have. `TORRENT_UNREAD`: one that may have them could not be read | `FILES_BEING_INDEXED`: try again later. `TORRENT_UNREAD`: again will say the same; report it. |
-| `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`; under `FLEXIBLE`, `PARTIAL`. `TOO_MUCH_MISSING`: `torrentId` lacks `missingBytes` of `contentBytes`, over the 2 percent `PARTIAL` allows. |
+| `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`; under `FLEXIBLE`, `PARTIAL`. `TOO_MUCH_MISSING`: `torrentId` lacks `missingBytes` of `contentBytes`, over the share `crossSeedPartialMaxMissingPercent` allows. |
 | `NOT_PROVEN` | Its files were paired, but not shown to be the same | `SOURCE_UNCHECKED`: the operator rechecks `torrentId`, then try again. `SOURCE_NOT_RESTORED`: `torrentId` is still loading, so try again later; still so, the operator resumes it. Else report `reason`. |
 | `NOT_PLACED` | Its files could not be placed | Report `reason`; `DESTINATION_UNREAD`: which torrent the folder there is of could not be read just now, so try again later. `LINKS_NOT_SUPPORTED`: the disk can make no link there, and it lacks a file or has one whose name cannot be kept, so it cannot seed the files where they are. `SOURCE_FILES_CLOSED`: `torrentId` is being moved, renamed or removed, so try again later. `PATH_TAKEN`: the disk takes the names of two of its files for one. `SHARED_PIECE`: `file` would be a hard link and shares a piece with `missingFile`, so downloading that would write to it; a disk that clones files takes it. |
 

@@ -65,6 +65,8 @@ const TORRENT = texts("info_hash", "tracker", "ratio");
 const QUOTA = [...COMMON, ...texts("egress_id", "direction", "state")];
 const ROUTE = [...COMMON, ...texts("egress_id", "route_kind", "route_name")];
 
+const CROSS_SEED = texts("source_job_id", "source_kind", "origin", "outcome");
+
 /** The events and their facts, in the server's order. */
 const EVENT_FACTS: readonly WebhookEventFacts[] = [
   { event: "FILE_DOWNLOADED", facts: [...JOB, ...TORRENT] },
@@ -102,6 +104,14 @@ const EVENT_FACTS: readonly WebhookEventFacts[] = [
       ...texts("file_count"),
       list("files"),
     ],
+  },
+  {
+    event: "CROSS_SEED_ADDED",
+    facts: [...JOB, ...TORRENT, ...CROSS_SEED],
+  },
+  {
+    event: "CROSS_SEED_FAILED",
+    facts: [...COMMON, ...texts("info_hash"), ...CROSS_SEED],
   },
 ];
 

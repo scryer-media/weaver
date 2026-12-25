@@ -422,3 +422,157 @@ async fn cross_seeds_of_usenet_jobs_are_off_until_switched_on() {
     assert!(h.db.load_config().unwrap().torrent.cross_seed_usenet_jobs);
     assert!(h.config.read().await.torrent.cross_seed_usenet_jobs);
 }
+
+const LIMITS: &str = "crossSeedPartialMaxMissingPercent crossSeedPartialMaxMissingBytes";
+
+// What a partial match may lack is what it was until it is set, is kept, and
+// is refused past its bounds, changing nothing.
+#[tokio::test]
+async fn the_limits_of_a_partial_match_are_kept_within_bounds() {
+    let h = TestHarness::new().await;
+    let save = |input: &str| {
+        format!(
+            "mutation {{ updateSettings(input: {{ torrent: {{ {input} }} }}) \
+             {{ torrent {{ {LIMITS} }} }} }}"
+        )
+    };
+    let shown = h
+        .execute(&format!("{{ settings {{ torrent {{ {LIMITS} }} }} }}"))
+        .await;
+    assert_no_errors(&shown);
+    let limits = |percent: u32, bytes: u32| {
+        json!({
+            "crossSeedPartialMaxMissingPercent": percent,
+            "crossSeedPartialMaxMissingBytes": bytes,
+        })
+    };
+    assert_eq!(
+        response_data(&shown)["settings"]["torrent"],
+        limits(2, 50 << 20)
+    );
+    for (percent, bytes) in [(0, 0), (10, 1 << 30), (4, 700)] {
+        let saved = h
+            .execute(&save(&format!(
+                "crossSeedPartialMaxMissingPercent: {percent}, \
+                 crossSeedPartialMaxMissingBytes: {bytes}"
+            )))
+            .await;
+        assert_no_errors(&saved);
+        assert_eq!(
+            response_data(&saved)["updateSettings"]["torrent"],
+            limits(percent, bytes)
+        );
+    }
+    for over in [
+        "crossSeedPartialMaxMissingPercent: 11",
+        "crossSeedPartialMaxMissingBytes: 1073741825",
+    ] {
+        let refused = h.execute(&save(over)).await;
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("INVALID_INPUT"),
+            "{over}"
+        );
+    }
+    let kept = h.db.load_config().unwrap().torrent;
+    assert_eq!(kept.cross_seed_partial_max_missing_percent, 4);
+    assert_eq!(kept.cross_seed_partial_max_missing_bytes, 700);
+}
+
+#[tokio::test]
+async fn a_dry_run_is_off_until_it_is_switched_on() {
+    let h = TestHarness::new().await;
+    let read = "{ settings { torrent { crossSeedDryRun } } }";
+    let shown = h.execute(read).await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["settings"]["torrent"]["crossSeedDryRun"],
+        false
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedDryRun: true } }) \
+             { torrent { crossSeedDryRun } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedDryRun"],
+        true
+    );
+    assert!(h.db.load_config().unwrap().torrent.cross_seed_dry_run);
+    assert!(h.config.read().await.torrent.cross_seed_dry_run);
+}
+
+fn exclude(category_ids: &str, tags: &str) -> String {
+    format!(
+        "mutation {{ setCrossSeedExclusions(input: {{ categoryIds: [{category_ids}], \
+         tags: [{tags}] }}) {{ categoryIds tags }} }}"
+    )
+}
+
+// What is left out is set whole by a key that may change settings, and read
+// by any. What names nothing here is refused with its reason.
+#[tokio::test]
+async fn what_is_left_out_is_set_and_shown() {
+    let h = TestHarness::new().await;
+    let made = h
+        .execute(r#"mutation { addCategory(input: { name: "Images" }) { id } }"#)
+        .await;
+    assert_no_errors(&made);
+    let id = response_data(&made)["addCategory"]["id"].to_string();
+    assert_no_errors(
+        &h.execute(r#"mutation { createTags(tags: ["keep", "other"]) { name } }"#)
+            .await,
+    );
+    let read = "{ crossSeedExclusions { categoryIds tags } }";
+    let shown = async || {
+        let shown = h.execute_as(read, CallerScope::Read).await;
+        assert_no_errors(&shown);
+        response_data(&shown)["crossSeedExclusions"].clone()
+    };
+    assert_eq!(shown().await, json!({ "categoryIds": [], "tags": [] }));
+    let both = exclude(&id, r#"" other ", "keep""#);
+    for scope in [CallerScope::Read, CallerScope::Control] {
+        assert_has_errors(&h.execute_as(&both, scope).await);
+    }
+    assert_eq!(shown().await, json!({ "categoryIds": [], "tags": [] }));
+    assert_no_errors(&h.execute_as(&both, CallerScope::Admin).await);
+    let kept = json!({
+        "categoryIds": [id.parse::<u32>().unwrap()],
+        "tags": ["keep", "other"],
+    });
+    assert_eq!(shown().await, kept);
+    let many: Vec<_> = (1..=1_001).map(|id| id.to_string()).collect();
+    for (refused, reason) in [
+        (exclude("99", ""), "CATEGORY_UNKNOWN"),
+        (exclude("", r#""gone""#), "TAG_UNKNOWN"),
+        (exclude(&many.join(", "), ""), "TOO_MANY_EXCLUSIONS"),
+    ] {
+        let refused = h.execute(&refused).await;
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("INVALID_INPUT")
+        );
+        assert_eq!(extension(&refused, "reason").as_deref(), Some(reason));
+    }
+    assert_eq!(shown().await, kept);
+    assert_no_errors(&h.execute(&exclude("", "")).await);
+    assert_eq!(shown().await, json!({ "categoryIds": [], "tags": [] }));
+}
+
+// A search is asked for by a key that may control the queue, and not by one
+// that only reads.
+#[tokio::test]
+async fn a_search_is_asked_for_by_a_key_that_controls() {
+    let h = TestHarness::new().await;
+    for now in [
+        "mutation { searchCrossSeedsNow }",
+        "mutation { searchCrossSeedsNow(jobId: 1) }",
+    ] {
+        assert_has_errors(&h.execute_as(now, CallerScope::Read).await);
+        let asked = h.execute_as(now, CallerScope::Control).await;
+        assert_no_errors(&asked);
+        assert_eq!(response_data(&asked)["searchCrossSeedsNow"], "SEARCH_OFF");
+    }
+}

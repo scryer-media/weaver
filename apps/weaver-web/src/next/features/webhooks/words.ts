@@ -44,6 +44,8 @@ const EVENT_LABELS: Record<QueueEvent, string> = {
   TORRENT_DOWNLOADED: "next.webhooks.eventName.TORRENT_DOWNLOADED",
   TORRENT_MARKED: "next.webhooks.eventName.TORRENT_MARKED",
   TORRENT_DELETED: "next.webhooks.eventName.TORRENT_DELETED",
+  CROSS_SEED_ADDED: "next.webhooks.eventName.CROSS_SEED_ADDED",
+  CROSS_SEED_FAILED: "next.webhooks.eventName.CROSS_SEED_FAILED",
   SEEDING_FINISHED: "next.webhooks.eventName.SEEDING_FINISHED",
   SEEDING_STOPPED: "next.webhooks.eventName.SEEDING_STOPPED",
   QUOTA_NORMAL: "next.webhooks.eventName.QUOTA_NORMAL",

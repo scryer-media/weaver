@@ -9,8 +9,10 @@ import {
   crossSeedOriginKey,
   crossSeedSourceKindKey,
   crossSeedRefusalText,
+  crossSeedSearchNowKey,
   crossSeedSearchRouteKey,
   crossSeedStateKey,
+  crossSeedWouldAddText,
   searchSourceFaultText,
   searchSourceRefusalText,
   searchSourceTestText,
@@ -20,6 +22,7 @@ import {
   type CrossSeedRefusal,
   type CrossSeedRefusalCode,
   type CrossSeedRefusalReason,
+  type CrossSeedSearchNow,
   type CrossSeedSearchRoute,
   type CrossSeedSearchSourceStatus,
   type SnatchDecision,
@@ -136,6 +139,31 @@ test("every origin, decision and reason the server names has a text", () => {
     );
     assert.ok(!text.includes("next.") && !text.includes("undefined"), code);
   }
+});
+
+test("every answer to a search asked for has a text", () => {
+  const en = nextEn as Record<string, string>;
+  const answers = served("CrossSeedSearchNow");
+  assert.ok(answers.includes("STARTED"));
+  for (const answer of answers) {
+    assert.ok(en[crossSeedSearchNowKey(answer as CrossSeedSearchNow)], answer);
+  }
+});
+
+test("one a dry run would add says so, and what it would do", () => {
+  const would = { sourceKind: "TORRENT", sourceId: 7, bytesLeft: 0 } as const;
+  assert.equal(
+    crossSeedWouldAddText(t, formatSize, { ...would, start: "SEEDS" }),
+    "Dry run: would be a cross-seed of #7",
+  );
+  assert.equal(
+    crossSeedWouldAddText(t, formatSize, {
+      ...would,
+      start: "WAITS",
+      bytesLeft: 2048,
+    }),
+    "Dry run: would be a cross-seed of #7 · 2.0 KB left, resume it to download",
+  );
 });
 
 test("one added says what is left of it, and whether it waits", () => {

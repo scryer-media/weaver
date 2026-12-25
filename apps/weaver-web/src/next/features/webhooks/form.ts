@@ -282,6 +282,8 @@ const EVENT_PLACE: Record<QueueEvent, readonly [EventGroup, number]> = {
   SEEDING_FINISHED: ["torrents", 3],
   SEEDING_STOPPED: ["torrents", 4],
   TORRENT_DELETED: ["torrents", 5],
+  CROSS_SEED_ADDED: ["torrents", 6],
+  CROSS_SEED_FAILED: ["torrents", 7],
   QUOTA_NORMAL: ["quota", 0],
   QUOTA_TRICKLE: ["quota", 1],
   QUOTA_STOPPED: ["quota", 2],

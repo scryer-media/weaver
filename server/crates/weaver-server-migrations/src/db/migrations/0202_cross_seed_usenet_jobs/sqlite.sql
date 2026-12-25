@@ -41,3 +41,17 @@ CREATE TABLE cross_seed_usenet_files (
 ) WITHOUT ROWID;
 CREATE INDEX idx_cross_seed_usenet_files_length
     ON cross_seed_usenet_files (length, job_id, file_index);
+
+-- The categories and the tags whose torrents, and the categories whose
+-- finished Usenet jobs, are no source of a cross-seed and are not searched
+-- for: one row each, as the operator set them. A row goes with its category or
+-- its tag, so there are never more than there are of those. A restart without
+-- either column would lose which one the operator left out.
+CREATE TABLE cross_seed_excluded_categories (
+    category_id INTEGER PRIMARY KEY NOT NULL
+                REFERENCES categories (id) ON DELETE CASCADE
+);
+CREATE TABLE cross_seed_excluded_tags (
+    tag TEXT PRIMARY KEY NOT NULL
+        REFERENCES tags (name) ON DELETE CASCADE
+) WITHOUT ROWID;

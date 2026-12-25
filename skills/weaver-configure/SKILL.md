@@ -46,6 +46,11 @@ is shown to the operator first and waits for a yes.
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 | `SetCrossSeedFullCheck` | `updateSettings` | ADMIN |
 | `SetCrossSeedUsenetJobs` | `updateSettings` | ADMIN |
+| `SetCrossSeedPartialLimits` | `updateSettings` | ADMIN |
+| `SetCrossSeedDryRun` | `updateSettings` | ADMIN |
+| `CrossSeedExclusions` | `crossSeedExclusions` | READ |
+| `SetCrossSeedExclusions` | `setCrossSeedExclusions` | ADMIN |
+| `SearchCrossSeedsNow` | `searchCrossSeedsNow` | CONTROL |
 | `ListRules` | `rules` | ADMIN |
 | `ReadRule` | `rule` | ADMIN |
 | `RuleSchema` | `ruleSchema`, `ruleTemplates` | ADMIN |
@@ -195,9 +200,10 @@ lacks. It takes the .torrent file, not a magnet.
 1. Name the file and the match mode, and wait for a yes: a cross-seed
    announces to its trackers once added. `STRICT` pairs files by path, name
    and length; `FLEXIBLE` by length, whatever their names; `PARTIAL` as
-   `FLEXIBLE`, and up to 2 percent of the content may be missing here, which
-   is downloaded. Left out, `matchMode` is the server's `crossSeedMatch`
-   setting, `FLEXIBLE` unless changed. Under any, the files held are proven
+   `FLEXIBLE`, and up to `crossSeedPartialMaxMissingPercent` of the content (2
+   unless changed, 10 at most; `SetCrossSeedPartialLimits`) may be missing
+   here, which is downloaded. Left out, `matchMode` is the server's
+   `crossSeedMatch` setting, `FLEXIBLE` unless changed. Under any, the files held are proven
    to be the torrent's own before it is added: by equal hashes where both
    torrents carry them, else by pieces read from each file. With
    `crossSeedFullCheck` on (`SetCrossSeedFullCheck`, off unless changed) every
@@ -220,14 +226,34 @@ lacks. It takes the .torrent file, not a magnet.
    `CHECKS`, checked whole, then seeding, with `crossSeedFullCheck` on or
    from a Usenet job;
    `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
-   `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
-   operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
-   here as `id`, is public, and gained `count` trackers of the file; `leftOut`
+   `WAITS`, checked, then paused, for `bytesLeft` is over
+   `crossSeedPartialMaxMissingBytes` (50 MiB unless changed, 1 GiB at most):
+   tell the operator, who resumes it to download them. `wouldAdd` instead: the
+   dry run is on, this is what would have been added, and nothing was.
+   `trackersAdded` instead: the same torrent is held here as `id`, is public,
+   and gained `count` trackers of the file; `leftOut`
    more were not added, for the torrent is on I2P and they are not, or the
    other way round. `trackersLeftOut`: the same, but every tracker it lacks
    was left out for that, so it gained none. Otherwise
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
+
+### Dry run
+
+With `crossSeedDryRun` on (`SetCrossSeedDryRun`, off unless changed) every
+cross-seed, be it submitted, from a feed, a search or an announce, is matched
+and proven as usual and then only told of: no file or folder is made, nothing
+is added, and no tracker is told anything. Items show `WOULD_ADD`,
+`WOULD_ADD_PARTLY` or `WOULD_ADD_WAITING` in `crossSeedSnatches`, and are not
+looked at again once it is off. Whether the disk can link the files is not
+known from a dry run.
+
+### Leave categories and tags out
+
+A torrent in a category or with a tag that `CrossSeedExclusions` lists is no
+source of a cross-seed and is not searched for; nor is a finished Usenet job
+in such a category. `SetCrossSeedExclusions` sets both lists whole, so send
+what is there with the change made. A category or tag deleted leaves the list.
 
 ### Where its files are
 
@@ -286,6 +312,13 @@ release a rate limit is a failed request like any other.
    `references/refusal-codes.md`, "Search sources".
 4. `SetCrossSeedSearch` with `{"enabled": true}`, after a yes: what is found
    is added and announced without asking again.
+
+5. `SearchCrossSeedsNow`, after a yes, starts a pass now, and with a `jobId`
+   searches for that torrent or finished Usenet job first. The limits above
+   hold in it. `STARTED`, or why none began: `SEARCH_OFF`, `TORRENTS_OFF`,
+   `NO_SOURCE` (none is enabled), `NOT_SEARCHED_FOR` (no complete torrent or
+   finished job that is searched for, or one left out), `NOT_DUE` (each source
+   was searched for it in the last 3 days, or first over 2 weeks ago).
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
 Why a source last gave no answer, and when, is its `lastFault`, by the same

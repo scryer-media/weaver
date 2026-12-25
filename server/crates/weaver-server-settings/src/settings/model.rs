@@ -990,9 +990,22 @@ pub struct TorrentConfig {
     // too. A job's files are listed when it finishes, and only while this is
     // on.
     pub cross_seed_usenet_jobs: bool,
+    // The most of a torrent's content, in hundredths, that a partial match
+    // may leave missing.
+    pub cross_seed_partial_max_missing_percent: u8,
+    // The most bytes a torrent so matched downloads by itself: one that lacks
+    // more waits to be resumed.
+    pub cross_seed_partial_max_missing_bytes: u32,
+    // Whether what would be made a cross-seed is only told of: nothing is
+    // placed or added.
+    pub cross_seed_dry_run: bool,
 }
 
 impl TorrentConfig {
+    // The most a partial match may be set to leave missing.
+    pub const MOST_PARTIAL_MISSING_PERCENT: u8 = 10;
+    pub const MOST_PARTIAL_MISSING_BYTES: u32 = 1 << 30;
+
     // Whether a cross-seed may be made of a finished Usenet job: torrents
     // are on, and so is that.
     pub fn cross_seeds_usenet_jobs(&self) -> bool {
@@ -1099,6 +1112,12 @@ impl TorrentConfig {
         {
             errors.push(TorrentSettingsFault::IncompleteDir);
         }
+        if self.cross_seed_partial_max_missing_percent > Self::MOST_PARTIAL_MISSING_PERCENT {
+            errors.push(TorrentSettingsFault::PartialMissingPercent);
+        }
+        if self.cross_seed_partial_max_missing_bytes > Self::MOST_PARTIAL_MISSING_BYTES {
+            errors.push(TorrentSettingsFault::PartialMissingBytes);
+        }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
                 errors.push(TorrentSettingsFault::BannedEntry(entry.clone()));
@@ -1189,6 +1208,9 @@ impl Default for TorrentConfig {
             cross_seed_search: false,
             cross_seed_full_check: false,
             cross_seed_usenet_jobs: false,
+            cross_seed_partial_max_missing_percent: 2,
+            cross_seed_partial_max_missing_bytes: 50 << 20,
+            cross_seed_dry_run: false,
         }
     }
 }

@@ -27,6 +27,7 @@ const LABELS = {
   open: "Open",
   copyName: "Copy name",
   copyMagnet: "Copy magnet link",
+  searchCrossSeeds: "Search for cross-seeds",
   stopScripts: "Stop scripts",
   cancel: "Cancel download",
 };
@@ -48,6 +49,7 @@ function recorder() {
       onOpen: note("open"),
       onCopyName: note("copy-name"),
       onCopyMagnet: note("copy-magnet"),
+      onSearchCrossSeeds: note("search-cross-seeds"),
       onStopScripts: note("stop-scripts"),
       onCancel: note("cancel"),
     },
@@ -75,7 +77,7 @@ function chooseAll(entries: readonly ContextMenuEntry[]) {
 }
 
 function rowMenu(
-  job: { status: string; torrent: boolean },
+  job: { status: string; torrent: boolean; whole?: boolean },
   torrentsOn: boolean,
   handlers = recorder().handlers,
 ) {
@@ -84,6 +86,7 @@ function rowMenu(
       paused: statusToken(job.status) === "paused",
       torrent: job.torrent,
       torrentsOn,
+      whole: job.whole ?? false,
       postProcessing: job.status === "POST_PROCESSING",
       category: "",
     },
@@ -146,6 +149,21 @@ test("a paused torrent offers resume and its magnet link", () => {
 test("a torrent offers no magnet link while torrents are off", () => {
   const entries = rowMenu({ status: "PAUSED", torrent: true }, false);
   assert.ok(!ids(entries).includes("copy-magnet"));
+});
+
+test("a whole torrent offers a search for its cross-seeds", () => {
+  const { calls, handlers } = recorder();
+  const whole = { status: "SEEDING", torrent: true, whole: true };
+  const entries = rowMenu(whole, true, handlers);
+  assert.deepEqual(ids(entries).slice(-4), [
+    "copy-magnet",
+    "search-cross-seeds",
+    "-",
+    "cancel",
+  ]);
+  chooseAll(entries);
+  assert.ok(calls.includes("search-cross-seeds"));
+  assert.ok(!ids(rowMenu(whole, false)).includes("search-cross-seeds"));
 });
 
 test("a job running its scripts offers to stop them", () => {

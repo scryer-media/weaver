@@ -16,7 +16,8 @@ use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_history::history::cross_seed_sources::key_of;
 pub use weaver_server_history::history::cross_seed_sources::title_args;
 
-use super::file_index::totals_about;
+use super::exclusions::torrent_not_excluded;
+use super::file_index::SaidSize;
 use super::persistence::update_column_tx;
 use super::queries::{TorrentDatabase, count};
 
@@ -30,7 +31,7 @@ pub enum Held {
 }
 
 /// The torrents that are `held` so and have either of two keys, as either of
-/// theirs, and are not on their way out; `sized` ones, those whose total is
+/// theirs, and are not on their way out or left out; `sized` ones, those whose total is
 /// within a range. Each of the four is a range of an index in order, and they
 /// are merged: nothing is sorted.
 pub fn by_title_sql(held: Held, sized: bool) -> String {
@@ -40,7 +41,10 @@ pub fn by_title_sql(held: Held, sized: bool) -> String {
     };
     keyed_sql(
         "torrents",
-        &format!(" AND completed_at_ms {ended} AND retiring IS NULL"),
+        &format!(
+            " AND completed_at_ms {ended} AND retiring IS NULL{}",
+            torrent_not_excluded!("torrents")
+        ),
         sized,
     )
 }
@@ -90,25 +94,29 @@ pub trait TorrentTitleQueries {
     /// At most `limit` complete torrents of the letters and digits of
     /// `name`, or of those before what it ends in as a file's name does,
     /// theirs with what their one file ends in or without, and that are of
-    /// about `size` bytes when it is known.
+    /// about `size` when it is known.
     fn torrents_titled(
         &self,
         name: &str,
-        size: Option<u64>,
+        size: Option<SaidSize>,
         limit: usize,
     ) -> Result<Vec<JobId>, StateError>;
     /// Whether [`Self::torrents_titled`] would have one, were the downloads
     /// under way ended.
-    fn unfinished_torrent_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError>;
+    fn unfinished_torrent_titled(
+        &self,
+        name: &str,
+        size: Option<SaidSize>,
+    ) -> Result<bool, StateError>;
 }
 
 // What `keyed_sql` binds for what may be called `name` and be of about
 // `size`, whether that is a range of it, and `limit`. None for a name that is
 // like no other.
-pub(super) fn keyed_args(name: &str, size: Option<u64>, limit: usize) -> Option<Vec<SqlArg>> {
+pub(super) fn keyed_args(name: &str, size: Option<SaidSize>, limit: usize) -> Option<Vec<SqlArg>> {
     let whole = key_of(whole(name))?;
     let stem = key_of(stem(name)).unwrap_or(whole);
-    let about = size.map(|size| <[i64; 2]>::from(totals_about(size)));
+    let about = size.map(|size| <[i64; 2]>::from(size.totals()));
     let mut args = Vec::with_capacity(3 * KEYED_BY.len() + 1);
     for key in [whole, whole, stem, stem] {
         args.push(SqlArg::Bytes(key.to_vec()));
@@ -122,7 +130,7 @@ fn titled<T: TorrentDatabase + ?Sized>(
     db: &T,
     held: Held,
     name: &str,
-    size: Option<u64>,
+    size: Option<SaidSize>,
     limit: usize,
 ) -> Result<Vec<JobId>, StateError> {
     let Some(args) = keyed_args(name, size, limit) else {
@@ -143,13 +151,17 @@ impl<T: TorrentDatabase> TorrentTitleQueries for T {
     fn torrents_titled(
         &self,
         name: &str,
-        size: Option<u64>,
+        size: Option<SaidSize>,
         limit: usize,
     ) -> Result<Vec<JobId>, StateError> {
         titled(self, Held::Complete, name, size, limit)
     }
 
-    fn unfinished_torrent_titled(&self, name: &str, size: Option<u64>) -> Result<bool, StateError> {
+    fn unfinished_torrent_titled(
+        &self,
+        name: &str,
+        size: Option<SaidSize>,
+    ) -> Result<bool, StateError> {
         titled(self, Held::Unfinished, name, size, 1).map(|titled| !titled.is_empty())
     }
 }

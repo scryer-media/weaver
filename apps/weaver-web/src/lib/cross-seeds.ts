@@ -79,6 +79,9 @@ export type SnatchDecision =
   | "ADDED"
   | "ADDED_PARTLY"
   | "ADDED_WAITING"
+  | "WOULD_ADD"
+  | "WOULD_ADD_PARTLY"
+  | "WOULD_ADD_WAITING"
   | "ALREADY_HELD"
   | "NO_SIZE_ALIKE"
   | "NOTHING_ALIKE"
@@ -101,6 +104,9 @@ const DECISION_LABELS: Record<SnatchDecision, string> = {
   ADDED: "next.crossSeed.decision.ADDED",
   ADDED_PARTLY: "next.crossSeed.decision.ADDED_PARTLY",
   ADDED_WAITING: "next.crossSeed.decision.ADDED_WAITING",
+  WOULD_ADD: "next.crossSeed.decision.WOULD_ADD",
+  WOULD_ADD_PARTLY: "next.crossSeed.decision.WOULD_ADD_PARTLY",
+  WOULD_ADD_WAITING: "next.crossSeed.decision.WOULD_ADD_WAITING",
   ALREADY_HELD: "next.crossSeed.decision.ALREADY_HELD",
   NO_SIZE_ALIKE: "next.crossSeed.decision.NO_SIZE_ALIKE",
   NOTHING_ALIKE: "next.crossSeed.decision.NOTHING_ALIKE",
@@ -438,6 +444,27 @@ export function crossSeedRefusalText(
     .join(" · ");
 }
 
+/** What came of asking for a search at once. */
+export type CrossSeedSearchNow =
+  | "STARTED"
+  | "SEARCH_OFF"
+  | "TORRENTS_OFF"
+  | "NO_SOURCE"
+  | "NOT_SEARCHED_FOR"
+  | "NOT_DUE";
+
+const SEARCH_NOW_LABELS: Record<CrossSeedSearchNow, string> = {
+  STARTED: "next.crossSeed.now.STARTED",
+  SEARCH_OFF: "next.crossSeed.now.SEARCH_OFF",
+  TORRENTS_OFF: "next.crossSeed.torrentsOff",
+  NO_SOURCE: "next.crossSeed.now.NO_SOURCE",
+  NOT_SEARCHED_FOR: "next.crossSeed.now.NOT_SEARCHED_FOR",
+  NOT_DUE: "next.crossSeed.now.NOT_DUE",
+};
+
+export const crossSeedSearchNowKey = (answer: CrossSeedSearchNow): string =>
+  SEARCH_NOW_LABELS[answer];
+
 /** What a cross-seed does first once it is added. */
 export type CrossSeedStart = "SEEDS" | "CHECKS" | "DOWNLOADS" | "WAITS";
 
@@ -461,7 +488,25 @@ export function crossSeedAddedText(
   formatSize: (bytes: number) => string,
   added: CrossSeedAdded,
 ): string {
-  const of = t("next.crossSeed.added", { id: added.sourceId });
+  return madeOfText(t, formatSize, "next.crossSeed.added", added);
+}
+
+/** What a dry run found would be added, in the same words. */
+export function crossSeedWouldAddText(
+  t: Translate,
+  formatSize: (bytes: number) => string,
+  would: CrossSeedAdded,
+): string {
+  return madeOfText(t, formatSize, "next.crossSeed.wouldAdd", would);
+}
+
+function madeOfText(
+  t: Translate,
+  formatSize: (bytes: number) => string,
+  said: string,
+  added: CrossSeedAdded,
+): string {
+  const of = t(said, { id: added.sourceId });
   const text =
     added.sourceKind === "USENET"
       ? `${of} · ${t(crossSeedSourceKindKey(added.sourceKind))}`
@@ -472,9 +517,11 @@ export function crossSeedAddedText(
     : `${text} · ${t(start, { size: formatSize(added.bytesLeft) })}`;
 }
 
-/** What `submitCrossSeed` answers: one of the four is set. */
+/** What `submitCrossSeed` answers: one of the five is set. */
 export interface CrossSeedAnswer {
   added: CrossSeedAdded | null;
+  /** What a dry run would have added. */
+  wouldAdd: CrossSeedAdded | null;
   trackersAdded: { id: number; count: number } | null;
   trackersLeftOut: { id: number; leftOut: number } | null;
   refusal: CrossSeedRefusal | null;

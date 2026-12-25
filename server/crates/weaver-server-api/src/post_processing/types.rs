@@ -1042,6 +1042,8 @@ pub enum QueueEventGql {
     JobDeleted,
     RouteUp,
     JobFinished,
+    CrossSeedAdded,
+    CrossSeedFailed,
 }
 
 impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEventGql {
@@ -1070,6 +1072,8 @@ impl From<weaver_server_core::post_processing::model::QueueEvent> for QueueEvent
             QueueEvent::JobDeleted => Self::JobDeleted,
             QueueEvent::RouteUp => Self::RouteUp,
             QueueEvent::JobFinished => Self::JobFinished,
+            QueueEvent::CrossSeedAdded => Self::CrossSeedAdded,
+            QueueEvent::CrossSeedFailed => Self::CrossSeedFailed,
         }
     }
 }
@@ -1099,6 +1103,8 @@ impl From<QueueEventGql> for weaver_server_core::post_processing::model::QueueEv
             QueueEventGql::JobDeleted => Self::JobDeleted,
             QueueEventGql::RouteUp => Self::RouteUp,
             QueueEventGql::JobFinished => Self::JobFinished,
+            QueueEventGql::CrossSeedAdded => Self::CrossSeedAdded,
+            QueueEventGql::CrossSeedFailed => Self::CrossSeedFailed,
         }
     }
 }

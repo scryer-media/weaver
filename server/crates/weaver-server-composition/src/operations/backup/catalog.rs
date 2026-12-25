@@ -121,6 +121,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("cross_seed_search_source_headers", Export, RequireEmpty),
     table!("cross_seed_search_source_state", Export, RequireEmpty),
     table!("cross_seed_searches", ResetOnRestore, RequireEmpty),
+    table!("cross_seed_excluded_categories", Export, RequireEmpty),
+    table!("cross_seed_excluded_tags", Export, RequireEmpty),
     // What finished jobs left on this machine's disk for a cross-seed.
     table!("cross_seed_usenet_jobs", ResetOnRestore, RequireEmpty),
     table!("cross_seed_usenet_files", ResetOnRestore, RequireEmpty),

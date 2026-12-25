@@ -13,7 +13,9 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::{EventContext, raise_queue_event};
-use weaver_server_postproc::post_processing::facts::{EventFacts, JobFacts, UrlFacts, origin};
+use weaver_server_postproc::post_processing::facts::{
+    CrossSeedFailedFacts, EventFacts, JobFacts, UrlFacts, origin,
+};
 use weaver_server_postproc::post_processing::handlers::RaisedEvent;
 use weaver_server_postproc::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent};
 use weaver_server_postproc::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
@@ -78,6 +80,23 @@ pub async fn url_completed<D: PostprocDatabase>(
     })
     .await
     .map_err(StateError::TaskEnded)?
+}
+
+// Raise CROSS_SEED_FAILED for a torrent that was to be a cross-seed. It is
+// of no job: none was made.
+pub fn cross_seed_failed<D: PostprocDatabase>(
+    db: &D,
+    failed: CrossSeedFailedFacts,
+) -> Result<(), StateError> {
+    if !db.queue_events_possible() {
+        return Ok(());
+    }
+    let mut context = context(db, None, QueueEvent::CrossSeedFailed)?;
+    context.job_id = None;
+    raise_queue_event(
+        db,
+        RaisedEvent::new(context, EventFacts::jobless()).cross_seed_failed(failed),
+    )
 }
 
 pub fn mark_history_good<D: PostprocDatabase>(db: &D, job_id: JobId) -> Result<bool, StateError> {

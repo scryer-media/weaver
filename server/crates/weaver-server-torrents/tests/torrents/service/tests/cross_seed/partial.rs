@@ -13,6 +13,10 @@ use super::*;
 use crate::torrents::model::KeptIntent;
 use crate::torrents::store::TorrentStore;
 
+const PARTIAL: Mode = Mode::Partial {
+    most_missing_percent: 2,
+};
+
 // Both held files end on a piece's end of this, so one that follows them
 // shares no piece with either.
 const SMALL: usize = 1_000;
@@ -60,14 +64,16 @@ impl Held {
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
         let service = &self.rig.service;
         service
-            .cross_seed_by(metainfo, Mode::Partial, Arc::new(links))
+            .cross_seed_by(metainfo, PARTIAL, Arc::new(links))
             .await
     }
 
     // One that lacks more than starts by itself does not start.
-    pub(super) fn starts_with(&self, most: u64) {
-        let seams = &self.rig.service.inner.holds.seams;
-        *seams.most_left_to_start.lock().unwrap() = Some(most);
+    pub(super) async fn starts_with(&self, most: u32) {
+        let service = &self.rig.service;
+        let mut settings = service.settings();
+        settings.torrent.cross_seed_partial_max_missing_bytes = most;
+        service.set_settings(settings).await;
     }
 
     // The torrent's check ended, and what it does next was decided. A wait
@@ -213,7 +219,7 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
 async fn a_partial_cross_seed_that_lacks_too_much_waits_to_be_started() {
     let held = Held::new().await;
     on_loopback(&held.rig.routes);
-    held.starts_with(1_999);
+    held.starts_with(1_999).await;
     let service = &held.rig.service;
     let lacking = lacking();
     let candidate = with_one_more("Waits", &lacking, false, None);

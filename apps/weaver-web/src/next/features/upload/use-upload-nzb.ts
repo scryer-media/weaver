@@ -16,6 +16,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
   crossSeedAddedText,
   crossSeedRefusalText,
+  crossSeedWouldAddText,
   type CrossSeedAnswer,
   type CrossSeedMatch,
 } from "@/lib/cross-seeds";
@@ -94,6 +95,12 @@ const SUBMIT_CROSS_SEED_OPERATION = `
   mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
     submitCrossSeed(input: $input) {
       added {
+        sourceKind
+        sourceId
+        start
+        bytesLeft
+      }
+      wouldAdd {
         sourceKind
         sourceId
         start
@@ -436,6 +443,11 @@ async function submitCrossSeed(
   if (answer?.added) {
     return {
       outcome: crossSeedAddedText(t, formatSize, answer.added),
+    };
+  }
+  if (answer?.wouldAdd) {
+    return {
+      outcome: crossSeedWouldAddText(t, formatSize, answer.wouldAdd),
     };
   }
   if (answer?.trackersAdded) {

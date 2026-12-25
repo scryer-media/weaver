@@ -13,9 +13,7 @@ use weaver_torrent::storage::ReadTurns;
 use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta};
 
 use crate::lookup::{Found, MAX_EXAMINED, Searchees, find};
-use crate::matcher::{
-    Decision, MOST_MISSING_PERCENT, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide,
-};
+use crate::matcher::{Decision, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide};
 use crate::prover::{
     self, Checked, MOST_TRIES, Proof, ReadCause, Refusal, SPREAD, SearcheeFiles, SearcheeState,
 };
@@ -275,8 +273,12 @@ fn film_with_notes(notes: usize) -> (Content, Content) {
     (whole, held)
 }
 
+const PARTIAL: Mode = Mode::Partial {
+    most_missing_percent: 2,
+};
+
 fn partly(candidate: &Torrent, searchee: &Torrent) -> Pairing {
-    match decide(candidate, searchee, Mode::Partial) {
+    match decide(candidate, searchee, PARTIAL) {
         Decision::MatchedPartly(pairing) => pairing,
         other => panic!("{other:?}"),
     }
@@ -307,31 +309,40 @@ fn a_small_file_may_be_missing_from_a_partial_match_alone() {
     }
     // Nothing missing is a match as any other.
     assert!(matches!(
-        decide(&searchee, &candidate, Mode::Partial),
+        decide(&searchee, &candidate, PARTIAL),
         Decision::MatchedExactly(pairing) if pairing.missing().is_empty()
     ));
 }
 
 #[test]
 fn a_partial_match_is_refused_over_its_bound() {
-    // Two hundredths of the whole, to the byte, and one byte more.
-    let at_bound = 1_100_000 * MOST_MISSING_PERCENT / (100 - MOST_MISSING_PERCENT);
-    let decided = |notes: u64| {
+    let decided = |notes: u64, most_missing_percent| {
         let (whole, held) = film_with_notes(notes as usize);
         decide(
             &torrent("there", &whole, TorrentFormat::V1, PIECE),
             &torrent("here", &held, TorrentFormat::V1, PIECE),
-            Mode::Partial,
+            Mode::Partial {
+                most_missing_percent,
+            },
         )
     };
-    assert!(matches!(decided(at_bound), Decision::MatchedPartly(_)));
-    assert_eq!(
-        decided(at_bound + 1),
-        Decision::Refused(NoMatch::TooMuchMissing {
-            missing: at_bound + 1,
-            total: 1_100_000 + at_bound + 1,
-        })
-    );
+    for percent in [0, 2, 10] {
+        // So many hundredths of the whole, to the byte, and one byte more.
+        let at_bound = 1_100_000 * u64::from(percent) / (100 - u64::from(percent));
+        if at_bound > 0 {
+            assert!(matches!(
+                decided(at_bound, percent),
+                Decision::MatchedPartly(_)
+            ));
+        }
+        assert_eq!(
+            decided(at_bound + 1, percent),
+            Decision::Refused(NoMatch::TooMuchMissing {
+                missing: at_bound + 1,
+                total: 1_100_000 + at_bound + 1,
+            })
+        );
+    }
 }
 
 #[test]
@@ -345,7 +356,7 @@ fn a_partial_match_pairs_a_file_at_least() {
         )
     };
     assert_eq!(
-        decide(&of(1, 50_000), &of(2, 60_000), Mode::Partial),
+        decide(&of(1, 50_000), &of(2, 60_000), PARTIAL),
         Decision::Refused(NoMatch::NothingPaired)
     );
 }

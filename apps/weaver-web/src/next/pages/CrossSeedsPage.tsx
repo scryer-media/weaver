@@ -3,14 +3,19 @@
 
 import { useState } from "react";
 import { Link, Navigate } from "react-router";
-import { useQuery } from "urql";
-import { CROSS_SEED_SNATCHES_QUERY } from "@/graphql/queries";
+import { useMutation, useQuery } from "urql";
+import {
+  CROSS_SEED_SNATCHES_QUERY,
+  SEARCH_CROSS_SEEDS_NOW_MUTATION,
+} from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   crossSeedOriginKey,
+  crossSeedSearchNowKey,
   crossSeedSourceKindKey,
   snatchDecisionKey,
   snatchStateKey,
+  type CrossSeedSearchNow,
   type CrossSeedSnatchPage,
 } from "@/lib/cross-seeds";
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
@@ -58,6 +63,11 @@ function CrossSeedActivity() {
     requestPolicy: "network-only",
     pause: !visible,
   });
+  const [{ data: asked, error: unasked, fetching: asking }, searchNow] =
+    useMutation<{ searchCrossSeedsNow: CrossSeedSearchNow }>(
+      SEARCH_CROSS_SEEDS_NOW_MUTATION,
+    );
+  const said = asked?.searchCrossSeedsNow;
   const page = data?.crossSeedSnatches;
   const nextCursor = page?.nextCursor ?? null;
 
@@ -65,22 +75,42 @@ function CrossSeedActivity() {
     <NextShell
       title={t("next.nav.crossSeeds")}
       controls={
-        <SecondaryButton
-          disabled={fetching}
-          onClick={() => reread({ requestPolicy: "network-only" })}
-        >
-          {t("action.refresh")}
-        </SecondaryButton>
+        <>
+          <SecondaryButton
+            icon="search"
+            disabled={asking}
+            onClick={() => void searchNow({ jobId: null })}
+          >
+            {t("next.crossSeed.searchNow")}
+          </SecondaryButton>
+          <SecondaryButton
+            disabled={fetching}
+            onClick={() => reread({ requestPolicy: "network-only" })}
+          >
+            {t("action.refresh")}
+          </SecondaryButton>
+        </>
       }
       railMiddle={<AttentionBlock />}
       railFooter={<UptimeBlock />}
     >
-      {error === undefined ? null : (
+      {[error, unasked].map((failed, index) =>
+        failed === undefined ? null : (
+          <div
+            key={index}
+            role="alert"
+            className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+          >
+            {failed.graphQLErrors[0]?.message ?? failed.message}
+          </div>
+        ),
+      )}
+      {said === undefined ? null : (
         <div
-          role="alert"
-          className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+          role="status"
+          className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-secondary sm:px-[22px]"
         >
-          {error.graphQLErrors[0]?.message ?? error.message}
+          {t(crossSeedSearchNowKey(said))}
         </div>
       )}
       {page === undefined ? (

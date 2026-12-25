@@ -39,6 +39,35 @@ impl CrossSeedSourceKind {
     }
 }
 
+/// What asked for a torrent placed from another's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrossSeedOrigin {
+    Operator,
+    /// An RSS feed, by its rule that matches items to torrents held here.
+    Feed,
+    /// A source searched for torrents held here.
+    Search,
+    /// A program that announced a release over the API.
+    Announce,
+}
+
+impl CrossSeedOrigin {
+    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Search, Self::Announce];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Feed => "feed",
+            Self::Search => "search",
+            Self::Announce => "announce",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.code() == code)
+    }
+}
+
 /// A file a job delivered whole.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SourceFile {

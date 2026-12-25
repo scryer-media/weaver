@@ -39,6 +39,7 @@ import {
   RESUME_JOB_MUTATION,
   RESUME_QUEUE_ITEMS_MUTATION,
   RESUME_CLASS_MUTATION,
+  SEARCH_CROSS_SEEDS_NOW_MUTATION,
   SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_QUEUE_ITEMS_PRIORITY_MUTATION,
   STORAGE_VOLUMES_QUERY,
@@ -60,6 +61,10 @@ import {
 import { useTranslate } from "@/lib/context/translate-context";
 import { oidcReasonText } from "@/lib/oidc";
 import { statusToken } from "@/lib/status-tokens";
+import {
+  crossSeedSearchNowKey,
+  type CrossSeedSearchNow,
+} from "@/lib/cross-seeds";
 import {
   showsSeeding,
   torrentErrorText,
@@ -555,6 +560,9 @@ export function DownloadsPage() {
     CANCEL_JOB_MUTATION,
   );
   const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
+  const [, searchCrossSeedsNow] = useMutation<{
+    searchCrossSeedsNow: CrossSeedSearchNow;
+  }>(SEARCH_CROSS_SEEDS_NOW_MUTATION);
   const [, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
@@ -1148,11 +1156,13 @@ export function DownloadsPage() {
   const rowEntries = (job: JobData) => {
     const { id } = job;
     const name = formatJobReleaseName(job);
+    const summary = torrents.get(id);
     return queueRowMenu(
       {
         paused: statusToken(job.status) === "paused",
         torrent: job.protocol === "TORRENT",
         torrentsOn,
+        whole: summary !== undefined && showsSeeding(summary),
         // Only while scripts run: a job waiting for a script slot reports itself as queued.
         postProcessing: scripts && job.status === "POST_PROCESSING",
         category: job.category ?? "",
@@ -1167,6 +1177,7 @@ export function DownloadsPage() {
         open: t("next.menu.open"),
         copyName: t("next.menu.copyName"),
         copyMagnet: t("next.torrent.copyMagnet"),
+        searchCrossSeeds: t("next.crossSeed.search"),
         stopScripts: t("next.inspector.stopScripts"),
         cancel: t("next.job.cancelTitle"),
       },
@@ -1202,6 +1213,12 @@ export function DownloadsPage() {
             ),
           ),
         onCopyMagnet: () => copyMagnets([id]),
+        onSearchCrossSeeds: () =>
+          void searchCrossSeedsNow({ jobId: id }).then((result) => {
+            const answer = result.data?.searchCrossSeedsNow;
+            if (result.error) setReport(torrentErrorText(result.error));
+            else if (answer) setReport(t(crossSeedSearchNowKey(answer)));
+          }),
         onStopScripts: () =>
           void cancelPostProcessing({ jobId: id }).then((result) => {
             if (result.error) setReport(result.error.message);

@@ -4074,7 +4074,7 @@ mod tests {
             let plan = explain(&pool, &query).await;
             assert!(
                 plan.iter()
-                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                    .all(|step| !scans(step) && !step.contains("TEMP B-TREE")),
                 "{query}: {plan:?}"
             );
             if let Some(index) = index {
@@ -4229,7 +4229,7 @@ mod tests {
     async fn the_torrents_to_search_for_are_read_in_an_index() {
         use crate::torrents::model::CrossSeedSourceKind;
         use crate::torrents::search_sources::{
-            LAST_SEARCHES_SQL, never_searched_sql, search_again_sql, searchee_sql,
+            LAST_SEARCHES_SQL, due_on_sql, never_searched_sql, search_again_sql, searchee_sql,
         };
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("searched.db")).await;
@@ -4271,8 +4271,26 @@ mod tests {
             }
             assert!(
                 plan.iter()
-                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                    .all(|step| !scans(step) && !step.contains("TEMP B-TREE")),
                 "{query}: {plan:?}"
+            );
+        }
+        // What one job is searched for as is a step of a key, and each of the
+        // few sources is looked at for it.
+        let plan = explain(&pool, &due_on_sql().replace("{}", "7")).await;
+        for step in [
+            "SEARCH t USING INTEGER PRIMARY KEY",
+            "SEARCH j USING INTEGER PRIMARY KEY",
+        ] {
+            assert!(plan.iter().any(|found| found.contains(step)), "{plan:?}");
+        }
+        for table in ["t", "j", "s", "q"] {
+            let scan = format!("SCAN {table} ");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|step| format!("{step} ").starts_with(&scan)),
+                "{plan:?}"
             );
         }
         // Each of the few sources, and one step of an index for it.
@@ -4325,6 +4343,12 @@ mod tests {
             );
         }
         pool.close().await;
+    }
+
+    // Whether a step reads the whole of a table, but for the few categories
+    // left out of cross-seeding, which a query reads once.
+    fn scans(step: &str) -> bool {
+        step.contains("SCAN") && !step.starts_with("SCAN x")
     }
 
     async fn explain(pool: &sqlx::SqlitePool, query: &str) -> Vec<String> {
@@ -5804,13 +5828,14 @@ mod tests {
                AND tbl_name IN ('script_instances', 'script_instance_inputs',
                                 'script_instance_categories', 'feed_scripts', 'script_outputs')
              ORDER BY name";
-        // Without the webhooks migration 192 adds and the finished Usenet jobs
-        // of migration 202.
+        // Without the webhooks migration 192 adds, and the finished Usenet
+        // jobs and what is left out of migration 202.
         const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
                     || f.\"to\" || '|' || f.on_delete
              FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
              WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%'
-               AND m.name NOT LIKE 'cross_seed_usenet%' ORDER BY 1";
+               AND m.name NOT LIKE 'cross_seed_usenet%'
+               AND m.name NOT LIKE 'cross_seed_excluded%' ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

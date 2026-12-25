@@ -6,6 +6,7 @@ pub use weaver_server_settings::torrents::identity;
 pub use weaver_server_torrent_store::torrents::admission;
 pub use weaver_server_torrent_store::torrents::availability;
 pub use weaver_server_torrent_store::torrents::cross_seed;
+pub use weaver_server_torrent_store::torrents::exclusions;
 pub use weaver_server_torrent_store::torrents::file_index;
 pub use weaver_server_torrent_store::torrents::file_paths;
 pub use weaver_server_torrent_store::torrents::metrics;
@@ -47,6 +48,8 @@ pub const CLASS: crate::jobs::HeldClass =
 
 #[cfg(test)]
 mod cross_seed_tests;
+#[cfg(test)]
+mod exclusions_tests;
 #[cfg(test)]
 mod file_index_tests;
 #[cfg(test)]

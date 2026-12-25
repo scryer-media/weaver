@@ -592,7 +592,7 @@ async fn an_item_that_lacks_a_file_is_recorded_as_that() {
     fed.held.assert_nothing_added().await;
     put("/partly.torrent", 2_000);
     fed.poll().await;
-    fed.held.starts_with(999);
+    fed.held.starts_with(999).await;
     put("/waiting.torrent", 1_000);
     fed.poll().await;
     for (path, decision) in [
@@ -608,4 +608,71 @@ async fn an_item_that_lacks_a_file_is_recorded_as_that() {
     }
     service.stop().await;
     fed.held.assert_held_whole();
+}
+
+// In a dry run an item is fetched and its row says what would have been made
+// of it; nothing is, and it is not asked for again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_a_dry_run_would_add_is_recorded_as_that() {
+    let fed = Fed::new().await;
+    let service = &fed.held.rig.service;
+    let mut settings = service.settings();
+    settings.torrent.cross_seed_dry_run = true;
+    service.set_settings(settings).await;
+    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
+    fed.lists(&[("/a.torrent", Some(100_000))]);
+    for _ in 0..2 {
+        fed.poll().await;
+        assert_eq!(
+            fed.came_to("/a.torrent"),
+            (SnatchState::Fetched, Some(SnatchDecision::WouldAdd))
+        );
+    }
+    assert_eq!(fed.served.asked(), ["/a.torrent"]);
+    fed.held.assert_nothing_added().await;
+    service.stop().await;
+}
+
+// An item that failed is told of once, when its row says so: what it was
+// matched to and what asked for it, and no link of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_that_fails_is_told_of_once() {
+    use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+    use crate::post_processing::model::QueueEvent;
+
+    let fed = Fed::new().await;
+    let db = &fed.held.rig.db;
+    db.enable_queue_scripts_for_test(fed.held.rig.dir.path());
+    let [a, b] = content();
+    let mut other = a.clone();
+    other.fill(1);
+    let not_it = renamed(&other, &b, true, None);
+    let path = format!("/{PASSKEY}.torrent");
+    fed.served.put(&path, StatusCode::OK, not_it);
+    fed.served
+        .put("/b.torrent", StatusCode::OK, b"<html>".to_vec());
+    fed.lists(&[(&path, Some(100_000)), ("/b.torrent", Some(100_000))]);
+    for _ in 0..2 {
+        fed.poll().await;
+    }
+    db.admitted_so_far().await;
+    let failed = db.queued_script_events(QueueEvent::CrossSeedFailed);
+    let source = fed.held.source.0.to_string();
+    let mut said: Vec<_> = failed
+        .iter()
+        .map(|context| {
+            assert!(!format!("{context:?}").contains(PASSKEY));
+            ["ORIGIN", "OUTCOME", "SOURCE_ID"]
+                .map(|name| context.env[&format!("WEAVER_CROSS_SEED_{name}")].clone())
+        })
+        .collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            ["feed", "not_a_torrent", ""].map(str::to_owned),
+            ["feed", "not_proven", &source].map(str::to_owned),
+        ]
+    );
+    fed.held.rig.service.stop().await;
 }

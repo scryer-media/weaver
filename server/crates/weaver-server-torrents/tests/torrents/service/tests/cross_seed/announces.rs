@@ -790,7 +790,7 @@ async fn after_a_restart(links: Mount) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_private_partial_cross_seed_that_waits() {
     let held = Held::new().await;
-    held.starts_with(1_999);
+    held.starts_with(1_999).await;
     let service = &held.rig.service;
     let (url, mut heard) = hearing_tracker().await;
     let candidate = with_one_more("Waits", &lacking(), true, Some(&url));

@@ -53,7 +53,9 @@ Queue events: `NZB_ADDED` `NZB_DOWNLOADED` `NZB_DELETED` `NZB_MARKED`
 `FILE_DOWNLOADED` `URL_COMPLETED`; `TORRENT_ADDED` `TORRENT_DOWNLOADED`
 `TORRENT_DELETED` `TORRENT_MARKED`; `JOB_ADDED` `JOB_DOWNLOADED` `JOB_DELETED`
 (every job, beside the NZB or torrent event); `JOB_FINISHED` (every job, at its
-end); `SEEDING_FINISHED` `SEEDING_STOPPED`; `QUOTA_NORMAL` `QUOTA_TRICKLE`
+end); `SEEDING_FINISHED` `SEEDING_STOPPED`; `CROSS_SEED_ADDED` (beside its own
+`TORRENT_ADDED`) `CROSS_SEED_FAILED` (no job: one that was not proven, placed,
+admitted or fetched); `QUOTA_NORMAL` `QUOTA_TRICKLE`
 `QUOTA_STOPPED`; `ROUTE_DOWN` `ROUTE_UP`. `NZB_NAMED` is accepted but never
 raised.
 
@@ -193,7 +195,14 @@ Arguments (SABnzbd order): `1` final folder, `2` NZB file name, `3` job name,
   `WEAVER_JOB_STATUS` (`complete`, `partial`, `failed`), `WEAVER_JOB_STAGE`
   (`download`, `verify`, `repair`, `extract`, `move`, or empty),
   `WEAVER_JOB_MESSAGE`, `WEAVER_JOB_SIZE` (bytes), `WEAVER_JOB_DURATION`
-  (seconds). Quota and route events:
+  (seconds). `CROSS_SEED_ADDED`, `CROSS_SEED_FAILED`:
+  `WEAVER_CROSS_SEED_SOURCE_ID` (the job whose files it is of, empty when there
+  is none), `WEAVER_CROSS_SEED_SOURCE_KIND` (`torrent`, `usenet`),
+  `WEAVER_CROSS_SEED_ORIGIN` (`operator`, `feed`, `search`, `announce`),
+  `WEAVER_CROSS_SEED_OUTCOME` (`added`, `added_partly`, `added_waiting`; or
+  `not_proven`, `not_placed`, `path_taken`, `shared_piece`, `not_admitted`,
+  `fetch_failed`, `not_a_torrent`, `too_large`, `unreadable`).
+  `CROSS_SEED_ADDED` has no `WEAVER_TRACKER`. Quota and route events:
   `WEAVER_EGRESS_ID`, `WEAVER_QUOTA_DIRECTION`, `WEAVER_QUOTA_STATE`,
   `WEAVER_ROUTE_KIND`, `WEAVER_ROUTE_NAME`, `WEAVER_ROUTE_REASON`.
 - `SCAN`: `NZBNP_DIRECTORY FILENAME NZBNAME URL CATEGORY PRIORITY TOP PAUSED

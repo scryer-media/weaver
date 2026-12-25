@@ -1666,7 +1666,8 @@ async fn what_a_job_has_for_a_cross_seed_goes_with_its_history_row() {
         .await
         .unwrap();
     assert_eq!(rows(), [1, 2, 0]);
-    let held = |name: &str| db.usenet_job_titled(name, Some(1_000)).unwrap();
+    let about = |size| crate::torrents::file_index::SizeLeeway::ROUNDED.about(size);
+    let held = |name: &str| db.usenet_job_titled(name, Some(about(1_000))).unwrap();
     assert!(!held("Tool 1.2"));
     searched(1);
     finish(Some(&[("b/tool-1.2.iso", 600), ("a.txt", 400)]))
@@ -1682,9 +1683,16 @@ async fn what_a_job_has_for_a_cross_seed_goes_with_its_history_row() {
         [("a.txt", 400), ("b/tool-1.2.iso", 600)]
     );
     assert!(held("Tool 1.2") && !held("Other 3.4"));
-    assert!(!db.usenet_job_titled("Tool 1.2", Some(2_000)).unwrap());
+    assert!(
+        !db.usenet_job_titled("Tool 1.2", Some(about(2_000)))
+            .unwrap()
+    );
     for (size, there) in [(1_000, true), (1_015, true), (1_100, false)] {
-        assert_eq!(db.holds_usenet_job_of_about(size).unwrap(), there, "{size}");
+        assert_eq!(
+            db.holds_usenet_job_of_about(about(size)).unwrap(),
+            there,
+            "{size}"
+        );
     }
 
     let renamed = JobUpdate {

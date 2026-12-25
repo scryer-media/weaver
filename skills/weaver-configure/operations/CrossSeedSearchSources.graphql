@@ -24,6 +24,10 @@ query CrossSeedSearchSources {
   }
   settings {
     torrent {
+      crossSeedMatch
+      crossSeedPartialMaxMissingPercent
+      crossSeedPartialMaxMissingBytes
+      crossSeedDryRun
       crossSeedFullCheck
       crossSeedUsenetJobs
       crossSeedSearch

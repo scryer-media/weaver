@@ -10,7 +10,7 @@
 // searched for, and a result's link or guid may hold a passkey: no text here
 // carries any of them, nor anything a source or a transport says of one.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -34,7 +34,6 @@ use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{
     FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
 };
-use crate::torrents::file_index::is_about;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
     AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
@@ -80,6 +79,23 @@ const STORE_WAIT_SECS: i64 = 60;
 const PAGE: usize = 50;
 // Ended downloads held for one source; a sweep finds the others.
 const FINISHED_HELD: usize = 1024;
+
+/// What came of asking that the sources be searched now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchNow {
+    /// The next sweep of the sources begins, or one is under way.
+    Started,
+    /// Searching is off.
+    Off,
+    /// Torrents take no new ones.
+    TorrentsOff,
+    /// No source is enabled.
+    NoSource,
+    /// The job asked for is none that is searched for.
+    NotSearchedFor,
+    /// It was searched for lately, or for long enough, on every source.
+    NotDue,
+}
 
 /// Why a source gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,11 +503,18 @@ struct Lane {
     // The search whose results are not all fetched yet.
     under: Option<Under>,
     sweep: Option<Sweep>,
+    // The operator asked for a sweep before it is due.
+    sweep_now: bool,
+    // Those the operator asked for, searched for before a sweep's others.
+    asked_for: VecDeque<Subject>,
     // Searches that failed in a row.
     failures: u32,
     // Why no search can be made, and when one is tried again.
     stalled: Option<(SearchSourceFault, i64)>,
 }
+
+// What a sweep may search for.
+type Subject = (CrossSeedSourceKind, JobId);
 
 // A search that was answered, and the results still to fetch from the
 // source itself. Its links are held here and nowhere else: a restart
@@ -544,6 +567,19 @@ enum Of {
 }
 
 impl Lane {
+    // A sweep begins as soon as the source may be asked, if none is under way
+    // that may still ask it something, and `first` goes before its others.
+    fn sweep_now(&mut self, first: Option<Subject>) {
+        self.sweep_now = self.sweep.as_ref().is_none_or(|sweep| sweep.left == 0);
+        if let Some(first) = first
+            && self.asked_for.len() < FINISHED_HELD
+            && !self.asked_for.contains(&first)
+        {
+            self.asked_for.push_back(first);
+        }
+        self.rung.notify_one();
+    }
+
     // `searchee` is searched for again before any other of its kind.
     fn put_back(&mut self, searchee: Searchee, from: Of) {
         match from {
@@ -606,6 +642,57 @@ impl RssService {
         self.inner.searching.changed.send_replace(());
     }
 
+    /// Has the sources searched now, `job_id` before others: a sweep of each
+    /// begins as soon as it may be asked something, and what was searched for
+    /// lately is not again. It is asked of the searches, and not waited for.
+    pub async fn search_cross_seeds_now(
+        &self,
+        job_id: Option<JobId>,
+    ) -> Result<SearchNow, StateError> {
+        let settings = self.inner.config.read().await.torrent.clone();
+        if !settings.cross_seed_search {
+            return Ok(SearchNow::Off);
+        }
+        if !self.torrents_take_new() {
+            return Ok(SearchNow::TorrentsOff);
+        }
+        let mut ids: BTreeSet<_> = self
+            .searched_sources()
+            .await?
+            .iter()
+            .map(|source| source.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(SearchNow::NoSource);
+        }
+        let first = match job_id {
+            None => None,
+            Some(job_id) => {
+                let since = again(self.now());
+                let due = self
+                    .ask(move |db| db.cross_seed_search_due_on(job_id, since))
+                    .await?;
+                let due = due.filter(|due| match due.kind {
+                    CrossSeedSourceKind::Torrent => true,
+                    CrossSeedSourceKind::Usenet => settings.cross_seeds_usenet_jobs(),
+                });
+                let Some(due) = due else {
+                    return Ok(SearchNow::NotSearchedFor);
+                };
+                ids.retain(|id| due.sources.contains(id));
+                if ids.is_empty() {
+                    return Ok(SearchNow::NotDue);
+                }
+                Some((due.kind, job_id))
+            }
+        };
+        let mut lanes = self.inner.searching.lanes();
+        for (_, lane) in lanes.iter_mut().filter(|(id, _)| ids.contains(id)) {
+            lane.sweep_now(first);
+        }
+        Ok(SearchNow::Started)
+    }
+
     // Searches the sources while that is enabled, there is one enabled and
     // torrents take new ones. Else it waits for one of those to change, with
     // no timer.
@@ -620,7 +707,8 @@ impl RssService {
             }
             let sources = match self.searched_sources().await {
                 Ok(sources) => sources,
-                Err(_) => {
+                Err(error) => {
+                    tracing::warn!(%error, "the search sources could not be read");
                     tokio::select! {
                         _ = changed.changed() => {}
                         () = tokio::time::sleep(secs(STORE_WAIT_SECS)) => {}
@@ -675,7 +763,7 @@ impl RssService {
 
     // The sources to search now, each with a lane: none while searching is
     // off, and then none is read.
-    pub(super) async fn searched_sources(&self) -> Result<Vec<SearchSource>, SearchSourceFault> {
+    pub(super) async fn searched_sources(&self) -> Result<Vec<SearchSource>, StateError> {
         let enabled = self.inner.config.read().await.torrent.cross_seed_search;
         if !enabled || !self.torrents_take_new() {
             return Ok(Vec::new());
@@ -824,12 +912,16 @@ impl RssService {
             let stalled = lane.stalled.map(|(_, until)| until);
             let ready = [closed_until, stalled, snoozed_until];
             let ready = ready.into_iter().flatten().max().unwrap_or(now);
-            let waits = !lane.finished.is_empty() || lane.sweep.is_some() || lane.under.is_some();
-            (ready, waits)
+            let waits = !lane.finished.is_empty()
+                || lane.sweep.is_some()
+                || lane.sweep_now
+                || lane.under.is_some();
+            (ready, waits, lane.sweep_now)
         });
-        let Some((ready, waits)) = ready else {
+        let Some((ready, waits, sweep_now)) = ready else {
             return Step::Wait(None);
         };
+        let sweep_at = if sweep_now { now } else { sweep_at };
         if now < ready {
             return Step::Wait(Some(if waits { ready } else { ready.max(sweep_at) }));
         }
@@ -838,7 +930,7 @@ impl RssService {
             Err(until) => return Step::Wait(Some(until)),
         };
         // One that is of no use now is dropped, and is searched for again.
-        let usenet = self.seeds_usenet_jobs().await;
+        let usenet = self.cross_seed_sources().await.usenet;
         if let Some(under) = searching
             .lane(id, |lane| lane.under.take())
             .flatten()
@@ -849,6 +941,10 @@ impl RssService {
         }
         let (searchee, from) = match self.next_searchee(source, usenet, now, sweep_at).await {
             Ok(Some(next)) => next,
+            // Asked for as the one under way ended.
+            Ok(None) if searching.lane(id, |lane| lane.sweep_now) == Some(true) => {
+                return Step::Asked;
+            }
             Ok(None) => {
                 return Step::Wait(Some(if now < sweep_at {
                     sweep_at
@@ -930,8 +1026,8 @@ impl RssService {
     }
 
     // The next to search for on source `id`: a torrent whose download ended,
-    // then one of the sweep, which begins once it is due and is of finished
-    // Usenet jobs too with `usenet`.
+    // then one of the sweep, which begins once it is due, with those the
+    // operator asked for, and is of finished Usenet jobs too with `usenet`.
     async fn next_searchee(
         &self,
         source: &SearchSource,
@@ -962,6 +1058,7 @@ impl RssService {
                 .await?;
             searching.lane(id, |lane| {
                 lane.failures = 0;
+                lane.sweep_now = false;
                 lane.sweep = Some(Sweep {
                     left: SWEEP_SEARCHEES,
                     phase: Phase::Never(None),
@@ -971,14 +1068,12 @@ impl RssService {
         }
         loop {
             let next = searching.lane(id, |lane| {
-                let sweep = lane.sweep.as_mut()?;
+                let sweep = lane.sweep.as_ref()?;
                 if sweep.left == 0 {
                     return None;
                 }
-                Some((
-                    sweep.page.front().map(|next| (next.kind, next.job_id)),
-                    sweep.phase,
-                ))
+                let paged = sweep.page.front().map(|next| (next.kind, next.job_id));
+                Some((lane.asked_for.front().copied().or(paged), sweep.phase))
             });
             match next.flatten() {
                 Some((Some((kind, job_id)), _)) => {
@@ -990,7 +1085,11 @@ impl RssService {
                     };
                     searching.lane(id, |lane| {
                         if let Some(sweep) = &mut lane.sweep {
-                            sweep.page.pop_front();
+                            if lane.asked_for.front() == Some(&(kind, job_id)) {
+                                lane.asked_for.pop_front();
+                            } else {
+                                sweep.page.pop_front();
+                            }
                             sweep.left -= usize::from(searchee.is_some());
                         }
                     });
@@ -1264,6 +1363,7 @@ impl RssService {
     ) -> Result<(Vec<Wanted>, All), SearchSourceFault> {
         let now = self.now();
         let fetched = self.inner.held.clone();
+        let leeway = self.cross_seed_sources().await.leeway;
         Ok(self
             .ask(move |db| {
                 let mut seen = HashSet::new();
@@ -1273,7 +1373,7 @@ impl RssService {
                         let (url, size) = fetchable(&result.item).ok()?;
                         let url = Url::parse(url).ok()?;
                         let guid = guid_hash(&result.item.item_id);
-                        (is_about(total, size) && seen.insert(guid)).then_some((
+                        (leeway.about(size).is_of(total) && seen.insert(guid)).then_some((
                             guid,
                             result.hash,
                             url,

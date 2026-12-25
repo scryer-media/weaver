@@ -1,0 +1,10 @@
+# Read. The categories and tags left out of cross-seeding.
+# A torrent in one of them, and a finished Usenet job in one of the categories,
+# is no source of a cross-seed and is not searched for. categoryIds:
+# ListCategories names them. Scope: READ.
+query CrossSeedExclusions {
+  crossSeedExclusions {
+    categoryIds
+    tags
+  }
+}

@@ -117,6 +117,7 @@ impl ClassIntake for Torrents {
         Ok(CrossSeedAnswer {
             hashes: None,
             came: CrossSeedCame::Refused(SnatchDecision::NothingAlike),
+            source: None,
             reached,
         })
     }

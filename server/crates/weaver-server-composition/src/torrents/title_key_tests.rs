@@ -4,7 +4,7 @@
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
 
-use super::file_index::TorrentFileIndexQueries;
+use super::file_index::{SizeLeeway, TorrentFileIndexQueries};
 use super::file_index_tests::{execute, on_each_engine, v1};
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::test_fixture::torrent;
@@ -34,6 +34,7 @@ fn complete(db: &Database) {
 }
 
 fn titled(db: &Database, name: &str, size: Option<u64>) -> Vec<u64> {
+    let size = size.map(|size| SizeLeeway::ROUNDED.about(size));
     let found = db.torrents_titled(name, size, 10).unwrap();
     found.into_iter().map(|job_id| job_id.0).collect()
 }
@@ -109,7 +110,10 @@ async fn a_complete_torrent_is_found_by_the_letters_and_digits_of_its_name() {
 async fn an_unfinished_torrent_is_told_from_none() {
     on_each_engine("title_key_unfinished", |db| {
         add_of(db, 1, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
-        let held = |name, size| db.unfinished_torrent_titled(name, size).unwrap();
+        let held = |name, size: Option<u64>| {
+            let size = size.map(|size| SizeLeeway::ROUNDED.about(size));
+            db.unfinished_torrent_titled(name, size).unwrap()
+        };
         for name in ["Some Tool Live", "some.tool.live.iso"] {
             assert!(held(name, None) && held(name, Some(700)), "{name}");
         }

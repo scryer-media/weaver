@@ -8,7 +8,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_net::servers::model::DownloadLimitsFault;
 use weaver_torrent::SslIdentityFault;
 
-use super::model::{ArchivePasswords, TrackerRule};
+use super::model::{ArchivePasswords, TorrentConfig, TrackerRule};
 use crate::watch_folder::WatchFolderFault;
 
 // Text as the operator or a tracker typed it where a host or a word belongs.
@@ -134,6 +134,16 @@ pub enum TorrentSettingsFault {
     IncompleteDir,
     #[error("torrent.banned_ips: {0} is not an address, a range or a subnet")]
     BannedEntry(String),
+    #[error(
+        "torrent.cross_seed_partial_max_missing_percent must be at most {}",
+        TorrentConfig::MOST_PARTIAL_MISSING_PERCENT
+    )]
+    PartialMissingPercent,
+    #[error(
+        "torrent.cross_seed_partial_max_missing_bytes must be at most {}",
+        TorrentConfig::MOST_PARTIAL_MISSING_BYTES
+    )]
+    PartialMissingBytes,
 }
 
 // One thing wrong with the configuration. A server is named by its place and
@@ -225,6 +235,14 @@ mod tests {
             (
                 TorrentSettingsFault::BannedEntry("x".into()).into(),
                 "torrent.banned_ips: x is not an address, a range or a subnet",
+            ),
+            (
+                TorrentSettingsFault::PartialMissingPercent.into(),
+                "torrent.cross_seed_partial_max_missing_percent must be at most 10",
+            ),
+            (
+                TorrentSettingsFault::PartialMissingBytes.into(),
+                "torrent.cross_seed_partial_max_missing_bytes must be at most 1073741824",
             ),
         ] {
             assert_eq!(fault.to_string(), words);

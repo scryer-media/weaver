@@ -19,7 +19,7 @@ use crate::pipeline::queue::Queue;
 use crate::proxies::ProxyRuntime;
 use crate::settings::SeedingPolicy;
 use crate::torrents::cross_seed::Reached;
-use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::snatches::{SnatchDecision, SnatchKey};
 use tokio::sync::{broadcast, watch};
 use weaver_server_base::jobs::ids::JobId;
@@ -262,6 +262,8 @@ pub struct CrossSeedAnswer {
     /// The torrent's, once its metainfo is read.
     pub hashes: Option<InfoHashes>,
     pub came: CrossSeedCame,
+    /// What a refusal is of, where it is of one job here.
+    pub source: Option<(CrossSeedSourceKind, JobId)>,
     /// What need not be read again when it is handed over again.
     pub reached: Reached,
 }
@@ -270,6 +272,8 @@ pub struct CrossSeedAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CrossSeedCame {
     Made(CrossSeedMade),
+    /// A dry run: it would be one, and nothing was placed or added.
+    Would(SnatchDecision),
     /// It is no cross-seed, whenever it is asked for.
     Refused(SnatchDecision),
     /// Nothing is decided of it yet, for `cause`: another look may be, once
