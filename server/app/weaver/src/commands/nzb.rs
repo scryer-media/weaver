@@ -38,7 +38,7 @@ enum ReportFault {
     Answer {
         endpoint: String,
         status: reqwest::StatusCode,
-        error: reqwest::Error,
+        error: AnswerFault,
     },
     // The server's own words, one per GraphQL error.
     Server(Vec<String>),
@@ -48,6 +48,22 @@ enum ReportFault {
     NotAnNzb(weaver_nzb::NzbError),
     // The report itself could not be written.
     Unwritable(weaver_json::JsonError),
+}
+
+// Why the server's answer could not be read.
+#[derive(Debug)]
+enum AnswerFault {
+    Unread(reqwest::Error),
+    NotJson(weaver_json::JsonError),
+}
+
+impl std::fmt::Display for AnswerFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(error) => write!(f, "{error}"),
+            Self::NotJson(error) => write!(f, "error decoding response body: {error}"),
+        }
+    }
 }
 
 impl std::fmt::Display for ReportFault {
@@ -148,12 +164,15 @@ async fn fetch_job_report(
     json: bool,
 ) -> Result<String, ReportFault> {
     let endpoint = graphql_endpoint(base);
+    let body = weaver_json::to_vec(&weaver_json::json!({
+        "query": JOB_REPORT_QUERY,
+        "variables": { "jobId": job_id },
+    }))
+    .map_err(ReportFault::Unwritable)?;
     let mut request = reqwest::Client::new()
         .post(&endpoint)
-        .json(&serde_json::json!({
-            "query": JOB_REPORT_QUERY,
-            "variables": { "jobId": job_id },
-        }));
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
     if let Some(key) = api_key {
         request = request.bearer_auth(key);
     }
@@ -165,7 +184,11 @@ async fn fetch_job_report(
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(ReportFault::Refused { endpoint, status });
     }
-    let body: serde_json::Value = response.json().await.map_err(|error| ReportFault::Answer {
+    let body = match response.bytes().await {
+        Ok(bytes) => weaver_json::from_slice(&bytes).map_err(AnswerFault::NotJson),
+        Err(error) => Err(AnswerFault::Unread(error)),
+    }
+    .map_err(|error| ReportFault::Answer {
         endpoint,
         status,
         error,
@@ -174,7 +197,7 @@ async fn fetch_job_report(
 }
 
 // The report out of a GraphQL response, or the server's errors.
-fn report_from_response(body: &serde_json::Value, json: bool) -> Result<String, ReportFault> {
+fn report_from_response(body: &weaver_json::Value, json: bool) -> Result<String, ReportFault> {
     if let Some(errors) = body["errors"]
         .as_array()
         .filter(|errors| !errors.is_empty())
@@ -374,12 +397,12 @@ mod tests {
 
     #[test]
     fn a_response_gives_the_report_or_the_server_errors() {
-        let body = serde_json::json!({
+        let body = weaver_json::json!({
             "data": { "jobSupportReport": { "text": "report text\n", "json": "{}" } }
         });
         assert_eq!(report_from_response(&body, false).unwrap(), "report text");
         assert_eq!(report_from_response(&body, true).unwrap(), "{}");
-        let body = serde_json::json!({
+        let body = weaver_json::json!({
             "data": null,
             "errors": [{ "message": "job 9 not found" }]
         });
@@ -387,7 +410,7 @@ mod tests {
             report_from_response(&body, false).unwrap_err().to_string(),
             "job 9 not found"
         );
-        assert!(report_from_response(&serde_json::json!({}), false).is_err());
+        assert!(report_from_response(&weaver_json::json!({}), false).is_err());
     }
 
     // A one-route server stands in for weaver: the request must carry the
