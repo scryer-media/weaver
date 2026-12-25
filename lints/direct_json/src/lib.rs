@@ -46,8 +46,8 @@ dylint_linting::declare_late_lint! {
     "JSON read or written with `serde_json` directly"
 }
 
-const MESSAGE: &str = "this reads or writes JSON with `serde_json` directly; use `weaver_json`'s \
-                       function of the same name";
+const MESSAGE: &str = "this reads or writes JSON with `serde_json` directly; read and write \
+                       through `weaver_json`";
 
 // The crates that may: the module that owns JSON, and developer tooling.
 const EXEMPT_CRATES: [&str; 2] = ["weaver_json", "xtask"];
