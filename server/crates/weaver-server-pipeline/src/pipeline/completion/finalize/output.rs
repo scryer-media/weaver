@@ -26,7 +26,7 @@ use crate::runtime::{file_cache, fs as runtime_fs};
 use weaver_server_disk::runtime::fs::{
     PlacedBy, Placement, Placing, Refusal, StepsRefused, place_for_delivery,
 };
-use weaver_server_disk::store::{Cause, Disk, DiskError, Location, OpenMode, Stat, Synced};
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location, OpenMode, Stat};
 
 // How many entries of a final move each step placed: a folder renamed whole
 // is one, and a folder copied is each file in it.
@@ -400,25 +400,6 @@ fn clear_unfinished_copy(dst: &Location) -> std::io::Result<()> {
     }
 }
 
-// The bytes of `copy` are on the disk, where the filesystem or the share can
-// say so.
-fn sync_copy(copy: &Location) -> std::io::Result<Synced> {
-    match Disk::local().sync_blocking(copy) {
-        // A share whose server gives no flush.
-        Err(error) if error.cause() == Cause::Unsupported => Ok(Synced::Unconfirmed),
-        // Windows and a share sync only through a handle that may write,
-        // which a copy that took a read-only mode from its source does not
-        // give.
-        Err(error)
-            if error.cause() == Cause::Permission
-                && (cfg!(windows) || copy.share_key().is_some()) =>
-        {
-            Ok(Synced::Unconfirmed)
-        }
-        synced => Ok(synced?),
-    }
-}
-
 // Why a whole copy was not given its name. What making a file of that name
 // was answered says it, where one was tried: a filesystem with no links
 // answers a link the same whatever the name.
@@ -451,7 +432,7 @@ fn copy_file_whole(
     let copy = unfinished_copy(dst)?;
     // A copy that fails removes what it wrote.
     file_cache::copy_large_file_with_progress(src, &copy, on_copied)?;
-    let placed = sync_copy(&copy)
+    let placed = runtime_fs::sync_copy(&copy)
         .and_then(|synced| {
             synced.noted(&copy);
             runtime_fs::place_no_overwrite(&copy, dst)
