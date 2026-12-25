@@ -69,6 +69,7 @@ const CRATES: &[(&str, usize)] = &[
     ("server/crates/weaver-server-torrents", 0),
     ("server/crates/weaver-server-webhook-message", 0),
     ("server/crates/weaver-server-webhooks", 0),
+    ("shared/crates/weaver-json", 0),
     ("shared/crates/weaver-log-throttle", 0),
     ("shared/crates/weaver-model", 0),
 ];
