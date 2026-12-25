@@ -2797,7 +2797,7 @@ impl Closing {
 fn load_slots(db: &Database) -> Result<BTreeMap<String, u16>, StateError> {
     Ok(db
         .get_setting(SLOTS_KEY)?
-        .and_then(|value| serde_json::from_str(&value).ok())
+        .and_then(|value| weaver_json::from_str(&value).ok())
         .unwrap_or_default())
 }
 

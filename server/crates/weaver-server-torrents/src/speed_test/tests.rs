@@ -150,7 +150,7 @@ async fn add_server_with_login(
     tls_ca: Option<&std::path::Path>,
     login: Option<(&str, &str)>,
 ) -> u32 {
-    let server: crate::servers::ServerConfig = serde_json::from_value(serde_json::json!({
+    let server: crate::servers::ServerConfig = weaver_json::from_value(weaver_json::json!({
         "id": 1,
         "host": "127.0.0.1",
         "port": nntp.addr.port(),
@@ -159,7 +159,7 @@ async fn add_server_with_login(
         "password": login.map(|(_, password)| password),
         "connections": 2,
         "active": true,
-        "tls_ca_cert": tls_ca,
+        "tls_ca_cert": tls_ca.map(|path| path.to_str().unwrap()),
     }))
     .unwrap();
     rig.config.write().await.servers.push(server);

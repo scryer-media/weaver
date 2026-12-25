@@ -1190,7 +1190,7 @@ fn each_seeding_term_resolves_over_the_levels_on_its_own() {
 
     // Kept before: every policy then carried its mode and action.
     record.policy_override = SeedingPolicy::kept(Some(
-        serde_json::from_str(r#"{"ratio_goal":2.0,"mode":"any","action":"stop"}"#).unwrap(),
+        weaver_json::from_str(r#"{"ratio_goal":2.0,"mode":"any","action":"stop"}"#).unwrap(),
     ));
     let (seeding, levels) = settings.seeding(&record, Some(&rule));
     assert_eq!(
