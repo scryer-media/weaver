@@ -11,6 +11,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite};
 use super::database::HistoryDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::stored_json::from_stored;
 
 const HISTORY_DELETE_KIND: &str = "history_delete";
 // Archiving an entry, which removes its files and keeps the entry: the same
@@ -502,7 +503,7 @@ fn payload_json(
 }
 
 fn parse_payload(raw: &str) -> Result<HistoryDeleteOperationPayload, StateError> {
-    serde_json::from_str(raw).map_err(db_err)
+    from_stored(raw).map_err(db_err)
 }
 
 async fn count_existing_history_rows(tx: &mut SqlTx<'_>, ids: &[u64]) -> Result<usize, StateError> {
