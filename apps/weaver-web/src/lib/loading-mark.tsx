@@ -2,11 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState } from "react";
-import bloom from "@/assets/loaders/bloom-white-160.webp";
-import shuttle from "@/assets/loaders/shuttle-white-160.webp";
-import threads from "@/assets/loaders/threads-white-160.webp";
-import trace from "@/assets/loaders/trace-white-160.webp";
-import loadingMarkStill from "@/assets/weaver-loading-still.webp";
+import bloom from "@/assets/loaders/bloom-160.webp";
+import shuttle from "@/assets/loaders/shuttle-160.webp";
+import loadingMarkStill from "@/assets/loaders/still-160.webp";
+import threads from "@/assets/loaders/threads-160.webp";
+import trace from "@/assets/loaders/trace-160.webp";
 import { cn } from "@/lib/utils";
 
 const loadingMarks = [bloom, shuttle, threads, trace];
@@ -39,8 +39,6 @@ export function LoadingMark({
       <source
         media="(prefers-reduced-motion: reduce)"
         srcSet={loadingMarkStill}
-        width={304}
-        height={209}
       />
       <img
         src={loadingMark}
