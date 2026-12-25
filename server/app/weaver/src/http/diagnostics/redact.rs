@@ -68,21 +68,21 @@ pub(super) fn is_sensitive_config_key(key: &str) -> bool {
 // A redacted key keeps its key and its null-ness: a field that was absent
 // stays absent and a field that was `null` stays `null`, so the shape of the
 // payload still tells a reader whether the credential was configured at all.
-pub(super) fn redact_json(value: &mut serde_json::Value, is_sensitive: fn(&str) -> bool) {
+pub(super) fn redact_json(value: &mut weaver_json::Value, is_sensitive: fn(&str) -> bool) {
     match value {
-        serde_json::Value::Object(map) => {
+        weaver_json::Value::Object(map) => {
             for (key, child) in map.iter_mut() {
                 if child.is_null() {
                     continue;
                 }
                 if is_sensitive(key) {
-                    *child = serde_json::Value::String(REDACTED.to_string());
+                    *child = weaver_json::Value::String(REDACTED.to_string());
                 } else {
                     redact_json(child, is_sensitive);
                 }
             }
         }
-        serde_json::Value::Array(items) => {
+        weaver_json::Value::Array(items) => {
             for item in items.iter_mut() {
                 redact_json(item, is_sensitive);
             }
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn json_redaction_replaces_nested_and_array_values() {
-        let mut value = serde_json::json!({
+        let mut value = weaver_json::json!({
             "servers": [
                 {
                     "host": "news.example.invalid",
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn json_redaction_leaves_absent_credentials_absent() {
-        let mut value = serde_json::json!({ "password": null, "host": "news.example.invalid" });
+        let mut value = weaver_json::json!({ "password": null, "host": "news.example.invalid" });
         redact_json(&mut value, is_sensitive_json_key);
         assert!(value["password"].is_null());
     }

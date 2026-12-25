@@ -37,6 +37,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::http::json_response::JsonResponse;
 use weaver_server_core::schema_upgrade::{self, SchemaUpgrade};
 use weaver_server_core::security::{
     DEFAULT_HTTP_BIND_ADDRESS, ENV_HTTP_BIND_ADDRESS, SETTING_HTTP_BIND_ADDRESS,
@@ -237,16 +238,16 @@ fn splash_resource(state: &SplashState, resource: &str) -> Response {
     match resource {
         "/status" => {
             let body = match *state.progress.borrow() {
-                SchemaUpgrade::BackingUp => serde_json::json!({ "state": "backing_up" }),
-                SchemaUpgrade::Running { applied, total } => serde_json::json!({
+                SchemaUpgrade::BackingUp => weaver_json::json!({ "state": "backing_up" }),
+                SchemaUpgrade::Running { applied, total } => weaver_json::json!({
                     "state": "upgrading",
                     "applied": applied,
                     "total": total,
                 }),
                 // The migrations are in and the rest of startup is running.
-                SchemaUpgrade::Idle => serde_json::json!({ "state": "starting" }),
+                SchemaUpgrade::Idle => weaver_json::json!({ "state": "starting" }),
             };
-            axum::Json(body).into_response()
+            JsonResponse(body).into_response()
         }
         "/mark.webp" => asset(&state.mark, "image/webp"),
         "/mark-still.webp" => asset(&state.mark_still, "image/webp"),
@@ -284,7 +285,7 @@ fn render_page(base_url: &str) -> String {
         .replace('>', "&gt;");
     // `</` cannot end the script early once the slash is escaped.
     let script_string = |value: &str| {
-        serde_json::to_string(value)
+        weaver_json::to_string(value)
             .unwrap_or_else(|_| "\"\"".to_string())
             .replace("</", "<\\/")
     };
@@ -543,6 +544,7 @@ mod tests {
 
         let (status, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
         assert_eq!(status, StatusCode::OK);
+        crate::http::json_response::tests::written_as_before(body.as_bytes());
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             body,
@@ -587,6 +589,7 @@ mod tests {
             total: 2,
         });
         let (_, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
+        crate::http::json_response::tests::written_as_before(body.as_bytes());
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["state"], "upgrading");
     }

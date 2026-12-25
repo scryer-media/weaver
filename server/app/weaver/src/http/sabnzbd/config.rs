@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use axum::response::Response;
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_core::settings::model::Config;
 use weaver_server_disk::store::Location;
 
@@ -90,22 +90,22 @@ fn categories_section(config: &Config) -> Value {
         .collect()
 }
 
-fn sections(config: &Config) -> Map<String, Value> {
+fn sections(config: &Config) -> Map {
     let mut sections = defaults().clone();
     if let Some(Value::Object(misc)) = sections.get_mut("misc") {
-        misc.insert("complete_dir".into(), json!(config.complete_dir()));
-        misc.insert("download_dir".into(), json!(config.intermediate_dir()));
+        misc.insert("complete_dir", json!(config.complete_dir()));
+        misc.insert("download_dir", json!(config.intermediate_dir()));
     }
-    sections.insert("categories".into(), categories_section(config));
+    sections.insert("categories", categories_section(config));
     // A list, always empty: no server is shown, so none of its login is.
     for section in ["servers", "rss", "sorters", "indexers"] {
-        sections.insert(section.into(), json!([]));
+        sections.insert(section, json!([]));
     }
     sections
 }
 
 // One section, and one setting or named entry of it, when they are asked for.
-fn narrowed(mut sections: Map<String, Value>, section: &str, keyword: Option<&str>) -> Value {
+fn narrowed(mut sections: Map, section: &str, keyword: Option<&str>) -> Value {
     let Some(found) = sections.remove(section) else {
         return json!({});
     };

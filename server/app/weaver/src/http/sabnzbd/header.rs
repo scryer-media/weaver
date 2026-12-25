@@ -3,14 +3,14 @@
 
 //! The figures the queue and the full status both begin with.
 
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_core::operations::{Capacity, CapacityReader};
 
 use super::SabnzbdFacadeContext;
 use super::format::{gib, now_secs, to_units};
 
 pub(super) struct Header {
-    pub(super) fields: Map<String, Value>,
+    pub(super) fields: Map,
     // Nothing is downloaded, by a pause or by a limit of nothing.
     pub(super) paused: bool,
     // Bytes a second.

@@ -85,7 +85,7 @@ pub(super) enum FieldFault {
     Refused(Vec<String>),
     NotRepresentable {
         field: String,
-        error: serde_json::Error,
+        error: weaver_json::JsonError,
     },
 }
 
@@ -281,7 +281,7 @@ pub(super) async fn run_root_field(
     identity: CallerIdentity,
     field: &str,
     arguments: Option<&str>,
-) -> Result<(serde_json::Value, Vec<String>), FieldFault> {
+) -> Result<(weaver_json::Value, Vec<String>), FieldFault> {
     let query = root_query(shape, field, arguments)?;
     // A bundle is read by people other than the admin who made it: no
     // job's RSS link or id goes into it, and no part of a rule's text.
@@ -305,11 +305,11 @@ pub(super) async fn run_root_field(
     }
 
     let data =
-        serde_json::to_value(&response.data).map_err(|error| FieldFault::NotRepresentable {
+        weaver_json::to_value(&response.data).map_err(|error| FieldFault::NotRepresentable {
             field: field.to_owned(),
             error,
         })?;
-    let value = data.get(field).cloned().unwrap_or(serde_json::Value::Null);
+    let value = data.get(field).cloned().unwrap_or(weaver_json::Value::Null);
     Ok((value, errors))
 }
 

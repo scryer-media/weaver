@@ -251,14 +251,14 @@ impl PendingOpens {
 /// `parseOpenMessage` reads.
 pub(crate) fn open_message_json(item: &OpenedItem) -> String {
     let entry = match item {
-        OpenedItem::File { name, bytes } => serde_json::json!({
+        OpenedItem::File { name, bytes } => weaver_json::json!({
             "kind": "file",
             "name": name,
             "base64": BASE64_STANDARD.encode(bytes),
         }),
-        OpenedItem::Magnet(link) => serde_json::json!({ "kind": "link", "uri": link }),
+        OpenedItem::Magnet(link) => weaver_json::json!({ "kind": "link", "uri": link }),
     };
-    serde_json::json!({ "type": "open", "items": [entry] }).to_string()
+    weaver_json::json!({ "type": "open", "items": [entry] }).to_string()
 }
 
 /// What the page asks of the tray.
@@ -579,6 +579,7 @@ mod tests {
             bytes: b"<nzb/>".to_vec(),
         });
         let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message, value.to_string());
         assert_eq!(value["type"], "open");
         let items = value["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
@@ -591,6 +592,7 @@ mod tests {
 
         let message = open_message_json(&OpenedItem::Magnet(MAGNET.to_string()));
         let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message, value.to_string());
         assert_eq!(
             value,
             serde_json::json!({

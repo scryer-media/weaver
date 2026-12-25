@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use weaver_server_core::auth::passkeys::PublicKeyCredential;
 use weaver_server_core::auth::{
     CachedLoginAuth, PasskeyError, PasskeyRefusal, Passkeys, SignInMethod,
@@ -25,6 +25,7 @@ use super::auth::{
     LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, login_client_id,
     open_browser_session, signed_in_answer,
 };
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 // An assertion is a few kilobytes at most.
@@ -176,6 +177,13 @@ fn admit(
     })
 }
 
+// What the page needs to ask the browser for a passkey.
+#[derive(Serialize)]
+struct StartAnswer<'a, Options> {
+    ceremony: &'a str,
+    options: &'a Options,
+}
+
 pub(super) async fn start_handler(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(request_auth): Extension<RequestAuthContext>,
@@ -186,10 +194,10 @@ pub(super) async fn start_handler(
     let started = admit(&request_auth, &limiter, peer, &headers)
         .and_then(|admitted| Ok(passkeys.start_sign_in(&admitted.origin)?));
     no_store(match started {
-        Ok(started) => Json(serde_json::json!({
-            "ceremony": started.ceremony.expose(),
-            "options": started.options,
-        }))
+        Ok(started) => JsonResponse(StartAnswer {
+            ceremony: started.ceremony.expose(),
+            options: &started.options,
+        })
         .into_response(),
         Err(refusal) => refusal.answer(),
     })

@@ -76,8 +76,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Anchored, Input, MatchKind, StartKind};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
+use weaver_json::Value;
 use weaver_nzb::NzbNames;
 use weaver_server_core::auth::OidcProviderNames;
 use weaver_server_core::bandwidth::ScheduleEntry;
@@ -1196,7 +1196,7 @@ fn escaped_spellings(key: &str) -> Vec<String> {
     let unquote = |quoted: String| quoted[1..quoted.len() - 1].to_string();
     let mut spellings = Vec::new();
     for spelling in [
-        serde_json::to_string(key).map_or_default(unquote),
+        weaver_json::to_string(key).map_or_default(unquote),
         unquote(format!("{key:?}")),
     ] {
         if spelling != key && !spellings.contains(&spelling) {
@@ -1701,7 +1701,7 @@ impl StandIns {
             ))
         })?;
         self.sanitize_json_value(&mut value, None);
-        serde_json::to_vec_pretty(&value).map_err(|error| self.sanitize_str(&error.to_string()))
+        weaver_json::to_vec_pretty(&value).map_err(|error| self.sanitize_str(&error.to_string()))
     }
 
     // A value is read in the light of the field that holds it: an array's
@@ -2077,7 +2077,7 @@ impl StandIns {
                         let sanitized = self.sanitize_value(key.as_deref(), &text);
                         if sanitized != text {
                             out.push_str(&line[copied..index]);
-                            out.push_str(&serde_json::to_string(&sanitized).ok()?);
+                            out.push_str(&weaver_json::to_string(&sanitized).ok()?);
                             copied = end;
                         }
                     }

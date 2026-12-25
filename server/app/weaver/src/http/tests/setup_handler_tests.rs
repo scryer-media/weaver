@@ -80,6 +80,7 @@ async fn post_setup_with_headers(
         .map(str::to_string)
         .collect();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&bytes);
     let payload = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
     SetupOutcome {
         status,

@@ -200,6 +200,7 @@ impl Server {
                 .collect(),
             body: {
                 let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                crate::http::json_response::tests::written_as_before(&bytes);
                 weaver_json::from_slice(&bytes).unwrap_or(Value::Null)
             },
         }

@@ -583,6 +583,7 @@ async fn auth_status_payload(app: Router) -> serde_json::Value {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&body);
     serde_json::from_slice(&body).unwrap()
 }
 

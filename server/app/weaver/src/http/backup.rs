@@ -23,6 +23,7 @@ use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_disk::store::{Disk, DiskFile, DiskStream, Location, OpenMode};
 
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 struct BackupDownload {
@@ -140,7 +141,7 @@ pub(super) async fn backup_status_handler(
         return super::refusal_response(refused, &headers);
     }
     match backup.status() {
-        Ok(status) => Json::<BackupStatus>(status).into_response(),
+        Ok(status) => JsonResponse::<BackupStatus>(status).into_response(),
         Err(_) => super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -224,7 +225,7 @@ pub(super) async fn backup_create_handler(
         return backup_auth_error(refused, &headers);
     }
     match backup.create_stored_backup(body.password).await {
-        Ok(info) => (StatusCode::ACCEPTED, Json(info)).into_response(),
+        Ok(info) => (StatusCode::ACCEPTED, JsonResponse(info)).into_response(),
         Err(error) => {
             super::status_error_response(backup_error_status_code(&error), &error.to_string())
         }
@@ -378,7 +379,7 @@ pub(super) async fn backup_inspect_handler(
                 }
             };
             match result {
-                Ok(result) => Json(result).into_response(),
+                Ok(result) => JsonResponse(result).into_response(),
                 Err(error) => super::status_error_response(
                     backup_error_status_code(&error),
                     &error.to_string(),
@@ -437,7 +438,7 @@ pub(super) async fn backup_restore_handler(
                 .restore_backup(&upload.file_path, upload.password, options)
                 .await
             {
-                Ok(report) => Json(report).into_response(),
+                Ok(report) => JsonResponse(report).into_response(),
                 Err(error) => super::status_error_response(
                     backup_error_status_code(&error),
                     &error.to_string(),

@@ -1752,7 +1752,7 @@ const PAGE_BRIDGE_SCRIPT: &str = r#"(() => {
 
 // The script that hands one item to the page.
 fn page_receive_script(item: &OpenedItem) -> String {
-    let message = serde_json::Value::String(open_message_json(item)).to_string();
+    let message = weaver_json::Value::String(open_message_json(item)).to_string();
     format!("window.weaverDesktop.receive({message})")
 }
 

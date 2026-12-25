@@ -373,7 +373,7 @@ fn setup_code_announcement(code: &str, format: LogFormat, timestamp: &str) -> St
 
     match format {
         LogFormat::Json => {
-            let record = serde_json::json!({
+            let record = weaver_json::json!({
                 "timestamp": timestamp,
                 "level": "WARN",
                 "fields": {
@@ -544,6 +544,7 @@ mod tests {
         let record = setup_code_announcement("K7PM-2XQR", LogFormat::Json, "2026-09-14T12:00:00Z");
         assert_eq!(record.lines().count(), 1);
         let value: serde_json::Value = serde_json::from_str(record.trim_end()).expect("json");
+        assert_eq!(record, format!("{value}\n"));
         assert_eq!(value["timestamp"], "2026-09-14T12:00:00Z");
         assert_eq!(value["level"], "WARN");
         assert_eq!(value["fields"]["setup_code"], "K7PM-2XQR");

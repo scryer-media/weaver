@@ -4,7 +4,7 @@
 //! `mode=fullstatus`: the header and what SABnzbd's status page shows.
 
 use axum::response::Response;
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 
 use super::SabnzbdFacadeContext;
 use super::format::time_left;

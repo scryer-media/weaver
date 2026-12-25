@@ -81,6 +81,7 @@ impl Answer {
         let status = response.status();
         let headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        crate::http::json_response::tests::written_as_before(&bytes);
         Self {
             status,
             headers,

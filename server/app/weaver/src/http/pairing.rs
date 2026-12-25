@@ -25,6 +25,7 @@ use super::auth::{
     canonical_browser_origin, carries_machine_credential, device_write_origin_matches,
     resolve_access_token, resolve_caller,
 };
+use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
 
 const PAIR_BODY_LIMIT_BYTES: usize = 1024;
@@ -66,7 +67,7 @@ fn refused(code: PairingErrorCode, error: String, retry_after_seconds: Option<i6
     let mut response = (
         status(code),
         [(header::CACHE_CONTROL, "no-store")],
-        Json(refusal),
+        JsonResponse(refusal),
     )
         .into_response();
     if let Some(seconds) = retry_after_seconds {
@@ -222,7 +223,7 @@ async fn pair_handler(
             (header::SET_COOKIE, cookie),
             (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
-        Json(serde_json::json!({ "ok": true })),
+        JsonResponse(weaver_json::json!({ "ok": true })),
     )
         .into_response()
 }
