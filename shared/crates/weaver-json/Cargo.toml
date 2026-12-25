@@ -18,8 +18,8 @@ sonic-rs = { workspace = true }
 [target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 
-# What writes, where `sonic-rs` has no vector code to write with:
-[target.'cfg(not(any(all(target_arch = "aarch64", target_feature = "neon"), all(target_arch = "x86_64", target_feature = "avx2", target_feature = "pclmulqdq", target_feature = "sse2"))))'.dependencies]
+# What writes, everywhere but 64-bit ARM:
+[target.'cfg(not(all(target_arch = "aarch64", target_feature = "neon")))'.dependencies]
 serde_json = { workspace = true }
 
 [dev-dependencies]

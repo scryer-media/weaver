@@ -14,50 +14,18 @@ use crate::{ErrorKind, JsonError};
 
 #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod portable_read;
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            target_feature = "pclmulqdq",
-            target_feature = "sse2"
-        )
-    ))
-))]
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 mod portable_write;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod vector_read;
 #[cfg(any(
-    all(target_arch = "aarch64", any(test, target_feature = "neon")),
-    all(
-        target_arch = "x86_64",
-        any(
-            test,
-            all(
-                target_feature = "avx2",
-                target_feature = "pclmulqdq",
-                target_feature = "sse2"
-            )
-        )
-    )
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(test, any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 mod vector_write;
 
 /// `serde_json`.
-#[cfg(any(
-    test,
-    not(any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            target_feature = "pclmulqdq",
-            target_feature = "sse2"
-        )
-    ))
-))]
+#[cfg(any(test, not(all(target_arch = "aarch64", target_feature = "neon"))))]
 pub(crate) enum Portable {}
 
 /// `sonic-rs`.
@@ -75,18 +43,11 @@ cfg_select! {
     }
 }
 
-// What this target writes with: `Vector` only where `sonic-rs` compiles its
-// vector code, for its scalar writer is slower than `Portable`.
+// What this target writes with: `Vector` only on 64-bit ARM. On x86-64 it is
+// measured slower than `Portable`: its scalar writer overall, its AVX2 one
+// for documents of short strings.
 cfg_select! {
-    any(
-        all(target_arch = "aarch64", target_feature = "neon"),
-        all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            target_feature = "pclmulqdq",
-            target_feature = "sse2"
-        )
-    ) => {
+    all(target_arch = "aarch64", target_feature = "neon") => {
         pub(crate) type Writer = Vector;
     }
     _ => {
@@ -131,11 +92,9 @@ pub(crate) trait WriteJson {
         written
     }
 
-    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
-        let mut out = Vec::with_capacity(FIRST_BUFFER);
-        Self::extend(&mut out, value, layout)?;
-        Ok(out)
-    }
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError>;
+
+    fn to_string<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<String, JsonError>;
 
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(
         writer: W,
@@ -143,10 +102,6 @@ pub(crate) trait WriteJson {
         layout: Layout,
     ) -> Result<(), JsonError>;
 }
-
-// What a write into memory of its own starts with, enough for most small
-// documents and the spare room `Vector` asks for. It grows as the text does.
-const FIRST_BUFFER: usize = 1024;
 
 // Keeps the writer's own error, which the serializer would hand back as text.
 struct Kept<W> {

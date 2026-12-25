@@ -42,6 +42,14 @@ impl<R, W: WriteJson> WriteJson for Pair<R, W> {
         W::extend(out, value, layout)
     }
 
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
+        W::to_vec(value, layout)
+    }
+
+    fn to_string<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<String, JsonError> {
+        W::to_string(value, layout)
+    }
+
     fn to_writer<O: io::Write, T: Serialize + ?Sized>(
         writer: O,
         value: &T,
@@ -687,6 +695,12 @@ fn both_writers_write_the_same_bytes() {
         for layout in [Layout::Compact, Layout::Pretty] {
             let written = Portable::to_vec(value, layout).unwrap();
             assert_eq!(Vector::to_vec(value, layout).unwrap(), written);
+            for text in [
+                Portable::to_string(value, layout),
+                Vector::to_string(value, layout),
+            ] {
+                assert_eq!(text.unwrap().as_bytes(), written);
+            }
             let (mut portable, mut vector) = (Vec::new(), Vec::new());
             Portable::to_writer(&mut portable, value, layout).unwrap();
             Vector::to_writer(&mut vector, value, layout).unwrap();

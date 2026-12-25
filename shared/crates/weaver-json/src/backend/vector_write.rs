@@ -11,6 +11,11 @@ use sonic_rs::writer::{BufferedWriter, WriteExt};
 use super::{Kept, Layout, Vector, WriteJson};
 use crate::{ErrorKind, JsonError};
 
+// What a write into memory of its own starts with, enough for most small
+// documents and the spare room the library asks for. It grows as the text
+// does.
+const FIRST_BUFFER: usize = 1024;
+
 impl WriteJson for Vector {
     fn extend<T: Serialize + ?Sized>(
         out: &mut Vec<u8>,
@@ -18,6 +23,17 @@ impl WriteJson for Vector {
         layout: Layout,
     ) -> Result<(), JsonError> {
         write(out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))
+    }
+
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
+        let mut out = Vec::with_capacity(FIRST_BUFFER);
+        Self::extend(&mut out, value, layout)?;
+        Ok(out)
+    }
+
+    fn to_string<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<String, JsonError> {
+        String::from_utf8(Self::to_vec(value, layout)?)
+            .map_err(|_| JsonError::new(ErrorKind::Unwritable))
     }
 
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(

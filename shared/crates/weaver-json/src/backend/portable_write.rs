@@ -18,6 +18,22 @@ impl WriteJson for Portable {
         write(out, value, layout).map_err(|_| JsonError::new(ErrorKind::Unwritable))
     }
 
+    fn to_vec<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<Vec<u8>, JsonError> {
+        match layout {
+            Layout::Compact => serde_json::to_vec(value),
+            Layout::Pretty => serde_json::to_vec_pretty(value),
+        }
+        .map_err(|_| JsonError::new(ErrorKind::Unwritable))
+    }
+
+    fn to_string<T: Serialize + ?Sized>(value: &T, layout: Layout) -> Result<String, JsonError> {
+        match layout {
+            Layout::Compact => serde_json::to_string(value),
+            Layout::Pretty => serde_json::to_string_pretty(value),
+        }
+        .map_err(|_| JsonError::new(ErrorKind::Unwritable))
+    }
+
     fn to_writer<W: io::Write, T: Serialize + ?Sized>(
         writer: W,
         value: &T,
