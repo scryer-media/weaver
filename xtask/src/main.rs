@@ -229,7 +229,6 @@ struct VerifyCryptoTargetArgs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum ReleaseLane {
     Portable,
-    Haswell,
     #[value(name = "cortex-a76")]
     CortexA76,
     #[value(name = "apple-m1")]
@@ -240,7 +239,6 @@ impl ReleaseLane {
     fn as_suffix(self) -> &'static str {
         match self {
             Self::Portable => "portable",
-            Self::Haswell => "haswell",
             Self::CortexA76 => "cortex-a76",
             Self::AppleM1 => "apple-m1",
         }
@@ -534,15 +532,10 @@ fn ci_rustflags_for_target(target: &str, lane: ReleaseLane) -> Result<String> {
 
     let mut flags = Vec::new();
     if target.starts_with("x86_64-pc-windows-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
         flags.push("-C target-feature=+crt-static");
         flags.push("-C linker=rust-lld");
     } else if target.starts_with("x86_64-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
+        // No flags: rustc's default CPU.
     } else if target.starts_with("aarch64-apple-") {
         if lane == ReleaseLane::AppleM1 {
             flags.push("-C target-cpu=apple-m1");
@@ -583,12 +576,7 @@ fn native_crypto_supported_target(target: &str) -> bool {
 
 fn release_lane_supported_for_target(target: &str, lane: ReleaseLane) -> bool {
     match lane {
-        ReleaseLane::Portable => {
-            native_crypto_supported_target(target) && !target.starts_with("x86_64-apple-")
-        }
-        ReleaseLane::Haswell => {
-            target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl")
-        }
+        ReleaseLane::Portable => native_crypto_supported_target(target),
         ReleaseLane::CortexA76 => target.starts_with("aarch64-unknown-linux-musl"),
         ReleaseLane::AppleM1 => target.starts_with("aarch64-apple-"),
     }
@@ -614,11 +602,8 @@ fn verify_crypto_target(target: &str, lane: ReleaseLane) -> Result<()> {
     };
 
     if target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl") {
-        if lane == ReleaseLane::Haswell && !has("target-cpu=haswell") {
-            bail!("missing haswell target-cpu for {target}: {flags}");
-        }
-        if lane == ReleaseLane::Portable && has("target-cpu=haswell") {
-            bail!("unexpected haswell target-cpu for portable {target}: {flags}");
+        if has_prefix("target-cpu=") {
+            bail!("unexpected x86_64 optimized target-cpu for {target}: {flags}");
         }
         if has("aes_armv8") || has("chacha20_force_neon") || has("linker=rust-lld") {
             bail!("unexpected ARM or Windows flags for {target}: {flags}");
