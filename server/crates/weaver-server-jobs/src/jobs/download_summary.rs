@@ -157,7 +157,7 @@ impl DownloadSummary {
 
     // A stored summary, or `None` for one this build cannot read.
     pub fn from_storage_json(json: &str) -> Option<Self> {
-        serde_json::from_str::<Self>(json)
+        weaver_json::from_str::<Self>(json)
             .ok()
             .filter(|summary| summary.version == DOWNLOAD_SUMMARY_VERSION)
     }

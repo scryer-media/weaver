@@ -5,6 +5,7 @@
 // are read.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::stored_json::from_stored;
 
 // Submission values are always plaintext, even when they resemble our stored
 // envelope prefix. Encrypt them once at the database boundary.
@@ -41,7 +42,7 @@ pub fn decrypt_supplied_passwords(
         Some(json) if !json.is_empty() => json,
         _ => return Ok(Vec::new()),
     };
-    let pairs: Vec<(String, String)> = serde_json::from_str(&json).map_err(|error| {
+    let pairs: Vec<(String, String)> = from_stored(&json).map_err(|error| {
         LoadError::Rows(StateError::Database(format!(
             "invalid archive passwords: {error}"
         )))

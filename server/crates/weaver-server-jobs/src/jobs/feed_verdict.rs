@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::StateError;
 use weaver_server_db::persistence::error::FeedVerdictFault;
+use weaver_server_db::persistence::stored_json::from_stored;
 
 // The form written, and the only one read. Migration 200 rewrote version 1,
 // which kept the stop as its sentence and the files alone.
@@ -195,10 +196,10 @@ impl FeedVerdict {
 
     pub fn decode(value: &str) -> Result<Self, StateError> {
         let unreadable = |error| StateError::from(FeedVerdictFault::Unreadable(error));
-        let Versioned { version } = serde_json::from_str(value).map_err(unreadable)?;
+        let Versioned { version } = from_stored(value).map_err(unreadable)?;
         match version {
             VERSION => {
-                let Read { stop, abandoned } = serde_json::from_str(value).map_err(unreadable)?;
+                let Read { stop, abandoned } = from_stored(value).map_err(unreadable)?;
                 Ok(Self { stop, abandoned })
             }
             _ => Err(FeedVerdictFault::UnknownVersion(version).into()),

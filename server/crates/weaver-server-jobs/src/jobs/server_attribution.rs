@@ -110,7 +110,7 @@ impl JobServerAttribution {
     // corrupted in place, reads as no attribution rather than failing the
     // history query it belongs to.
     pub fn from_storage_json(raw: &str) -> Self {
-        serde_json::from_str(raw).unwrap_or_default()
+        weaver_json::from_str(raw).unwrap_or_default()
     }
 
     pub fn into_contributions(self) -> Vec<JobServerContribution> {

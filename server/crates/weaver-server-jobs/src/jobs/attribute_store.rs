@@ -60,7 +60,7 @@ fn record_of(list: &[(String, String)]) -> Option<(usize, Vec<FullFileName>)> {
         .iter()
         .enumerate()
         .find(|(_, (key, _))| key == FULL_FILE_NAMES_METADATA_KEY)?;
-    let entries: Vec<FullFileName> = serde_json::from_str(value).ok()?;
+    let entries: Vec<FullFileName> = weaver_json::from_str(value).ok()?;
     (!entries.is_empty() && serde_json::to_string(&entries).ok()? == *value)
         .then_some((index, entries))
 }

@@ -202,7 +202,7 @@ impl JobSupportFacts {
     // place, reads as nothing rather than failing the report it belongs to,
     // and the caps hold whatever the row says.
     pub fn from_storage_json(raw: &str) -> Self {
-        let mut facts: Self = serde_json::from_str(raw).unwrap_or_default();
+        let mut facts: Self = weaver_json::from_str(raw).unwrap_or_default();
         if let Some(demotion) = &mut facts.demotion {
             demotion.reason = identifier(&demotion.reason);
             demotion.stage = identifier(&demotion.stage);

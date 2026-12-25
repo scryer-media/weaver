@@ -15,6 +15,7 @@ use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SQLITE_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx,
     max_rows_for_tx,
 };
+use weaver_server_db::persistence::stored_json::from_stored;
 use weaver_server_disk::store::Location;
 
 pub use crate::jobs::stored_passwords::encrypt_archive_password;
@@ -502,7 +503,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             .await?
                         {
                             let mut effects: D::ScriptEffects =
-                                serde_json::from_str(&row.text("state")?)
+                                from_stored(&row.text("state")?)
                                     .map_err(|error| StateError::Database(error.to_string()))?;
                             if !matches!(update.metadata, FieldUpdate::Unchanged) {
                                 for value in effects.parameters_mut().values_mut() {
