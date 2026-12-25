@@ -55,8 +55,47 @@ pub const MAX_SRRDB_RESPONSE_BYTES: usize = 1024 * 1024;
 
 // Bounds on the delivery walk. A delivery is a handful of files in practice;
 // these exist so a pathological tree cannot turn a cosmetic pass into work.
-const MAX_SCAN_DEPTH: u32 = 8;
-const MAX_SCAN_FILES: usize = 10_000;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanBounds {
+    // Folders below the delivery's own.
+    pub depth: u32,
+    pub files: usize,
+}
+
+pub const SCAN_BOUNDS: ScanBounds = ScanBounds {
+    depth: 8,
+    files: 10_000,
+};
+
+// Which bound a delivery went past.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanBound {
+    Depth(u32),
+    Files(usize),
+}
+
+// Why the delivery was not listed whole.
+#[derive(Debug)]
+pub enum NotListed {
+    Unread(SourceUnread),
+    // The delivery goes past a bound of the walk: not all of it was seen.
+    NotAllSeen(ScanBound),
+}
+
+impl std::fmt::Display for NotListed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(unread) => unread.fmt(formatter),
+            Self::NotAllSeen(ScanBound::Depth(depth)) => write!(
+                formatter,
+                "the delivery holds folders more than {depth} levels deep"
+            ),
+            Self::NotAllSeen(ScanBound::Files(files)) => {
+                write!(formatter, "the delivery holds more than {files} files")
+            }
+        }
+    }
+}
 
 // Everything the pass needs, resolved on the pipeline task before the move
 // worker is spawned. The worker owns no handles to pipeline state.
@@ -152,26 +191,37 @@ pub async fn rename_obfuscated_members(
     plan: &DeliveryNamingPlan,
     policy: &PostProcessingSettings,
 ) -> Vec<FileRename> {
+    rename_obfuscated_members_within(SCAN_BOUNDS, job_id, root, plan, policy).await
+}
+
+// The same, for a delivery listed within `bounds`.
+pub async fn rename_obfuscated_members_within(
+    bounds: ScanBounds,
+    job_id: JobId,
+    root: &Path,
+    plan: &DeliveryNamingPlan,
+    policy: &PostProcessingSettings,
+) -> Vec<FileRename> {
     let files = {
         let root = root.to_path_buf();
         match weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-            let files = scan_delivery(&root)?;
+            let files = scan_delivery(&root, bounds)?;
             let extensions: Vec<_> = files
                 .iter()
                 .map(|(relative_path, _)| content_extension(&root, relative_path))
                 .collect();
-            Ok::<_, SourceUnread>((files, extensions))
+            Ok::<_, NotListed>((files, extensions))
         })
         .await
         {
             Ok(Ok(files)) => files,
-            // What was not read may hold the payload, so no name is given on
+            // What was not seen may hold the payload, so no name is given on
             // what the rest shows.
-            Ok(Err(unread)) => {
+            Ok(Err(not_listed)) => {
                 warn!(
                     job_id = job_id.0,
-                    error = %unread,
-                    "could not read the whole delivery; leaving delivered names as they are"
+                    error = %not_listed,
+                    "could not list the whole delivery; leaving delivered names as they are"
                 );
                 return Vec::new();
             }
@@ -585,16 +635,17 @@ async fn fetch_srrdb_release_on(
 //
 // Symlinks are recorded neither as files nor as directories to descend: this
 // pass renames payload, and a link is not payload. A folder or an entry that
-// cannot be read fails the whole listing.
-pub fn scan_delivery(root: &Path) -> Result<Vec<(String, u64)>, SourceUnread> {
+// cannot be read fails the whole listing, and so does a delivery that goes
+// past one of `bounds`.
+pub fn scan_delivery(root: &Path, bounds: ScanBounds) -> Result<Vec<(String, u64)>, NotListed> {
     let mut files = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new(), 0u32)];
 
     while let Some((dir, prefix, depth)) = stack.pop() {
-        if depth > MAX_SCAN_DEPTH || files.len() >= MAX_SCAN_FILES {
-            continue;
+        if depth > bounds.depth {
+            return Err(NotListed::NotAllSeen(ScanBound::Depth(bounds.depth)));
         }
-        let unread = SourceUnread::at(&dir);
+        let unread = |error| NotListed::Unread(SourceUnread::at(&dir)(error));
         for entry in std::fs::read_dir(&dir).map_err(&unread)? {
             let entry = entry.map_err(&unread)?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -606,7 +657,9 @@ pub fn scan_delivery(root: &Path) -> Result<Vec<(String, u64)>, SourceUnread> {
             }
             // `DirEntry::metadata` does not traverse the entry itself, so a
             // symlink reports as neither file nor directory and drops out here.
-            let metadata = entry.metadata().map_err(SourceUnread::at(&entry.path()))?;
+            let metadata = entry
+                .metadata()
+                .map_err(|error| NotListed::Unread(SourceUnread::at(&entry.path())(error)))?;
             let relative_path = if prefix.is_empty() {
                 name
             } else {
@@ -615,8 +668,8 @@ pub fn scan_delivery(root: &Path) -> Result<Vec<(String, u64)>, SourceUnread> {
             if metadata.is_dir() {
                 stack.push((entry.path(), relative_path, depth + 1));
             } else if metadata.is_file() {
-                if files.len() >= MAX_SCAN_FILES {
-                    break;
+                if files.len() >= bounds.files {
+                    return Err(NotListed::NotAllSeen(ScanBound::Files(bounds.files)));
                 }
                 files.push((relative_path, metadata.len()));
             }

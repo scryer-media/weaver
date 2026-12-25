@@ -54,7 +54,7 @@ const MATROSKA_HEAD: &[u8] =
     b"\x1A\x45\xDF\xA3\xA3\x42\x86\x81\x01\x42\x82\x88matroska\x42\x87\x81\x04";
 
 fn delivered_names(root: &Path) -> Vec<String> {
-    let mut names: Vec<String> = scan_delivery(root)
+    let mut names: Vec<String> = scan_delivery(root, SCAN_BOUNDS)
         .unwrap()
         .into_iter()
         .map(|(name, _)| name)
@@ -223,6 +223,74 @@ async fn a_folder_that_cannot_be_read_leaves_every_name_as_it_is() {
     );
 }
 
+// A delivery at each bound of the listing is renamed. One past it may hold
+// the payload where the pass did not look: every name stays.
+#[tokio::test]
+async fn a_delivery_past_a_bound_of_the_listing_leaves_every_name_as_it_is() {
+    let at = ScanBounds { depth: 2, files: 3 };
+    for (past, bound) in [
+        (None, None),
+        (
+            Some("a/b/c/Qz81LmVwTr36XnBdc.mkv"),
+            Some(ScanBound::Depth(2)),
+        ),
+        (Some("a/Qz81LmVwTr36XnBdc.mkv"), Some(ScanBound::Files(3))),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        write_file(root.path(), "Yb5drZSkNi20UCMkb.mkv", 64 * MIB);
+        write_file(root.path(), "Yb5drZSkNi20UCMkb-sample.mkv", 2 * MIB);
+        if bound != Some(ScanBound::Depth(2)) {
+            write_file(root.path(), "a/b/notes.txt", 16);
+        }
+        if let Some(past) = past {
+            write_file(root.path(), past, 640 * MIB);
+        }
+        match (scan_delivery(root.path(), at), bound) {
+            (Ok(files), None) => assert_eq!(files.len(), 3),
+            (Err(NotListed::NotAllSeen(met)), Some(bound)) => assert_eq!(met, bound),
+            (other, _) => panic!("{past:?}: {other:?}"),
+        }
+        let names = delivered_names(root.path());
+
+        let renamed = rename_obfuscated_members_within(
+            at,
+            JobId(1),
+            root.path(),
+            &plan("Silver Horizon 2024"),
+            &PostProcessingSettings::default(),
+        )
+        .await;
+
+        if bound.is_none() {
+            assert_eq!(renamed.len(), 2, "{renamed:?}");
+        } else {
+            assert!(renamed.is_empty(), "{past:?}: {renamed:?}");
+            assert_eq!(delivered_names(root.path()), names, "{past:?}");
+        }
+    }
+}
+
+// Folders deeper than the pass reads may hold the payload: every name stays.
+#[tokio::test]
+async fn a_delivery_deeper_than_the_pass_reads_leaves_every_name_as_it_is() {
+    let root = tempfile::tempdir().unwrap();
+    let deep = "a/b/c/d/e/f/g/h/i/Qz81LmVwTr36XnBdc.mkv";
+    write_file(root.path(), "Yb5drZSkNi20UCMkb.mkv", 64 * MIB);
+    write_file(root.path(), deep, 640 * MIB);
+
+    let renamed = rename_obfuscated_members(
+        JobId(1),
+        root.path(),
+        &plan("Silver Horizon 2024"),
+        &PostProcessingSettings::default(),
+    )
+    .await;
+
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert!(root.path().join("Yb5drZSkNi20UCMkb.mkv").exists());
+    assert!(root.path().join(deep).exists());
+}
+
 #[tokio::test]
 async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
     let root = tempfile::tempdir().unwrap();
@@ -254,7 +322,7 @@ async fn a_member_named_after_a_cleaned_job_name_reports_the_full_name() {
 // stopped being copied into each one: the plan built with the job's full
 // name, every rename carrying its `full_to`.
 fn reference_renames(root: &Path, job_display_name: &str) -> Vec<FileRename> {
-    let files = scan_delivery(root).unwrap();
+    let files = scan_delivery(root, SCAN_BOUNDS).unwrap();
     let extensions: Vec<_> = files
         .iter()
         .map(|(relative_path, _)| content_extension(root, relative_path))
