@@ -967,7 +967,7 @@ async fn a_set_numbered_at_mixed_widths_delivers_its_member() {
             graph.failure
         );
         assert_kept_by_solidity(&graph, false);
-        let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
         )))
@@ -1001,7 +1001,7 @@ async fn a_compressed_set_renamed_by_par2_while_it_extracts_delivers_every_membe
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles"
     );
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

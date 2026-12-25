@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method as HttpMethod, StatusCode, Uri};
-use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
+use weaver_json::{Value, json};
 use weaver_server_core::StateError;
 use weaver_server_core::persistence::Database;
 use weaver_server_core::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -85,7 +85,7 @@ impl Request {
     }
 
     fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
+        weaver_json::from_slice(&self.body).unwrap()
     }
 }
 
@@ -360,14 +360,11 @@ fn is_delivery_id(id: &str) -> bool {
     })
 }
 
-fn refusal(error: StateError) -> (String, serde_json::Map<String, Value>) {
+fn refusal(error: StateError) -> (String, weaver_json::Map) {
     let StateError::Refused(refusal) = error else {
         panic!("not a refusal: {error}");
     };
-    (
-        refusal.code.as_str().to_string(),
-        refusal.params.into_iter().collect(),
-    )
+    (refusal.code.as_str().to_string(), refusal.params)
 }
 
 const DELIVERED: DeliveryState = DeliveryState::Ended(DeliveryOutcome::Delivered);
@@ -1260,7 +1257,7 @@ async fn a_preview_and_a_test_use_the_same_sample() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&shown).unwrap()["event"],
+            weaver_json::from_str::<Value>(&shown).unwrap()["event"],
             event.as_str()
         );
     }

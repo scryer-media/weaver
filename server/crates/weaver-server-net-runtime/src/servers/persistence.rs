@@ -447,8 +447,8 @@ async fn refuse_past_server_limit(
     };
     let max = weaver_nntp::MAX_PROVIDERS;
     if count >= max as i64 {
-        let mut params = serde_json::Map::new();
-        params.insert("max".to_string(), serde_json::Value::from(max));
+        let mut params = weaver_json::Map::new();
+        params.insert("max", weaver_json::Value::from(max));
         return Err(StateError::Refused(
             weaver_server_db::persistence::error::Refusal {
                 code: weaver_server_db::persistence::refusal_code::RefusalCode::ServerLimit,

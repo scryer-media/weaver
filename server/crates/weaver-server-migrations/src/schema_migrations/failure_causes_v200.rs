@@ -349,6 +349,10 @@ async fn fill_queue(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
 // The facts a job's scripts are told, with the failure in them given its
 // code; `None` when they hold none to change, or do not read.
 fn coded_facts(stored: &str) -> Option<String> {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     let mut facts: serde_json::Value = serde_json::from_str(stored).ok()?;
     let mut changed = false;
     if let Some(outcome) = facts

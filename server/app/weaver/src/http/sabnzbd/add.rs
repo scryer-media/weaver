@@ -4,7 +4,7 @@
 //! `mode=addfile` and `mode=addurl`.
 
 use axum::response::Response;
-use serde_json::json;
+use weaver_json::json;
 use weaver_server_api::{
     AttributeInput, PRIORITY_ATTRIBUTE_KEY, SubmissionOptions, SubmitNzbError, fetch_nzb_from_url,
     submit_metadata, submit_nzb_bytes_with_options,

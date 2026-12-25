@@ -801,7 +801,7 @@ fn persisted_queue_event_replays_pre_lane_payloads() {
     // A payload written before 0.17 carries a `parsed_release` object; it is
     // ignored.
     let event: PersistedQueueEvent =
-        serde_json::from_str(payload).expect("old event payload should decode");
+        weaver_json::from_str(payload).expect("old event payload should decode");
     let item = event.item.expect("item should decode");
     assert_eq!(item.download_state, QueueDownloadState::Downloading);
     assert_eq!(item.post_state, QueuePostState::Idle);
@@ -1026,4 +1026,28 @@ fn only_a_job_being_delivered_has_a_delivery_stage() {
     let item = queue_item_from_job(&paused);
     assert_eq!(item.state, QueueItemState::Paused);
     assert_eq!(item.delivery_stage, None);
+}
+
+#[test]
+fn an_output_files_cursor_is_the_text_it_was_before() {
+    let after = weaver_server_core::history::output_files::ListingKey {
+        name: "a \"b\" \u{e9}\n".to_string(),
+        rel_path: "one/two\\three".to_string(),
+        raw: vec![0, 255, 7],
+    };
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let text = serde_json::to_string(&(
+        9usize,
+        &after.name,
+        &after.rel_path,
+        engine.encode(&after.raw),
+    ))
+    .unwrap();
+    assert_eq!(
+        encode_output_files_cursor(&OutputFilesCursor {
+            offset: 9,
+            after: Some(after),
+        }),
+        engine.encode(format!("fil:{text}"))
+    );
 }

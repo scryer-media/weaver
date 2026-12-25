@@ -686,8 +686,11 @@ mod tests {
         for value in EVERY {
             assert!(value.wire().is_ascii_graphic());
             assert_eq!(Confinement::from_wire(value.wire()), Some(value));
-            let stored = serde_json::to_string(&value).unwrap();
-            assert_eq!(serde_json::from_str::<Confinement>(&stored).unwrap(), value);
+            let stored = weaver_json::to_string(&value).unwrap();
+            assert_eq!(
+                weaver_json::from_str::<Confinement>(&stored).unwrap(),
+                value
+            );
         }
         assert_eq!(Confinement::from_wire(b'?'), None);
         assert_eq!(Confinement::from_wire(b'\n'), None);

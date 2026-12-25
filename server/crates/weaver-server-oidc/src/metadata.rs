@@ -14,7 +14,7 @@ use crate::pkce;
 // The largest discovery document accepted.
 pub const DISCOVERY_LIMIT: usize = 256 * 1024;
 
-type Object = serde_json::Map<String, serde_json::Value>;
+type Object = weaver_json::Map;
 
 // The validated parts of a provider's discovery document that this client
 // uses.
@@ -184,7 +184,7 @@ pub(crate) fn parse_metadata(
 
 fn required_string(body: &Object, field: DiscoveryField) -> Result<&str, OidcError> {
     body.get(field.as_str())
-        .and_then(serde_json::Value::as_str)
+        .and_then(weaver_json::Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or(OidcError::DiscoveryInvalid { field })
 }
@@ -198,15 +198,15 @@ fn required_url(body: &Object, field: DiscoveryField) -> Result<Url, OidcError> 
 
 fn optional_url(body: &Object, field: DiscoveryField) -> Result<Option<Url>, OidcError> {
     match body.get(field.as_str()) {
-        None | Some(serde_json::Value::Null) => Ok(None),
+        None | Some(weaver_json::Value::Null) => Ok(None),
         Some(_) => required_url(body, field).map(Some),
     }
 }
 
 fn string_list(body: &Object, field: DiscoveryField) -> Result<Option<Vec<String>>, OidcError> {
     match body.get(field.as_str()) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::Array(items)) => items
+        None | Some(weaver_json::Value::Null) => Ok(None),
+        Some(weaver_json::Value::Array(items)) => items
             .iter()
             .map(|item| item.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()
@@ -218,8 +218,8 @@ fn string_list(body: &Object, field: DiscoveryField) -> Result<Option<Vec<String
 
 fn flag(body: &Object, field: DiscoveryField) -> Result<bool, OidcError> {
     match body.get(field.as_str()) {
-        None | Some(serde_json::Value::Null) => Ok(false),
-        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        None | Some(weaver_json::Value::Null) => Ok(false),
+        Some(weaver_json::Value::Bool(value)) => Ok(*value),
         Some(_) => Err(OidcError::DiscoveryInvalid { field }),
     }
 }
@@ -229,7 +229,7 @@ mod tests {
     use super::*;
 
     fn document() -> Object {
-        serde_json::json!({
+        weaver_json::json!({
             "issuer": "https://idp.example.com/app/",
             "authorization_endpoint": "https://idp.example.com/authorize",
             "token_endpoint": "https://tokens.example.net/token",
@@ -327,7 +327,7 @@ mod tests {
         );
         check(
             &|d| {
-                d.insert("jwks_uri".into(), "http://keys.example.org/jwks".into());
+                d.insert("jwks_uri", "http://keys.example.org/jwks");
             },
             OidcError::DiscoveryInvalid {
                 field: DiscoveryField::JwksUri,
@@ -335,10 +335,7 @@ mod tests {
         );
         check(
             &|d| {
-                d.insert(
-                    "response_types_supported".into(),
-                    serde_json::json!(["id_token"]),
-                );
+                d.insert("response_types_supported", weaver_json::json!(["id_token"]));
             },
             OidcError::DiscoveryUnsupported {
                 feature: DiscoveryFeature::CodeResponseType,
@@ -347,8 +344,8 @@ mod tests {
         check(
             &|d| {
                 d.insert(
-                    "code_challenge_methods_supported".into(),
-                    serde_json::json!(["plain"]),
+                    "code_challenge_methods_supported",
+                    weaver_json::json!(["plain"]),
                 );
             },
             OidcError::DiscoveryUnsupported {
@@ -358,8 +355,8 @@ mod tests {
         check(
             &|d| {
                 d.insert(
-                    "id_token_signing_alg_values_supported".into(),
-                    serde_json::json!(["none", "HS256"]),
+                    "id_token_signing_alg_values_supported",
+                    weaver_json::json!(["none", "HS256"]),
                 );
             },
             OidcError::DiscoveryUnsupported {
@@ -369,8 +366,8 @@ mod tests {
         check(
             &|d| {
                 d.insert(
-                    "token_endpoint_auth_methods_supported".into(),
-                    serde_json::json!(["private_key_jwt"]),
+                    "token_endpoint_auth_methods_supported",
+                    weaver_json::json!(["private_key_jwt"]),
                 );
             },
             OidcError::DiscoveryUnsupported {
@@ -379,10 +376,7 @@ mod tests {
         );
         check(
             &|d| {
-                d.insert(
-                    "authorization_response_iss_parameter_supported".into(),
-                    "yes".into(),
-                );
+                d.insert("authorization_response_iss_parameter_supported", "yes");
             },
             OidcError::DiscoveryInvalid {
                 field: DiscoveryField::AuthorizationResponseIssParameterSupported,
@@ -394,8 +388,8 @@ mod tests {
     fn client_secret_post_is_chosen_when_basic_is_not_offered() {
         let mut doc = document();
         doc.insert(
-            "token_endpoint_auth_methods_supported".into(),
-            serde_json::json!(["private_key_jwt", "client_secret_post"]),
+            "token_endpoint_auth_methods_supported",
+            weaver_json::json!(["private_key_jwt", "client_secret_post"]),
         );
         assert_eq!(
             parse_metadata("https://idp.example.com/app/", &doc)

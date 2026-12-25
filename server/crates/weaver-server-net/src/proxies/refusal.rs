@@ -420,20 +420,20 @@ impl NetworkRefusal {
     }
 
     // The values a sentence names, for a client that words the refusal itself.
-    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub fn params(&self) -> weaver_json::Map {
         let value = match self {
             Self::WireGuardPathConflict {
                 proxy,
                 egress,
                 paths,
-            } => serde_json::json!({ "proxyId": proxy, "egressId": egress, "paths": paths }),
-            Self::WireGuardInstanceLimit { required, limit } => serde_json::json!({
+            } => weaver_json::json!({ "proxyId": proxy, "egressId": egress, "paths": paths }),
+            Self::WireGuardInstanceLimit { required, limit } => weaver_json::json!({
                 "required": required,
                 "limit": limit,
                 "instanceMib": super::WIREGUARD_INSTANCE_BYTES / (1024 * 1024),
             }),
-            Self::SpeedTestAlreadyRunning { run } => serde_json::json!({ "runId": run }),
-            Self::SpeedTestQuotaBlocked { holder, id, name } => serde_json::json!({
+            Self::SpeedTestAlreadyRunning { run } => weaver_json::json!({ "runId": run }),
+            Self::SpeedTestQuotaBlocked { holder, id, name } => weaver_json::json!({
                 "scope": match holder {
                     SpeedTestQuotaHolder::Server => "server",
                     SpeedTestQuotaHolder::Egress => "egress",
@@ -446,54 +446,54 @@ impl NetworkRefusal {
                 name,
                 reason,
             } => {
-                serde_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
             }
-            Self::TestPathCount { limit } => serde_json::json!({ "limit": limit }),
-            Self::ProxyAddressCount => serde_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
-            Self::ProxyDnsServerCount => serde_json::json!({ "limit": super::MAX_DNS_SERVERS }),
+            Self::TestPathCount { limit } => weaver_json::json!({ "limit": limit }),
+            Self::ProxyAddressCount => weaver_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
+            Self::ProxyDnsServerCount => weaver_json::json!({ "limit": super::MAX_DNS_SERVERS }),
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
             | Self::ProxyInUse(holder)
-            | Self::RouteI2pTorrentOnly(holder) => serde_json::json!({ "consumer": holder.key() }),
-            Self::FeedRouteInUse { webhook } => serde_json::json!({ "webhook": webhook }),
-            Self::ProxyI2pQuantityRange => serde_json::json!({
+            | Self::RouteI2pTorrentOnly(holder) => weaver_json::json!({ "consumer": holder.key() }),
+            Self::FeedRouteInUse { webhook } => weaver_json::json!({ "webhook": webhook }),
+            Self::ProxyI2pQuantityRange => weaver_json::json!({
                 "min": super::I2pTunnels::QUANTITY.start(),
                 "max": super::I2pTunnels::QUANTITY.end(),
             }),
-            Self::ProxyI2pLengthRange => serde_json::json!({
+            Self::ProxyI2pLengthRange => weaver_json::json!({
                 "min": super::I2pTunnels::LENGTH.start(),
                 "max": super::I2pTunnels::LENGTH.end(),
             }),
-            Self::ProxyI2pVarianceRange => serde_json::json!({
+            Self::ProxyI2pVarianceRange => weaver_json::json!({
                 "min": super::I2pTunnels::VARIANCE.start(),
                 "max": super::I2pTunnels::VARIANCE.end(),
             }),
-            Self::ProxyInPool { pool } => serde_json::json!({ "poolId": pool }),
-            Self::DnsListInUse { profiles } => serde_json::json!({ "profiles": profiles }),
+            Self::ProxyInPool { pool } => weaver_json::json!({ "poolId": pool }),
+            Self::DnsListInUse { profiles } => weaver_json::json!({ "profiles": profiles }),
             Self::DnsProfileInUse { routes, proxies } => {
-                serde_json::json!({ "routes": routes, "proxies": proxies })
+                weaver_json::json!({ "routes": routes, "proxies": proxies })
             }
-            Self::DnsProfileKind { expected } => serde_json::json!({
+            Self::DnsProfileKind { expected } => weaver_json::json!({
                 "expected": match expected {
                     super::DnsProfileKind::Route => "ROUTE",
                     super::DnsProfileKind::ProxyName => "PROXY_NAME",
                 },
             }),
             Self::DnsProfileNeedsProxy { routes } | Self::DnsProfileNeedsWireGuard { routes } => {
-                serde_json::json!({
+                weaver_json::json!({
                     "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
                 })
             }
-            Self::DnsProfileNeedsTunnelDns { proxies, routes } => serde_json::json!({
+            Self::DnsProfileNeedsTunnelDns { proxies, routes } => weaver_json::json!({
                 "proxies": proxies,
                 "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
             }),
-            _ => return serde_json::Map::new(),
+            _ => return weaver_json::Map::new(),
         };
         match value {
-            serde_json::Value::Object(params) => params,
-            _ => serde_json::Map::new(),
+            weaver_json::Value::Object(params) => params,
+            _ => weaver_json::Map::new(),
         }
     }
 }

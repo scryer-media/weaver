@@ -5,7 +5,7 @@ use super::*;
 use weaver_torrent::I2P_DHT_SAVED_FOR;
 
 fn route(key: &str) -> RouteKey {
-    serde_json::from_value(serde_json::Value::String(key.to_owned())).unwrap()
+    weaver_json::from_value(weaver_json::Value::String(key.to_owned())).unwrap()
 }
 
 const ROUTE: &str = "0123456789abcdef";
@@ -172,7 +172,7 @@ async fn a_routes_rows_go_with_the_route() {
             .is_empty()
     );
     assert_eq!(store(&db, OTHER).load_at(NOW).await.unwrap().nodes.len(), 1);
-    store(&db, OTHER).forget().await.unwrap();
+    forget_route(&db.datastore(), &route(OTHER)).await.unwrap();
     assert!(
         store(&db, OTHER)
             .load_at(NOW)

@@ -27,7 +27,6 @@ use crate::{
 
 mod dispatch;
 mod flow;
-pub mod limits;
 mod output;
 mod pacing;
 mod pipe;
@@ -40,7 +39,7 @@ pub(crate) use tally::EVERY as REPORT_EVERY;
 mod tests;
 mod window;
 
-use crate::events::{DialEnd, OpenFailure, StreamEnd};
+use crate::events::{DialEnd, OpenFailure, StreamEnd, StreamSignal};
 pub(crate) use dispatch::{Dispatch, Receipt};
 #[cfg(test)]
 pub(crate) use dispatch::{measure_paths, measure_resends, observed_paths, observed_resends};
@@ -246,7 +245,7 @@ struct Flow {
     // When to ask again for the slot table the budget refused.
     table_retry: Option<Instant>,
     // What holds the next send, and since when.
-    held: Option<(limits::Limit, Instant)>,
+    held: Option<(crate::events::SendLimit, Instant)>,
     // The only distinct signed packets are the SYN (at most 540 bytes
     // with our 391-byte destination, and the first bytes beside it) and FIN
     // (115). Reserve both in case a queued SYN retransmission outlives its
@@ -256,7 +255,6 @@ struct Flow {
     // is sent, then only in the SYN the window keeps, so a retransmission
     // carries it again and it is delivered once.
     first: Bytes,
-    limits: Option<Box<limits::Limits>>,
     // Payload bytes first sent; the receive side counts its own.
     sent_bytes: u64,
     // The last delay option we sent was a choke.
@@ -593,6 +591,10 @@ impl Streams {
     fn report(&mut self, env: &impl Env) {
         self.tally.held(&mut self.scheduler.held);
         self.tally.paths(&mut self.scheduler.paths);
+        self.tally.signal(
+            StreamSignal::PathWithdrawn,
+            self.counts.take_held_unoffered(),
+        );
         self.tally.report(env);
     }
 
@@ -677,15 +679,9 @@ impl Streams {
                 .then_some(id)
             })
             .ok_or(Error::Full)?;
-        let limits = limits::Limits::new(env.now());
-        let charge = self.budget.charge(
-            Class::Streams,
-            FLOW_BYTES
-                + INDEX_BYTES
-                + limits
-                    .as_ref()
-                    .map_or(0, |_| size_of::<limits::Limits>() + 64),
-        )?;
+        let charge = self
+            .budget
+            .charge(Class::Streams, FLOW_BYTES + INDEX_BYTES)?;
         let mail = Mail::new(id, self.budget.clone(), self.ready.clone())?;
         let held = self.held.get(&verifier.hash()).cloned().unwrap_or_default();
         Ok(Flow {
@@ -722,7 +718,6 @@ impl Streams {
             ack_moved: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
             first: Bytes::new(),
-            limits,
             sent_bytes: 0,
             choke_said: false,
             moved: None,
@@ -866,9 +861,6 @@ impl Streams {
             let before = flow.tx.delivered;
             let migrated = flow.tx.migrated_acks;
             let undone = flow.tx.undone;
-            if let Some(limits) = &mut flow.limits {
-                limits.heard();
-            }
             let received = flow.input(packet, now, &self.budget);
             // Once the SYN is acknowledged only the FIN may need signing.
             if flow.tx.syn_acked()
@@ -889,9 +881,6 @@ impl Streams {
                     && matches!(received, Err(Error::Budget(_) | Error::Held | Error::Ended)))
             {
                 if flow.tx.delivered != before {
-                    if let Some(limits) = &mut flow.limits {
-                        limits.advanced();
-                    }
                     self.pacing.feedback(
                         &mut flow.lane,
                         now,

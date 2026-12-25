@@ -16,6 +16,7 @@ use weaver_server_db::persistence::sql_runtime::{
     max_rows_for_tx,
 };
 use weaver_server_db::persistence::store_fault::JobStoreFault;
+use weaver_server_db::persistence::stored_json::from_stored;
 use weaver_server_disk::store::Location;
 
 pub use crate::jobs::stored_passwords::encrypt_archive_password;
@@ -34,8 +35,8 @@ pub fn encrypt_supplied_passwords(
         .iter()
         .map(|candidate| (candidate.source().as_str(), candidate.value()))
         .collect();
-    let json = serde_json::to_string(&pairs)
-        .map_err(|error| StateError::from(JobStoreFault::ArchivePasswords(error)))?;
+    let json = weaver_json::to_string(&pairs)
+        .map_err(|error| StateError::from(JobStoreFault::ArchivePasswordsUnwritable(error)))?;
     encrypt_archive_password(key, Some(&json))
 }
 
@@ -503,7 +504,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             .await?
                         {
                             let mut effects: D::ScriptEffects =
-                                serde_json::from_str(&row.text("state")?)
+                                from_stored(&row.text("state")?)
                                     .map_err(|error| StateError::Database(error.into()))?;
                             if !matches!(update.metadata, FieldUpdate::Unchanged) {
                                 for value in effects.parameters_mut().values_mut() {
@@ -533,7 +534,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             tx.execute(
                                 "UPDATE script_job_state SET state = {} WHERE job_id = {}",
                                 &[
-                                    SqlArg::Text(serde_json::to_string(&effects).map_err(
+                                    SqlArg::Text(weaver_json::to_string(&effects).map_err(
                                         |error| StateError::Database(error.into()),
                                     )?),
                                     SqlArg::I64(job_id.0 as i64),
@@ -1223,5 +1224,28 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             })
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::{ArchivePasswordCandidate, ArchivePasswordSource};
+
+    #[test]
+    fn supplied_passwords_are_sealed_as_the_text_they_were_before() {
+        let key = weaver_server_db::persistence::encryption::EncryptionKey::generate();
+        let candidates = ["", "a \"quote\" \\ /", "\u{e9}\u{1f600}\n\u{1}\u{2028}"].map(|value| {
+            ArchivePasswordCandidate::new(ArchivePasswordSource::Explicit, value.into())
+        });
+        let pairs: Vec<_> = candidates
+            .iter()
+            .map(|candidate| (candidate.source().as_str(), candidate.value()))
+            .collect();
+        let sealed = encrypt_supplied_passwords(Some(&key), &candidates).unwrap();
+        assert_eq!(
+            decrypt_archive_password(Some(&key), sealed).unwrap(),
+            serde_json::to_string(&pairs).ok()
+        );
     }
 }

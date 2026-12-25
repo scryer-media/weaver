@@ -3,11 +3,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
   compatibleDns,
+  i2pBlockedKey,
+  i2pStateKey,
   draftAfterSave,
   editI2pSources,
   i2pChangeFailure,
@@ -505,5 +508,25 @@ test("every source issue reason has its own words", () => {
       nextEn[i2pIssueKey.NAME],
       reason,
     );
+  }
+});
+
+test("every state and blocked reason the server serves has its own words", () => {
+  const schema = readFileSync(
+    new URL("../../../api/graphql/schema.graphql", import.meta.url),
+    "utf8",
+  );
+  for (const [name, keys] of [
+    ["I2pState", i2pStateKey],
+    ["I2pBlockedReason", i2pBlockedKey],
+  ] as const) {
+    const served = schema
+      .match(new RegExp(`^enum ${name} \\{([^}]*)\\}`, "m"))?.[1]
+      .trim()
+      .split(/\s+/);
+    assert.deepEqual(served, Object.keys(keys), name);
+    const words = Object.values(keys).map((key) => nextEn[key]);
+    assert.ok(words.every(Boolean), name);
+    assert.equal(new Set(words).size, words.length, name);
   }
 });

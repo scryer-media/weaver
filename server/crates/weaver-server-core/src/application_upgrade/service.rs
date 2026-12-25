@@ -849,7 +849,7 @@ impl ApplicationUpgradeService {
     }
 
     fn persist(&self, run: &ApplicationUpgradeRun) {
-        let Ok(encoded) = serde_json::to_string(run) else {
+        let Ok(encoded) = weaver_json::to_string(run) else {
             return;
         };
         // Best-effort: a settings-write failure must not abandon an upgrade that
@@ -1292,7 +1292,7 @@ impl DownloadProgress for RunDownloadProgress<'_> {
 
 fn load_persisted_run(db: &Database) -> Option<ApplicationUpgradeRun> {
     match db.get_setting(APPLICATION_UPGRADE_RUN_SETTING_KEY) {
-        Ok(Some(raw)) => match serde_json::from_str(&raw) {
+        Ok(Some(raw)) => match weaver_json::from_str(&raw) {
             Ok(run) => Some(run),
             Err(error) => {
                 warn!(error = %error, "ignoring unreadable persisted application upgrade run");
@@ -2237,7 +2237,7 @@ mod tests {
     // A minimal, valid manifest document for `schema`.
     fn manifest_document(schema: &str, channel: &str) -> String {
         let asset = "weaver-linux-x86_64-portable.tar.gz";
-        serde_json::json!({
+        weaver_json::json!({
             "schema": schema,
             "tag": TEST_TAG,
             "version": TEST_VERSION,
@@ -2702,7 +2702,7 @@ mod tests {
     // A run persisted before the log path existed still reads back.
     #[test]
     fn a_run_persisted_without_an_installer_log_path_reads_back() {
-        let run: ApplicationUpgradeRun = serde_json::from_value(serde_json::json!({
+        let run: ApplicationUpgradeRun = weaver_json::from_value(weaver_json::json!({
             "run_id": "older",
             "status": "failed",
             "phase": "restarting",

@@ -100,10 +100,6 @@ impl Counters {
     }
 }
 
-/// A node's counts at one moment.
-#[cfg(test)]
-pub(crate) type Stats = I2pDhtSnapshot;
-
 #[cfg(test)]
 impl I2pDhtSnapshot {
     pub(crate) fn sent(&self, method: Method) -> u64 {

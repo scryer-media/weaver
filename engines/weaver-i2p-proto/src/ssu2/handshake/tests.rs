@@ -103,8 +103,7 @@ fn start(version: u8) -> (Created, Confirming) {
         initial.ephemeral(),
         Some(X25519::new(&[37; 32]).unwrap().public_key().unwrap())
     );
-    let (b, plain) = initial.accept(&receiver(), COOKIE, NOW).unwrap();
-    assert_eq!(plain, request());
+    let b = initial.accept(&receiver(), COOKIE, NOW).unwrap();
     let (waiting, second) = b.created(0x23456789, &[45; 32], &response()).unwrap();
     let (created, plain) = a.created(&second, NOW).unwrap().unwrap();
     assert_eq!(plain, response());
@@ -134,10 +133,7 @@ fn classic_wire_matches_independent_openssl_calculation() {
             "9695734f8d3756d274eb0935b0bf161fa851c836215ac7c3fe2043b62911c9b6"
         )
     );
-    assert_eq!(
-        read_retry(&target, IDS, &retry, NOW).unwrap(),
-        (COOKIE, response())
-    );
+    assert_eq!(read_retry(&target, IDS, &retry, NOW), Ok(COOKIE));
 
     let (a, first) =
         Initiator::request(&target, IDS, 0x12345678, COOKIE, &[37; 32], &request()).unwrap();
@@ -149,7 +145,7 @@ fn classic_wire_matches_independent_openssl_calculation() {
             "0be9589febef5329311944171c9b72d8ccc408a81004f663f743"
         )
     );
-    let (b, _) = Initial::parse(&first, &target)
+    let b = Initial::parse(&first, &target)
         .unwrap()
         .accept(&receiver(), COOKIE, NOW)
         .unwrap();
@@ -274,7 +270,7 @@ fn hybrid_transcript_binds_responder_hash_and_authenticates_both_kem_fields() {
         Err(Error::Crypto)
     ));
     wire[90] ^= 1;
-    let (b, _) = Initial::parse(&wire, &t)
+    let b = Initial::parse(&wire, &t)
         .unwrap()
         .accept(&receiver(), COOKIE, NOW)
         .unwrap();
@@ -290,7 +286,7 @@ fn hybrid_transcript_binds_responder_hash_and_authenticates_both_kem_fields() {
 fn unauthenticated_created_leaves_the_initiator_waiting() {
     let t = target(2);
     let (a, first) = Initiator::request(&t, IDS, 17, COOKIE, &[99; 32], &request()).unwrap();
-    let (b, _) = Initial::parse(&first, &t)
+    let b = Initial::parse(&first, &t)
         .unwrap()
         .accept(&receiver(), COOKIE, NOW)
         .unwrap();

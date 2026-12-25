@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use axum::response::Response;
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 use weaver_server_api::PRIORITY_ATTRIBUTE_KEY;
 use weaver_server_core::jobs::handle::CancellationOrigin;
 use weaver_server_core::{FieldUpdate, JobId, JobInfo, JobUpdate, Protocol, SchedulerError};

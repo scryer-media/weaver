@@ -25,6 +25,9 @@ use crate::{
 };
 use aws_lc_rs::digest::{SHA256, digest};
 
+/// What an I2CP protocol number says a Data payload holds.
+pub use crate::session::DatagramKind as Kind;
+
 #[cfg(test)]
 mod tests;
 
@@ -54,15 +57,6 @@ const DATAGRAM3_MIN: usize = HASH + FLAGS;
 const DATAGRAM1_MIN: usize = DESTINATION_MIN + 40;
 const ED25519_SIGNATURE: usize = 64;
 
-/// What an I2CP protocol number says a Data payload holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Datagram1,
-    Raw,
-    Datagram2,
-    Datagram3,
-}
-
 impl Kind {
     pub const fn protocol(self) -> u8 {
         match self {
@@ -82,17 +76,6 @@ impl Kind {
             19 => Some(Self::Datagram2),
             20 => Some(Self::Datagram3),
             _ => None,
-        }
-    }
-
-    /// The seam's name for this kind.
-    pub const fn seam(self) -> crate::session::DatagramKind {
-        use crate::session::DatagramKind;
-        match self {
-            Self::Datagram1 => DatagramKind::Datagram1,
-            Self::Raw => DatagramKind::Raw,
-            Self::Datagram2 => DatagramKind::Datagram2,
-            Self::Datagram3 => DatagramKind::Datagram3,
         }
     }
 
@@ -149,17 +132,6 @@ impl Flags {
             options: low & OPTIONS != 0,
             offline: version == DATAGRAM2 && low & OFFLINE != 0,
         })
-    }
-
-    fn wire(self, version: u8) -> [u8; 2] {
-        let mut low = version;
-        if self.options {
-            low |= OPTIONS;
-        }
-        if self.offline {
-            low |= OFFLINE;
-        }
-        [0, low]
     }
 }
 
@@ -258,18 +230,6 @@ fn read_options<'a>(input: &mut &'a [u8], present: bool) -> Result<Option<Mappin
     Mapping::parse(pairs).map(Some).map_err(|_| Error::Options)
 }
 
-// Java writes no options field for an empty mapping.
-fn sent_options(options: Option<Mapping<'_>>) -> Option<&[u8]> {
-    options.map(|m| m.wire()).filter(|wire| !wire.is_empty())
-}
-
-fn write_options(out: &mut Vec<u8>, options: Option<&[u8]>) {
-    if let Some(pairs) = options {
-        out.extend((pairs.len() as u16).to_be_bytes());
-        out.extend(pairs);
-    }
-}
-
 /// A datagram that names its sender by hash and proves nothing about it.
 pub struct Datagram3<'a> {
     /// Claimed, not authenticated.
@@ -296,20 +256,14 @@ impl<'a> Datagram3<'a> {
         })
     }
 
-    pub fn encode(from: DestHash, options: Option<Mapping<'_>>, payload: &[u8]) -> Result<Vec<u8>> {
-        let options = sent_options(options);
-        let size = DATAGRAM3_MIN + options.map_or(0, |o| 2 + o.len()) + payload.len();
+    pub fn encode(from: DestHash, payload: &[u8]) -> Result<Vec<u8>> {
+        let size = DATAGRAM3_MIN + payload.len();
         if size > MAX_BODY {
             return Err(Error::Size);
         }
-        let flags = Flags {
-            options: options.is_some(),
-            offline: false,
-        };
         let mut out = Vec::with_capacity(size);
         out.extend(from.as_bytes());
-        out.extend(flags.wire(DATAGRAM3));
-        write_options(&mut out, options);
+        out.extend([0, DATAGRAM3]);
         out.extend(payload);
         Ok(out)
     }
@@ -420,27 +374,16 @@ impl<'a> Datagram2<'a> {
     }
 
     /// Sign `payload` from `local` for `target` alone.
-    pub fn encode(
-        local: &Local,
-        target: DestHash,
-        options: Option<Mapping<'_>>,
-        payload: &[u8],
-    ) -> Result<Vec<u8>> {
-        let options = sent_options(options);
+    pub fn encode(local: &Local, target: DestHash, payload: &[u8]) -> Result<Vec<u8>> {
         let from = local.destination();
-        let size = from.len() + FLAGS + options.map_or(0, |o| 2 + o.len()) + payload.len() + 64;
+        let size = from.len() + FLAGS + payload.len() + 64;
         if size > MAX_BODY {
             return Err(Error::Size);
         }
-        let flags = Flags {
-            options: options.is_some(),
-            offline: false,
-        };
         let mut out = Vec::with_capacity(size);
         out.extend(from);
         let at = out.len();
-        out.extend(flags.wire(DATAGRAM2));
-        write_options(&mut out, options);
+        out.extend([0, DATAGRAM2]);
         out.extend(payload);
         let signature = with_target(&mut out, at, target, |region| local.sign(region))
             .ok_or(Error::Signature)?;

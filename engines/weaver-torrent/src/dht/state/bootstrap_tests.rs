@@ -362,8 +362,8 @@ async fn test_a_restored_table_of_stale_nodes_does_not_keep_the_routers_out() {
 
     let (saved, _sent) = fixture_state();
     add_table_nodes(&saved, 5, true);
-    let json = serde_json::to_string(&*saved.routing_table_v4.read()).unwrap();
-    let restored: RoutingTable = serde_json::from_str(&json).unwrap();
+    let json = weaver_json::to_string(&*saved.routing_table_v4.read()).unwrap();
+    let restored: RoutingTable = weaver_json::from_str(&json).unwrap();
     assert_eq!(restored.len(), 5);
 
     let router = SocketAddr::from(ROUTER);
@@ -2267,8 +2267,8 @@ async fn test_a_restart_from_stale_nodes_asks_the_routers_that_resolve_later() {
 
     let (saved, _sent) = fixture_state();
     add_table_nodes(&saved, 2, true);
-    let json = serde_json::to_string(&*saved.routing_table_v4.read()).unwrap();
-    let restored: RoutingTable = serde_json::from_str(&json).unwrap();
+    let json = weaver_json::to_string(&*saved.routing_table_v4.read()).unwrap();
+    let restored: RoutingTable = weaver_json::from_str(&json).unwrap();
     let stale: Vec<SocketAddr> = restored.iter().map(|n| n.addr()).collect();
     assert_eq!(stale.len(), 2);
 

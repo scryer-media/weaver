@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value};
+use weaver_json::{Map, Value};
 
 use weaver_server_api::RssService;
 use weaver_server_core::Protocol;
@@ -169,7 +169,7 @@ impl std::fmt::Display for BadAnnounce {
 }
 
 pub(super) fn parse(body: &[u8]) -> Result<Announcement, BadAnnounce> {
-    let Ok(Value::Object(mut held)) = serde_json::from_slice(body) else {
+    let Ok(Value::Object(mut held)) = weaver_json::from_slice(body) else {
         return Err(BadAnnounce::NoObject);
     };
     let name = required(&mut held, Said::Name)?;
@@ -212,7 +212,7 @@ pub(super) fn parse(body: &[u8]) -> Result<Announcement, BadAnnounce> {
 }
 
 // The text of a field that must say something, trimmed.
-fn required(held: &mut Map<String, Value>, said: Said) -> Result<String, BadAnnounce> {
+fn required(held: &mut Map, said: Said) -> Result<String, BadAnnounce> {
     let given = text(held, said)?.ok_or(BadAnnounce::Missing(said))?;
     let given = given.trim();
     if given.is_empty() {
@@ -221,7 +221,7 @@ fn required(held: &mut Map<String, Value>, said: Said) -> Result<String, BadAnno
     Ok(given.to_owned())
 }
 
-fn text(held: &mut Map<String, Value>, said: Said) -> Result<Option<String>, BadAnnounce> {
+fn text(held: &mut Map, said: Said) -> Result<Option<String>, BadAnnounce> {
     match held.remove(said.key()) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(given)) => Ok(Some(given)),

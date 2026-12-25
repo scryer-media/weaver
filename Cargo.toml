@@ -3,6 +3,7 @@ members = [
     "xtask",
     "shared/crates/weaver-model",
     "shared/crates/weaver-log-throttle",
+    "shared/crates/weaver-json",
     "server/app/weaver",
     "server/crates/weaver-server-base",
     "server/crates/weaver-server-disk",
@@ -67,6 +68,7 @@ repository = "https://github.com/scryer-media/weaver"
 tokio = { version = "1.54", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1.0", default-features = false, features = ["derive", "rc", "std"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
+sonic-rs = "0.5.12"
 thiserror = { version = "2.0", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "ansi", "env-filter", "json"] }
@@ -113,6 +115,7 @@ weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
+weaver-json = { path = "shared/crates/weaver-json" }
 # SMB shares. An unpublished crate, on a development branch only: a pinned
 # published version replaces the path before any release.
 smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.1", default-features = false }

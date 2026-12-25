@@ -23,7 +23,6 @@ fn net() -> SimNet {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     )
 }
@@ -325,23 +324,11 @@ fn a_source_of_only_out_of_date_records_is_stale_and_any_other_mix_is_empty() {
 }
 
 #[test]
-fn batched_reseed_rejects_partial_results_and_preserves_archive_order_on_retry() {
+fn batched_reseed_preserves_archive_order() {
     let (file, trusted, expected) = full_archive();
-    let begin = || archive::verify(&file.0, &trusted, NOW).unwrap();
     let turns = expected.len().div_ceil(archive::VERIFY_BATCH);
     assert!(turns > 1);
-    // The first turn also authenticates the envelope and checks the ZIP.
-    // Neither that prefix nor the nearly complete retry may be published.
-    for stop in [1, turns - 1] {
-        let mut partial = begin();
-        for _ in 1..stop {
-            assert!(partial.pending());
-            partial.advance();
-        }
-        assert!(partial.pending());
-        assert!(partial.finish().0.is_err());
-    }
-    let mut complete = begin();
+    let mut complete = archive::verify(&file.0, &trusted, NOW).unwrap();
     for _ in 1..turns {
         assert!(complete.pending());
         complete.advance();

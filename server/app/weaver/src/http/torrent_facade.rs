@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 
 use weaver_server_core::auth::{
     ApiKeyCache, CallerScope, LoginAuthCache, generate_api_key, hash_api_key,
@@ -88,6 +88,7 @@ use weaver_server_disk::store::{Disk, Location};
 use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
 
 use super::auth::{LoginRateLimiter, login_client_id, same_origin_request};
+use crate::http::json_response::JsonResponse;
 
 use self::answer::{Answer, Feature, Refused};
 
@@ -1365,9 +1366,11 @@ async fn handle(
         ApiAction::Sync(SyncAction::TorrentPeers) => torrent_peers(&ctx, &params).await,
         ApiAction::Rss(action) => rss(&ctx, action, &params, scope).await,
         // Weaver keeps no log the client's shape fits.
-        ApiAction::Log(LogAction::Main | LogAction::Peers) => axum::Json(json!([])).into_response(),
+        ApiAction::Log(LogAction::Main | LogAction::Peers) => {
+            JsonResponse(json!([])).into_response()
+        }
         // Nothing of the client's WebUI is kept.
-        ApiAction::ClientData(ClientDataAction::Load) => axum::Json(json!({})).into_response(),
+        ApiAction::ClientData(ClientDataAction::Load) => JsonResponse(json!({})).into_response(),
         ApiAction::ClientData(ClientDataAction::Store) => unavailable(Feature::ClientData),
         ApiAction::Search(_) => unavailable(Feature::Search),
         ApiAction::TorrentCreator(action) => {
@@ -1442,14 +1445,14 @@ async fn app(
     match action {
         AppAction::Version => text(StatusCode::OK, QBT_VERSION),
         AppAction::WebapiVersion => text(StatusCode::OK, ctx.api().version()),
-        AppAction::BuildInfo => axum::Json(json!({
+        AppAction::BuildInfo => JsonResponse(json!({
             "qt": "", "libtorrent": "", "boost": "", "openssl": "", "zlib": "",
             "bitness": 64,
             "platform": platform(),
         }))
         .into_response(),
         AppAction::ProcessInfo => {
-            axum::Json(json!({ "launch_time": ctx.inner.launched })).into_response()
+            JsonResponse(json!({ "launch_time": ctx.inner.launched })).into_response()
         }
         AppAction::Preferences => {
             let config = ctx.inner.config.read().await;
@@ -1476,7 +1479,7 @@ async fn app(
             {
                 *path = redacted_tracker_url(path);
             }
-            axum::Json(preferences).into_response()
+            JsonResponse(preferences).into_response()
         }
         AppAction::SetPreferences => set_preferences(ctx, params, scope).await,
         AppAction::DefaultSavePath => {
@@ -1486,7 +1489,7 @@ async fn app(
         AppAction::GetDirectoryContent => directory_content(ctx, params).await,
         // Weaver keeps no cookies: a url is fetched with the cookie its add
         // names.
-        AppAction::Cookies => axum::Json(json!([])).into_response(),
+        AppAction::Cookies => JsonResponse(json!([])).into_response(),
         AppAction::SetCookies => set_cookies(params),
         AppAction::NetworkInterfaceList => interface_list().await,
         AppAction::NetworkInterfaceAddressList => interface_addresses(params).await,
@@ -1641,7 +1644,7 @@ async fn torrents(
         TorrentsAction::Recheck => recheck(ctx, params).await,
         TorrentsAction::Reannounce => reannounce(ctx, params).await,
         TorrentsAction::Categories => {
-            axum::Json(categories(&*ctx.inner.config.read().await)).into_response()
+            JsonResponse(categories(&*ctx.inner.config.read().await)).into_response()
         }
         TorrentsAction::CreateCategory => create_category(ctx, params, scope).await,
         TorrentsAction::EditCategory => edit_category(ctx, params, scope).await,
@@ -1690,7 +1693,7 @@ async fn torrents(
         TorrentsAction::DeleteTags => make_tags(ctx, TagListChange::Delete, params).await,
 
         TorrentsAction::Tags => match made_tags(ctx).await {
-            Ok(tags) => axum::Json(json!(tags)).into_response(),
+            Ok(tags) => JsonResponse(json!(tags)).into_response(),
             Err(error) => internal(error),
         },
         TorrentsAction::AddWebSeeds => ctx
@@ -1761,7 +1764,7 @@ async fn transfer_action(
                 Ok(sums) => sums,
                 Err(why) => return not_ready(why),
             };
-            axum::Json(transfer(
+            JsonResponse(transfer(
                 &sums,
                 &ctx.published_sessions().sessions,
                 ctx.torrent_download_limit(),
@@ -1777,7 +1780,7 @@ async fn transfer_action(
         }
         TransferAction::SetUploadLimit => save_rates(ctx, None, Some(taken("limit"))).await,
         TransferAction::SetDownloadLimit => save_rates(ctx, Some(taken("limit")), None).await,
-        TransferAction::GetSpeedLimits => axum::Json(json!({
+        TransferAction::GetSpeedLimits => JsonResponse(json!({
             "up_limit": reading(bandwidth.upload_bps),
             "dl_limit": reading(bandwidth.download_bps),
             "alt_up_limit": 0,
@@ -2318,9 +2321,7 @@ fn wanted(view: &TorrentView, filter: &str) -> bool {
 // and none between values of different kinds.
 fn less(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        (Value::Number(left), Value::Number(right)) => {
-            left.as_f64().unwrap_or(0.0) < right.as_f64().unwrap_or(0.0)
-        }
+        (Value::Number(left), Value::Number(right)) => left.as_f64() < right.as_f64(),
         (Value::String(left), Value::String(right)) => left < right,
         (Value::Bool(left), Value::Bool(right)) => left < right,
         _ => false,
@@ -2404,11 +2405,11 @@ fn info_answer(page: InfoPage<'_>) -> Response {
         .into_iter()
         .map(|(_, fields)| Value::Object(fields))
         .collect();
-    axum::Json(list).into_response()
+    JsonResponse(list).into_response()
 }
 
 // A page of published rows with their `torrents/info` fields.
-type InfoPage<'r> = Vec<(&'r TorrentRow, Map<String, Value>)>;
+type InfoPage<'r> = Vec<(&'r TorrentRow, Map)>;
 
 // The `torrents/info` answer from the published rows, each with its fields
 // but its files and trackers: the rows `pick` and `ask` keep, in the order
@@ -2465,7 +2466,7 @@ fn info_rows<'r>(
 
 // A published row's `torrents/info` fields, its files and trackers aside,
 // its clock fields run on to `now_ms`.
-fn info_fields(row: &TorrentRow, scope: CallerScope, now_ms: i64) -> Map<String, Value> {
+fn info_fields(row: &TorrentRow, scope: CallerScope, now_ms: i64) -> Map {
     info_field_list(row, scope, now_ms)
         .map(|(name, value)| (name.to_owned(), value))
         .collect()
@@ -2498,7 +2499,7 @@ fn info_field_list(
 // A row's files and trackers, as `ask` lists them: a torrent's files only
 // once it has its metadata.
 fn with_parts(
-    fields: &mut Map<String, Value>,
+    fields: &mut Map,
     row: &TorrentView,
     parts: RowParts,
     ask: &InfoAsk<'_>,
@@ -2651,16 +2652,17 @@ fn info_list(
             continue;
         }
         let mut row = info_row(&view, totals, scope, now);
-        if with_files && view.pieces.is_some() {
-            row["files"] = json!(file_list(&view, 0..view.files.len()));
-        }
-        if with_trackers {
-            row["trackers"] = json!(
-                view.trackers
+        if let Some(row) = row.as_object_mut() {
+            if with_files && view.pieces.is_some() {
+                row.insert("files", file_list(&view, 0..view.files.len()));
+            }
+            if with_trackers {
+                let trackers = view
+                    .trackers
                     .iter()
-                    .map(|tracker| tracker_json(tracker, scope, api))
-                    .collect::<Vec<_>>()
-            );
+                    .map(|tracker| tracker_json(tracker, scope, api));
+                row.insert("trackers", trackers.collect::<Vec<_>>());
+            }
         }
         list.push(row);
     }
@@ -2673,7 +2675,7 @@ fn info_list(
     if !paged_first && let Some(page) = info_page(limit, offset, list.len()) {
         list = list.drain(page).collect();
     }
-    axum::Json(list).into_response()
+    JsonResponse(list).into_response()
 }
 
 // The places `info_page` takes, as a window the table can read without a
@@ -2866,7 +2868,7 @@ async fn properties(ctx: &TorrentFacadeContext, params: &Params) -> Response {
             ("up_limit", view.upload_limit),
         ],
     );
-    axum::Json(fields).into_response()
+    JsonResponse(fields).into_response()
 }
 
 // qBittorrent `filesAction`: the torrent's files, or those `indexes`
@@ -2876,7 +2878,7 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         return not_found();
     };
     if view.pieces.is_none() {
-        return axum::Json(json!([])).into_response();
+        return JsonResponse(json!([])).into_response();
     }
     // What its unpacking placed beside its files, listed after them.
     let unpacked = match &ctx.inner.torrents {
@@ -2890,7 +2892,7 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     };
     let listed = view.files.len() + unpacked.len();
     let Some(wanted) = params.get("indexes") else {
-        return axum::Json(listing(&view, &unpacked, 0..listed)).into_response();
+        return JsonResponse(listing(&view, &unpacked, 0..listed)).into_response();
     };
     let mut indexes = Vec::new();
     for index in wanted.split('|') {
@@ -2904,7 +2906,7 @@ async fn files(ctx: &TorrentFacadeContext, params: &Params) -> Response {
             }
         }
     }
-    axum::Json(listing(&view, &unpacked, indexes)).into_response()
+    JsonResponse(listing(&view, &unpacked, indexes)).into_response()
 }
 
 // The files at `indexes` of a listing of the torrent's own files, then
@@ -2945,8 +2947,8 @@ fn listing(
             }),
         })
         .collect();
-    if let Some(first) = list.first_mut() {
-        first["is_seed"] = json!(view.completed_at_ms.is_some());
+    if let Some(first) = list.first_mut().and_then(Value::as_object_mut) {
+        first.insert("is_seed", view.completed_at_ms.is_some());
     }
     list
 }
@@ -3011,8 +3013,8 @@ fn file_list(view: &TorrentView, indexes: impl IntoIterator<Item = usize>) -> Ve
             })
         })
         .collect();
-    if let Some(first) = list.first_mut() {
-        first["is_seed"] = json!(view.completed_at_ms.is_some());
+    if let Some(first) = list.first_mut().and_then(Value::as_object_mut) {
+        first.insert("is_seed", view.completed_at_ms.is_some());
     }
     list
 }
@@ -3251,7 +3253,7 @@ async fn trackers(ctx: &TorrentFacadeContext, params: &Params, scope: CallerScop
             .iter()
             .map(|tracker| tracker_json(tracker, scope, ctx.api())),
     );
-    axum::Json(list).into_response()
+    JsonResponse(list).into_response()
 }
 
 // qBittorrent `getStickyTrackers`: a row for each source of peers, working
@@ -3372,7 +3374,7 @@ async fn web_seeds(ctx: &TorrentFacadeContext, params: &Params, scope: CallerSco
         return not_found();
     };
     let Some(torrents) = &ctx.inner.torrents else {
-        return axum::Json(json!([])).into_response();
+        return JsonResponse(json!([])).into_response();
     };
     let urls = torrents
         .web_seeds_of(&[view.job_id])
@@ -3390,7 +3392,7 @@ async fn web_seeds(ctx: &TorrentFacadeContext, params: &Params, scope: CallerSco
         })
         .map(|url| json!({ "url": url }))
         .collect();
-    axum::Json(Value::Array(listed)).into_response()
+    JsonResponse(Value::Array(listed)).into_response()
 }
 
 // Each web seed URL of `urls`, split on `|` with the empty ones left out,
@@ -4359,7 +4361,7 @@ async fn rate_limits(
         .await
     );
     let reading = |view: &TorrentView| client_limit(limit(view), 0);
-    let map: Map<String, Value> = if all {
+    let map: Map = if all {
         views
             .iter()
             .filter_map(|view| Some((view.infohash.to_ascii_lowercase(), reading(view)?)))
@@ -4367,7 +4369,7 @@ async fn rate_limits(
     } else {
         limits_by_sent_hash(params.get("hashes").unwrap_or_default(), &views, reading)
     };
-    axum::Json(map).into_response()
+    JsonResponse(map).into_response()
 }
 
 // The reading of each hash in `sent` (`|`-separated), keyed by the hash as
@@ -4378,7 +4380,7 @@ fn limits_by_sent_hash(
     sent: &str,
     views: &[TorrentView],
     reading: impl Fn(&TorrentView) -> Option<Value>,
-) -> Map<String, Value> {
+) -> Map {
     let mut by_hash: HashMap<String, &TorrentView> = HashMap::with_capacity(views.len());
     for view in views {
         by_hash
@@ -4487,7 +4489,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_connec_per_torrent": torrent.max_peers_total,
         "max_connec": limit(torrent.connections_limit),
         "max_uploads": limit(torrent.unchoke_slots_limit),
-        "connection_speed": torrent.connection_speed,
+        "connection_speed": torrent.connection_speed.get(),
         "socket_send_buffer_size": torrent.tcp_send_buffer_bytes,
         "enable_multi_connections_from_same_ip": torrent.allow_multiple_connections_per_ip,
         // qBittorrent's `BTProtocol`: 0 both, 1 TCP alone, 2 uTP alone.
@@ -4549,7 +4551,7 @@ fn limit(limit: TorrentLimit) -> i64 {
 // refused, and with it the whole request.
 fn torrent_preferences(
     current: &TorrentConfig,
-    changes: &Map<String, Value>,
+    changes: &Map,
 ) -> Result<TorrentConfig, PreferenceRefused> {
     let mut torrent = current.clone();
     let number = |name: &'static str| -> Result<Option<i64>, PreferenceRefused> {
@@ -4795,13 +4797,13 @@ const SHARE_KEYS: [&str; 8] = [
 ];
 
 // Whether `changes` names any of the global seeding terms' keys.
-fn names_share_limits(changes: &Map<String, Value>) -> bool {
+fn names_share_limits(changes: &Map) -> bool {
     SHARE_KEYS.iter().any(|key| changes.contains_key(*key))
 }
 
 fn share_preferences(
     current: Option<SeedingPolicy>,
-    changes: &Map<String, Value>,
+    changes: &Map,
 ) -> Result<Option<SeedingPolicy>, PreferenceRefused> {
     if !names_share_limits(changes) {
         return Ok(None);
@@ -4870,6 +4872,10 @@ async fn set_preferences(
     params: &Params,
     scope: CallerScope,
 ) -> Response {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     let Some(Ok(Value::Object(changes))) = params.get("json").map(serde_json::from_str::<Value>)
     else {
         return Answer::JsonNotAnObject.response();
@@ -5021,7 +5027,7 @@ impl TorrentFacadeContext {
 // inherited, `-1` where the category sets no goal, and `Default` for a mode
 // and action the category does not set.
 pub(super) fn categories(config: &Config) -> Value {
-    let map: Map<String, Value> = config
+    let map: Map = config
         .categories
         .iter()
         .map(|category| {
@@ -5328,7 +5334,7 @@ async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
         return Answer::PeersInvalid.response();
     }
     let Some(torrents) = &ctx.inner.torrents else {
-        return axum::Json(json!({})).into_response();
+        return JsonResponse(json!({})).into_response();
     };
     let views = match ctx.targets(params).await {
         Ok(views) => views,
@@ -5336,7 +5342,7 @@ async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
     };
     let job_ids: Vec<_> = views.iter().map(|view| view.job_id).collect();
     let handed = torrents.add_peers_many(&job_ids, &peers).await;
-    let results: Map<String, Value> = views
+    let results: Map = views
         .iter()
         .filter_map(|view| {
             let added = *handed.get(&view.job_id)?;
@@ -5346,7 +5352,7 @@ async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
             ))
         })
         .collect();
-    axum::Json(Value::Object(results)).into_response()
+    JsonResponse(Value::Object(results)).into_response()
 }
 
 // The download limit is what torrents are held to this tick: their share of
@@ -5530,7 +5536,7 @@ async fn maindata(
     let start = sync.begin(rid, u8::from(scope.can_control()));
     let body = maindata_answer(&mut sync, &start, snapshot, scope, others, &fields);
     drop(sync);
-    axum::Json(body).into_response()
+    JsonResponse(body).into_response()
 }
 
 // The response `start` begins, from the snapshot's rows: the changes, from
@@ -5676,7 +5682,7 @@ fn peer_json(peer: &PeerInfo, total_bytes: u64) -> Value {
         let have = peer.progress * total;
         peer.uploaded as f64 / if have <= 0.0 { total } else { have }
     };
-    let mut row: Map<String, Value> = [
+    let mut row: Map = [
         ("client", json!(peer.client)),
         ("peer_id_client", json!(peer_id_client(&peer.peer_id.0))),
         ("progress", json!(peer.progress)),
@@ -5698,12 +5704,12 @@ fn peer_json(peer: &PeerInfo, total_bytes: u64) -> Value {
     // under `i2p_dest` and leaves `ip`, `port` and `host_name` out.
     match peer.addr.socket() {
         Some(addr) => {
-            row.insert("ip".to_owned(), json!(addr.ip().to_string()));
-            row.insert("port".to_owned(), json!(addr.port()));
-            row.insert("host_name".to_owned(), json!(""));
+            row.insert("ip", json!(addr.ip().to_string()));
+            row.insert("port", json!(addr.port()));
+            row.insert("host_name", json!(""));
         }
         None => {
-            row.insert("i2p_dest".to_owned(), json!(peer.addr.to_string()));
+            row.insert("i2p_dest", json!(peer.addr.to_string()));
         }
     }
     Value::Object(row)
@@ -5722,11 +5728,11 @@ async fn torrent_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response 
         Err(error) => return internal(error),
     };
     let rid = ctx.inner.rid.fetch_add(1, Ordering::Relaxed) + 1;
-    let peers: Map<String, Value> = peers
+    let peers: Map = peers
         .iter()
         .map(|peer| (peer.addr.to_string(), peer_json(peer, view.total_bytes)))
         .collect();
-    axum::Json(json!({
+    JsonResponse(json!({
         "rid": rid,
         "full_update": true,
         "show_flags": false,
@@ -5885,8 +5891,8 @@ fn list_directory(dir: &Location, mode: Option<ListMode>, with_metadata: bool) -
                 ("last_access_date", json!(since_epoch(stat.accessed))),
                 ("last_modification_date", json!(since_epoch(stat.modified))),
             ]);
-            if !is_dir {
-                fields["size"] = json!(stat.len);
+            if !is_dir && let Some(fields) = fields.as_object_mut() {
+                fields.insert("size", stat.len);
             }
             fields
         } else {
@@ -5896,11 +5902,15 @@ fn list_directory(dir: &Location, mode: Option<ListMode>, with_metadata: bool) -
     }
     listed.sort_by(|(left, _), (right, _)| left.cmp(right));
     let listed: Vec<Value> = listed.into_iter().map(|(_, value)| value).collect();
-    axum::Json(listed).into_response()
+    JsonResponse(listed).into_response()
 }
 
 // qBittorrent `setCookiesAction`. Weaver keeps no cookies of its own, so
 // an empty jar is all a client can set.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "the caller is told serde_json's error")
+)]
 fn set_cookies(params: &Params) -> Response {
     if let Err(response) = require(params, &["cookies"]) {
         return *response;
@@ -5929,7 +5939,7 @@ async fn interface_list() -> Response {
                 .filter(|iface| !iface.addresses.is_empty())
                 .map(|iface| json!({ "name": iface.name, "value": iface.name }))
                 .collect();
-            axum::Json(list).into_response()
+            JsonResponse(list).into_response()
         }
         Err(response) => *response,
     }
@@ -5950,7 +5960,7 @@ async fn interface_addresses(params: &Params) -> Response {
                 .flat_map(|iface| iface.addresses.iter())
                 .map(|address| address.address.to_string())
                 .collect();
-            axum::Json(list).into_response()
+            JsonResponse(list).into_response()
         }
         Err(response) => *response,
     }
@@ -6314,14 +6324,14 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
     let mut root = Map::new();
     for feed in feeds {
         let mut item = Map::new();
-        item.insert("uid".to_owned(), json!(feed_uid(feed.id)));
+        item.insert("uid", json!(feed_uid(feed.id)));
         let url = if scope.is_admin() {
             feed.url.clone()
         } else {
             redacted_tracker_url(&feed.url)
         };
-        item.insert("url".to_owned(), json!(url));
-        item.insert("refreshInterval".to_owned(), json!(feed.poll_interval_secs));
+        item.insert("url", json!(url));
+        item.insert("refreshInterval", json!(feed.poll_interval_secs));
         if with_data {
             let seen = seen_by_feed.remove(&feed.id).unwrap_or_default();
             let articles: Vec<Value> = seen
@@ -6349,15 +6359,15 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
                     })
                 })
                 .collect();
-            item.insert("title".to_owned(), json!(feed.name));
-            item.insert("lastBuildDate".to_owned(), json!(""));
-            item.insert("isLoading".to_owned(), json!(false));
-            item.insert("hasError".to_owned(), json!(feed.last_error.is_some()));
-            item.insert("articles".to_owned(), json!(articles));
+            item.insert("title", json!(feed.name));
+            item.insert("lastBuildDate", json!(""));
+            item.insert("isLoading", json!(false));
+            item.insert("hasError", json!(feed.last_error.is_some()));
+            item.insert("articles", json!(articles));
         }
         root.insert(feed.name, Value::Object(item));
     }
-    axum::Json(Value::Object(root)).into_response()
+    JsonResponse(Value::Object(root)).into_response()
 }
 
 // Change the feeds under the network runtime's lock, which a feed's route

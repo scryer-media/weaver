@@ -392,7 +392,7 @@ async fn an_i2p_tracker_hears_our_destination_and_port_6881_at_every_event() {
     assert!(
         asked
             .iter()
-            .all(|(host, port, addrs)| host == "tracker.i2p" && *port == 80 && addrs.is_empty()),
+            .all(|(host, port)| host == "tracker.i2p" && *port == 80),
         "{asked:?}"
     );
     token.cancel();

@@ -8,7 +8,10 @@ use crate::{
     RouteKey, RouterHash,
     sim::{SimEnv, Simulation},
 };
-use std::task::{Context, Waker};
+use std::{
+    task::{Context, Waker},
+    time::UNIX_EPOCH,
+};
 use weaver_i2p_proto::i2np::{Header, Message, MessageType};
 
 const NOW: u32 = 1_800_000_000;
@@ -723,7 +726,7 @@ async fn a_paced_packet_for_a_withdrawn_path_spends_no_tag() {
         .unwrap();
     assert!(f.port.out.try_recv().is_err());
     assert_eq!(next(&f), (generation, first + 1));
-    assert_eq!(f.pump.counts.held_unoffered_count(), 1);
+    assert_eq!(f.pump.counts.take_held_unoffered(), 1);
     // Offered again: sealed as before, on the next tag.
     f.port.outbound.send_replace(offer(&[via]));
     f.pump
@@ -735,7 +738,7 @@ async fn a_paced_packet_for_a_withdrawn_path_spends_no_tag() {
     };
     remote.receive(packet.wire.message(), NOW).unwrap();
     assert_eq!(next(&f), (generation, first + 2));
-    assert_eq!(f.pump.counts.held_unoffered_count(), 1);
+    assert_eq!(f.pump.counts.take_held_unoffered(), 0);
 }
 
 #[tokio::test]
@@ -1311,7 +1314,7 @@ async fn first_packets_to_a_silent_peer_hold_bounded_memory() {
     let control = f.budget.used(Class::Control);
     let mut most = (0, 0);
     let mut one = None;
-    for _ in 0..2 * sessions::MAX_OPENINGS {
+    for _ in 0..2 * sessions::tests::MAX_OPENINGS {
         for _ in 0..10_000 {
             f.pump.transmit(to, Some(syn.clone())).await.unwrap();
             assert!(f.port.out.len() <= 1);
@@ -1329,8 +1332,8 @@ async fn first_packets_to_a_silent_peer_hold_bounded_memory() {
             .advance(Duration::from_secs(u64::from(OPENING_RESEND)));
         f.pump.resume().await.unwrap();
     }
-    assert_eq!(most.0, sessions::MAX_OPENINGS);
-    assert_eq!(most.1, sessions::MAX_OPENINGS * one.unwrap());
+    assert_eq!(most.0, sessions::tests::MAX_OPENINGS);
+    assert_eq!(most.1, sessions::tests::MAX_OPENINGS * one.unwrap());
     // Nothing more is sent: what waits and the openings go.
     f.sim
         .advance(Duration::from_secs(u64::from(OPENING_RESEND)) * 20);

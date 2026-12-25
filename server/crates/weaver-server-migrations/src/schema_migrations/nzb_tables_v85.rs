@@ -262,7 +262,7 @@ async fn compress_outlines(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
             if row.i64("file_index")? != files.len() as i64 {
                 continue;
             }
-            let Ok(groups) = serde_json::from_str(&row.text("groups")?) else {
+            let Ok(groups) = weaver_json::from_str(&row.text("groups")?) else {
                 tracing::warn!(
                     job_id,
                     "a job's stored NZB outline could not be read and was not kept"

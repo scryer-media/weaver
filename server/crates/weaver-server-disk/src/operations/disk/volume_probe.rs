@@ -208,7 +208,7 @@ impl ProbeStore {
         let record = data_dir.join(PROBE_RECORD);
         let rows = std::fs::read(&record)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .and_then(|bytes| weaver_json::from_slice::<Record>(&bytes).ok())
             .map_or_default(|record| record.volumes);
         Arc::new(Self {
             record,
@@ -244,7 +244,7 @@ impl ProbeStore {
                 write_rate,
             },
         );
-        let written = serde_json::to_vec(&Record {
+        let written = weaver_json::to_vec(&Record {
             volumes: rows.clone(),
         })
         .map_err(io::Error::other)

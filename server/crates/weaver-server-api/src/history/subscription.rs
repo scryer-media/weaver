@@ -190,7 +190,7 @@ impl JobDetailReloadGate {
 // for it. Read from the queue's shared rows; copies this one row alone.
 fn live_fingerprint(handle: &SchedulerHandle, job_id: u64) -> Option<Vec<u8>> {
     let info = crate::jobs::paging::read_row(handle.state(), JobId(job_id))?;
-    serde_json::to_vec(&info).ok()
+    weaver_json::to_vec(&info).ok()
 }
 
 // What a terminal job's snapshot can still change by: its history row, or

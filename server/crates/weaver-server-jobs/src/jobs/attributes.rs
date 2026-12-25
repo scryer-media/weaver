@@ -214,8 +214,8 @@ impl std::error::Error for AttributeLimit {}
 impl From<AttributeLimit> for Refusal {
     // Refused as invalid input, with the limit under `reason`.
     fn from(limit: AttributeLimit) -> Self {
-        let mut params = serde_json::Map::new();
-        params.insert("reason".into(), limit.reason().as_str().into());
+        let mut params = weaver_json::Map::new();
+        params.insert("reason", limit.reason().as_str());
         Self {
             code: limit.code(),
             reason: Some(limit.reason()),

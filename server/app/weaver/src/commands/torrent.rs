@@ -20,6 +20,8 @@ enum AnalyzeFault {
     Read(std::io::Error),
     TooLarge(u64),
     NotATorrent(AnalysisError),
+    // The report itself could not be written.
+    Unwritable(weaver_json::JsonError),
 }
 
 impl std::fmt::Display for AnalyzeFault {
@@ -28,6 +30,7 @@ impl std::fmt::Display for AnalyzeFault {
             Self::Read(error) => write!(f, "{error}"),
             Self::TooLarge(limit) => write!(f, "torrent is larger than {limit} bytes"),
             Self::NotATorrent(error) => write!(f, "{error}"),
+            Self::Unwritable(error) => write!(f, "{error}"),
         }
     }
 }
@@ -74,16 +77,16 @@ fn analyze(source: &str, json: bool, now_epoch_secs: u64) -> Result<String, Anal
         let bytes = read_torrent(Path::new(source), MAX_TORRENT_BYTES)?;
         analyze_metainfo(&bytes, now_epoch_secs).map_err(AnalyzeFault::NotATorrent)?
     };
-    Ok(render(report, json))
+    render(report, json)
 }
 
-fn render(report: TorrentReport, json: bool) -> String {
+fn render(report: TorrentReport, json: bool) -> Result<String, AnalyzeFault> {
     let report = report.with_weaver_version(env!("CARGO_PKG_VERSION"));
-    if json {
-        report.to_json()
+    Ok(if json {
+        report.to_json().map_err(AnalyzeFault::Unwritable)?
     } else {
         report.to_text().trim_end().to_string()
-    }
+    })
 }
 
 fn read_torrent(path: &Path, limit: u64) -> Result<Vec<u8>, AnalyzeFault> {

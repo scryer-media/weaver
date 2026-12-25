@@ -52,11 +52,10 @@ fn an_identity_is_written_without_its_keys_route_or_address() {
 }
 
 #[test]
-fn capabilities_and_datagrams_are_written_without_addresses_or_interfaces() {
+fn capabilities_and_datagrams_are_written_without_addresses() {
     let family = |inbound: &str| FamilyCaps {
         udp_payload_max: Some(1472),
         inbound: Some((inbound.parse().unwrap(), AddressSource::Observed)),
-        interface: Some("en7secret".into()),
     };
     let caps = Capabilities {
         generation: Generation(3),
@@ -87,7 +86,6 @@ fn capabilities_and_datagrams_are_written_without_addresses_or_interfaces() {
             "23457",
             "45678",
             "45679",
-            "en7secret",
             "5e",
             "94",
         ] {
@@ -121,7 +119,6 @@ fn a_route_with_one_family_carries_nothing_for_the_other() {
     let v4 = FamilyCaps {
         udp_payload_max: None,
         inbound: None,
-        ..Default::default()
     };
     let caps = Capabilities {
         generation: Generation(1),

@@ -65,10 +65,10 @@ pub enum AssetFault {
     Hook(migration_hook_ids::UnknownHookId),
     Canonical {
         version: i64,
-        error: serde_json::Error,
+        error: weaver_json::JsonError,
     },
-    CatalogUnwritten(serde_json::Error),
-    CatalogUnread(serde_json::Error),
+    CatalogUnwritten(weaver_json::JsonError),
+    CatalogUnread(weaver_json::JsonError),
 }
 
 impl std::fmt::Display for AssetFault {
@@ -670,7 +670,7 @@ fn migration_checksum(
         steps,
     };
     let canonical_bytes =
-        serde_json::to_vec(&canonical).map_err(|error| AssetFault::Canonical {
+        weaver_json::to_vec(&canonical).map_err(|error| AssetFault::Canonical {
             version: migration.version,
             error,
         })?;
@@ -697,11 +697,11 @@ fn push_payload(bytes: &[u8], payload_bytes: &mut Vec<u8>) -> PayloadSlice {
 }
 
 pub fn encode_catalog(catalog: &CompiledMigrationCatalog) -> Result<Vec<u8>, AssetFault> {
-    serde_json::to_vec(catalog).map_err(AssetFault::CatalogUnwritten)
+    weaver_json::to_vec(catalog).map_err(AssetFault::CatalogUnwritten)
 }
 
 pub fn decode_catalog(bytes: &[u8]) -> Result<CompiledMigrationCatalog, AssetFault> {
-    serde_json::from_slice(bytes).map_err(AssetFault::CatalogUnread)
+    weaver_json::from_slice(bytes).map_err(AssetFault::CatalogUnread)
 }
 
 pub fn checksum_hex(bytes: &[u8]) -> String {
@@ -867,6 +867,30 @@ file = "0021.sql"
 
         assert_eq!(baseline.through_version, 25);
         assert_eq!(baseline.file, "postgres/baselines/0025_baseline.sql");
+    }
+
+    // A database refuses to start when a migration it recorded no longer has
+    // the checksum it was recorded with.
+    #[test]
+    fn the_checksums_of_released_migrations_never_change() {
+        let db_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/db");
+        let catalog = compile_source_bundle(&db_root).unwrap().catalog;
+        let checksums = catalog
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= 165)
+            .flat_map(|migration| migration.checksum.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(checksums.len(), 145 * 32);
+        assert_eq!(
+            checksum_hex(&ChecksumAlgorithm::Blake3.digest(&checksums)),
+            "1bfa8aa3348beed2a5c0a262df1bb906143e994479287a4f2cfee00172018f15"
+        );
+        let read_back = decode_catalog(&encode_catalog(&catalog).unwrap()).unwrap();
+        assert_eq!(
+            encode_catalog(&read_back).unwrap(),
+            encode_catalog(&catalog).unwrap()
+        );
     }
 
     const LINE_ENDING_MANIFEST: &str = r#"

@@ -108,6 +108,12 @@ impl Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+fn random<const N: usize>(env: &mut impl Env) -> [u8; N] {
+    let mut bytes = [0; N];
+    env.fill(&mut bytes);
+    bytes
+}
+
 const BATCH: usize = 64;
 const MAX: usize = 1500;
 /// What a bound socket holds from its start: its receive batch and its
@@ -229,7 +235,6 @@ pub struct Socket {
     limit: Limit,
     buffers: Box<[[u8; MAX]]>,
     info: Box<[Received; BATCH]>,
-    discarded: u64,
     /// The place in the last send's batch of the datagram the OS found
     /// too large for its path.
     oversized: Option<usize>,
@@ -270,7 +275,6 @@ impl Socket {
                     len: 0,
                 }; BATCH],
             ),
-            discarded: 0,
             oversized: None,
             _charge: charge,
         }))
@@ -287,26 +291,10 @@ impl Socket {
     pub fn limit(&self) -> Limit {
         self.limit
     }
-    pub fn discarded_bytes(&self) -> u64 {
-        self.discarded
-    }
-
     /// A nonblocking callback sees each admitted datagram in its original
     /// buffer. It returns the meter to charge, after checking that meter
     /// has credit, or None for a failed first check. Only accepted bytes
     /// spend inbound bandwidth.
-    #[cfg(test)]
-    pub(crate) async fn receive(
-        &mut self,
-        env: &impl Env,
-        accept: impl FnMut(SocketAddr, &mut [u8], &Gates<'_>) -> Option<Gate>,
-    ) -> Result<usize> {
-        let Ready::Received(count) = self.drive(env, &[], true).await? else {
-            return Err(Error::Packet);
-        };
-        Ok(self.deliver(count, env.now(), accept))
-    }
-
     fn deliver(
         &mut self,
         count: usize,
@@ -332,7 +320,6 @@ impl Socket {
                 accepted += 1;
             } else {
                 self.shared.metrics.discard(item.len);
-                self.discarded = self.discarded.saturating_add(item.len as u64);
             }
         }
         accepted

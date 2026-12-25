@@ -532,7 +532,7 @@ async fn is_in_client(client: &Client, torrent: &Made) -> bool {
     rows.as_array().unwrap().iter().any(|row| {
         ["hash", "infohash_v1", "infohash_v2"]
             .iter()
-            .any(|name| row[name].as_str().unwrap() == torrent.hex())
+            .any(|name| row[*name].as_str().unwrap() == torrent.hex())
     })
 }
 

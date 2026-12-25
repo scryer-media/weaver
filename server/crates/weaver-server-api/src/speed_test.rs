@@ -625,7 +625,7 @@ pub struct SpeedTestFailureGql {
     // The daemon's own account, naming the URL, host or status.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: async_graphql::Json<weaver_json::Map>,
 }
 
 impl From<core::SpeedTestFailure> for SpeedTestFailureGql {

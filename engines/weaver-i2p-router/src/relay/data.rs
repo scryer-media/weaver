@@ -129,11 +129,17 @@ impl Data {
         bytes_per_second: Option<u64>,
     ) -> Result<Self> {
         Ok(Self {
-            fragments: fragments::Table::new(&budget)?,
+            fragments: fragments::Table::default(),
             replay: replay::Filter::new(&budget, bytes_per_second)?,
             budget,
             local,
         })
+    }
+
+    /// Takes the share the relay now serves. The replay filter admits at
+    /// its rate from here on.
+    pub(super) fn apply(&mut self, now: Instant, bytes_per_second: Option<u64>) {
+        self.replay.apply(now, bytes_per_second);
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {

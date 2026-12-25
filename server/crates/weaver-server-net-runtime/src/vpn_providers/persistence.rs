@@ -241,7 +241,7 @@ fn seal_session(
     key: &weaver_server_db::persistence::encryption::EncryptionKey,
     session: &SessionBlob,
 ) -> Result<String, StateError> {
-    seal_value(key, &serde_json::to_string(session).map_err(error)?).map_err(error)
+    seal_value(key, &weaver_json::to_string(session).map_err(error)?).map_err(error)
 }
 
 impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
@@ -297,7 +297,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         let key = key_for(self)?;
         Ok(decrypt_value(&key, &sealed)
             .ok()
-            .and_then(|plain| serde_json::from_str(&plain).ok()))
+            .and_then(|plain| weaver_json::from_str(&plain).ok()))
     }
 
     fn vpn_account_tunnel(&self, id: u32) -> Result<Option<AccountTunnel>, StateError> {

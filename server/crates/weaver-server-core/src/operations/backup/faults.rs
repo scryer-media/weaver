@@ -28,7 +28,7 @@ pub enum BackupSource {
     #[error("{0}")]
     Files(Arc<std::io::Error>),
     #[error("{0}")]
-    Json(Arc<serde_json::Error>),
+    Json(Arc<weaver_json::JsonError>),
     #[error("{0}")]
     Task(Arc<tokio::task::JoinError>),
     #[error("failed to persist temporary file: {0}")]
@@ -81,7 +81,7 @@ source_from! {
     Sql: sqlx::Error,
     Disk: DiskError,
     Files: std::io::Error,
-    Json: serde_json::Error,
+    Json: weaver_json::JsonError,
     Task: tokio::task::JoinError,
 }
 

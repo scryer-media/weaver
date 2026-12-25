@@ -236,12 +236,12 @@ impl AuthMutation {
         let preview =
             crate::auth::types::preview_network_access(&input, security, &bind_status, request)?;
         let trusted_networks_json = (!security.trust_env_pinned)
-            .then(|| serde_json::to_string(&preview.trusted_networks))
+            .then(|| weaver_json::to_string(&preview.trusted_networks))
             .transpose()
             .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let trusted_proxies_json = (!security.proxies_env_pinned()
             && input.trusted_proxies.is_some())
-        .then(|| serde_json::to_string(&preview.trusted_proxies))
+        .then(|| weaver_json::to_string(&preview.trusted_proxies))
         .transpose()
         .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
         let bind_address = if bind_status.editable {
@@ -366,7 +366,7 @@ impl AuthMutation {
 
         // Validate through the exact parser startup settles with — one JSON
         // round-trip, all-or-nothing, no second grammar to drift.
-        let networks_json = serde_json::to_string(&networks)
+        let networks_json = weaver_json::to_string(&networks)
             .map_err(|e| graphql_error(RefusalCode::Internal, e.to_string()))?;
         let parsed_networks =
             weaver_server_core::security::parse_trusted_networks_json(&networks_json)

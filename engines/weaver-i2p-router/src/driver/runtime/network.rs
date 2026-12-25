@@ -147,7 +147,7 @@ impl Network {
         else {
             return Ok(None);
         };
-        let settings = a.owner.settings.unwrap_or_default();
+        let settings = a.owner.settings;
         let tcp = a.tcp.clone();
         let keys = a.run.udp_keys()?;
         let hidden = a.hidden.clone();

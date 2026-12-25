@@ -60,6 +60,10 @@ pub async fn fill_default_unwanted_extensions(conn: &mut SqlConn<'_>) -> Result<
 
 // The settings document with the default list, or `None` when it already
 // names extensions or cannot be read.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn filled(raw: &str) -> Option<String> {
     let mut document: Value = match serde_json::from_str(raw) {
         Ok(document) => document,

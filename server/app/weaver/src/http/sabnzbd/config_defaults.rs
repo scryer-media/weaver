@@ -6,12 +6,12 @@
 
 use std::sync::LazyLock;
 
-use serde_json::{Map, Value};
+use weaver_json::Map;
 
-static DEFAULTS: LazyLock<Map<String, Value>> =
-    LazyLock::new(|| serde_json::from_str(TEXT).expect("the settings below are JSON"));
+static DEFAULTS: LazyLock<Map> =
+    LazyLock::new(|| weaver_json::from_str(TEXT).expect("the settings below are JSON"));
 
-pub(super) fn defaults() -> &'static Map<String, Value> {
+pub(super) fn defaults() -> &'static Map {
     &DEFAULTS
 }
 

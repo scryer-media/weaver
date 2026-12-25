@@ -21,6 +21,10 @@ pub(super) async fn move_schedule_tracks(conn: &mut SqlConn<'_>) -> Result<(), S
     else {
         return Ok(());
     };
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a released migration stays as it shipped")
+    )]
     let rows: Vec<Value> = match serde_json::from_str(&row.text("value")?) {
         Ok(rows) => rows,
         Err(error) => {

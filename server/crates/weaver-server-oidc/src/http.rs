@@ -151,12 +151,9 @@ async fn send(
 
 impl OidcResponse {
     // The body as a JSON object, or `ResponseMalformed`.
-    pub(crate) fn json_object(
-        &self,
-        endpoint: Endpoint,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, OidcError> {
-        match serde_json::from_slice(&self.body) {
-            Ok(serde_json::Value::Object(map)) => Ok(map),
+    pub(crate) fn json_object(&self, endpoint: Endpoint) -> Result<weaver_json::Map, OidcError> {
+        match weaver_json::from_slice(&self.body) {
+            Ok(weaver_json::Value::Object(map)) => Ok(map),
             Ok(_) | Err(_) => Err(OidcError::ResponseMalformed { endpoint }),
         }
     }

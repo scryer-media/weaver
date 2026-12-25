@@ -139,20 +139,15 @@ pub(super) fn policy(
     Ok(Some((addr, source)))
 }
 
-/// One family's link limit: the IP MTU, and the host interface that set it
-/// when the route leaves through the host's own interfaces.
-type Link = (Option<u16>, Option<String>);
-
 fn family_caps(
     enabled: bool,
     family: Family,
-    (mtu, interface): Link,
+    mtu: Option<u16>,
     endpoint: Option<(SocketAddr, AddressSource)>,
 ) -> Option<FamilyCaps> {
     enabled.then(|| FamilyCaps {
         udp_payload_max: mtu.and_then(|n| payload(family, n)),
         inbound: endpoint.filter(|(addr, _)| Family::of(addr) == family),
-        interface: interface.filter(|_| mtu.is_some()),
     })
 }
 
@@ -222,11 +217,8 @@ impl Sockets {
                 }
                 let binding = egress.binding().clone();
                 let (mtu, supported) = tokio::task::spawn_blocking(move || {
-                    let links = binding.links().unwrap_or_default();
                     (
-                        links.map(|link| {
-                            link.map_or((None, None), |l| (Some(l.mtu), Some(l.interface)))
-                        }),
+                        binding.link_mtu().unwrap_or_default(),
                         [
                             binding.supports_address([0; 4].into()),
                             binding.supports_address([0; 16].into()),
@@ -268,7 +260,7 @@ impl Sockets {
                 (
                     inner,
                     policy(settings, key, Some(forwarding))?,
-                    [(Some(*mtu), None), (Some(*mtu), None)],
+                    [Some(*mtu); 2],
                 )
             }
             Kind::Socks5(_) | Kind::Tcp => {
@@ -277,8 +269,7 @@ impl Sockets {
                 }
                 let udp =
                     matches!(underlay.kind, Kind::Socks5(_)) && inner.clone().datagrams().is_some();
-                let link = (udp.then_some(1500), None);
-                (inner, None, [link.clone(), link])
+                (inner, None, [udp.then_some(1500); 2])
             }
         };
         let [v4, v6] = mtu;
@@ -534,17 +525,12 @@ impl InboundListener for DirectListener {
 }
 
 #[test]
-fn the_limiting_interface_travels_with_the_limit_it_set() {
-    let caps = family_caps(true, Family::V4, (Some(1500), Some("en7".into())), None).unwrap();
-    assert_eq!(caps.udp_payload_max, Some(1472));
-    assert_eq!(caps.interface.as_deref(), Some("en7"));
-    // No evidence, no interface: the router never reads a name without a limit.
-    let caps = family_caps(true, Family::V6, (None, Some("en7".into())), None).unwrap();
-    assert_eq!((caps.udp_payload_max, caps.interface), (None, None));
-    // A tunnel's own MTU names no host interface.
-    let caps = family_caps(true, Family::V4, (Some(1420), None), None).unwrap();
-    assert_eq!(caps.interface, None);
-    assert!(family_caps(false, Family::V4, (Some(1500), Some("en7".into())), None).is_none());
+fn a_family_carries_what_fits_its_links_mtu_and_nothing_without_one() {
+    let caps = |enabled, family, mtu| family_caps(enabled, family, mtu, None);
+    let limit = |family, mtu| caps(true, family, mtu).unwrap().udp_payload_max;
+    assert_eq!(limit(Family::V4, Some(1500)), Some(1472));
+    assert_eq!(limit(Family::V6, None), None);
+    assert!(caps(false, Family::V4, Some(1500)).is_none());
 }
 
 #[tokio::test]

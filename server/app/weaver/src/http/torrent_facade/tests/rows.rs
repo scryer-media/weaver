@@ -317,7 +317,7 @@ async fn torrents_info_answers_the_same_without_the_files() {
         AT,
     ))
     .await;
-    let listed: Vec<Value> = serde_json::from_slice(&listed.1).unwrap();
+    let listed: Vec<Value> = weaver_json::from_slice(&listed.1).unwrap();
     assert!(listed.iter().any(|row| {
         row["files"]
             .as_array()
@@ -367,7 +367,7 @@ impl Client {
         self.rid = start.id();
         self.built += built.get();
         self.read += read.get();
-        serde_json::to_string(&body).unwrap()
+        weaver_json::to_string(&body).unwrap()
     }
 }
 

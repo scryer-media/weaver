@@ -68,6 +68,10 @@ impl Iterator for NdjsonRows {
             if self.line == b"\n" {
                 continue;
             }
+            #[cfg_attr(
+                dylint_lib = "direct_json",
+                allow(direct_json, reason = "a negative zero is kept")
+            )]
             let value: JsonValue = match serde_json::from_slice(&self.line) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(db_err(error))),
@@ -547,6 +551,10 @@ impl ExportTableWriter {
 
     fn write(&mut self, value: JsonValue) -> Result<(), StateError> {
         self.line.clear();
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a negative zero is kept")
+        )]
         serde_json::to_writer(&mut self.line, &value).map_err(db_err)?;
         self.line.push(b'\n');
         self.writer.write_all(&self.line).map_err(db_err)?;
@@ -1188,12 +1196,12 @@ async fn store_proxies_as_saved(
     for row in rows {
         let unreadable = |error| StateError::from(BackupStoreFault::ProxyUnreadable(error));
         let mut profile: crate::proxies::ProxyProfile =
-            serde_json::from_str(&row.text("config")?).map_err(unreadable)?;
+            weaver_json::from_str(&row.text("config")?).map_err(unreadable)?;
         let secrets = match (row.opt_text("password")?, key) {
             (None, _) => Some(crate::proxies::ProxySecrets::default()),
             (Some(sealed), Some(key)) => decrypt_value(key, &sealed)
                 .ok()
-                .and_then(|plain| serde_json::from_str(&plain).ok()),
+                .and_then(|plain| weaver_json::from_str(&plain).ok()),
             (Some(_), None) => None,
         };
         match secrets {
@@ -2102,6 +2110,10 @@ pub fn verify_table_parts(
             }
             hasher.update(&buffer);
             if buffer.iter().any(|byte| !byte.is_ascii_whitespace()) {
+                #[cfg_attr(
+                    dylint_lib = "direct_json",
+                    allow(direct_json, reason = "a negative zero is kept")
+                )]
                 let value = serde_json::from_slice::<JsonValue>(&buffer).map_err(db_err)?;
                 let object = value.as_object().ok_or_else(|| {
                     StateError::from(BackupStoreFault::TableRowNotObject(table.to_owned()))
@@ -2178,6 +2190,10 @@ where
         rewrite(&mut row)?;
         columns.extend(row.keys().cloned());
         line.clear();
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a negative zero is kept")
+        )]
         serde_json::to_writer(&mut line, &row).map_err(db_err)?;
         line.push(b'\n');
         writer.write_all(&line).map_err(db_err)?;
@@ -2221,6 +2237,10 @@ pub fn append_table_objects(
     let end = file.len().map_err(db_err)?;
     let mut file = file.cursor(end);
     for row in rows {
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a negative zero is kept")
+        )]
         serde_json::to_writer(&mut file, row).map_err(db_err)?;
         file.write_all(b"\n").map_err(db_err)?;
     }
@@ -3030,8 +3050,8 @@ mod logical_reader_tests {
             .unwrap();
         let restored = target.list_proxy_profiles().unwrap();
         assert_eq!(
-            serde_json::to_value(&restored).unwrap(),
-            serde_json::to_value(&saved).unwrap()
+            weaver_json::to_value(&restored).unwrap(),
+            weaver_json::to_value(&saved).unwrap()
         );
         assert_eq!(restored[0].secrets, saved[0].secrets);
         assert_eq!(restored[1].secrets, saved[1].secrets);

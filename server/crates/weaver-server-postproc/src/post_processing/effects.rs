@@ -87,7 +87,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
     ) -> Result<JobScriptEffects, StateError> {
         let datastore = self.datastore();
         let state =
-            serde_json::to_string(effects).map_err(|error| StateError::Database(error.into()))?;
+            weaver_json::to_string(effects).map_err(|error| StateError::Database(error.into()))?;
         let _writer = self
             .script_runtime()
             .effects_writer
@@ -102,8 +102,8 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                         return Err(StateError::from(ScriptStoreFault::JobInactive));
                     }
                     let mut current: JobScriptEffects = tx.fetch_optional("SELECT state FROM script_job_state WHERE job_id = {}", &[SqlArg::I64(job_id as i64)]).await?
-                        .map(|row| serde_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.into()))).transpose()?.unwrap_or_default();
-                    let change: JobScriptEffects = serde_json::from_str(&state).map_err(|error| StateError::Database(error.into()))?;
+                        .map(|row| weaver_json::from_str(&row.text("state")?).map_err(|error| StateError::Database(error.into()))).transpose()?.unwrap_or_default();
+                    let change: JobScriptEffects = weaver_json::from_str(&state).map_err(|error| StateError::Database(error.into()))?;
                     current.parameters.extend(change.parameters);
                     super::directives::validate_parameter_size(current.parameters.iter().map(|(name, value)| (name.as_str(), value.as_str())))?;
                     if let Some(directory) = change.directory {
@@ -120,7 +120,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
                     if let Some(directory) = &current.directory {
                         tx.execute("UPDATE active_jobs SET output_dir = {} WHERE job_id = {}", &[SqlArg::Text(directory.to_string_lossy().into_owned()), SqlArg::I64(job_id as i64)]).await?;
                     }
-                    tx.execute("INSERT INTO script_job_state (job_id, state) VALUES ({}, {}) ON CONFLICT(job_id) DO UPDATE SET state = excluded.state", &[SqlArg::I64(job_id as i64), SqlArg::Text(serde_json::to_string(&current).map_err(|error| StateError::Database(error.into()))?)]).await?;
+                    tx.execute("INSERT INTO script_job_state (job_id, state) VALUES ({}, {}) ON CONFLICT(job_id) DO UPDATE SET state = excluded.state", &[SqlArg::I64(job_id as i64), SqlArg::Text(weaver_json::to_string(&current).map_err(|error| StateError::Database(error.into()))?)]).await?;
                     Ok(current)
                 })
             }).await
@@ -195,7 +195,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsInternalQueries for D {
             .map(|row| {
                 Ok((
                     row.i64("job_id")? as u64,
-                    serde_json::from_str(&row.text("state")?)
+                    weaver_json::from_str(&row.text("state")?)
                         .map_err(|error| StateError::Database(error.into()))?,
                 ))
             })

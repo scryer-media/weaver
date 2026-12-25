@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use weaver_json::JsonError;
 use weaver_posting::{
     CutStyle, DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH,
     DEFAULT_RECOVERY_PERCENT, IdentityPlan, JobSeed, JobSettings, Obfuscation, Packaging,
@@ -140,14 +141,14 @@ struct Stored {
     servers: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum SettingsDecodeError {
     #[error("the stored posting settings are {0} bytes, over the {MAX_SETTINGS_BYTES} byte bound")]
     TooLarge(usize),
     #[error("the stored posting settings are of version {0}, which this Weaver does not read")]
     Version(u32),
     #[error("the stored posting settings do not parse: {0}")]
-    Parse(String),
+    Parse(JsonError),
 }
 
 // `settings` as stored, refused past the bound.
@@ -161,12 +162,12 @@ pub fn encode_profile(
     settings: &PostingSettings,
     servers: &[u32],
 ) -> Result<String, SettingsDecodeError> {
-    let text = serde_json::to_string(&Stored {
+    let text = weaver_json::to_string(&Stored {
         version: SETTINGS_VERSION,
         settings: settings.clone(),
         servers: servers.to_vec(),
     })
-    .map_err(|error| SettingsDecodeError::Parse(error.to_string()))?;
+    .map_err(SettingsDecodeError::Parse)?;
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsDecodeError::TooLarge(text.len()));
     }
@@ -182,8 +183,7 @@ pub fn decode_profile(text: &str) -> Result<(PostingSettings, Vec<u32>), Setting
     if text.len() > MAX_SETTINGS_BYTES {
         return Err(SettingsDecodeError::TooLarge(text.len()));
     }
-    let stored: Stored = serde_json::from_str(text)
-        .map_err(|error| SettingsDecodeError::Parse(error.to_string()))?;
+    let stored: Stored = weaver_json::from_str(text).map_err(SettingsDecodeError::Parse)?;
     if stored.version != SETTINGS_VERSION {
         return Err(SettingsDecodeError::Version(stored.version));
     }

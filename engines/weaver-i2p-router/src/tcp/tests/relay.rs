@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     bootstrap::tests::{Files, signer},
     directory::Verified,
-    driver::{Configured, Demand, Settings, Shutdown},
+    driver::{Configured, Settings, Shutdown},
     recovery::{Recovery, tests::Fake},
     relay::Options,
     tunnels::Owner,
@@ -50,7 +50,6 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ipv4: Some(FamilyCaps {
             udp_payload_max: Some(1360),
             inbound: Some((provider::LOCAL, AddressSource::Forwarded)),
-            ..Default::default()
         }),
         ipv6: None,
     };
@@ -69,7 +68,7 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
             store.clone(),
             budget.clone(),
             workers,
-            crate::directory::DEFAULT_ROUTERS as usize,
+            crate::directory::tests::DEFAULT_ROUTERS,
         );
         let (_tx, rx) = watch::channel(caps.clone());
         let mut run = recovery
@@ -93,10 +92,7 @@ async fn exercise() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     )?;
-    let mut active = router
-        .activate(&mut env, Demand::default(), false)
-        .await?
-        .ok_or("relay not activated")?;
+    let mut active = router.activate(&mut env, false).await?;
     active.private_relay_record();
     let ms = wall(&env)?;
     let verified =

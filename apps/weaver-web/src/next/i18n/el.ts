@@ -1174,6 +1174,23 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.shared": "Κοινόχρηστος δρομολογητής I2P",
   "next.i2p.list": "Αρχική λίστα I2P",
   "next.i2p.outboundOnly": "Μόνο εξερχόμενες",
+  "next.i2p.state.bootstrapping": "Λήψη εγγραφών δρομολογητών",
+  "next.i2p.state.connecting": "Σύνδεση",
+  "next.i2p.state.building": "Δημιουργία σηράγγων",
+  "next.i2p.state.degraded": "Υποβαθμισμένη λειτουργία",
+  "next.i2p.state.stopping": "Διακοπή",
+  "next.i2p.blocked.needsSources": "Δεν έχει γίνει αποδεκτή αρχική λίστα",
+  "next.i2p.blocked.invalidSources":
+    "Η αρχική λίστα δεν μπορεί να χρησιμοποιηθεί",
+  "next.i2p.blocked.bootstrapFailed": "Όλες οι πηγές απέτυχαν",
+  "next.i2p.blocked.unreadableIdentity":
+    "Η αποθηκευμένη ταυτότητα δεν διαβάζεται",
+  "next.i2p.blocked.noTransport": "Καμία χρησιμοποιήσιμη μεταφορά",
+  "next.i2p.blocked.storage": "Σφάλμα αποθήκευσης",
+  "next.i2p.blocked.randomUnavailable":
+    "Η πηγή τυχαίων αριθμών του συστήματος δεν είναι διαθέσιμη",
+  "next.i2p.blocked.localRecord":
+    "Αδυναμία δημιουργίας της εγγραφής δρομολογητή",
   "next.i2p.issue.unknownSource": "Η πηγή δεν γίνεται πλέον αποδεκτή",
   "next.i2p.issue.routeDown": "Η διαδρομή δεν είναι διαθέσιμη",
   "next.i2p.issue.name": "Η επίλυση ονόματος απέτυχε",

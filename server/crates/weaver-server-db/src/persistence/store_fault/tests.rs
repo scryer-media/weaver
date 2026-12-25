@@ -23,6 +23,10 @@ fn unread() -> serde_json::Error {
     serde_json::Error::io(std::io::Error::other("unread"))
 }
 
+fn misshapen() -> weaver_json::JsonError {
+    serde::de::Error::custom("unread")
+}
+
 // These sentences are API error text, so they are pinned as released.
 #[test]
 fn every_conflict_says_what_it_said() {
@@ -222,8 +226,8 @@ fn the_faults_of_stored_rows_say_what_they_said() {
             "category share destination names only a share or only a folder",
         ),
         (
-            K::Seeding(unread()),
-            "category seeding policy is not valid: unread",
+            K::Seeding(misshapen()),
+            "category seeding policy is not valid: the JSON is not of the expected shape",
         ),
         (
             K::UploadCap("x".into()),
@@ -250,12 +254,12 @@ fn the_faults_of_stored_rows_say_what_they_said() {
             "tracker rule prefer_seeding x is not known",
         ),
         (
-            T::Seeding(unread()),
-            "tracker rule seeding policy is not valid: unread",
+            T::Seeding(misshapen()),
+            "tracker rule seeding policy is not valid: the JSON is not of the expected shape",
         ),
         (
-            T::Binding(unread()),
-            "tracker rule binding is not valid: unread",
+            T::Binding(misshapen()),
+            "tracker rule binding is not valid: the JSON is not of the expected shape",
         ),
         (T::Id(-1), "tracker rule id -1 is not valid"),
         (T::ListedId, "invalid tracker rule id"),
@@ -289,9 +293,9 @@ fn the_faults_of_stored_rows_say_what_they_said() {
         (
             P::List {
                 what: "trackers",
-                error: unread(),
+                error: misshapen(),
             },
-            "stored posting trackers is not valid: unread",
+            "stored posting trackers is not valid: the JSON is not of the expected shape",
         ),
         (
             P::NoSavedKey,

@@ -31,7 +31,6 @@ fn caps(addr: SocketAddr) -> FamilyCaps {
     FamilyCaps {
         udp_payload_max: Some(1280),
         inbound: Some((addr, AddressSource::Configured)),
-        ..Default::default()
     }
 }
 
@@ -336,7 +335,6 @@ async fn socket_and_queue_limits_do_not_affect_an_existing_binding() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     );
     assert!(only_tcp.listen().await.unwrap().is_none());

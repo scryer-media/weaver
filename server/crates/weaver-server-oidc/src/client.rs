@@ -243,14 +243,14 @@ pub struct TokenResponse {
     pub expires_in: Option<u64>,
     pub refresh_token: Option<Secret>,
     pub scope: Option<String>,
-    extra: serde_json::Map<String, serde_json::Value>,
+    extra: weaver_json::Map,
 }
 
 impl TokenResponse {
     // A string field this client does not interpret, such as `id_token`.
     pub fn take_extra_string(&mut self, name: &str) -> Option<Secret> {
         match self.extra.remove(name) {
-            Some(serde_json::Value::String(value)) => Some(Secret::new(value)),
+            Some(weaver_json::Value::String(value)) => Some(Secret::new(value)),
             _ => None,
         }
     }
@@ -312,14 +312,14 @@ pub async fn exchange_code(
     if response.status != 200 {
         if matches!(response.status, 400 | 401)
             && let Ok(body) = response.json_object(Endpoint::Token)
-            && let Some(serde_json::Value::String(error)) = body.get("error")
+            && let Some(weaver_json::Value::String(error)) = body.get("error")
         {
             return Err(OidcError::TokenRequestRefused {
                 code: ProviderErrorCode::from_protocol(error),
                 status: response.status,
                 description: sanitize_description(
                     body.get("error_description")
-                        .and_then(serde_json::Value::as_str),
+                        .and_then(weaver_json::Value::as_str),
                 ),
             });
         }
@@ -332,24 +332,22 @@ pub async fn exchange_code(
     parse_token_response(response.json_object(Endpoint::Token)?)
 }
 
-fn parse_token_response(
-    mut body: serde_json::Map<String, serde_json::Value>,
-) -> Result<TokenResponse, OidcError> {
+fn parse_token_response(mut body: weaver_json::Map) -> Result<TokenResponse, OidcError> {
     let access_token = match body.remove("access_token") {
-        Some(serde_json::Value::String(token)) if !token.is_empty() => Secret::new(token),
+        Some(weaver_json::Value::String(token)) if !token.is_empty() => Secret::new(token),
         _ => return Err(OidcError::TokenResponseInvalid),
     };
     let token_type = match body.remove("token_type") {
-        Some(serde_json::Value::String(kind)) if kind.eq_ignore_ascii_case("bearer") => kind,
+        Some(weaver_json::Value::String(kind)) if kind.eq_ignore_ascii_case("bearer") => kind,
         _ => return Err(OidcError::TokenResponseInvalid),
     };
     let expires_in = body.remove("expires_in").and_then(|value| value.as_u64());
     let refresh_token = match body.remove("refresh_token") {
-        Some(serde_json::Value::String(token)) if !token.is_empty() => Some(Secret::new(token)),
+        Some(weaver_json::Value::String(token)) if !token.is_empty() => Some(Secret::new(token)),
         _ => None,
     };
     let scope = match body.remove("scope") {
-        Some(serde_json::Value::String(scope)) => Some(scope),
+        Some(weaver_json::Value::String(scope)) => Some(scope),
         _ => None,
     };
     Ok(TokenResponse {
@@ -616,8 +614,8 @@ mod tests {
     #[test]
     fn token_response_parsing() {
         let parse =
-            |value: serde_json::Value| parse_token_response(value.as_object().cloned().unwrap());
-        let mut ok = parse(serde_json::json!({
+            |value: weaver_json::Value| parse_token_response(value.as_object().cloned().unwrap());
+        let mut ok = parse(weaver_json::json!({
             "access_token": "at", "token_type": "bearer", "expires_in": 300,
             "id_token": "a.b.c", "refresh_token": "rt"
         }))
@@ -628,10 +626,10 @@ mod tests {
         assert_eq!(ok.take_extra_string("id_token").unwrap().expose(), "a.b.c");
 
         for bad in [
-            serde_json::json!({"token_type": "Bearer"}),
-            serde_json::json!({"access_token": "", "token_type": "Bearer"}),
-            serde_json::json!({"access_token": "at"}),
-            serde_json::json!({"access_token": "at", "token_type": "mac"}),
+            weaver_json::json!({"token_type": "Bearer"}),
+            weaver_json::json!({"access_token": "", "token_type": "Bearer"}),
+            weaver_json::json!({"access_token": "at"}),
+            weaver_json::json!({"access_token": "at", "token_type": "mac"}),
         ] {
             assert_eq!(parse(bad).unwrap_err(), OidcError::TokenResponseInvalid);
         }

@@ -10,11 +10,76 @@ use super::*;
 use crate::i2p::dht::codec::Message;
 use crate::i2p::dht::id::testing::node_with_id;
 use crate::i2p::dht::lookups::Holds;
-use crate::i2p::dht::wire::{DhtDatagrams, LegDht};
+use crate::i2p::dht::wire::LegDht;
 use crate::i2p::fake::{FakeDht, FakeI2p, SentDht};
+use crate::session_stats::i2p_dht::I2pDhtSnapshot;
 use weaver_tunnel::i2p::session::Fault;
 
 const PORT: u16 = 7000;
+
+impl NodeHandle {
+    /// The bytes the node's state holds, read on its turn: after every
+    /// command sent before, and every datagram whose answer came before.
+    async fn held(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        self.commands.send(Command::Held(tx)).await.unwrap();
+        rx.await.unwrap()
+    }
+
+    /// The node's counts once `done` holds of them.
+    pub(crate) async fn until(&self, done: impl Fn(&I2pDhtSnapshot) -> bool) -> I2pDhtSnapshot {
+        let mut changed = self.counters.subscribe();
+        loop {
+            let counted = self.counted();
+            if done(&counted) {
+                return counted;
+            }
+            changed.changed().await.unwrap();
+        }
+    }
+
+    /// Runs the explore due next at once rather than at its time.
+    pub(crate) async fn explore(&self) {
+        self.commands.send(Command::Explore).await.unwrap();
+    }
+}
+
+impl Node {
+    /// The bytes the node's state holds beyond its own struct, counted as
+    /// capacity (or entries, for the ordered maps) times entry size.
+    pub(super) fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let walks: usize = self
+            .walks
+            .values()
+            .map(|walk| {
+                walk.candidates.len() * size_of::<([u8; ID_LEN], CompactNode)>()
+                    + walk.asked.capacity() * size_of::<NodeId>()
+                    + walk
+                        .heard
+                        .values()
+                        .map(|(_, token)| {
+                            size_of::<([u8; ID_LEN], (CompactNode, Option<Vec<u8>>))>()
+                                + token.as_ref().map_or(0, Vec::capacity)
+                        })
+                        .sum::<usize>()
+                    + walk.peers.capacity() * size_of::<DestHash>()
+            })
+            .sum();
+        self.table.held_bytes()
+            + self.tokens.held_bytes()
+            + self.store.held_bytes()
+            + self.announced.capacity() * size_of::<(Id20, Announcer)>()
+            + self.limiter.held_bytes()
+            + self.pending.capacity() * size_of::<(Tid, Pending)>()
+            + self.deadlines.len() * size_of::<(Instant, Tid)>()
+            + self.queue.waiting.lock().lookups.len() * size_of::<(u64, Lookup)>()
+            + self.walks.capacity() * size_of::<(u64, Walk)>()
+            + self.unsent.len() * size_of::<(Instant, u64)>()
+            + walks
+            + self.explores.capacity() * ID_LEN
+    }
+}
 
 /// Draws counting up, so every id and token differs.
 fn counting() -> Random {
@@ -80,7 +145,7 @@ async fn harness_paced(random: Random, pace: Pace) -> Harness {
     let leg = LegDht::new(Arc::clone(&endpoint) as Arc<dyn crate::network::I2pLeg>);
     let ports = leg.bind(own.port).await.unwrap();
     assert_eq!(far.bound(), Some(PORT));
-    let node = start_paced(ports, own, random, pace, None);
+    let node = start(ports, own, random, pace, None);
     Harness {
         far,
         node,
@@ -163,7 +228,7 @@ async fn a_repliable_ping_is_answered_raw_and_its_sender_entered() {
         panic!("not a reply");
     };
     assert_eq!(pong.from, h.own.id);
-    let stats = h.node.stats();
+    let stats = h.node.counted();
     assert_eq!(stats.nodes, 1);
     assert_eq!(stats.asked(Method::Ping), 1);
 }
@@ -191,7 +256,7 @@ async fn raw_queries_and_unbound_senders_are_dropped_and_not_entered() {
     h.answer(&peer, &[9; 8], &Answer::Pong);
     // Then one that is answered: everything before it was read.
     h.enter(&other, 2).await;
-    let stats = h.node.stats();
+    let stats = h.node.counted();
     assert_eq!(stats.dropped(Dropped::RawQuery), 1);
     assert_eq!(stats.dropped(Dropped::Unbound), 3);
     assert_eq!(stats.dropped(Dropped::Unreadable), 1);
@@ -257,7 +322,7 @@ async fn get_peers_hands_a_token_an_announce_redeems_it_and_others_then_get_the_
         .deliver(a.hash, 9000, Carry::Raw, &announce(&a, &token));
     let sent = h.reply_to(&a).await;
     assert_eq!(response(&sent).from, h.own.id);
-    assert_eq!(h.node.stats().dropped(Dropped::UnknownToken), 2);
+    assert_eq!(h.node.counted().dropped(Dropped::UnknownToken), 2);
 
     h.ask(&b, tid(3), &get);
     let sent = h.reply_to(&b).await;
@@ -282,7 +347,7 @@ async fn a_sender_past_its_limit_is_ignored() {
         h.reply_to(&a).await;
     }
     h.enter(&b, 99).await;
-    assert_eq!(h.node.stats().dropped(Dropped::Limited), 11);
+    assert_eq!(h.node.counted().dropped(Dropped::Limited), 11);
     assert!(h.far.try_next().is_none());
 }
 
@@ -305,7 +370,7 @@ async fn replies_stop_when_their_budget_is_spent_and_resume_as_it_refills() {
     }
     let asked = 5 * askers.len() as u64;
     let (mut answered, mut bytes) = (0, 0);
-    while answered + h.node.stats().dropped(Dropped::Quota) < asked {
+    while answered + h.node.counted().dropped(Dropped::Quota) < asked {
         while let Some(sent) = h.far.try_next() {
             answered += 1;
             bytes += sent.payload.len();
@@ -317,7 +382,7 @@ async fn replies_stop_when_their_budget_is_spent_and_resume_as_it_refills() {
         bytes += sent.payload.len();
     }
     assert!(answered > 0);
-    assert!(h.node.stats().dropped(Dropped::Quota) > 0);
+    assert!(h.node.counted().dropped(Dropped::Quota) > 0);
     // One reply may take the budget below zero, as in libtorrent.
     assert!(
         bytes < usize::try_from(DHT_UPLOAD_RATE_LIMIT).unwrap() + 500,
@@ -412,7 +477,7 @@ async fn a_lookup_walks_nearest_first_and_announces_to_the_nodes_that_gave_token
         );
     }
     assert!(h.far.try_next().is_none());
-    let stats = h.node.stats();
+    let stats = h.node.counted();
     assert_eq!(stats.sent(Method::GetPeers), 2);
     assert_eq!(stats.answered(Method::GetPeers), 2);
     assert_eq!(stats.sent(Method::AnnouncePeer), 2);
@@ -495,7 +560,7 @@ async fn a_named_node_is_pinged_and_entered_only_on_a_reply_its_id_binds() {
     // A barrier: the replies before it were read.
     let other = node_with_id(id(&[0x20], 3), 9000, 3);
     h.enter(&other, 5).await;
-    let stats = h.node.stats();
+    let stats = h.node.counted();
     assert_eq!(stats.dropped(Dropped::WrongNode), 1);
     assert_eq!(stats.answered(Method::Ping), 1);
     assert_eq!(stats.nodes, 2);
@@ -568,7 +633,7 @@ async fn memory_grows_with_use_and_is_given_back_at_idle() {
     }
     let grown = h.node.held().await;
     assert!(grown > 0);
-    assert!(h.node.stats().nodes > 0);
+    assert!(h.node.counted().nodes > 0);
 
     // Idle past the longest lifetime: stored peers (3 h), then failures
     // the unanswered explores left (67 min after the last).
@@ -581,7 +646,7 @@ async fn memory_grows_with_use_and_is_given_back_at_idle() {
     while h.node.held().await != 0 {
         tokio::task::yield_now().await;
     }
-    assert_eq!(h.node.stats().nodes, 0);
+    assert_eq!(h.node.counted().nodes, 0);
 }
 
 // A get_peers whose token, or whose place in the stored peers, the random
@@ -604,8 +669,8 @@ async fn a_get_peers_the_random_source_fails_is_not_answered() {
     // A barrier: a ping needs no draw, and is answered after the get_peers
     // was read.
     h.enter(&b, 3).await;
-    assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
-    assert_eq!(h.node.stats().asked(Method::GetPeers), 1);
+    assert_eq!(h.node.counted().dropped(Dropped::Random), 1);
+    assert_eq!(h.node.counted().asked(Method::GetPeers), 1);
     assert!(h.far.try_next().is_none());
 }
 
@@ -629,8 +694,8 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     let found = found_rx.await.unwrap();
     assert_eq!(found.outcome, Outcome::RandomFailed);
     assert!(found.peers.is_empty());
-    assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
-    assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
+    assert_eq!(h.node.counted().dropped(Dropped::Random), 1);
+    assert_eq!(h.node.counted().sent(Method::GetPeers), 0);
     assert!(h.far.try_next().is_none());
 }
 
@@ -672,7 +737,7 @@ async fn a_query_the_leg_did_not_send_is_sent_to_the_same_node_once_it_can() {
     );
     let found = found_rx.await.unwrap();
     assert_eq!(found.outcome, Outcome::Answered);
-    assert_eq!(h.node.stats().sent(Method::GetPeers), 1);
+    assert_eq!(h.node.counted().sent(Method::GetPeers), 1);
     assert!(h.far.try_next().is_none());
     assert!(h.far.try_next_refused().is_none());
 }
@@ -714,7 +779,7 @@ async fn a_walk_whose_sends_keep_failing_ends_at_its_deadline_as_unsent() {
     }
     let waits = GET_PEERS_TIME.as_secs().div_ceil(GET_PEERS_WAIT.as_secs());
     assert_eq!(tries, waits);
-    assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
+    assert_eq!(h.node.counted().sent(Method::GetPeers), 0);
     assert!(h.far.try_next().is_none());
 }
 
@@ -789,7 +854,7 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
         }
     }
     assert!(h.far.try_next().is_none());
-    assert_eq!(h.node.stats().lookups, count as u64);
+    assert_eq!(h.node.counted().lookups, count as u64);
     drop(places);
 }
 
@@ -836,7 +901,7 @@ async fn a_lookup_whose_asker_went_leaves_the_queue() {
     );
     let next = h.query_to(&a).await;
     assert_eq!(asks_for(&next), info_hash(walks + 1));
-    assert_eq!(h.node.stats().lookups, walks as u64 + 1);
+    assert_eq!(h.node.counted().lookups, walks as u64 + 1);
 }
 
 // What a torrent holds is read as its walk begins, not as it queues: one
@@ -1075,7 +1140,7 @@ async fn raw_datagrams_whose_garlic_named_no_sender_are_answers_and_announces() 
         .deliver_from(Origin::Unnamed, 9000, Carry::Raw, &announce);
     let sent = h.reply_to(&peer).await;
     assert_eq!(response(&sent).from, h.own.id);
-    let stats = h.node.stats();
+    let stats = h.node.counted();
     assert_eq!(stats.answered(Method::Ping), 1);
     assert_eq!(stats.nodes, 1);
 

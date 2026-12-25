@@ -124,20 +124,15 @@ impl Minter {
         token
     }
 
-    /// The Retry token for a request from `addr` with `ids`, and the
-    /// second since the origin it stops being accepted at.
-    pub fn mint(&self, addr: SocketAddr, ids: Ids, now: Instant) -> Option<(u64, u32)> {
+    /// The Retry token for a request from `addr` with `ids`.
+    pub fn mint(&self, addr: SocketAddr, ids: Ids, now: Instant) -> Option<u64> {
         let sec = self.seconds(now)?;
         let (epoch, key) = self.keys[0].as_ref()?;
         if *epoch != sec / EPOCH {
             return None;
         }
         let bucket = sec / RETRY_BUCKET;
-        let expires = (bucket + 2).checked_mul(RETRY_BUCKET)?;
-        Some((
-            u64::from_be_bytes(Self::mac(key, addr, ids, bucket)),
-            expires,
-        ))
+        Some(u64::from_be_bytes(Self::mac(key, addr, ids, bucket)))
     }
 
     /// The bucket `token` was minted in, when it is a Retry token this
@@ -636,28 +631,30 @@ mod tests {
         minter.rotate(&mut env, origin);
         let start = origin + secs(EPOCH / 2);
         minter.rotate(&mut env, start);
-        let (token, expires) = minter.mint(addr(1), IDS, start).unwrap();
-        let expires = origin + secs(expires);
+        let token = minter.mint(addr(1), IDS, start).unwrap();
+        // Accepted through its own bucket and the one after.
+        let expires = |minted: u32| (minted / RETRY_BUCKET + 2) * RETRY_BUCKET;
+        let end = origin + secs(expires(EPOCH / 2));
         assert_eq!(minter.check(addr(2), IDS, token, start), None);
         let other_port = SocketAddr::from(([192, 0, 2, 1], 9001));
         assert_eq!(minter.check(other_port, IDS, token, start), None);
-        let last = expires - secs(1);
+        let last = end - secs(1);
         let bucket = minter.check(addr(1), IDS, token, last).unwrap();
         // Spent once, it is never accepted again in its lifetime.
         minter.spend(bucket, token);
         assert_eq!(minter.check(addr(1), IDS, token, last), None);
         // Unspent, it is still refused once its two buckets pass.
-        let (unspent, _) = minter.mint(addr(3), IDS, last).unwrap();
+        let unspent = minter.mint(addr(3), IDS, last).unwrap();
         assert_eq!(
-            minter.check(addr(3), IDS, unspent, expires + secs(RETRY_BUCKET)),
+            minter.check(addr(3), IDS, unspent, end + secs(RETRY_BUCKET)),
             None
         );
         // A token minted at the end of an epoch is still accepted under
         // the next epoch's secret, and not after that one.
         let late = origin + secs(EPOCH - 1);
         minter.rotate(&mut env, late);
-        let (token, expires) = minter.mint(addr(1), IDS, late).unwrap();
-        let last = origin + secs(expires - 1);
+        let token = minter.mint(addr(1), IDS, late).unwrap();
+        let last = origin + secs(expires(EPOCH - 1) - 1);
         minter.rotate(&mut env, last);
         assert!(minter.check(addr(1), IDS, token, last).is_some());
         minter.rotate(&mut env, last + secs(EPOCH));
@@ -676,7 +673,7 @@ mod tests {
         let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(5);
         let mut minter = Minter::default();
         minter.rotate(&mut env, start);
-        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let token = minter.mint(addr(1), IDS, start).unwrap();
         let next = start + secs(EPOCH);
         minter.rotate(&mut crate::sim::Failed(env), next);
         assert_eq!(minter.check(addr(1), IDS, token, next), None);
@@ -689,7 +686,7 @@ mod tests {
         let start = env.now();
         let mut minter = Minter::default();
         minter.rotate(&mut env, start);
-        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let token = minter.mint(addr(1), IDS, start).unwrap();
         let swapped = Ids {
             local: IDS.remote,
             remote: IDS.local,
@@ -699,7 +696,7 @@ mod tests {
         assert_eq!(minter.check(addr(1), other, token, start), None);
         // A new attempt, with new IDs, in the same bucket, is minted a
         // different token, and spending one leaves the other unspent.
-        let (fresh, _) = minter.mint(addr(1), other, start).unwrap();
+        let fresh = minter.mint(addr(1), other, start).unwrap();
         assert_ne!(fresh, token);
         let bucket = minter.check(addr(1), IDS, token, start).unwrap();
         minter.spend(bucket, token);
@@ -726,13 +723,13 @@ mod tests {
         };
         let mut recorded = Vec::new();
         for n in 0..SPENT {
-            let (token, _) = minter.mint(peer(n), ids(n), start).unwrap();
+            let token = minter.mint(peer(n), ids(n), start).unwrap();
             let bucket = minter.check(peer(n), ids(n), token, start).unwrap();
             minter.spend(bucket, token);
             recorded.push(token);
         }
         let newcomer = SPENT;
-        let (token, _) = minter.mint(peer(newcomer), ids(newcomer), start).unwrap();
+        let token = minter.mint(peer(newcomer), ids(newcomer), start).unwrap();
         let bucket = minter
             .check(peer(newcomer), ids(newcomer), token, start)
             .expect("the newcomer's token");
@@ -755,14 +752,14 @@ mod tests {
         let start = env.now();
         let mut minter = Minter::default();
         minter.rotate(&mut env, start);
-        let (token, _) = minter.mint(addr(1), IDS, start).unwrap();
+        let token = minter.mint(addr(1), IDS, start).unwrap();
         let bucket = minter.check(addr(1), IDS, token, start).unwrap();
         minter.spend(bucket, token);
         // Both slots hold a bucket, and each later check prunes.
         for n in 1..=3 {
             let at = start + secs(n * RETRY_BUCKET);
             minter.rotate(&mut env, at);
-            let (other, _) = minter.mint(addr(2), IDS, at).unwrap();
+            let other = minter.mint(addr(2), IDS, at).unwrap();
             let bucket = minter.check(addr(2), IDS, other, at).unwrap();
             minter.spend(bucket, other);
             assert_eq!(minter.check(addr(2), IDS, other, at), None);

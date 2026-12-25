@@ -15,12 +15,13 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 
 use weaver_server_core::torrents::TrackerStatus;
 
 use super::answer::Answer;
 use super::text;
+use crate::http::json_response::JsonResponse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::http) struct Api(u16, u16, u16);
@@ -101,7 +102,7 @@ impl Api {
     /// when there is one reason.
     pub(super) fn added(self, ids: &[String], failed: usize, refusal: Option<String>) -> Response {
         match (self >= Self::ADD_COUNTS, ids.is_empty()) {
-            (true, false) => axum::Json(json!({
+            (true, false) => JsonResponse(json!({
                 "success_count": ids.len(),
                 "failure_count": failed,
                 "pending_count": 0,

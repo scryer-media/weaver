@@ -218,9 +218,12 @@ async fn torrent_rule_can_disable_the_session_endpoint() {
     let dir = TempDir::new().unwrap();
     let (session, _) = session(&dir, 1).await;
     let torrent = TestTorrent::new("rtc_disabled", 2048, 1024).await.unwrap();
-    let mut options = serde_json::to_value(AddTorrentOptions::default()).unwrap();
-    options["disable_webrtc"] = true.into();
-    let mut options: AddTorrentOptions = serde_json::from_value(options).unwrap();
+    let mut options = weaver_json::to_value(&AddTorrentOptions::default()).unwrap();
+    options
+        .as_object_mut()
+        .unwrap()
+        .insert("disable_webrtc", true);
+    let mut options: AddTorrentOptions = weaver_json::from_value(options).unwrap();
     options.storage_factory = Some(MemoryStorageFactory::default().clone_box());
     let handle = session
         .add_torrent(

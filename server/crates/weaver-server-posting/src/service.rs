@@ -401,7 +401,8 @@ impl PostingError {
                 StoreError::State(_)
                 | StoreError::StateTooLarge(_)
                 | StoreError::Settings(_)
-                | StoreError::TorrentOptions(_) => return None,
+                | StoreError::TorrentOptions(_)
+                | StoreError::ServersUnwritable(_) => return None,
             },
             Self::Servers(_) => PostingRefusalCode::Job(PostingCode::ServersInvalid),
             Self::State(_) | Self::Task(_) | Self::Seed(_) | Self::PasswordRandomness(_) => {

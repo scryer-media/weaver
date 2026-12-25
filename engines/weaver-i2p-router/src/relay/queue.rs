@@ -166,35 +166,12 @@ impl Queues {
         bytes: Bytes,
         ttl: Duration,
     ) -> Result<()> {
-        let lane = match kind {
-            Priority::Control => CONTROL,
-            Priority::Own => OWN,
-            Priority::Build => BUILD,
-            Priority::Transit => TRANSIT,
-        };
-        self.insert(now, lane, to, bytes, ttl.min(LIFE_SPAN))
-    }
-
-    pub fn build(&mut self, now: Instant, to: RouterHash, bytes: Bytes) -> Result<()> {
-        let len = bytes.len();
-        self.insert(now, BUILD, to, bytes, LIFE_SPAN)
-            .inspect_err(|_| self.transit.discarded(len))
-    }
-
-    fn insert(
-        &mut self,
-        now: Instant,
-        lane: usize,
-        to: RouterHash,
-        bytes: Bytes,
-        ttl: Duration,
-    ) -> Result<()> {
         // Forwarded requests never consume the local control queue.
-        let (class, limit, per_peer) = match lane {
-            CONTROL => (Class::Control, 64, 16),
-            OWN => (Class::Links, 256, 128),
-            BUILD => (Class::Control, 64, 8),
-            _ => (Class::Relay, 256, 64),
+        let (lane, class, limit, per_peer) = match kind {
+            Priority::Control => (CONTROL, Class::Control, 64, 16),
+            Priority::Own => (OWN, Class::Links, 256, 128),
+            Priority::Build => (BUILD, Class::Control, 64, 8),
+            Priority::Transit => (TRANSIT, Class::Relay, 256, 64),
         };
         let q = &mut self.lists[lane];
         if q.deadlines.len() >= limit
@@ -209,11 +186,11 @@ impl Queues {
         let charge = self.budget.charge(class, bytes.len() + 1536)?;
         // Reserve the build share before the relay installs a hop. A
         // busy link may retry the queued forward without paying twice.
-        if lane == BUILD && !self.output.admit_build(now, bytes.len() + 64) {
+        if kind == Priority::Build && !self.output.admit_build(now, bytes.len() + 64) {
             return Err(Error::Full);
         }
-        let expires = now + ttl;
-        if matches!(lane, BUILD | TRANSIT) {
+        let expires = now + ttl.min(LIFE_SPAN);
+        if kind.relayed() {
             self.transit.queued(bytes.len());
         }
         let serial = q.serial;
@@ -228,6 +205,12 @@ impl Queues {
         );
         q.deadlines.insert((expires, to, serial));
         Ok(())
+    }
+
+    pub fn build(&mut self, now: Instant, to: RouterHash, bytes: Bytes) -> Result<()> {
+        let len = bytes.len();
+        self.push(now, Priority::Build, to, bytes, LIFE_SPAN)
+            .inspect_err(|_| self.transit.discarded(len))
     }
 
     pub fn clear_transit(&mut self) -> usize {
@@ -299,13 +282,13 @@ impl Queues {
         env: &impl Env,
         stats: &mut Counters,
         link: &mut impl Transport,
-        selected: Option<Priority>,
+        selected: Priority,
     ) -> Result<bool> {
         let now = env.now();
         self.expire(now, stats);
         let peer = link.peer();
         for (lane, q) in self.lists.iter_mut().enumerate() {
-            if selected.is_some_and(|p| p != ORDER[lane]) {
+            if selected != ORDER[lane] {
                 continue;
             }
             let Some((&id, item)) = q.peers.get(&peer).and_then(|items| items.first_key_value())

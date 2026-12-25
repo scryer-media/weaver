@@ -67,6 +67,7 @@ async fn nzbunity_connection_and_queue_requests_accept_basic_auth_without_rpc_id
                 Some(&HeaderValue::from_static(origin)),
             );
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            crate::http::json_response::tests::written_as_before(&body);
             let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(payload["version"], "1.1");
             assert!(payload["error"].is_null(), "{method}: {payload}");
@@ -4612,6 +4613,23 @@ async fn auth_status_describes_the_deployment_only_while_setup_is_pending() {
     ))
     .await;
 
+    let members: Vec<_> = payload.as_object().unwrap().keys().collect();
+    assert_eq!(
+        members,
+        [
+            "enabled",
+            "authenticatedAccess",
+            "authenticated",
+            "deviceSession",
+            "pairing",
+            "setupRequired",
+            "appearance",
+            "oidc",
+            "passwordLogin",
+            "passkey",
+            "setup",
+        ]
+    );
     assert_eq!(payload["setupRequired"], true);
     assert_eq!(payload["setup"]["bindEditable"], true);
     let deployment = payload["setup"]["deployment"].as_str().unwrap();

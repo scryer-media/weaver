@@ -42,11 +42,7 @@ const STEP: Duration = Duration::from_millis(250);
 const ROUTERS: u8 = 14;
 
 async fn lab<'a>(sim: Simulation, mut clock: Clock, configured: &'a mut Configured) -> Lab<'a> {
-    let mut active = configured
-        .activate(&mut clock, Demand::default(), false)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut active = configured.activate(&mut clock, false).await.unwrap();
     let mut hops = Vec::new();
     for host in 0..ROUTERS {
         // Each router in a /16 of its own, so any two share a path.
@@ -57,11 +53,10 @@ async fn lab<'a>(sim: Simulation, mut clock: Clock, configured: &'a mut Configur
             FamilyCaps {
                 udp_payload_max: Some(1360),
                 inbound: Some((addr, AddressSource::Configured)),
-                ..Default::default()
             },
         );
         let caps = crate::RouterNet::capabilities(&net).borrow().clone();
-        let (signed, _, key) = crate::recovery::relay_identity(&mut clock, &caps);
+        let (signed, _, key) = crate::recovery::tests::relay_identity(&mut clock, &caps);
         let record = Verified::parse(signed, tcp::wall(&clock).unwrap()).unwrap();
         hops.push(Hop {
             hash: record.hash(),
@@ -163,7 +158,7 @@ impl Lab<'_> {
             let hop = self.hops.iter().find(|h| h.hash == at).unwrap();
             let forward = participate::Request::open(&message, at, &hop.key, ms)
                 .unwrap()
-                .respond(Code::Agree, &[7; 199], ms)
+                .respond_with_bandwidth(Code::Agree, &[7; 199], ms, 0)
                 .unwrap();
             if forward.next == self.active.hash() || forward.tunnel.is_some() {
                 return (at, forward);

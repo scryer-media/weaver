@@ -33,7 +33,7 @@ fn fixture(name: &str) -> Vec<(String, Vec<u8>)> {
 }
 
 fn assert_fixture_member(outcome: &Outcome, archive: &str) {
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

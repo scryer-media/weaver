@@ -113,15 +113,6 @@ pub enum ConnectFault {
 /// Why a starter file was not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReadFault {
-    /// The path names no regular file.
-    #[error("the starter file is not a regular file")]
-    NotAFile,
-    /// The file could not be opened or read.
-    #[error("the starter file could not be read")]
-    File,
-    /// The blocking reader stopped before it answered.
-    #[error("the starter file reader stopped")]
-    Worker,
     /// No store holds uploaded files.
     #[error("no store holds uploaded starter files")]
     NoStore,

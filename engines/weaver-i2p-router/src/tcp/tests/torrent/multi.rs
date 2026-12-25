@@ -35,7 +35,6 @@ pub(crate) fn private_net(
             ipv4: Some(FamilyCaps {
                 udp_payload_max: mtu,
                 inbound: None,
-                ..Default::default()
             }),
             ipv6: None,
         }),
@@ -221,9 +220,9 @@ fn observe_routes<F: Future<Output = ()>>(
             let net = private_net(peers, mtu);
             let mut router = driver::Router::new(
                 net,
-                Arc::new(crate::acceptance::Empty::default()),
+                Arc::new(crate::bootstrap::tests::Files(&[4])),
                 Arc::new(crate::recovery::tests::Fake::default()),
-                Budget::new(64).unwrap(),
+                Budget::configured(64).unwrap(),
             )
             .unwrap();
             let mut active = router

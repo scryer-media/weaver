@@ -4240,3 +4240,19 @@ async fn a_tunnel_session_leaves_the_hosts_ports_to_the_routes_that_bind_them() 
     sessions.stop_all().await;
     network.shutdown().await;
 }
+
+#[test]
+fn port_slots_are_stored_as_the_text_they_were_before() {
+    let db = Database::open_in_memory().unwrap();
+    let slots = BTreeMap::from([
+        (String::new(), 0),
+        ("leg \"1\"\n".to_string(), 7),
+        ("\u{e9}".to_string(), u16::MAX),
+    ]);
+    save_slots(&db, &slots).unwrap();
+    assert_eq!(
+        db.get_setting(SLOTS_KEY).unwrap(),
+        serde_json::to_string(&slots).ok()
+    );
+    assert_eq!(load_slots(&db).unwrap(), slots);
+}

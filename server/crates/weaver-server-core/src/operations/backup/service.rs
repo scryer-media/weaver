@@ -505,7 +505,7 @@ impl BackupService {
                     &validation_manifest,
                     "instance-secrets.json",
                 )?;
-                let secrets: BackupInstanceSecrets = serde_json::from_slice(
+                let secrets: BackupInstanceSecrets = weaver_json::from_slice(
                     &Disk::local()
                         .read_blocking(&Location::local(
                             validation_root.join("instance-secrets.json"),
@@ -742,7 +742,7 @@ pub(super) fn write_json(
     path: &Path,
     value: &impl serde::Serialize,
 ) -> Result<(), BackupServiceError> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(BackupServiceError::unusable)?;
+    let bytes = weaver_json::to_vec_pretty(value).map_err(BackupServiceError::unusable)?;
     Disk::local()
         .write_blocking(&Location::local(path), &bytes)
         .map_err(io_err)

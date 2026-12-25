@@ -24,7 +24,7 @@ fn packet(count: Option<u8>, body: &[u8; 464]) -> (Vec<u8>, SymmetricState) {
     let slot = wire.len() + 2 * LONG;
     wire.resize(wire.len() + usize::from(count.unwrap_or(8)) * LONG, 164);
     let mut data = body.to_vec();
-    let (ephemeral, state) = build::encrypt(&hop(1).public_key, &[85; 32], &mut data).unwrap();
+    let (ephemeral, state) = noise::seal_n(&hop(1).public_key, &[85; 32], &mut data).unwrap();
     let record = &mut wire[slot..slot + LONG];
     record[..16].copy_from_slice(&hop(1).hash.as_bytes()[..16]);
     record[16..48].copy_from_slice(&ephemeral);
@@ -108,7 +108,7 @@ fn gateway_accepts_a_large_local_clove_and_forwards_original_framing() {
     let kind = MessageType::VariableTunnelBuild;
     let inner = message(kind, 42, &wire);
     let mut body = encode(&[Block::DateTime(SECS as u32), Block::Clove(inner)]).unwrap();
-    let (public, _) = build::encrypt(&hop(1).public_key, &[76; 32], &mut body).unwrap();
+    let (public, _) = noise::seal_n(&hop(1).public_key, &[76; 32], &mut body).unwrap();
     let mut wrapped = ((32 + body.len()) as u32).to_be_bytes().to_vec();
     wrapped.extend_from_slice(&public);
     wrapped.extend_from_slice(&body);

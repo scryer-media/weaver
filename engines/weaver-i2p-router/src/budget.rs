@@ -639,10 +639,6 @@ impl Budget {
         Released { notified, pool }
     }
 
-    pub(crate) fn has_reseed_reserve(&self) -> bool {
-        self.pools[Class::Directory as usize].reseed.is_some()
-    }
-
     /// Prefer general bytes. When both pools are busy, wait on both and
     /// release the unused reservation as soon as either wins. The progress
     /// part keeps a FIFO queue that holds bytes as they return: only worker

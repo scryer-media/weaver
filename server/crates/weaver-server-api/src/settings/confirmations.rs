@@ -7,8 +7,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
 use tokio::sync::watch;
+use weaver_json::json;
 use weaver_server_core::persistence::ConfirmationStoreFault;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -44,7 +44,7 @@ impl DismissedConfirmations {
     pub fn load(db: &Database) -> Result<Self, StateError> {
         let ids: Vec<String> = db
             .get_setting(KEY)?
-            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .and_then(|value| weaver_json::from_str::<Vec<String>>(&value).ok())
             .unwrap_or_default()
             .into_iter()
             .filter(|id| valid_id(id))
@@ -86,7 +86,7 @@ impl DismissedConfirmations {
             ));
         }
         ids.push(id);
-        let value = serde_json::to_string(&ids).map_err(ConfirmationStoreFault::Unwritable)?;
+        let value = weaver_json::to_string(&ids).map_err(ConfirmationStoreFault::Unwritable)?;
         db.set_setting(KEY, &value)?;
         self.saved.send_replace(ids.clone());
         Ok(ids)
@@ -94,13 +94,31 @@ impl DismissedConfirmations {
 }
 
 fn refused(code: RefusalCode, message: String) -> StateError {
-    let mut params = serde_json::Map::new();
-    params.insert("maxIdChars".into(), json!(MAX_ID_CHARS));
-    params.insert("maxDismissed".into(), json!(MAX_DISMISSED));
+    let mut params = weaver_json::Map::new();
+    params.insert("maxIdChars", json!(MAX_ID_CHARS));
+    params.insert("maxDismissed", json!(MAX_DISMISSED));
     StateError::Refused(Refusal {
         code,
         reason: None,
         message,
         params,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismissed_ids_are_stored_as_the_text_they_were_before() {
+        let db = Database::open_in_memory().unwrap();
+        let confirmations = DismissedConfirmations::load(&db).unwrap();
+        for id in ["torrent.remove", "job-2"] {
+            let ids = confirmations.dismiss(&db, id.to_string()).unwrap();
+            assert_eq!(
+                db.get_setting(KEY).unwrap(),
+                serde_json::to_string(&ids).ok()
+            );
+        }
+    }
 }

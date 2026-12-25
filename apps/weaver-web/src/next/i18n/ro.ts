@@ -1205,6 +1205,22 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.shared": "Router I2P partajat",
   "next.i2p.list": "Listă inițială I2P",
   "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
+  "next.i2p.state.bootstrapping": "Se preiau înregistrările routerelor",
+  "next.i2p.state.connecting": "Se conectează",
+  "next.i2p.state.building": "Se construiesc tuneluri",
+  "next.i2p.state.degraded": "Degradat",
+  "next.i2p.state.stopping": "Se oprește",
+  "next.i2p.blocked.needsSources": "Nicio listă inițială acceptată",
+  "next.i2p.blocked.invalidSources": "Lista inițială nu poate fi folosită",
+  "next.i2p.blocked.bootstrapFailed": "Toate sursele au eșuat",
+  "next.i2p.blocked.unreadableIdentity":
+    "Identitatea salvată nu poate fi citită",
+  "next.i2p.blocked.noTransport": "Niciun transport utilizabil",
+  "next.i2p.blocked.storage": "Eroare de stocare",
+  "next.i2p.blocked.randomUnavailable":
+    "Sursa aleatorie a sistemului nu este disponibilă",
+  "next.i2p.blocked.localRecord":
+    "Înregistrarea routerului nu a putut fi creată",
   "next.i2p.issue.unknownSource": "Sursa nu mai este acceptată",
   "next.i2p.issue.routeDown": "Ruta nu este disponibilă",
   "next.i2p.issue.name": "Rezolvarea numelui a eșuat",

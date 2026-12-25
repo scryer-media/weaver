@@ -83,20 +83,23 @@ impl<'de> Deserialize<'de> for SourceEntry {
 }
 
 /// Each built-in source's location and operator label, read once.
-fn built_in_operators() -> &'static HashMap<String, String> {
+fn built_in_operators() -> Result<&'static HashMap<String, String>> {
     static LABELS: OnceLock<HashMap<String, String>> = OnceLock::new();
-    LABELS.get_or_init(|| {
-        #[derive(Deserialize)]
-        struct Sources {
-            sources: Vec<SourceEntry>,
-        }
-        let list: Sources = serde_json::from_str(weaver_server_core::i2p_starter::PROPOSED)
-            .expect("built-in I2P list");
-        list.sources
-            .into_iter()
-            .filter_map(|entry| Some((entry.url, entry.operator?)))
-            .collect()
-    })
+    if let Some(labels) = LABELS.get() {
+        return Ok(labels);
+    }
+    #[derive(Deserialize)]
+    struct Sources {
+        sources: Vec<SourceEntry>,
+    }
+    let list: Sources = weaver_json::from_str(weaver_server_core::i2p_starter::PROPOSED)
+        .map_err(|_| crate::auth::internal_error("The built-in I2P list is unreadable"))?;
+    let labels = list
+        .sources
+        .into_iter()
+        .filter_map(|entry| Some((entry.url, entry.operator?)))
+        .collect();
+    Ok(LABELS.get_or_init(|| labels))
 }
 
 /// A submitted source that declares no operator takes the label of the same
@@ -105,8 +108,8 @@ fn built_in_operators() -> &'static HashMap<String, String> {
 pub(in crate::proxies::i2p) fn keep_operators(
     accepted: &mut store::Bootstrap,
     saved: &[(String, String)],
-) {
-    let mut known: HashMap<&str, &str> = built_in_operators()
+) -> Result<()> {
+    let mut known: HashMap<&str, &str> = built_in_operators()?
         .iter()
         .map(|(url, operator)| (url.as_str(), operator.as_str()))
         .collect();
@@ -116,6 +119,7 @@ pub(in crate::proxies::i2p) fn keep_operators(
             source.operator = known.get(source.location.as_str()).map(|&op| op.into());
         }
     }
+    Ok(())
 }
 
 // Struct deserialization can otherwise accept positional JSON arrays too.
@@ -236,7 +240,7 @@ impl Parsed {
                 "Expected a UTF-8 I2P list object of at most 1 MiB.",
             ));
         }
-        let doc: Document = serde_json::from_str(json).map_err(|_| {
+        let doc: Document = weaver_json::from_str(json).map_err(|_| {
             invalid_input("Expected version, up to 32 HTTPS sources, 32 signers and 1,000 names.")
         })?;
         if doc.version != 1 {
@@ -365,14 +369,13 @@ impl Parsed {
         self,
         sha256: &str,
         trusted: bool,
-    ) -> Result<(store::Bootstrap, Vec<store::Name>, Option<Vec<u8>>)> {
+    ) -> Result<(store::Bootstrap, Vec<store::CheckedName>, Option<Vec<u8>>)> {
         if !trusted || self.sha256 != sha256 {
             return Err(invalid_input(
                 "Preview this exact I2P list and confirm that you trust it.",
             ));
         }
-        let names = self.names.into_iter().map(store::CheckedName::into_entry);
-        Ok((self.accepted, names.collect(), self.upload))
+        Ok((self.accepted, self.names, self.upload))
     }
 }
 

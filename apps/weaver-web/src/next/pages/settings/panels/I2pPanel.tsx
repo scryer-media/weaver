@@ -16,11 +16,13 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
 import {
   compatibleDns,
+  i2pBlockedKey,
   draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
   i2pIssueKey,
   i2pResourceMode,
+  i2pStateKey,
   settingsPatch,
   type I2pChangeOutcome,
   type I2pResource,
@@ -55,14 +57,13 @@ function RouterStatus({ status }: { status: I2pStatus }) {
     <div className="min-w-0 text-[13px]">
       <p className="font-medium break-words">
         {[
-          status.state,
-          status.reason,
+          t(i2pStateKey[status.state]),
+          status.reason && t(i2pBlockedKey[status.reason]),
           status.supported === false && t("next.download.reason.unsupported"),
           status.outboundOnly && t("next.i2p.outboundOnly"),
         ]
           .filter(Boolean)
-          .join(" · ")
-          .replaceAll("_", " ")}
+          .join(" · ")}
       </p>
       {c && (
         <p className="mt-1 text-wv-muted tabular-nums">

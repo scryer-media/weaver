@@ -1151,7 +1151,7 @@ async fn failed_watch_folder_resume_does_not_pause_scanning() {
 #[tokio::test]
 async fn failed_scheduled_server_activation_restores_persisted_state() {
     let db = crate::Database::open_in_memory().unwrap();
-    let server: crate::servers::ServerConfig = serde_json::from_value(serde_json::json!({
+    let server: crate::servers::ServerConfig = weaver_json::from_value(weaver_json::json!({
         "id": 42, "host": "news.example.test", "port": 119, "tls": false,
         "connections": 1, "active": false
     }))

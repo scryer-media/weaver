@@ -169,8 +169,8 @@ fn a_profile_in_use_names_every_stored_route_even_one_whose_key_cannot_be_read()
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "routes": ["server:3", "server:x"], "proxies": [] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "routes": ["server:3", "server:x"], "proxies": [] })
     );
     assert_eq!(db.dns_profile(profile.id).unwrap(), Some(profile));
 }
@@ -324,8 +324,8 @@ fn the_proxy_answering_at_a_wireguard_proxy_with_no_dns_servers_is_refused_namin
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "proxies": [silent], "routes": ["server:1"] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "proxies": [silent], "routes": ["server:1"] })
     );
 
     // With servers listed, the route saves; taking them away is refused on
@@ -484,8 +484,8 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "expected": "ROUTE" })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "expected": "ROUTE" })
     );
     db.save_proxy_routing_policy(Consumer::Server(1), &only_through(proxy, route_profile.id))
         .unwrap();
@@ -497,8 +497,8 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_KIND");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "expected": "PROXY_NAME" })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "expected": "PROXY_NAME" })
     );
     saved.dns_profile_id = name_profile.id;
     db.save_proxy_profile(&saved).unwrap();
@@ -524,8 +524,8 @@ fn routes_and_proxies_select_only_profiles_of_their_kind() {
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_IN_USE");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "routes": [], "proxies": [proxy] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "routes": [], "proxies": [proxy] })
     );
 }
 
@@ -724,8 +724,8 @@ fn a_named_proxy_carried_by_a_wireguard_proxy_with_no_dns_is_refused_naming_the_
     };
     assert_eq!(refusal.code.as_str(), "DNS_PROFILE_NEEDS_TUNNEL_DNS");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "proxies": [carrier], "routes": ["server:1"] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "proxies": [carrier], "routes": ["server:1"] })
     );
 
     let list = plain_list(&db, "Listed", &["192.0.2.53:53"]);

@@ -86,7 +86,7 @@ fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
                     "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
                     &[
                         SqlArg::Text(consumer.key()),
-                        SqlArg::Text(serde_json::to_string(&route).unwrap()),
+                        SqlArg::Text(weaver_json::to_string(&route).unwrap()),
                     ],
                 )
                 .await?;
@@ -711,8 +711,8 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
     let refusal = error.refusal().expect("a refusal").clone();
     assert_eq!(refusal.code.as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
     );
 }
 
@@ -1000,10 +1000,17 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         |db: &Database| SqlRouterStore::new(db.datastore(), db.encryption_key().unwrap()).unwrap();
     run.block_on(async {
         let s = store(&source);
-        s.accept_list(&list, entries[..3].to_vec()).await.unwrap();
-        s.set_name(&named("edited.i2p", 2)).await.unwrap();
+        let listed = entries[..3].iter().map(|e| e.clone().check().unwrap());
+        s.accept_with_upload(&list, listed.collect(), None)
+            .await
+            .unwrap();
+        s.set_name(named("edited.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
         s.remove_name("removed.i2p").await.unwrap();
-        s.set_name(&named("mine.i2p", 2)).await.unwrap();
+        s.set_name(named("mine.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
     });
 
     let archive = source.export_logical_backup().unwrap();

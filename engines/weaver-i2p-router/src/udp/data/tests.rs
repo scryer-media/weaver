@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::Env;
+use crate::driver::metrics::Ssu2Discard;
 use crate::sim::Simulation;
 use std::time::UNIX_EPOCH;
 use weaver_i2p_proto::i2np::MessageType;
@@ -11,8 +12,41 @@ fn epoch() -> Instant {
     Simulation::new(UNIX_EPOCH).env(1).now()
 }
 
+impl Data {
+    pub(crate) fn queue(&mut self, bytes: Bytes, now: Instant, wall_ms: u64) -> Result<()> {
+        self.enqueue(&bytes, Priority::Own, now, wall_ms)
+    }
+
+    fn enqueue(
+        &mut self,
+        bytes: &[u8],
+        priority: Priority,
+        now: Instant,
+        wall_ms: u64,
+    ) -> Result<()> {
+        self.queue_frame(bytes, priority, now, wall_ms, None)
+    }
+
+    /// The next packet, with transit credit for any size.
+    pub(crate) fn output(&mut self, now: Instant, wall_ms: u64) -> Result<Option<Output>> {
+        self.output_with(now, wall_ms, |_, _| true)
+    }
+}
+
+/// A session with a reassembly store of its own.
 fn data(budget: &Budget) -> Data {
-    Data::new(budget.clone(), MAX_UDP, 0, 0).unwrap()
+    Data::new(budget.clone(), MAX_UDP, 0, &Fragments::default()).unwrap()
+}
+
+/// How often a session of `fragments` dropped something, for each reason
+/// that has.
+fn drops(fragments: &Fragments) -> Vec<(Ssu2Discard, u64)> {
+    let discards = fragments.discards();
+    Ssu2Discard::ALL
+        .into_iter()
+        .map(|reason| (reason, discards.get(reason)))
+        .filter(|&(_, n)| n > 0)
+        .collect()
 }
 
 fn wire(id: u32, len: usize) -> Bytes {
@@ -40,7 +74,7 @@ fn transfer(target: &mut Data, out: &Output, now: Instant) -> Vec<Inbound> {
 #[test]
 fn session_confirmed_ack_zero_and_replay_have_no_side_effects() {
     let budget = Budget::new(64).unwrap();
-    let mut a = Data::new(budget.clone(), MIN_UDP, 1, 0).unwrap();
+    let mut a = Data::new(budget.clone(), MIN_UDP, 1, &Fragments::default()).unwrap();
     let mut b = data(&budget);
     let now = epoch();
     b.input(0, true, &[Block::DateTime(0)], now, 0).unwrap();
@@ -130,7 +164,7 @@ fn full_window_does_not_consume_a_reserved_udp_frame() {
 #[test]
 fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
     let budget = Budget::configured(64).unwrap();
-    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
+    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, &Fragments::default()).unwrap();
     let mut receiver = data(&budget);
     let baseline = budget.used(Class::Links);
     let now = epoch();
@@ -192,7 +226,8 @@ fn transit_saturation_and_retries_leave_local_data_first_on_the_wire() {
 fn one_fragmented_build_fits_the_minimum_share_and_repays_its_wire_bytes() {
     let budget = Budget::configured(64).unwrap();
     let now = epoch();
-    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
+    let fragments = Fragments::default();
+    let mut sender = Data::new(budget.clone(), MIN_UDP, 0, &fragments).unwrap();
     let mut receiver = data(&budget);
     let limit = crate::relay::WireLimit::new(now);
     limit.apply(now, Some(512));
@@ -239,7 +274,7 @@ fn one_fragmented_build_fits_the_minimum_share_and_repays_its_wire_bytes() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(sender.discarded(), 1);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::SendShed, 1)]);
     let remaining = 4 * MAX_UDP - charged;
     assert!(!limit.admit(now, remaining + 1, Priority::Build));
     assert!(limit.admit(now, remaining, Priority::Build));
@@ -253,7 +288,8 @@ fn one_fragmented_build_fits_the_minimum_share_and_repays_its_wire_bytes() {
 fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
     let budget = Budget::configured(64).unwrap();
     let now = epoch();
-    let mut sender = data(&budget);
+    let fragments = Fragments::default();
+    let mut sender = Data::new(budget.clone(), MAX_UDP, 0, &fragments).unwrap();
     let limit = crate::relay::WireLimit::new(now);
     limit.apply(now, Some(512));
     sender
@@ -274,7 +310,7 @@ fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
         .unwrap();
     assert_eq!(ack.number, 1);
     assert_eq!(ack.payload, [12, 0, 5, 0, 0, 0, 0, 0]);
-    assert_eq!(sender.discarded(), 1);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::SendShed, 1)]);
     sender.queue(wire(3, 1024), now, 0).unwrap();
     let local = sender
         .output_with(now, 0, |_, _| panic!("local packet used transit credit"))
@@ -286,8 +322,8 @@ fn spent_transit_credit_preserves_ack_and_local_sequence_space() {
 #[test]
 fn maximum_message_uses_bounded_authenticated_packets_and_leaves_room_for_ack_zero() {
     let budget = Budget::new(64).unwrap();
-    let mut a = Data::new(budget.clone(), MIN_UDP, 0, 0).unwrap();
-    let mut b = Data::new(budget, MIN_UDP, 1, 0).unwrap();
+    let mut a = Data::new(budget.clone(), MIN_UDP, 0, &Fragments::default()).unwrap();
+    let mut b = Data::new(budget, MIN_UDP, 1, &Fragments::default()).unwrap();
     let now = epoch();
     let bytes = wire(12, MAX_MESSAGE - 13);
     let key = packet::Data::new(&[1; 32], &[2; 32], &[3; 32]).unwrap();
@@ -375,7 +411,8 @@ fn reordering_fast_retransmission_and_reduced_path_keep_fragment_boundaries() {
 
 #[test]
 fn retransmission_and_expiry_only_run_on_injected_deadlines() {
-    let mut a = data(&Budget::new(64).unwrap());
+    let fragments = Fragments::default();
+    let mut a = Data::new(Budget::new(64).unwrap(), MAX_UDP, 0, &fragments).unwrap();
     let mut now = epoch();
     a.queue(wire(7, 50), now, 0).unwrap();
     let first = a.output(now, 0).unwrap().unwrap();
@@ -391,10 +428,16 @@ fn retransmission_and_expiry_only_run_on_injected_deadlines() {
     now = a.next_deadline().unwrap();
     assert!(matches!(a.output(now, 0), Err(Error::Timeout)));
     assert!(a.next_deadline().is_none());
-    assert_eq!(a.discarded(), 1);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::RetriesExhausted, 1)]);
     a.queue(wire(8, 50), now, 179_999).unwrap();
     assert!(a.output(now, 180_001).unwrap().is_none());
-    assert_eq!(a.discarded(), 2);
+    assert_eq!(
+        drops(&fragments),
+        [
+            (Ssu2Discard::SendExpired, 1),
+            (Ssu2Discard::RetriesExhausted, 1)
+        ]
+    );
     assert!(matches!(
         a.queue(wire(9, 50), now, 180_001),
         Err(Error::Message)
@@ -477,7 +520,8 @@ fn an_ack_that_exhausts_retries_still_delivers_its_packet_then_ends_the_link() {
 
 #[test]
 fn an_ack_drops_a_lost_fragment_that_has_expired_instead_of_resending_it() {
-    let mut a = data(&Budget::new(64).unwrap());
+    let fragments = Fragments::default();
+    let mut a = Data::new(Budget::new(64).unwrap(), MAX_UDP, 0, &fragments).unwrap();
     let now = epoch();
     for id in 20..25 {
         a.queue(wire(id, 50), now, 0).unwrap();
@@ -492,14 +536,17 @@ fn an_ack_drops_a_lost_fragment_that_has_expired_instead_of_resending_it() {
     // Each message expires at 120 s, and its fragments 60 s after that.
     let input = a.input(0, false, &ack, now, 180_001).unwrap();
     assert!(input.ended.is_none());
-    assert_eq!(a.discarded(), 1);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::RetryExpired, 1)]);
     assert!(a.output(now, 180_001).unwrap().is_none());
 }
 
 #[test]
 fn partial_message_pressure_conflicts_and_expiry_release_memory() {
     let budget = Budget::new(64).unwrap();
-    let mut b = data(&budget);
+    let fragments = Fragments::default();
+    let mut b = Data::new(budget.clone(), MAX_UDP, 0, &fragments).unwrap();
+    // What the assemblies hold, past the shared indices.
+    let held = || budget.used(Class::Reassembly) - fragments.index_bytes();
     let now = epoch();
     let follow = |id, data| Block::Follow {
         id,
@@ -508,7 +555,7 @@ fn partial_message_pressure_conflicts_and_expiry_release_memory() {
         data,
     };
     b.input(0, true, &[follow(1, b"1")], now, 0).unwrap();
-    let held = budget.used(Class::Reassembly);
+    let one = held();
     let pressure = budget
         .charge(
             Class::Reassembly,
@@ -516,19 +563,29 @@ fn partial_message_pressure_conflicts_and_expiry_release_memory() {
         )
         .unwrap();
     b.input(1, true, &[follow(2, b"2")], now, 0).unwrap();
-    assert_eq!(b.discarded(), 1);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::Memory, 1)]);
     drop(pressure);
-    assert_eq!(budget.used(Class::Reassembly), held);
+    assert_eq!(held(), one);
     b.input(2, true, &[follow(2, b"2")], now, 0).unwrap();
-    assert_eq!(budget.used(Class::Reassembly), held);
+    assert_eq!(held(), one);
     b.input(3, true, &[follow(2, b"3")], now, 0).unwrap();
-    assert_eq!(b.discarded(), 2);
+    assert_eq!(
+        drops(&fragments),
+        [(Ssu2Discard::Memory, 1), (Ssu2Discard::Invalid, 1)]
+    );
     assert_eq!(budget.used(Class::Reassembly), 0);
     b.input(4, true, &[follow(3, b"4")], now, 0).unwrap();
     b.output(now, 0).unwrap().unwrap();
     assert!(b.output(b.next_deadline().unwrap(), 0).unwrap().is_none());
     assert!(b.next_deadline().is_none());
-    assert_eq!(b.discarded(), 3);
+    assert_eq!(
+        drops(&fragments),
+        [
+            (Ssu2Discard::Expired, 1),
+            (Ssu2Discard::Memory, 1),
+            (Ssu2Discard::Invalid, 1)
+        ]
+    );
     assert_eq!(budget.used(Class::Reassembly), 0);
 }
 
@@ -572,7 +629,7 @@ fn queue_and_ring_are_bounded_and_invalid_ack_cannot_retire_data() {
     assert!((1..256).contains(&sent));
     drop(a);
     assert_eq!(budget.used(Class::Links), 0);
-    let mut exhausted = Data::new(budget, MIN_UDP, u32::MAX, 0).unwrap();
+    let mut exhausted = Data::new(budget, MIN_UDP, u32::MAX, &Fragments::default()).unwrap();
     assert!(matches!(
         exhausted.control(&[Block::DateTime(0)], now),
         Err(Error::Exhausted)
@@ -583,11 +640,10 @@ fn queue_and_ring_are_bounded_and_invalid_ack_cannot_retire_data() {
 fn partial_messages_evict_oldest_across_links_with_separate_id_spaces() {
     let now = epoch();
     let budget = Budget::new(64).unwrap();
-    let fragments = Fragments::shared(&budget).unwrap();
-    let mut older = data(&budget);
-    let mut newer = data(&budget);
-    older.bind(&fragments);
-    newer.bind(&fragments);
+    let fragments = Fragments::default();
+    let session = || Data::new(budget.clone(), MAX_UDP, 0, &fragments).unwrap();
+    let mut older = session();
+    let mut newer = session();
     let piece = |id| Block::Follow {
         id,
         number: 1,
@@ -605,15 +661,18 @@ fn partial_messages_evict_oldest_across_links_with_separate_id_spaces() {
         )
         .unwrap();
     newer.input(0, false, &[piece(5)], now, 0).unwrap();
-    assert_eq!(older.discarded(), 1);
-    assert_eq!(newer.discarded(), 0);
+    assert_eq!(drops(&fragments), [(Ssu2Discard::Memory, 1)]);
+    // The older session's went: the newer one's is all that is left.
     drop(older);
     drop(pressure);
     assert_eq!(budget.used(Class::Reassembly) - indices(), held);
     for n in 1..=8 {
         newer.input(n, false, &[piece(n + 5)], now, 0).unwrap();
     }
-    assert_eq!(newer.discarded(), 1);
+    assert_eq!(
+        drops(&fragments),
+        [(Ssu2Discard::Displaced, 1), (Ssu2Discard::Memory, 1)]
+    );
     assert_eq!(budget.used(Class::Reassembly) - indices(), 8 * held);
     drop(newer);
     assert_eq!(budget.used(Class::Reassembly), 0);

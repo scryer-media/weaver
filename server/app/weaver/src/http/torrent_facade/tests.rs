@@ -19,9 +19,9 @@ use weaver_server_core::torrents::queries::TorrentsQueries;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
+use weaver_json::{Value, json};
 
 use weaver_server_core::auth::{
     ApiKeyAuthRow, ApiKeyCache, CallerScope, LoginAuthCache, hash_api_key,
@@ -347,7 +347,7 @@ struct Reply {
 
 impl Reply {
     fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
+        weaver_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
     }
 }
 
@@ -360,6 +360,7 @@ impl Rig {
             .get(header::SET_COOKIE)
             .map(|value| value.to_str().unwrap().to_owned());
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        crate::http::json_response::tests::written_as_before(&body);
         Reply {
             status,
             cookie,
@@ -664,7 +665,7 @@ fn a_trackers_status_reads_as_the_clients_number() {
     );
     assert_eq!(
         working,
-        serde_json::json!({
+        weaver_json::json!({
             "url": "http://tracker.invalid/announce",
             "tier": 1,
             "source": "TORRENT",
@@ -1356,7 +1357,7 @@ fn every_time_a_row_carries_is_in_the_clients_unit() {
         },
         ..view(TorrentState::Seeding)
     };
-    let row: Map<String, Value> = steady_fields(&seeding, CallerScope::Admin)
+    let row: Map = steady_fields(&seeding, CallerScope::Admin)
         .into_iter()
         .chain(clock_fields(&seeding, now))
         .map(|(name, value)| (name.to_owned(), value))
@@ -3523,7 +3524,7 @@ async fn a_category_saves_to_a_share_and_downloads_here() {
         .get(&format!("/api/v2/app/getDirectoryContent?dirPath={text}"))
         .await;
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
-    let mut listed: Vec<String> = serde_json::from_value(listed.json()).unwrap();
+    let mut listed: Vec<String> = weaver_json::from_value(listed.json()).unwrap();
     listed.sort();
     assert_eq!(
         listed,
@@ -4701,12 +4702,15 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         )
         .await
         .json();
-    assert_eq!(upload, json!({ &upper: 65_536, &two: 0, &missing: -1 }));
+    assert_eq!(
+        upload,
+        json!({ (&upper): 65_536, (&two): 0, (&missing): -1 })
+    );
     let download = rig
         .post("/api/v2/torrents/downloadLimit", "hashes=all")
         .await
         .json();
-    assert_eq!(download, json!({ &one: 1_048_576, &two: 1_048_576 }));
+    assert_eq!(download, json!({ (&one): 1_048_576, (&two): 1_048_576 }));
 
     let properties = rig
         .get(&format!("/api/v2/torrents/properties?hash={two}"))
@@ -4727,7 +4731,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         .post("/api/v2/torrents/downloadLimit", "hashes=all")
         .await
         .json();
-    assert_eq!(all, json!({ &one: 0, &two: 0 }));
+    assert_eq!(all, json!({ (&one): 0, (&two): 0 }));
     let properties = rig
         .get(&format!("/api/v2/torrents/properties?hash={one}"))
         .await
@@ -5198,7 +5202,7 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
         .await
         .json();
     assert_eq!(listed["full_update"], true);
-    assert_eq!(listed["peers"], serde_json::json!({}));
+    assert_eq!(listed["peers"], weaver_json::json!({}));
     assert_eq!(
         rig.get("/api/v2/sync/torrentPeers?hash=00").await.status,
         StatusCode::NOT_FOUND
@@ -5283,7 +5287,7 @@ async fn peers_are_added_by_hand_and_a_private_torrent_takes_none() {
     let answer = added.json();
     assert_eq!(
         answer[&closed],
-        serde_json::json!({"added": 0, "failed": 3})
+        weaver_json::json!({"added": 0, "failed": 3})
     );
     let took = answer[&open]["added"].as_u64().unwrap();
     assert!(took <= 2, "{answer}");
@@ -6500,7 +6504,7 @@ async fn maindata_carries_the_announce_flags_and_the_session_state() {
     assert_eq!(state["alltime_ul"], 0);
     assert_eq!(state["last_external_address_v4"], "");
     assert_eq!(state["use_subcategories"], false);
-    assert!(state["free_space_on_disk"].is_i64());
+    assert!(state["free_space_on_disk"].as_i64().is_some());
 
     let paused = rig.post("/api/v2/transfer/pauseSession", "").await;
     assert_eq!(paused.status, StatusCode::NO_CONTENT);
@@ -6695,8 +6699,8 @@ async fn a_read_key_sees_no_feed_or_blocklist_passkey() {
     let mut admin = read(PREFERENCES, ADMIN).await.json();
     assert_eq!(admin["ip_filter_path"], LIST);
     // Nothing else differs.
-    reader["ip_filter_path"].take();
-    admin["ip_filter_path"].take();
+    reader.get_mut("ip_filter_path").unwrap().take();
+    admin.get_mut("ip_filter_path").unwrap().take();
     assert_eq!(reader, admin);
 
     let json = format!(r#"{{"ip_filter_path":"{PATH}"}}"#);

@@ -789,7 +789,7 @@ pub struct PathTestResult {
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: async_graphql::Json<weaver_json::Map>,
     pub failing_proxy_id: Option<u32>,
     pub source_address: Option<String>,
     pub connect_millis: f64,
@@ -998,7 +998,7 @@ impl From<core::HostResolution> for HostResolution {
 impl From<core::PathTest> for PathTestResult {
     fn from(test: core::PathTest) -> Self {
         let (success, code, message, params) = match &test.outcome {
-            Ok(pass) => (true, pass.code(), pass.to_string(), serde_json::Map::new()),
+            Ok(pass) => (true, pass.code(), pass.to_string(), weaver_json::Map::new()),
             Err(fault) => (
                 false,
                 fault.code(),
@@ -1261,7 +1261,7 @@ pub struct NetworkFailingHop {
     pub reason: String,
     pub code: &'static str,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: async_graphql::Json<weaver_json::Map>,
 }
 /// The address the internet sees one leg's traffic come from, as the
 /// public address service answered through that leg.

@@ -560,15 +560,25 @@ impl SamBridgeDouble {
                 .await;
             return;
         };
-        // A scripted refusal needs no peer.
-        let refused = self.state(|state| {
+        // A scripted refusal or silence needs no peer.
+        let scripted = self.state(|state| {
             state.scripted.iter().any(|(kind, script)| {
-                *kind == SamCommand::StreamConnect && matches!(script, Scripted::Result(_))
+                *kind == SamCommand::StreamConnect
+                    && matches!(script, Scripted::Result(_) | Scripted::Hold)
             })
         });
-        if refused {
-            self.answer(&mut conn, SamCommand::StreamConnect, "STREAM STATUS", "")
+        if scripted {
+            let held = self
+                .answer(&mut conn, SamCommand::StreamConnect, "STREAM STATUS", "")
                 .await;
+            if held {
+                // Unanswered until the client goes or its session ends.
+                let mut from_end = from_end;
+                tokio::select! {
+                    _ = conn.fill_buf() => {}
+                    () = ended(&mut from_end) => {}
+                }
+            }
             return;
         }
         // A name or a `.b32.i2p` address is resolved here, as a router

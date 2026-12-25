@@ -150,21 +150,6 @@ impl Reassembly {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn accept(
-        &mut self,
-        budget: &Budget,
-        tunnel: TunnelId,
-        now: Instant,
-        fragment: Fragment<'_>,
-        deliver: &mut impl FnMut(&[u8]),
-    ) -> Result<()> {
-        if let Some(item) = self.assemble(budget, tunnel, 0, now, fragment)? {
-            deliver(&item.wire);
-        }
-        Ok(())
-    }
-
     pub fn assemble<'a>(
         &mut self,
         budget: &Budget,

@@ -151,7 +151,7 @@ pub enum InternalFault {
     LiveTorrentsUnread(Outer),
     /// The journal of a working directory's rename.
     #[error("{0}")]
-    RenameJournal(serde_json::Error),
+    RenameJournal(weaver_json::JsonError),
     #[error("I/O error: {0}")]
     WorkingDirRename(WorkingDirRenameFault),
     #[error("server transfer policy registry unavailable")]

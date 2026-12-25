@@ -15,7 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use scryer_media_auth::otp::{OtpSecret, Profile};
 use scryer_media_auth::{RandomSource, RandomUnavailable};
-use serde_json::{Value, json};
+use weaver_json::{Value, json};
 
 use super::clock::Clock;
 

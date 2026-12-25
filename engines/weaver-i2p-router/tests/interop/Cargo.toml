@@ -20,7 +20,7 @@ required-features = ["test-support"]
 [dev-dependencies]
 getrandom = { workspace = true }
 weaver-i2p-router = { path = "../..", features = ["test-support"] }
-weaver-i2p-proto = { path = "../../../weaver-i2p-proto" }
+weaver-i2p-proto = { path = "../../../weaver-i2p-proto", features = ["test-support"] }
 weaver-tunnel = { path = "../../../weaver-tunnel", features = ["test-support"] }
 weaver-torrent = { workspace = true }
 weaver-server-torrents = { path = "../../../../server/crates/weaver-server-torrents" }

@@ -177,11 +177,11 @@ fn every_collected_root_field_is_selectable_within_the_schema_limits() {
 
 #[test]
 fn service_log_payload_flattens_to_plain_lines() {
-    let payload = serde_json::json!({
+    let payload = weaver_json::json!({
         "serviceLogs": { "lines": ["first line", "second line"], "count": 2 }
     });
     assert_eq!(service_log_text(&payload), "first line\nsecond line\n");
-    assert_eq!(service_log_text(&serde_json::json!({})), "");
+    assert_eq!(service_log_text(&weaver_json::json!({})), "");
 }
 
 // Unpacks a package into its members, with every gzip member decompressed, so
@@ -1561,7 +1561,7 @@ async fn graphql_fields_that_do_not_answer_in_time_are_recorded_as_timed_out() {
             if field == "stalls" {
                 std::future::pending::<()>().await;
             }
-            Ok((serde_json::json!({ "count": 7 }), Vec::new()))
+            Ok((weaver_json::json!({ "count": 7 }), Vec::new()))
         },
     )
     .await;
@@ -1650,14 +1650,14 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             },
         })
         .expect("proxy");
-    let leg = serde_json::json!({
+    let leg = weaver_json::json!({
         "egressId": 0, "weight": 100,
         "path": { "kind": "LADDER", "directFallback": false,
                   "rungs": [ { "kind": "PROXY", "proxyId": proxy.id, "poolId": null, "chainIds": [] } ] }
     });
     // The `servers` answer as the schema shapes it, the posting route one
     // through the proxy.
-    let servers = serde_json::json!([{
+    let servers = weaver_json::json!([{
         "id": 3, "host": "news.olaf-provider.example", "port": 563, "postingAllowed": true,
         "postingRoute": { "legs": [leg], "failover": "HOLD", "dnsProfileId": 0 },
         "postingRouting": { "proxyIds": [proxy.id], "allowDirect": false },
@@ -1687,7 +1687,7 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             let answer = if field == "servers" {
                 servers.clone()
             } else {
-                serde_json::json!({})
+                weaver_json::json!({})
             };
             async move { Ok((answer, Vec::new())) }
         },

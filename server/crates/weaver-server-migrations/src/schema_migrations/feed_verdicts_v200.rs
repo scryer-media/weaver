@@ -12,7 +12,7 @@
 // The sentences and the form are spelled out here as they stood at schema
 // 200, so later changes to the code do not change what this step does.
 
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
 
@@ -68,7 +68,7 @@ fn stop(sentence: &str) -> Option<Value> {
 // The present form of a version 1 verdict; `None` of any other value. Which
 // of a file's articles were abandoned was not kept.
 fn present_form(stored: &str) -> Option<String> {
-    let older: Value = serde_json::from_str(stored).ok()?;
+    let older: Value = weaver_json::from_str(stored).ok()?;
     if older.get("version")?.as_u64() != Some(1) {
         return None;
     }
@@ -78,7 +78,7 @@ fn present_form(stored: &str) -> Option<String> {
         .as_array()?
         .iter()
         .map(|file| Some((file.as_u64()?.to_string(), json!([]))))
-        .collect::<Option<Map<_, _>>>()?;
+        .collect::<Option<Map>>()?;
     Some(json!({ "version": 2, "stop": stop, "abandoned": abandoned }).to_string())
 }
 

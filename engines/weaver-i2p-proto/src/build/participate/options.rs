@@ -61,11 +61,11 @@ fn positive(value: &[u8]) -> Option<u32> {
         .filter(|&v| v > 0)
 }
 
-/// At most two sorted single-letter keys and ten digits per value.
-pub(in crate::build) fn encode(target: &mut Vec<u8>, fields: &[(u8, u32)]) {
+/// The mapping of one single-letter key, or of none.
+pub(in crate::build) fn encode(target: &mut Vec<u8>, field: Option<(u8, u32)>) {
     let start = target.len();
     target.extend_from_slice(&[0, 0]);
-    for &(key, n) in fields {
+    if let Some((key, n)) = field {
         let value = n.to_string();
         target.extend_from_slice(&[1, key, b'=', value.len() as u8]);
         target.extend_from_slice(value.as_bytes());

@@ -82,6 +82,7 @@ async fn sent(
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&bytes);
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     (status, serde_json::from_str(&text).unwrap(), text)
 }

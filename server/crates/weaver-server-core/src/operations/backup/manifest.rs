@@ -78,7 +78,7 @@ pub struct BackupManifest {
     // restore these into. Never written: new bundles omit the field entirely,
     // and an older Weaver reading one defaults it back to empty.
     #[serde(default, rename = "managed_packages", skip_serializing)]
-    pub legacy_managed_packages: Vec<serde_json::Value>,
+    pub legacy_managed_packages: Vec<weaver_json::Value>,
     #[serde(default)]
     pub notes: Vec<String>,
 }
@@ -341,8 +341,61 @@ pub(crate) fn io_err(error: impl Into<BackupSource>) -> BackupServiceError {
 }
 
 #[cfg(test)]
-mod restore_report_tests {
-    use super::RestoreReport;
+mod tests {
+    use super::*;
+
+    // Other releases read a bundle, so what its manifest is written as is pinned.
+    #[test]
+    fn a_manifest_is_written_byte_for_byte() {
+        let manifest = BackupManifest {
+            format_version: BackupFormatVersion::Named(BACKUP_FORMAT_VERSION.into()),
+            scope: BACKUP_SCOPE.into(),
+            created_at_epoch_ms: 1_800_000_000_123,
+            weaver_schema_version: 196,
+            source_weaver_version: "0.18.2".into(),
+            source_engine: "sqlite".into(),
+            included_tables: vec!["jobs".into(), "feeds".into()],
+            tables: BTreeMap::new(),
+            part_checksums: BTreeMap::from([("instance-secrets.json".into(), "ab".into())]),
+            source_paths: BackupSourcePaths {
+                data_dir: "C:\\data \"one\"".into(),
+                intermediate_dir: "/data/café".into(),
+                complete_dir: "/data/\u{1}".into(),
+            },
+            encrypted: true,
+            legacy_managed_packages: Vec::new(),
+            notes: Vec::new(),
+        };
+        let written = weaver_json::to_string_pretty(&manifest).unwrap();
+        assert_eq!(
+            written,
+            format!(
+                r#"{{
+  "format_version": "{BACKUP_FORMAT_VERSION}",
+  "scope": "{BACKUP_SCOPE}",
+  "created_at_epoch_ms": 1800000000123,
+  "weaver_schema_version": 196,
+  "source_weaver_version": "0.18.2",
+  "source_engine": "sqlite",
+  "included_tables": [
+    "jobs",
+    "feeds"
+  ],
+  "tables": {{}},
+  "part_checksums": {{
+    "instance-secrets.json": "ab"
+  }},
+  "source_paths": {{
+    "data_dir": "C:\\data \"one\"",
+    "intermediate_dir": "/data/café",
+    "complete_dir": "/data/\u0001"
+  }},
+  "encrypted": true,
+  "notes": []
+}}"#
+            )
+        );
+    }
 
     // A restore names a history of more than 4G jobs whole.
     #[test]
@@ -356,7 +409,7 @@ mod restore_report_tests {
             category_remaps_applied: 0,
             warnings: Vec::new(),
         };
-        let json = serde_json::to_value(&report).unwrap();
-        assert_eq!(json["history_jobs"], serde_json::json!(4_294_967_303_u64));
+        let json = weaver_json::to_value(&report).unwrap();
+        assert_eq!(json["history_jobs"], weaver_json::json!(4_294_967_303_u64));
     }
 }

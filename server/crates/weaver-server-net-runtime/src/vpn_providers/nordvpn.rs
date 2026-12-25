@@ -313,7 +313,7 @@ mod tests {
     const KEY: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 
     fn list() -> String {
-        serde_json::json!({
+        weaver_json::json!({
             "groups": [
                 {"id": 11, "identifier": "legacy_standard", "title": "Standard VPN servers",
                  "type": {"identifier": "legacy_group_category"}},

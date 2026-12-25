@@ -76,7 +76,7 @@ pub enum ReportTaskFault {
     Ended(#[from] tokio::task::JoinError),
     // The finished report did not read back.
     #[error(transparent)]
-    Unreadable(#[from] serde_json::Error),
+    Unreadable(#[from] weaver_json::JsonError),
 }
 
 // Why a report could not be made: the stable snake_case code a reader tells
@@ -314,7 +314,7 @@ fn render(
         job,
         environment,
     };
-    let json = serde_json::to_string_pretty(&combined).expect("report types always serialize");
+    let json = weaver_json::to_string_pretty(&combined).expect("report types always serialize");
     let mut text = nzb.to_text();
     if let Some(job) = job {
         job.render(&mut text);

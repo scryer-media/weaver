@@ -23,47 +23,34 @@ const RECENT: usize = 512;
 const TTL: Duration = Duration::from_secs(10);
 
 type Key = (Instant, u64, u32);
-type Counts = [AtomicU64; Ssu2Discard::ALL.len()];
+pub(super) type Counts = [AtomicU64; Ssu2Discard::ALL.len()];
 
 /// The store, and the discards of every session that shares it.
+///
+/// The reassembly permit bounds the number of simultaneous slots, under
+/// the ceiling of the moment. The timer and hash table grow with the
+/// assemblies held, and are charged with them, so they compete with the
+/// buffers they index.
 #[derive(Clone)]
-pub(crate) struct Fragments(Arc<Mutex<Store>>, Arc<Counts>);
+pub struct Fragments(Arc<Mutex<Store>>, Arc<Counts>);
 
 impl Default for Fragments {
     fn default() -> Self {
-        // A standalone link already reserves its local indices.
-        Self::new(Some(INCOMPLETE), false)
-    }
-}
-
-impl Fragments {
-    pub(crate) fn shared(budget: &Budget) -> std::result::Result<Self, crate::budget::Error> {
-        // The reassembly permit bounds the number of simultaneous slots,
-        // under the ceiling of the moment. The timer and hash table grow
-        // with the assemblies held, and are charged with them, so they
-        // compete with the buffers they index.
-        let _ = budget;
-        Ok(Self::new(None, true))
-    }
-
-    // `limit` bounds a standalone link's slots; the shared store's are
-    // bounded by its class.
-    fn new(limit: Option<usize>, charged: bool) -> Self {
         let counts = Arc::new(Counts::default());
         Self(
             Arc::new(Mutex::new(Store {
                 rows: HashMap::new(),
-                timers: limit
-                    .map_or_else(crate::timers::Timers::lazy, crate::timers::Timers::bounded),
+                timers: crate::timers::Timers::lazy(),
                 serial: 0,
                 counts: counts.clone(),
-                charged,
                 index: None,
             })),
             counts,
         )
     }
+}
 
+impl Fragments {
     /// The bytes charged for the shared indices.
     #[cfg(test)]
     pub(crate) fn index_bytes(&self) -> usize {
@@ -71,13 +58,18 @@ impl Fragments {
         store.index.as_ref().map_or(0, Charge::bytes)
     }
 
+    /// Where the sessions sharing this store count what they drop.
+    pub(super) fn counts(&self) -> Arc<Counts> {
+        self.1.clone()
+    }
+
     pub(crate) fn discards(&self) -> Ssu2Discards {
         Ssu2Discards::from(std::array::from_fn(|i| self.1[i].load(Ordering::Relaxed)))
     }
 }
 
-fn count(counts: &Counts, reason: Ssu2Discard) {
-    counts[reason as usize].fetch_add(1, Ordering::Relaxed);
+pub(super) fn count(counts: &Counts, reason: Ssu2Discard, n: usize) {
+    counts[reason as usize].fetch_add(n as u64, Ordering::Relaxed);
 }
 
 struct Store {
@@ -85,8 +77,6 @@ struct Store {
     rows: HashMap<Key, Box<Assembly>>,
     timers: crate::timers::Timers<Instant, (u64, u32)>,
     counts: Arc<Counts>,
-    // Whether the indices are charged here; a standalone link's are not.
-    charged: bool,
     // The timer and hash table, INDEX_BYTES an assembly in steps of
     // INDEX_STEP up to the limit. Given back down to twice the use, with
     // the table shrunk, at a quarter or less, and wholly when empty.
@@ -103,7 +93,6 @@ const INDEX_STEP: usize = 64;
 
 struct Assembly {
     timer: Option<u32>,
-    evictions: Arc<AtomicU64>,
     final_index: Option<u8>,
     mask: u64,
     size: usize,
@@ -122,16 +111,13 @@ impl AsRef<[u8]> for Owned {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Assembler {
     fragments: Fragments,
     partial: HashMap<u32, Key>,
     /// The keys of `partial`, in deadline order.
     order: BTreeSet<Key>,
-    evictions: Arc<AtomicU64>,
     recent: HashSet<u32>,
     delivered: VecDeque<(Instant, u32)>,
-    dropped: u64,
 }
 
 impl Drop for Assembler {
@@ -147,14 +133,14 @@ impl Drop for Assembler {
 }
 
 impl Assembler {
-    pub(super) fn shared(&mut self, fragments: &Fragments) {
-        debug_assert!(self.partial.is_empty());
-        self.fragments = fragments.clone();
-    }
-
-    pub(super) fn discarded(&self) -> u64 {
-        self.dropped
-            .saturating_add(self.evictions.load(Ordering::Relaxed))
+    pub(super) fn new(fragments: &Fragments) -> Self {
+        Self {
+            fragments: fragments.clone(),
+            partial: HashMap::new(),
+            order: BTreeSet::new(),
+            recent: HashSet::new(),
+            delivered: VecDeque::new(),
+        }
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -172,9 +158,8 @@ impl Assembler {
         self.fragments.0.lock().unwrap().remove(&key)
     }
 
-    fn discard(&mut self, reason: Ssu2Discard) {
-        self.dropped = self.dropped.saturating_add(1);
-        count(&self.fragments.1, reason);
+    fn discard(&self, reason: Ssu2Discard) {
+        count(&self.fragments.1, reason, 1);
     }
 
     fn evict(&mut self, id: u32, reason: Ssu2Discard) {
@@ -213,13 +198,13 @@ impl Store {
     fn index_short(&self, budget: &Budget) -> bool {
         let need = self.rows.len() + 1;
         let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
-        self.charged && need > have && budget.free(Class::Reassembly) < (need - have) * INDEX_BYTES
+        need > have && budget.free(Class::Reassembly) < (need - have) * INDEX_BYTES
     }
 
     fn grow_index(&mut self, budget: &Budget) -> std::result::Result<(), crate::budget::Error> {
         let need = self.rows.len() + 1;
         let have = self.index.as_ref().map_or(0, Charge::bytes) / INDEX_BYTES;
-        if !self.charged || need <= have {
+        if need <= have {
             return Ok(());
         }
         // A whole step when the class has it, else the one entry.
@@ -274,33 +259,21 @@ impl Store {
                     if Some(oldest) == active {
                         return Err(e.into());
                     }
-                    self.remove(&oldest)
-                        .unwrap()
-                        .evictions
-                        .fetch_add(1, Ordering::Relaxed);
-                    count(&self.counts, Ssu2Discard::Memory);
+                    self.remove(&oldest).unwrap();
+                    count(&self.counts, Ssu2Discard::Memory, 1);
                 }
             }
         }
     }
 
-    fn start(
-        &mut self,
-        budget: &Budget,
-        id: u32,
-        now: Instant,
-        evictions: Arc<AtomicU64>,
-    ) -> Result<Key> {
+    fn start(&mut self, budget: &Budget, id: u32, now: Instant) -> Result<Key> {
         // With the class short, the oldest assembly makes room, as for its
         // buffers, before a charge that would be refused.
         while self.index_short(budget)
             && let Some((end, (serial, id))) = self.timers.first()
         {
-            self.remove(&(end, serial, id))
-                .unwrap()
-                .evictions
-                .fetch_add(1, Ordering::Relaxed);
-            count(&self.counts, Ssu2Discard::Memory);
+            self.remove(&(end, serial, id)).unwrap();
+            count(&self.counts, Ssu2Discard::Memory, 1);
         }
         self.grow_index(budget)?;
         let charge = self.charge(budget, size_of::<Assembly>() + 256, None)?;
@@ -312,7 +285,6 @@ impl Store {
             key,
             Box::new(Assembly {
                 timer,
-                evictions,
                 final_index: None,
                 mask: 0,
                 size: 0,
@@ -356,7 +328,7 @@ impl Assembler {
                 store.remove(&oldest);
                 self.discard(Ssu2Discard::Displaced);
             }
-            let key = store.start(budget, id, now, self.evictions.clone())?;
+            let key = store.start(budget, id, now)?;
             self.partial.insert(id, key);
             self.order.insert(key);
             key
@@ -486,35 +458,28 @@ fn discard_reason(error: &Error) -> Ssu2Discard {
 }
 
 #[test]
-fn shared_eviction_matches_ordered_deadlines_with_ties_and_reused_slots() {
-    use std::collections::BTreeSet;
+fn the_oldest_assembly_is_found_first_with_ties_and_reused_slots() {
     let budget = Budget::new(64).unwrap();
-    let fragments = Fragments::shared(&budget).unwrap();
+    let fragments = Fragments::default();
     let mut store = fragments.0.lock().unwrap();
-    let counter = Arc::<AtomicU64>::default();
-    let mut reference = BTreeSet::new();
     let now = Instant::now();
     let limit = limit(&budget);
     for round in 0..3 {
         for n in 0..limit {
             let at = now + Duration::from_millis(((n * 23 + round) % 19) as u64);
-            let key = store
-                .start(&budget, (n % 11) as u32, at, counter.clone())
-                .unwrap();
-            assert!(reference.insert(key));
-            assert_eq!(
-                store.timers.first(),
-                reference.first().map(|&(t, s, i)| (t, (s, i)))
-            );
+            store.start(&budget, (n % 11) as u32, at).unwrap();
         }
+        assert_eq!(store.rows.len(), limit);
         let retained = store.timers.heap_bytes()
             + store.rows.capacity().next_power_of_two() * (size_of::<(Key, Box<Assembly>)>() + 1);
         assert!(retained <= store.index.as_ref().map_or(0, Charge::bytes));
-        while let Some((at, serial, id)) = reference.pop_first() {
-            assert_eq!(store.timers.first(), Some((at, (serial, id))));
+        let mut last = None;
+        while let Some((at, (serial, id))) = store.timers.first() {
+            // Oldest deadline first, and the earlier arrival of a tie.
+            assert!(last.replace((at, serial)) < Some((at, serial)));
             assert!(store.remove(&(at, serial, id)).is_some());
         }
-        assert!(store.timers.first().is_none());
+        assert!(store.rows.is_empty());
         assert_eq!(budget.used(Class::Reassembly), 0);
         // With nothing held, the indices hold nothing.
         assert_eq!(store.timers.heap_bytes(), 0);
@@ -525,9 +490,8 @@ fn shared_eviction_matches_ordered_deadlines_with_ties_and_reused_slots() {
 #[test]
 fn session_partials_leave_in_deadline_order_and_count_why() {
     let budget = Budget::new(64).unwrap();
-    let fragments = Fragments::shared(&budget).unwrap();
-    let mut a = Assembler::default();
-    a.shared(&fragments);
+    let fragments = Fragments::default();
+    let mut a = Assembler::new(&fragments);
     let now = Instant::now();
     let first = |id: u32| {
         let mut data = vec![0u8; 16];
@@ -554,7 +518,6 @@ fn session_partials_leave_in_deadline_order_and_count_why() {
         fragments.discards().get(Ssu2Discard::Expired),
         INCOMPLETE as u64
     );
-    assert_eq!(a.discarded(), INCOMPLETE as u64 + 1);
     let unnumbered = Block::Follow {
         id: 1,
         number: 0,

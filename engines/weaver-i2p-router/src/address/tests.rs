@@ -185,10 +185,11 @@ async fn a_dial_answered_at_the_pump_deadline_keeps_its_cause() {
         let _ = reply.send(Err(Error::Open(Unreached::Unanswered)));
     };
     let (result, ()) = tokio::join!(
-        address.connect_hash(
+        address.connect_first(
             DestHash::new([2; 32]),
             0,
-            weaver_i2p_proto::session::Caller::SHARED
+            weaver_i2p_proto::session::Caller::SHARED,
+            weaver_i2p_proto::session::FirstBytes::NONE
         ),
         pump
     );

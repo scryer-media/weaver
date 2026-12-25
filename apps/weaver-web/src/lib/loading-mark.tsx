@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import loadingMark from "@/assets/weaver-loading.webp";
-import loadingMarkStill from "@/assets/weaver-loading-still.webp";
+import { useState } from "react";
+import bloom from "@/assets/loaders/bloom-160.webp";
+import shuttle from "@/assets/loaders/shuttle-160.webp";
+import loadingMarkStill from "@/assets/loaders/still-160.webp";
+import threads from "@/assets/loaders/threads-160.webp";
+import trace from "@/assets/loaders/trace-160.webp";
 import { cn } from "@/lib/utils";
 
+const loadingMarks = [bloom, shuttle, threads, trace];
+
 /**
- * Weaver's loading indicator: the W mark turning on its axis.
- *
- * It stands wherever a spinner would, in both interfaces, so it lives beside the
- * brand lockup rather than under either one's components. It is an animated
- * WebP rather than a GIF because a GIF's one-bit transparency leaves the mark's
- * edges stepped once it is scaled down this far.
+ * Both interfaces pick a W animation once per mounted indicator.
  *
  * Size it by height alone (`h-4`, `h-8`); the width follows the artwork. The
  * mark is decoration: every caller already says "loading" in text or through a
  * `role="status"` region, so it is hidden from assistive technology. Under
- * reduced motion it holds still on its first frame.
+ * reduced motion it shows a static mark.
  *
  * `reveal` holds it back briefly before fading in, for a placeholder that most
  * loads replace before anyone would notice it.
@@ -28,6 +29,11 @@ export function LoadingMark({
   className?: string;
   reveal?: boolean;
 }) {
+  const [loadingMark] = useState(() => {
+    const [value] = crypto.getRandomValues(new Uint8Array(1));
+    return loadingMarks[value % loadingMarks.length];
+  });
+
   return (
     <picture className="contents">
       <source
@@ -36,8 +42,8 @@ export function LoadingMark({
       />
       <img
         src={loadingMark}
-        width={304}
-        height={209}
+        width={160}
+        height={130}
         alt=""
         aria-hidden="true"
         draggable={false}

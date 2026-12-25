@@ -1216,7 +1216,7 @@ async fn a_session_reports_utp_stats_from_plain_and_ssl_listeners() {
     let stats = session.stats_snapshot();
     assert_eq!(stats.utp.packets_lost, 3);
     assert_eq!(stats.utp.max_congestion_window_bytes, 3000);
-    let serialized = serde_json::to_value(stats).unwrap();
+    let serialized = weaver_json::to_value(&stats).unwrap();
     assert_eq!(serialized["utp"]["packets_lost"], 3);
     assert_eq!(serialized["utp"]["max_congestion_window_bytes"], 3000);
     session.stop().await;

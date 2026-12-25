@@ -74,7 +74,7 @@ fn rewrite_index_html(raw: &[u8], entry: &SpaEntry<'_>) -> Vec<u8> {
             "</head>",
             &format!(
                 "<script>window.__WEAVER_BASE__={}</script>\n  </head>",
-                serde_json::to_string(base_url).unwrap_or_default()
+                weaver_json::to_string(base_url).unwrap_or_default()
             ),
         )
     };

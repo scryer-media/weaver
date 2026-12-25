@@ -501,9 +501,9 @@ mod tests {
                 | JobFailureCode::Unclassified => "3 files short: a.7z",
             };
             assert_eq!(failure.to_string(), expected);
-            let stored = serde_json::to_string(&failure).unwrap();
+            let stored = weaver_json::to_string(&failure).unwrap();
             assert_eq!(
-                serde_json::from_str::<JobFailure>(&stored).unwrap(),
+                weaver_json::from_str::<JobFailure>(&stored).unwrap(),
                 failure
             );
         }

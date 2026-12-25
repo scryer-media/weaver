@@ -13,7 +13,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Local, SecondsFormat, TimeZone};
-use serde_json::Value;
+use serde::Serialize;
 use tracing::field::{Field, Visit};
 use tracing::span::Record;
 use tracing::{Event, Subscriber};
@@ -22,6 +22,7 @@ use tracing_subscriber::fmt::format::{FormatEvent, FormatFields, Writer};
 use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::fmt::{FmtContext, FormattedFields};
 use tracing_subscriber::registry::LookupSpan;
+use weaver_json::Value;
 use weaver_server_core::runtime::log_delivery::{DeliveryGuard, LogDelivery};
 
 // Renders a log timestamp as RFC 3339 in the zone of `now`.
@@ -128,53 +129,53 @@ where
         let mut fields = OrderedFields::default();
         event.record(&mut fields);
 
-        let mut record = String::with_capacity(256);
-        record.push_str("{\"timestamp\":");
-        push_json_string(
+        let mut record = Vec::with_capacity(256);
+        record.extend_from_slice(b"{\"timestamp\":");
+        push_json(
             &mut record,
             &render_timestamp(Local::now(), SecondsFormat::Micros),
-        );
-        record.push_str(",\"level\":");
-        push_json_string(&mut record, metadata.level().as_str());
-        record.push_str(",\"target\":");
-        push_json_string(&mut record, metadata.target());
-        record.push_str(",\"fields\":{");
+        )?;
+        record.extend_from_slice(b",\"level\":");
+        push_json(&mut record, metadata.level().as_str())?;
+        record.extend_from_slice(b",\"target\":");
+        push_json(&mut record, metadata.target())?;
+        record.extend_from_slice(b",\"fields\":{");
         for (index, (name, value)) in fields.message_first().enumerate() {
             if index > 0 {
-                record.push(',');
+                record.push(b',');
             }
-            push_json_string(&mut record, name);
-            record.push(':');
-            record.push_str(&value.to_string());
+            push_json(&mut record, *name)?;
+            record.push(b':');
+            push_json(&mut record, value)?;
         }
-        record.push('}');
+        record.push(b'}');
 
         if let Some(scope) = ctx.event_scope() {
             let mut first = true;
             for span in scope.from_root() {
-                record.push_str(if first { ",\"spans\":[" } else { "," });
+                record.extend_from_slice(if first { b",\"spans\":[" } else { b"," });
                 first = false;
-                record.push_str("{\"name\":");
-                push_json_string(&mut record, span.name());
+                record.extend_from_slice(b"{\"name\":");
+                push_json(&mut record, span.name())?;
                 let extensions = span.extensions();
                 // The span's fields as `JsonSpanFields` kept them: one JSON
                 // object. Any other shape is left out rather than mangled.
                 if let Some(formatted) = extensions.get::<FormattedFields<N>>() {
                     let body = formatted.fields.trim();
                     if body.len() > 2 && body.starts_with('{') && body.ends_with('}') {
-                        record.push_str(",\"fields\":");
-                        record.push_str(body);
+                        record.extend_from_slice(b",\"fields\":");
+                        record.extend_from_slice(body.as_bytes());
                     }
                 }
-                record.push('}');
+                record.push(b'}');
             }
             if !first {
-                record.push(']');
+                record.push(b']');
             }
         }
-        record.push('}');
-        writer.write_str(&record)?;
-        writer.write_char('\n')
+        record.push(b'}');
+        record.push(b'\n');
+        writer.write_str(std::str::from_utf8(&record).map_err(|_| fmt::Error)?)
     }
 }
 
@@ -191,7 +192,7 @@ impl<'writer> FormatFields<'writer> for JsonSpanFields {
     ) -> fmt::Result {
         let mut ordered = OrderedFields::default();
         fields.record(&mut ordered);
-        writer.write_str(&ordered.object())
+        writer.write_str(&ordered.object()?)
     }
 
     fn add_fields(&self, current: &mut FormattedFields<Self>, fields: &Record<'_>) -> fmt::Result {
@@ -200,7 +201,7 @@ impl<'writer> FormatFields<'writer> for JsonSpanFields {
         if ordered.0.is_empty() {
             return Ok(());
         }
-        let more = ordered.object();
+        let more = ordered.object()?;
         if current.fields.len() <= 2 {
             current.fields = more;
         } else {
@@ -212,9 +213,8 @@ impl<'writer> FormatFields<'writer> for JsonSpanFields {
     }
 }
 
-fn push_json_string(out: &mut String, value: &str) {
-    // Serializing a string cannot fail.
-    out.push_str(&serde_json::to_string(value).unwrap_or_default());
+fn push_json<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> fmt::Result {
+    weaver_json::append(out, value).map_err(|_| fmt::Error)
 }
 
 // An event's fields in the order the event names them.
@@ -223,18 +223,18 @@ struct OrderedFields(Vec<(&'static str, Value)>);
 
 impl OrderedFields {
     // The fields as one JSON object, in order.
-    fn object(&self) -> String {
-        let mut object = String::from("{");
+    fn object(&self) -> Result<String, fmt::Error> {
+        let mut object = vec![b'{'];
         for (index, (name, value)) in self.0.iter().enumerate() {
             if index > 0 {
-                object.push(',');
+                object.push(b',');
             }
-            push_json_string(&mut object, name);
-            object.push(':');
-            object.push_str(&value.to_string());
+            push_json(&mut object, *name)?;
+            object.push(b':');
+            push_json(&mut object, value)?;
         }
-        object.push('}');
-        object
+        object.push(b'}');
+        String::from_utf8(object).map_err(|_| fmt::Error)
     }
 
     fn message_first(&self) -> impl Iterator<Item = &(&'static str, Value)> {
@@ -373,7 +373,7 @@ fn setup_code_announcement(code: &str, format: LogFormat, timestamp: &str) -> St
 
     match format {
         LogFormat::Json => {
-            let record = serde_json::json!({
+            let record = weaver_json::json!({
                 "timestamp": timestamp,
                 "level": "WARN",
                 "fields": {
@@ -470,6 +470,7 @@ impl LogColor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn os(value: &str) -> OsString {
         OsString::from(value)
@@ -543,6 +544,7 @@ mod tests {
         let record = setup_code_announcement("K7PM-2XQR", LogFormat::Json, "2026-09-14T12:00:00Z");
         assert_eq!(record.lines().count(), 1);
         let value: serde_json::Value = serde_json::from_str(record.trim_end()).expect("json");
+        assert_eq!(record, format!("{value}\n"));
         assert_eq!(value["timestamp"], "2026-09-14T12:00:00Z");
         assert_eq!(value["level"], "WARN");
         assert_eq!(value["fields"]["setup_code"], "K7PM-2XQR");
@@ -858,6 +860,7 @@ mod tests {
 #[cfg(test)]
 mod json_record_against_text {
     use super::*;
+    use serde_json::Value;
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::layer::SubscriberExt;

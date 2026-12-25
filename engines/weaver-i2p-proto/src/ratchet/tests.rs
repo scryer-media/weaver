@@ -10,10 +10,17 @@ use payload::Block;
 use std::collections::BTreeSet;
 
 const NOW: u32 = 1_800_000_000;
-// What a quiet session and one at the working rate held at 160 ahead,
-// less the journal's reset flag a session no longer keeps.
+// What a quiet session and one at the working rate hold with a receive
+// window of 160 tags ahead.
 const QUIET_HELD_BEFORE: usize = 4356;
 const WORKING_HELD_BEFORE: usize = 15_620;
+
+impl Session {
+    /// `prepare_with`, taking the peer's forward key.
+    fn prepare(&mut self, fill: impl FnMut(&mut [u8]), now: u32) -> Result<()> {
+        self.prepare_with(fill, now, KeyStep::Take)
+    }
+}
 
 fn ephemeral(mut n: u8) -> Ephemeral {
     Ephemeral::generate(|bytes| {
@@ -172,9 +179,9 @@ fn classic_and_all_hybrid_handshakes_authenticate_and_split_in_both_directions()
         Suite::MlKem768,
         Suite::MlKem1024,
     ] {
-        let (mut init, mut resp, local) = start(suite);
+        let (mut init, resp, local) = start(suite);
         assert_eq!(init.tags().count(), 12);
-        let (mut b, mut wire) = resp.reply_next(ephemeral(111), &hello()).unwrap();
+        let (mut b, mut wire) = resp.reply_at(0, ephemeral(111), &hello()).unwrap();
         assert_eq!(wire.len(), suite.reply_overhead() + hello().len());
         assert_eq!(init.tags().next().unwrap(), wire[..8]);
         for offset in [0, 40, wire.len() - 1] {
@@ -187,7 +194,7 @@ fn classic_and_all_hybrid_handshakes_authenticate_and_split_in_both_directions()
         assert_eq!(*clear, hello());
         assert!(matches!(init.finish(&local, &wire), Err(Error::Tag)));
         assert_eq!(init.tags().count(), 11);
-        let (_, another) = resp.reply_next(ephemeral(145), &[]).unwrap();
+        let (_, another) = resp.reply_at(1, ephemeral(145), &[]).unwrap();
         assert!(init.finish(&local, &another).is_ok());
         assert_eq!(a.tags().count(), 24);
         assert_eq!(b.tags().count(), 24);
@@ -410,15 +417,17 @@ fn an_authenticated_message_with_a_refused_payload_spends_its_tag() {
 
 #[test]
 fn an_authenticated_reply_with_a_refused_payload_spends_its_tag() {
-    let (mut init, mut resp, local) = start(Suite::Classic);
-    let (_, wire) = resp.seal_reply(ephemeral(111), &TRUNCATED).unwrap();
+    let (mut init, resp, local) = start(Suite::Classic);
+    let (_, wire) = resp
+        .seal_reply(&resp.tag, ephemeral(111), &TRUNCATED)
+        .unwrap();
     let tag: Tag = *wire.first_chunk().unwrap();
     assert!(init.tags().any(|t| t == tag));
     assert!(matches!(init.finish(&local, &wire), Err(Error::Payload)));
     assert!(!init.tags().any(|t| t == tag));
     assert!(matches!(init.finish(&local, &wire), Err(Error::Tag)));
     // A second, valid reply still completes the handshake.
-    let (_, wire) = resp.reply_next(ephemeral(112), &[]).unwrap();
+    let (_, wire) = resp.reply_at(1, ephemeral(112), &[]).unwrap();
     init.finish(&local, &wire).unwrap();
 }
 

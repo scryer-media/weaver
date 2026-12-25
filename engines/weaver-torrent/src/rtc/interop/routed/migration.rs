@@ -8,9 +8,9 @@
 use super::*;
 use crate::tracker::{ws_handshake, ws_message};
 use futures::{SinkExt, StreamExt};
-use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+use weaver_json::{Value, json};
 
 type Stream = WebSocketStream<TcpStream>;
 

@@ -239,7 +239,7 @@ impl Streams {
         {
             flow.choke_said = choke;
             if choke {
-                self.tally.signal(crate::events::StreamSignal::ChokeSent, 1);
+                self.tally.signal(StreamSignal::ChokeSent, 1);
             }
         }
         flow.commit(kind, message.clone(), now, close, pending);

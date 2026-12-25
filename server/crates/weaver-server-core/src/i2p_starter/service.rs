@@ -12,7 +12,7 @@ use crate::proxies::ProxyRuntime;
 use crate::settings::{persistence::SettingsPersistenceQueries, queries::SettingsQueries};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -55,6 +55,14 @@ struct Inner {
     // operator never fetch at the same time.
     fetching: tokio::sync::Mutex<()>,
     latest: Mutex<Option<Arc<Verified>>>,
+}
+
+impl Inner {
+    // The last verified list. It is only ever replaced whole, so a holder
+    // that panicked leaves nothing half written.
+    fn held(&self) -> MutexGuard<'_, Option<Arc<Verified>>> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn saved_release(db: &Database) -> Result<Option<Release>, Failure> {
@@ -108,17 +116,13 @@ impl StarterListService {
             .await
             .map_err(|_| Failure::Storage)??;
         let verified = Arc::new(Verified { release, json });
-        *self.inner.latest.lock().expect("starter list poisoned") = Some(verified.clone());
+        *self.inner.held() = Some(verified.clone());
         Ok(verified)
     }
 
     /// The last list verified since this process started. Contacts no host.
     pub fn latest(&self) -> Option<Arc<Verified>> {
-        self.inner
-            .latest
-            .lock()
-            .expect("starter list poisoned")
-            .clone()
+        self.inner.held().clone()
     }
 
     /// Fetch on each of `ticks` while `in_use`. Ends with the ticks' sender.

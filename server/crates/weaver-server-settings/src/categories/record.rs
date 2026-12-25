@@ -65,7 +65,7 @@ impl CategoryRecord {
     pub fn from_row(row: &SqlRow) -> Result<Self, StateError> {
         let seeding = row
             .opt_text("seeding")?
-            .map(|json| serde_json::from_str(&json).map_err(CategoryStoreFault::Seeding))
+            .map(|json| weaver_json::from_str(&json).map_err(CategoryStoreFault::Seeding))
             .transpose()?;
         Ok(Self {
             id: row.i32("id")? as u32,
@@ -104,7 +104,7 @@ impl CategoryRecord {
     // Bind order matches `CATEGORY_COLUMNS`.
     pub fn into_args(self) -> Result<Vec<SqlArg>, StateError> {
         let seeding = SeedingPolicy::kept(self.seeding)
-            .map(|policy| serde_json::to_string(&policy))
+            .map(|policy| weaver_json::to_string(&policy))
             .transpose()
             .map_err(|error| StateError::Database(error.into()))?;
         let (share_id, share_folder) = self

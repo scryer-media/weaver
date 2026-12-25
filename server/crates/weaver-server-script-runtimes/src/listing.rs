@@ -89,7 +89,7 @@ enum GoFileKind {
 
 pub(crate) fn go_releases(body: &[u8], build: &str) -> Result<Vec<Release>, ListingError> {
     let listed: Vec<GoRelease> =
-        serde_json::from_slice(body).map_err(|_| ListingError::Malformed)?;
+        weaver_json::from_slice(body).map_err(|_| ListingError::Malformed)?;
     let mut found = Vec::new();
     for release in listed.into_iter().filter(|release| release.stable) {
         let version: Version = release
@@ -123,7 +123,8 @@ struct PythonLatest {
 
 // The latest release, named by the date it was built.
 pub(crate) fn python_tag(body: &[u8]) -> Result<u32, ListingError> {
-    let latest: PythonLatest = serde_json::from_slice(body).map_err(|_| ListingError::Malformed)?;
+    let latest: PythonLatest =
+        weaver_json::from_slice(body).map_err(|_| ListingError::Malformed)?;
     if latest.version != PYTHON_LATEST_FORMAT {
         return Err(ListingError::UnknownFormat(latest.version));
     }

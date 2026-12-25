@@ -484,7 +484,7 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
         std::fs::write(old.join("payload"), b"kept").unwrap();
         db.set_setting(
             &rename_journal_key(id),
-            &serde_json::to_string(&(&old, &new)).unwrap(),
+            &weaver_json::to_string(&(&old, &new)).unwrap(),
         )
         .unwrap();
         if moved {
@@ -529,7 +529,7 @@ fn a_rename_that_meets_what_is_not_the_jobs_says_which() {
     };
     let journal = |old: &Location, new: &Location| {
         let named = (old.exact_text().unwrap(), new.exact_text().unwrap());
-        let journal = serde_json::to_string(&named).unwrap();
+        let journal = weaver_json::to_string(&named).unwrap();
         db.set_setting(&rename_journal_key(id), &journal).unwrap();
     };
     let (mine, theirs, gone, new) = (

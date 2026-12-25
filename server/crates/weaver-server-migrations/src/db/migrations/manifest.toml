@@ -3176,3 +3176,20 @@ kind = "sql"
 file = "migrations/0200_one_form_per_stored_value/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 201
+description = "An uploaded I2P starter file has its own kind, and no source is a path on the server"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0201_i2p_source_kinds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0201_i2p_source_kinds/postgres.sql"
+engine = "postgres"
+scope = "all"

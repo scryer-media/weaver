@@ -179,7 +179,7 @@ pub enum FastComAnswerFault {
     NoToken,
     TokenOpen,
     TokenUnreadable,
-    Unreadable(serde_json::Error),
+    Unreadable(weaver_json::JsonError),
     NoTarget,
 }
 
@@ -246,7 +246,7 @@ pub struct ProviderServer {
 
 #[derive(serde::Deserialize)]
 struct LibreSpeedEntry {
-    id: serde_json::Value,
+    id: weaver_json::Value,
     name: String,
     server: String,
     #[serde(rename = "dlURL")]
@@ -261,8 +261,10 @@ struct LibreSpeedEntry {
 
 // Parse the LibreSpeed server list. Entries that do not name an HTTPS
 // endpoint are left out: a run only fetches over HTTPS.
-pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, serde_json::Error> {
-    let entries: Vec<LibreSpeedEntry> = serde_json::from_slice(body)?;
+pub fn parse_librespeed_servers(
+    body: &[u8],
+) -> Result<Vec<ProviderServer>, weaver_json::JsonError> {
+    let entries: Vec<LibreSpeedEntry> = weaver_json::from_slice(body)?;
     Ok(entries
         .into_iter()
         .filter_map(|entry| {
@@ -302,7 +304,7 @@ pub fn parse_librespeed_servers(body: &[u8]) -> Result<Vec<ProviderServer>, serd
             let ping = beside(entry.ping_url.as_deref());
             let upload = beside(entry.ul_url.as_deref());
             let id = match entry.id {
-                serde_json::Value::String(id) => id,
+                weaver_json::Value::String(id) => id,
                 other => other.to_string(),
             };
             Some(ProviderServer {
@@ -396,7 +398,7 @@ struct FastComTarget {
 // that is not HTTPS is left out.
 pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, FastComAnswerFault> {
     let answer: FastComAnswer =
-        serde_json::from_slice(body).map_err(FastComAnswerFault::Unreadable)?;
+        weaver_json::from_slice(body).map_err(FastComAnswerFault::Unreadable)?;
     let download: Vec<url::Url> = answer
         .targets
         .into_iter()
@@ -427,7 +429,7 @@ mod tests {
 
     #[test]
     fn each_provider_fault_keeps_its_released_words() {
-        let unreadable = serde_json::from_slice::<u8>(b"x").unwrap_err();
+        let unreadable = weaver_json::from_slice::<u8>(b"x").unwrap_err();
         let unreadable_words = format!("the fast.com answer is not readable: {unreadable}");
         for (fault, words) in [
             (

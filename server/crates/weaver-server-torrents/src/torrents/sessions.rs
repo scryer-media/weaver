@@ -2801,12 +2801,13 @@ impl Closing {
 fn load_slots(db: &Database) -> Result<BTreeMap<String, u16>, StateError> {
     Ok(db
         .get_setting(SLOTS_KEY)?
-        .and_then(|value| serde_json::from_str(&value).ok())
+        .and_then(|value| weaver_json::from_str(&value).ok())
         .unwrap_or_default())
 }
 
 fn save_slots(db: &Database, slots: &BTreeMap<String, u16>) -> Result<(), StateError> {
-    let value = serde_json::to_string(slots).map_err(|error| StateError::Database(error.into()))?;
+    let value =
+        weaver_json::to_string(slots).map_err(|error| StateError::Database(error.into()))?;
     db.set_setting(SLOTS_KEY, &value)
 }
 

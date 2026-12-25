@@ -221,7 +221,7 @@ pub async fn deletions_queued(db: &Database, job_id: JobId, after: EventContext)
     payloads
         .iter()
         .map(|payload| {
-            let context: EventContext = serde_json::from_str(payload).unwrap();
+            let context: EventContext = weaver_json::from_str(payload).unwrap();
             context.env["NZBNA_DELETESTATUS"].clone()
         })
         .collect()

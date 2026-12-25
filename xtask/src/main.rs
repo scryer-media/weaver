@@ -229,7 +229,6 @@ struct VerifyCryptoTargetArgs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum ReleaseLane {
     Portable,
-    Haswell,
     #[value(name = "cortex-a76")]
     CortexA76,
     #[value(name = "apple-m1")]
@@ -240,7 +239,6 @@ impl ReleaseLane {
     fn as_suffix(self) -> &'static str {
         match self {
             Self::Portable => "portable",
-            Self::Haswell => "haswell",
             Self::CortexA76 => "cortex-a76",
             Self::AppleM1 => "apple-m1",
         }
@@ -534,15 +532,10 @@ fn ci_rustflags_for_target(target: &str, lane: ReleaseLane) -> Result<String> {
 
     let mut flags = Vec::new();
     if target.starts_with("x86_64-pc-windows-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
         flags.push("-C target-feature=+crt-static");
         flags.push("-C linker=rust-lld");
     } else if target.starts_with("x86_64-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
+        // No flags: rustc's default CPU.
     } else if target.starts_with("aarch64-apple-") {
         if lane == ReleaseLane::AppleM1 {
             flags.push("-C target-cpu=apple-m1");
@@ -583,12 +576,7 @@ fn native_crypto_supported_target(target: &str) -> bool {
 
 fn release_lane_supported_for_target(target: &str, lane: ReleaseLane) -> bool {
     match lane {
-        ReleaseLane::Portable => {
-            native_crypto_supported_target(target) && !target.starts_with("x86_64-apple-")
-        }
-        ReleaseLane::Haswell => {
-            target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl")
-        }
+        ReleaseLane::Portable => native_crypto_supported_target(target),
         ReleaseLane::CortexA76 => target.starts_with("aarch64-unknown-linux-musl"),
         ReleaseLane::AppleM1 => target.starts_with("aarch64-apple-"),
     }
@@ -614,11 +602,8 @@ fn verify_crypto_target(target: &str, lane: ReleaseLane) -> Result<()> {
     };
 
     if target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl") {
-        if lane == ReleaseLane::Haswell && !has("target-cpu=haswell") {
-            bail!("missing haswell target-cpu for {target}: {flags}");
-        }
-        if lane == ReleaseLane::Portable && has("target-cpu=haswell") {
-            bail!("unexpected haswell target-cpu for portable {target}: {flags}");
+        if has_prefix("target-cpu=") {
+            bail!("unexpected x86_64 optimized target-cpu for {target}: {flags}");
         }
         if has("aes_armv8") || has("chacha20_force_neon") || has("linker=rust-lld") {
             bail!("unexpected ARM or Windows flags for {target}: {flags}");
@@ -1678,7 +1663,7 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
     command.args(["--", "-D", "warnings"]);
     run_checked(&mut command)?;
 
-    install_host_name_lookup_lint(ctx)?;
+    install_lint_tools(ctx, HOST_NAME_LOOKUP_LINT)?;
     println!("Running the host name lookup lint");
     let mut command = ctx.command_in("cargo", &ctx.repo_root);
     command.args([
@@ -1689,6 +1674,14 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
         "--",
     ]);
     command.args(CI_CLIPPY_ARGS.iter().filter(|arg| **arg != "--workspace"));
+    run_checked(&mut command)?;
+
+    install_lint_tools(ctx, DIRECT_JSON_LINT)?;
+    println!("Running the direct JSON lint");
+    let mut command = ctx.command_in("cargo", &ctx.repo_root);
+    command.args(["dylint", "--path", DIRECT_JSON_LINT, "--workspace", "--"]);
+    // Tests read and write with serde_json as they like.
+    command.args(["--locked", "--lib", "--bins"]);
     run_checked(&mut command)?;
 
     if !command_available("cargo-xwin")? {
@@ -1706,16 +1699,14 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
 }
 
 const HOST_NAME_LOOKUP_LINT: &str = "lints/host_name_lookup";
+const DIRECT_JSON_LINT: &str = "lints/direct_json";
 const DYLINT_VERSION: &str = "6.4.0";
 
-// The nightly the lint's own rust-toolchain.toml names, and the dylint tools
+// The nightly a lint's own rust-toolchain.toml names, and the dylint tools
 // at the version CI pins, each installed only when missing. The tools are
 // built with that nightly: they need a newer compiler than Weaver's own.
-fn install_host_name_lookup_lint(ctx: &TaskContext) -> Result<()> {
-    let path = ctx
-        .repo_root
-        .join(HOST_NAME_LOOKUP_LINT)
-        .join("rust-toolchain.toml");
+fn install_lint_tools(ctx: &TaskContext, lint: &str) -> Result<()> {
+    let path = ctx.repo_root.join(lint).join("rust-toolchain.toml");
     let toolchain = fs::read_to_string(&path)?
         .parse::<DocumentMut>()
         .with_context(|| format!("failed to parse {}", path.display()))?;

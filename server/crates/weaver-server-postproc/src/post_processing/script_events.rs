@@ -425,10 +425,10 @@ mod tests {
         });
         for (label, text) in labels.into_iter().chain(queue) {
             assert_eq!(label.to_string(), text);
-            let stored = serde_json::to_string(&text).unwrap();
-            assert_eq!(serde_json::to_string(&label).unwrap(), stored);
+            let stored = weaver_json::to_string(&text).unwrap();
+            assert_eq!(weaver_json::to_string(&label).unwrap(), stored);
             assert_eq!(
-                serde_json::from_str::<ScriptEventLabel>(&stored).unwrap(),
+                weaver_json::from_str::<ScriptEventLabel>(&stored).unwrap(),
                 label
             );
         }

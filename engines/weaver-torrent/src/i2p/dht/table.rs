@@ -356,8 +356,6 @@ impl RoutingTable {
         Ok(targets)
     }
 
-    /// Drops nodes not heard from for [`NODE_EXPIRY`] and failed nodes past
-    /// [`FAILED_FOR`].
     /// Drops nodes past [`NODE_EXPIRY`] and the failed past their time,
     /// and gives back the room they held: empty buckets at the end go (the
     /// last left then holds every id sharing at least its bits, as a last
@@ -376,7 +374,9 @@ impl RoutingTable {
         self.failed.expire(now);
     }
 
-    /// The bytes the table holds beyond its own struct, counted as capacity\n    /// times entry size (a hash set's control bytes and spare slots left out).
+    /// The bytes the table holds beyond its own struct, counted as
+    /// capacity times entry size (a hash set's control bytes and spare slots
+    /// left out).
     #[cfg(test)]
     pub(crate) fn held_bytes(&self) -> usize {
         use std::mem::size_of;

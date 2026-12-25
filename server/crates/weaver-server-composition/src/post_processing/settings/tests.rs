@@ -462,7 +462,7 @@ fn a_run_is_told_the_folders_categories_deliver_to() {
 // A run stored before runs recorded it says nothing either way.
 #[test]
 fn a_run_stored_without_its_confinement_reads_as_not_recorded() {
-    let mut stored = serde_json::to_value(script_result(0)).unwrap();
+    let mut stored = weaver_json::to_value(&script_result(0)).unwrap();
     assert!(
         stored
             .as_object_mut()
@@ -470,7 +470,7 @@ fn a_run_stored_without_its_confinement_reads_as_not_recorded() {
             .remove("confinement")
             .is_some()
     );
-    let read: ScriptResult = serde_json::from_value(stored).unwrap();
+    let read: ScriptResult = weaver_json::from_value(stored).unwrap();
     assert_eq!(
         read.confinement,
         crate::post_processing::confinement::Confinement::NotRecorded

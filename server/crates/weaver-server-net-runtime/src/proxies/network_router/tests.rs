@@ -8,7 +8,7 @@ use std::{
     task::Waker,
     time::Duration,
 };
-use weaver_i2p_router::{AddressSource, BootstrapError, Outgoing, Received, SourceId};
+use weaver_i2p_router::{AddressSource, BootstrapError, Outgoing, ReadFault, Received, SourceId};
 use weaver_server_db::persistence::i2p::{Source, SourceKind};
 use weaver_tunnel::{
     TunnelError,
@@ -154,7 +154,7 @@ impl Dialer for Leg {
 
 #[tokio::test]
 async fn socks_udp_needs_a_live_association_and_accounts_for_its_control_stream() {
-    let profile: crate::proxies::ProxyProfile = serde_json::from_value(serde_json::json!({
+    let profile: crate::proxies::ProxyProfile = weaver_json::from_value(weaver_json::json!({
         "id":1, "name":"relay", "kind":"Socks5", "enabled":true, "host":"proxy.example",
         "port":1080, "tunnel_addresses":[], "mtu":1500, "timeout_seconds":5, "revision":1
     }))
@@ -320,7 +320,6 @@ async fn saved_endpoint_must_belong_to_this_route_and_match_its_forwarding() {
         Some(FamilyCaps {
             udp_payload_max: Some(1332),
             inbound: Some((REMOTE.into(), AddressSource::Forwarded)),
-            ..Default::default()
         })
     );
     assert_eq!(account.held(), 1);
@@ -401,7 +400,6 @@ fn fixture(max: u16) -> (Arc<Sockets>, Arc<Wire>) {
     let v4 = FamilyCaps {
         udp_payload_max: Some(max),
         inbound: Some((REMOTE.into(), AddressSource::Forwarded)),
-        ..Default::default()
     };
     let sockets = Sockets::new(
         Arc::new(Leg(wire.clone())),
@@ -635,7 +633,6 @@ async fn ipv6_only_admits_public_unscoped_unicast_on_both_transports() {
         Some(FamilyCaps {
             udp_payload_max: Some(1312),
             inbound: None,
-            ..Default::default()
         }),
     );
     let udp = sockets.udp(Family::V6).await.unwrap().unwrap().value;
@@ -950,7 +947,6 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
             Some(FamilyCaps {
                 udp_payload_max: None,
                 inbound: Some((addr, AddressSource::Forwarded)),
-                ..Default::default()
             }),
             None,
         )
@@ -1038,7 +1034,7 @@ async fn only_the_forwarded_port_is_bound_and_revocation_wakes_accept_and_connec
 }
 
 #[tokio::test]
-async fn only_accepted_bounded_files_and_https_sources_are_available() {
+async fn only_accepted_uploads_and_https_sources_are_available() {
     let (sockets, _) = fixture(1332);
     let names = Arc::new(NamesSlot::new(Names::new(DnsChoice::System, None)));
     let source = |kind, location: &str| Source {
@@ -1105,31 +1101,28 @@ async fn only_accepted_bounded_files_and_https_sources_are_available() {
                 .is_err()
         );
     }
-    let file = source(
-        SourceKind::File,
-        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
-    );
-    let port = sockets.bootstrap(names, vec![file]).unwrap();
-    assert_eq!(port.sources(), vec![SourceId(4)]);
+    let upload = |id, location: &str| Source {
+        id: SourceId(id),
+        ..source(SourceKind::Upload, location)
+    };
+    let digest = "a".repeat(64);
+    for refused in [upload(4, &digest), upload(0, "/etc/hosts")] {
+        assert!(sockets.bootstrap(names.clone(), vec![refused]).is_err());
+    }
+    let port = sockets.bootstrap(names, vec![upload(0, &digest)]).unwrap();
+    assert_eq!(port.sources(), vec![SourceId(0)]);
     assert!(matches!(
         port.fetch(SourceId(2), 32).await,
         Err(BootstrapError::UnknownSource)
     ));
+    // Its bytes are only ever the store's.
     assert!(matches!(
-        port.fetch(SourceId(4), 1).await,
-        Err(BootstrapError::TooLarge)
+        port.fetch(SourceId(0), 32).await,
+        Err(BootstrapError::Read(ReadFault::NoStore))
     ));
-    assert_eq!(
-        port.fetch(SourceId(4), 512 * 1024)
-            .await
-            .unwrap()
-            .value
-            .as_ref(),
-        include_bytes!("../../../Cargo.toml")
-    );
     sockets.revoke();
     assert!(matches!(
-        port.fetch(SourceId(4), 32).await,
+        port.fetch(SourceId(0), 32).await,
         Err(BootstrapError::RouteDown)
     ));
 }

@@ -283,13 +283,10 @@ impl Session {
     /// new outbound DH step if needed. Only key generation draws entropy.
     /// A new tagset's window opens at the span the receive rate at `now`
     /// needs.
-    pub fn prepare(&mut self, fill: impl FnMut(&mut [u8]), now: u32) -> Result<()> {
-        self.prepare_with(fill, now, KeyStep::Take)
-    }
-
-    /// `prepare`, taking the peer's forward key only at `KeyStep::Take`.
-    /// Deferred, the message seals on the current tagsets with no reverse
-    /// key, and the step stays owed: `step` still reports it.
+    ///
+    /// The peer's forward key is taken only at `KeyStep::Take`. Deferred,
+    /// the message seals on the current tagsets with no reverse key, and the
+    /// step stays owed: `step` still reports it.
     pub fn prepare_with(
         &mut self,
         mut fill: impl FnMut(&mut [u8]),

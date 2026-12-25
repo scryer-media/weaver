@@ -118,13 +118,13 @@ fn downloading() -> Arc<ManualStats> {
     })
 }
 
-fn answer(sent: &serde_json::Value) -> Message {
+fn answer(sent: &weaver_json::Value) -> Message {
     answer_with_seeders(sent, 1)
 }
 
-fn answer_with_seeders(sent: &serde_json::Value, seeders: u32) -> Message {
+fn answer_with_seeders(sent: &weaver_json::Value, seeders: u32) -> Message {
     Message::Text(
-        serde_json::json!({
+        weaver_json::json!({
             "action": "announce", "info_hash": sent["info_hash"], "interval": 120, "complete": seeders
         })
         .to_string()
@@ -260,7 +260,7 @@ async fn answers_follow_the_announce_and_address_the_offering_peer() {
     let first = message(&mut stream).await;
     assert_eq!(first["event"], "started");
     let offer = &first["offers"][0];
-    let incoming = serde_json::json!({
+    let incoming = weaver_json::json!({
         "action":"announce","info_hash":first["info_hash"],"peer_id":"abcdefghijklmnopqrst",
         "offer_id":offer["offer_id"],"offer":offer["offer"]
     });
@@ -680,10 +680,10 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         .unwrap();
     // A peer's offer is answered with a place free or none.
     let offer = weaver_webrtc::sdp::Description::local([2; 24], [2; 32], None, &[]);
-    let incoming = serde_json::json!({
+    let incoming = weaver_json::json!({
         "action": "announce", "info_hash": sent["info_hash"], "peer_id": "abcdefghijklmnopqrst",
         "offer_id": "tsrqponmlkjihgfedcba",
-        "offer": {"type": "offer", "sdp": offer.encode().to_string()},
+        "offer": {"type": "offer", "sdp": offer.encode().as_str()},
     });
     stream
         .send(Message::Text(incoming.to_string().into()))

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::SystemTime;
 
-use serde_json::{Value, json};
 use support::*;
+use weaver_json::{Value, json};
 use weaver_server_core::Database;
 use weaver_server_core::auth::oidc_reason::SignInReason;
 use weaver_server_core::auth::oidc_sign_in::{
@@ -285,9 +285,9 @@ async fn each_refusal_at_the_gate_has_its_code() {
         let fixture = Fixture::saved(draft).await;
         let answer = fixture
             .sign_in(|claims| {
-                claims["sub"] = subject;
+                claims.as_object_mut().unwrap().insert("sub", subject);
                 if !groups.is_null() {
-                    claims["groups"] = groups;
+                    claims.as_object_mut().unwrap().insert("groups", groups);
                 }
             })
             .await;
@@ -406,7 +406,9 @@ async fn linking_stores_the_account_and_nothing_else() {
     };
     assert_eq!(
         fixture
-            .run(link.clone(), |claims| claims["sub"] = json!("mine"))
+            .run(link.clone(), |claims| {
+                claims.as_object_mut().unwrap().insert("sub", json!("mine"));
+            })
             .await,
         Ok(Completed::Linked)
     );
@@ -420,7 +422,9 @@ async fn linking_stores_the_account_and_nothing_else() {
         .unwrap();
     assert_eq!(
         fixture
-            .run(link, |claims| claims["sub"] = json!("late"))
+            .run(link, |claims| {
+                claims.as_object_mut().unwrap().insert("sub", json!("late"));
+            })
             .await,
         Err(SignInReason::SessionEnded)
     );
@@ -494,7 +498,10 @@ async fn a_provider_that_does_not_check_out_is_not_saved() {
     let idp_down = |error| move |idp: &Idp| idp.on(Method::Get, DISCOVERY, Reply::Fail(error));
     let other_issuer = |idp: &Idp| {
         let mut document = idp.discovery();
-        document["issuer"] = json!("https://other.example.test/");
+        document
+            .as_object_mut()
+            .unwrap()
+            .insert("issuer", json!("https://other.example.test/"));
         idp.mount_discovery(document);
     };
     let no_keys = |idp: &Idp| {
@@ -607,7 +614,11 @@ async fn a_logout_notice_ends_the_provider_sessions_once() {
     );
     assert!(fixture.live(&second));
     assert_eq!(
-        fixture.logout(|claims| claims["jti"] = json!("next")).await,
+        fixture
+            .logout(|claims| {
+                claims.as_object_mut().unwrap().insert("jti", json!("next"));
+            })
+            .await,
         Ok(())
     );
     assert!(!fixture.live(&second));
@@ -626,15 +637,27 @@ async fn a_logout_notice_that_does_not_verify_ends_nothing() {
             Reason::LogoutTokenSessionOnly,
         ),
         (
-            |claims| claims["aud"] = json!("another-client"),
+            |claims| {
+                claims
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("aud", json!("another-client"));
+            },
             Reason::TokenAudienceMismatch,
         ),
         (
-            |claims| claims["iss"] = json!("https://other.example.test/"),
+            |claims| {
+                claims
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("iss", json!("https://other.example.test/"));
+            },
             Reason::TokenIssuerMismatch,
         ),
         (
-            |claims| claims["nonce"] = json!("n"),
+            |claims| {
+                claims.as_object_mut().unwrap().insert("nonce", json!("n"));
+            },
             Reason::LogoutTokenNoncePresent,
         ),
     ];
@@ -687,8 +710,14 @@ impl Household {
         let notice = async |subject: &str| {
             self.fixture
                 .logout(|claims| {
-                    claims["sub"] = json!(subject);
-                    claims["jti"] = json!(subject);
+                    claims
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("sub", json!(subject));
+                    claims
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("jti", json!(subject));
                 })
                 .await
         };

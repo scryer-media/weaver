@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Json;
+use crate::http::json_response::JsonResponse;
 use axum::extract::multipart::{Field, MultipartError};
 use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Request};
 use axum::http::{HeaderMap, StatusCode};
@@ -202,7 +202,7 @@ impl IntoResponse for ImportError {
             code: self.code(),
             reason: self.reason(),
         };
-        (self.status(), Json(body)).into_response()
+        (self.status(), JsonResponse(body)).into_response()
     }
 }
 
@@ -441,7 +441,7 @@ pub(super) async fn torrent_import_handler(
         return super::refusal_response(refused, &headers);
     }
     match import_one(imports, request).await {
-        Ok(answer) => Json(answer).into_response(),
+        Ok(answer) => JsonResponse(answer).into_response(),
         Err(error) => error.into_response(),
     }
 }
@@ -456,7 +456,7 @@ pub(super) async fn queue_import_handler(
         return super::refusal_response(refused, &headers);
     }
     match queue_order(request).await {
-        Ok(answer) => Json(answer).into_response(),
+        Ok(answer) => JsonResponse(answer).into_response(),
         Err(error) => error.into_response(),
     }
 }
@@ -549,7 +549,7 @@ async fn import_one(
     let asked = asked.ok_or(ImportError::BadRequest)?;
     let resume = resume.ok_or(ImportError::BadRequest)?;
     let asked: ImportRequest =
-        serde_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
+        weaver_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
     let map = PathMap::read(asked.path_map).map_err(|_| ImportError::BadRequest)?;
     let save_paths = asked.save_paths.map(SavePaths::read).transpose()?;
     // A caller that goes away does not free the slot of work still under way.

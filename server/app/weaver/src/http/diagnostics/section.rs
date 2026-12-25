@@ -398,6 +398,10 @@ impl LogLineSanitizer {
 fn section_file(component: Component) -> SectionFile {
     let value = match component.outcome {
         Err(error) => SectionValue::Failed(error),
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "the MCP library takes serde_json's value")
+        )]
         Ok(bytes) if component.form == Form::Json => match serde_json::from_slice(&bytes) {
             Ok(value) => SectionValue::Json(value),
             Err(_) => SectionValue::Failed("the sanitized file is not JSON".to_string()),

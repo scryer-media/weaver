@@ -59,7 +59,7 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         proxy_id,
         reason: format!("no handshake from proxy {proxy_id}"),
         code: "WIREGUARD_NO_HANDSHAKE",
-        params: async_graphql::Json(serde_json::Map::new()),
+        params: async_graphql::Json(weaver_json::Map::new()),
     };
     let leg = |failing_hops| NetworkLegFlow {
         consumer: "torrent:default".into(),

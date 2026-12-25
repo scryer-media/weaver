@@ -47,7 +47,7 @@ struct Set {
 // volume number, and the compressed four-volume set.
 fn sets() -> Vec<Set> {
     let body = payload(9 * ARTICLE, 83);
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

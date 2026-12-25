@@ -130,7 +130,7 @@ pub fn full_file_names_record(metadata: &[(String, String)]) -> Option<&str> {
 }
 
 pub fn parse_full_file_names(record: &str) -> Vec<FullFileName> {
-    serde_json::from_str(record).unwrap_or_default()
+    weaver_json::from_str(record).unwrap_or_default()
 }
 
 pub fn full_file_names(metadata: &[(String, String)]) -> Vec<FullFileName> {
@@ -152,7 +152,7 @@ fn store_full_file_names(metadata: &mut Vec<(String, String)>, entries: Vec<Full
     let kept = entries
         .into_iter()
         .take_while(|entry| {
-            let entry_bytes = serde_json::to_string(entry).map_or(usize::MAX, |json| json.len());
+            let entry_bytes = weaver_json::to_string(entry).map_or(usize::MAX, |json| json.len());
             stored_bytes = stored_bytes.saturating_add(entry_bytes.saturating_add(1));
             stored_bytes <= FULL_FILE_NAMES_MAX_BYTES
         })
@@ -160,7 +160,7 @@ fn store_full_file_names(metadata: &mut Vec<(String, String)>, entries: Vec<Full
     if kept.is_empty() {
         return;
     }
-    if let Ok(value) = serde_json::to_string(&kept) {
+    if let Ok(value) = weaver_json::to_string(&kept) {
         metadata.push((FULL_FILE_NAMES_METADATA_KEY.to_string(), value));
     }
 }

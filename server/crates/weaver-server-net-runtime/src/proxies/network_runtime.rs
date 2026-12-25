@@ -7,7 +7,7 @@ pub use embedded::{I2pRouteMismatch, I2pSettingsRefusal};
 #[cfg(feature = "test-support")]
 pub mod i2p_fixture {
     pub use weaver_i2p_router::{
-        RouterStore, SourceId,
+        RouterStore, SourceId, UnixSeconds,
         driver::{Reason, State},
     };
 }
@@ -585,7 +585,7 @@ impl RouteNames {
         if consumer.shares_legs() {
             format!(
                 "{TORRENT_LEG_OWNER}{}",
-                serde_json::to_string(path).unwrap_or_default()
+                weaver_json::to_string(path).unwrap_or_default()
             )
         } else {
             consumer.key()
@@ -606,7 +606,7 @@ impl RouteNames {
                 continue;
             };
             let profile = if let Some(path) = owner.strip_prefix(TORRENT_LEG_OWNER) {
-                match serde_json::from_str(path) {
+                match weaver_json::from_str(path) {
                     Ok(path) => config.torrent_leg_profile(egress.id, &path),
                     Err(_) => continue,
                 }

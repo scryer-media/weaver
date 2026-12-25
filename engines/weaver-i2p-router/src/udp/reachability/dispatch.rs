@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Actions from a single controller turn run in order on the owning hub.
-//! The caller drives the ordinary hub flush after dispatch.
+//! What they queue leaves on the hub's next turn.
 
 use super::{Action, Status, random};
 use crate::{
@@ -45,66 +45,10 @@ impl Action {
 }
 
 impl Hub {
-    /// Discard a retired controller's work even if another generation has
-    /// established a session with the same router.
-    pub async fn dispatch(
-        &mut self,
-        env: &mut impl Env,
-        generation: Generation,
-        directory: &Directory,
-        actions: Vec<Action>,
-    ) -> Result<Option<Status>> {
-        self.check_dispatch(generation, actions.len())?;
-        let mut status = None;
-        for action in actions {
-            let gzip = if let Action::Control {
-                to,
-                block,
-                record: Some(hash),
-            } = &action
-            {
-                let id = self.id(*to).ok_or(Error::Handshake)?;
-                let room = self.link(id)?.limit().bytes() - 32;
-                let wire = directory.get(hash).ok_or(Error::Address)?.wire().clone();
-                if raw(&wire).wire_len() + block.wire_len() > room {
-                    Some(
-                        self.worker(move || {
-                            let gzip = packet::gzip_record(&wire).map_err(|_| Error::Packet)?;
-                            Ok((wire, gzip))
-                        })
-                        .await?,
-                    )
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            status = self
-                .dispatch_prepared(
-                    env,
-                    generation,
-                    directory,
-                    std::iter::once(action),
-                    gzip.as_ref(),
-                )?
-                .or(status);
-        }
-        Ok(status)
-    }
-
-    fn check_dispatch(&self, generation: Generation, count: usize) -> Result<()> {
-        if generation != self.generation() {
-            return Err(Error::Route(crate::RouteFault::Down));
-        }
-        if count > BATCH {
-            return Err(Error::Full);
-        }
-        self.check_route()
-    }
-
     /// The driver already owns a completed controller job. Never wait for
-    /// another worker while draining its ordered actions.
+    /// another worker while draining its ordered actions. A retired
+    /// controller's work is refused even if another generation has
+    /// established a session with the same router.
     pub(crate) fn dispatch_prepared(
         &mut self,
         env: &mut impl Env,
@@ -113,7 +57,13 @@ impl Hub {
         actions: impl ExactSizeIterator<Item = Action>,
         gzip: Option<&(Bytes, Vec<u8>)>,
     ) -> Result<Option<Status>> {
-        self.check_dispatch(generation, actions.len())?;
+        if generation != self.generation() {
+            return Err(Error::Route(crate::RouteFault::Down));
+        }
+        if actions.len() > BATCH {
+            return Err(Error::Full);
+        }
+        self.check_route()?;
         let mut status = None;
         for action in actions {
             self.check_route()?;

@@ -666,8 +666,7 @@ async fn collect_graphql_within<Run, Fut>(
 ) -> Vec<Component>
 where
     Run: Fn(&'static str, Option<&'static str>) -> Fut,
-    Fut:
-        std::future::Future<Output = Result<(serde_json::Value, Vec<String>), graphql::FieldFault>>,
+    Fut: std::future::Future<Output = Result<(weaver_json::Value, Vec<String>), graphql::FieldFault>>,
 {
     let fields: Vec<_> = groups
         .iter()
@@ -678,7 +677,7 @@ where
 
     let mut components = Vec::new();
     for group in groups {
-        let mut data = serde_json::Map::new();
+        let mut data = weaver_json::Map::new();
         let mut errors = Vec::new();
         let mut timed_out = Vec::new();
         for (field, _) in group.fields {
@@ -695,12 +694,12 @@ where
             }
         }
 
-        let mut data = serde_json::Value::Object(data);
+        let mut data = weaver_json::Value::Object(data);
         if group.redact {
             redact_json(&mut data, is_sensitive_json_key);
         }
 
-        let empty = data.as_object().is_some_and(serde_json::Map::is_empty);
+        let empty = data.as_object().is_some_and(weaver_json::Map::is_empty);
         if !timed_out.is_empty() && (empty || group.file == SERVICE_LOG_FILE) {
             components.push(Component::failed_because(
                 group.file,
@@ -719,7 +718,7 @@ where
             ));
             components.push(Component::json(
                 group.file,
-                &serde_json::json!({ "data": data, "errors": errors, "timed_out": timed_out }),
+                &weaver_json::json!({ "data": data, "errors": errors, "timed_out": timed_out }),
             ));
             continue;
         }
@@ -734,7 +733,7 @@ where
             // that it is partial.
             Component::json(
                 group.file,
-                &serde_json::json!({ "data": data, "errors": errors }),
+                &weaver_json::json!({ "data": data, "errors": errors }),
             )
         });
     }
@@ -824,11 +823,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
 ];
 
 // Flattens the `serviceLogs` payload into the plain text a reader wants.
-fn service_log_text(data: &serde_json::Value) -> String {
+fn service_log_text(data: &weaver_json::Value) -> String {
     let Some(lines) = data
         .get("serviceLogs")
         .and_then(|payload| payload.get("lines"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(weaver_json::Value::as_array)
     else {
         return String::new();
     };

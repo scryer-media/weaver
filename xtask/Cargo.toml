@@ -29,3 +29,15 @@ toml_edit = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[dev-dependencies]
+async-graphql = { workspace = true }
+# The features the shipped binary's build of it has.
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+weaver-json = { workspace = true }
+
+[[bench]]
+name = "json"
+harness = false

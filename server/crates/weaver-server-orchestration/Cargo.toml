@@ -26,7 +26,6 @@ getrandom = { workspace = true, default-features = false }
 notify = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -44,3 +43,4 @@ axum = { workspace = true }
 base64 = { workspace = true }
 flate2 = { workspace = true }
 tempfile = { workspace = true }
+weaver-json = { workspace = true }

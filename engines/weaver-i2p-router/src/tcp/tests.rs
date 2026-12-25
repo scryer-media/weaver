@@ -6,7 +6,10 @@ use super::*;
 use crate::{AddressSource, FamilyCaps, sim::Simulation};
 use base64::Engine;
 use frame::Block;
-use std::{net::SocketAddr, time::SystemTime};
+use std::{
+    net::SocketAddr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType},
     record::{LocalAddress, LocalRouterInfo},
@@ -15,6 +18,108 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 const ROUTE: RouteKey = RouteKey([7; 32]);
+
+impl crate::tunnels::sealed::Authenticated for Link {}
+
+/// A link that carries tunnel traffic itself, with no router driver.
+impl crate::tunnels::Transport for Link {
+    fn generation(&self) -> Generation {
+        self.generation()
+    }
+    fn peer(&self) -> RouterHash {
+        self.peer()
+    }
+    fn enqueue(
+        &mut self,
+        _: &impl Env,
+        wire: Vec<u8>,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        self.queue(&[Block::I2np(&wire)])
+            .map_err(|_| crate::tunnels::Error::Full)
+    }
+    fn enqueue_shared(
+        &mut self,
+        env: &impl Env,
+        wire: &Bytes,
+    ) -> std::result::Result<(), crate::tunnels::Error> {
+        self.enqueue(env, wire.to_vec())
+    }
+}
+
+impl Tcp {
+    /// With a worker pool of its own.
+    pub(crate) async fn new(
+        net: Arc<dyn RouterNet>,
+        route: RouteKey,
+        env: &impl Env,
+        budget: Budget,
+        limits: Limits,
+        local: Bytes,
+        key: X25519,
+    ) -> Result<Self> {
+        let workers = Arc::new(worker::Workers::new(budget.clone())?);
+        Self::with_workers(net, route, env, (budget, workers), limits, local, key).await
+    }
+
+    /// Dials the router whose signed record is `remote`.
+    pub(crate) async fn connect(
+        &self,
+        env: &impl Env,
+        remote: Bytes,
+        entropy: Entropy,
+    ) -> Result<Link> {
+        let remote =
+            crate::directory::Verified::parse(remote, wall(env)?).map_err(|_| Error::Signature)?;
+        self.connect_verified(env, &remote, entropy).await
+    }
+
+    /// Takes the next socket `listener` accepts.
+    pub(crate) async fn accept_on(
+        &self,
+        env: &impl Env,
+        listener: &dyn crate::Listener,
+    ) -> Result<Accepted<'_>> {
+        use crate::AcceptError;
+        let (stream, addr) = self
+            .shared
+            .route
+            .guard(async {
+                listener.accept().await.map_err(|error| match error {
+                    AcceptError::Final(error)
+                    | AcceptError::Transient(error)
+                    | AcceptError::Again(error) => Error::from(error),
+                    AcceptError::Route(fault) => Error::Route(fault),
+                })
+            })
+            .await?;
+        self.admit_socket(env, stream, addr)
+    }
+}
+
+impl Link {
+    /// The next frame's blocks, or None when a pending write finished
+    /// first.
+    async fn progress<T>(
+        &mut self,
+        env: &impl Env,
+        handle: impl FnOnce(frame::Blocks<'_>) -> T,
+    ) -> Result<Option<T>> {
+        Ok(self
+            .progress_frame(env)
+            .await?
+            .map(|(body, _credit)| handle(body.blocks())))
+    }
+
+    /// The next frame's blocks. Nothing may be queued to write.
+    pub(crate) async fn receive<T>(
+        &mut self,
+        env: &impl Env,
+        handle: impl FnOnce(frame::Blocks<'_>) -> T,
+    ) -> Result<T> {
+        assert!(!self.writing());
+        self.progress(env, handle).await?.ok_or(Error::Closed)
+    }
+}
 
 fn identity(env: &mut impl Env, published: Option<SocketAddr>) -> (Bytes, X25519) {
     let mut random = Zeroizing::new([[0; 32]; 5]);
@@ -177,8 +282,7 @@ async fn check_peer(
             .unwrap();
         assert_eq!(tcp.shared.route.take(verified).unwrap().unwrap(), peer);
         eprintln!(
-            "{name} authenticated peer record over {} frame(s), {} bytes sent, {} bytes accepted",
-            link.received(),
+            "{name} authenticated peer record, {} bytes sent, {} bytes accepted",
             tcp.sent_bytes(),
             tcp.accepted_bytes()
         );
@@ -215,7 +319,6 @@ async fn handshake_records_and_revocation() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     ));
     let two = Arc::new(sim.router(
@@ -224,7 +327,6 @@ async fn handshake_records_and_revocation() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((b, AddressSource::Configured)),
-            ..Default::default()
         },
     ));
     let mut env = sim.env(749);
@@ -262,7 +364,11 @@ async fn handshake_records_and_revocation() {
     assert_eq!(proof.wire().as_ptr(), dial.wire().as_ptr());
     let (mut out, mut inbound) =
         tokio::try_join!(client.connect_verified(&env, &dial, start), async {
-            listener.accept(&env).await?.establish(&env, response).await
+            server
+                .accept_on(&env, listener.as_ref())
+                .await?
+                .establish(&env, response)
+                .await
         })
         .unwrap();
     assert_eq!(out.peer(), server.hash());
@@ -302,7 +408,7 @@ async fn handshake_records_and_revocation() {
         link.queue(&[Block::I2np(&data)]).unwrap();
         loop {
             if link
-                .progress(env, true, |mut blocks| {
+                .progress(env, |mut blocks| {
                     let Some(Block::I2np(bytes)) = blocks.next() else {
                         panic!("missing frame")
                     };
@@ -375,7 +481,11 @@ async fn a_frame_copied_onto_the_stream_is_delivered_once_and_ends_the_link() {
     let dial = proof.for_dial();
     let (mut out, mut inbound) =
         tokio::try_join!(client.connect_verified(&env, &dial, start), async {
-            listener.accept(&env).await?.establish(&env, response).await
+            server
+                .accept_on(&env, listener.as_ref())
+                .await?
+                .establish(&env, response)
+                .await
         })
         .unwrap();
     out.receive(&env, |_| ()).await.unwrap();
@@ -478,7 +588,6 @@ async fn stale_results_and_wrong_address_never_establish() {
     let caps = FamilyCaps {
         udp_payload_max: None,
         inbound: Some((a, AddressSource::Forwarded)),
-        ..Default::default()
     };
     let net = Arc::new(sim.router(a, ROUTE, caps.clone()));
     let budget = Budget::new(64).unwrap();
@@ -529,16 +638,18 @@ async fn stale_results_and_wrong_address_never_establish() {
     )
     .await
     .unwrap();
-    let slots: Vec<_> = (0..8).map(|_| tcp.admit(env.now()).unwrap()).collect();
-    assert!(matches!(tcp.admit(env.now()), Err(Error::Busy)));
+    let slots: Vec<_> = (0..8)
+        .map(|_| tcp.admit(env.now(), false).unwrap())
+        .collect();
+    assert!(matches!(tcp.admit(env.now(), false), Err(Error::Busy)));
     drop(slots);
-    let _slot = tcp.admit(env.now()).unwrap();
+    let _slot = tcp.admit(env.now(), false).unwrap();
     let listener = tcp.listen().await.unwrap();
     let result = Routed {
         generation: tcp.shared.route.generation,
         value: 42,
     };
-    let (accept, ()) = tokio::join!(biased; listener.accept(&env), async {net.change(None); net.change(Some((ROUTE,caps)));});
+    let (accept, ()) = tokio::join!(biased; tcp.accept_on(&env, listener.as_ref()), async {net.change(None); net.change(Some((ROUTE,caps)));});
     assert!(matches!(accept, Err(Error::Route(_))));
     assert!(matches!(
         tcp.shared.route.take(result),
@@ -577,7 +688,6 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let client = sim.router(
@@ -586,7 +696,6 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: None,
-            ..Default::default()
         },
     );
     let (wire, key) = identity(&mut env, Some(addr));
@@ -615,8 +724,8 @@ async fn early_data_and_replayed_request_are_rejected_before_reply() {
         let mut stream = client.connect(addr).await.unwrap().value;
         stream.write_all(&first).await.unwrap();
         let entropy = Entropy::draw(&mut env);
-        let result = listener
-            .accept(&env)
+        let result = tcp
+            .accept_on(&env, listener.as_ref())
             .await
             .unwrap()
             .establish(&env, entropy)
@@ -641,7 +750,6 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let client = |host: &str| {
@@ -651,7 +759,6 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
             FamilyCaps {
                 udp_payload_max: None,
                 inbound: None,
-                ..Default::default()
             },
         )
     };
@@ -687,7 +794,7 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
         (&elsewhere, true),
     ] {
         streams.push(net.connect(addr).await.unwrap().value);
-        match listener.accept(&env).await {
+        match tcp.accept_on(&env, listener.as_ref()).await {
             Ok(accepted) => {
                 assert!(admitted);
                 open.push(accepted);
@@ -701,7 +808,7 @@ async fn one_source_cannot_hold_every_inbound_handshake() {
     // A finished handshake frees its source's place.
     open.remove(0);
     streams.push(one.connect(addr).await.unwrap().value);
-    assert!(listener.accept(&env).await.is_ok());
+    assert!(tcp.accept_on(&env, listener.as_ref()).await.is_ok());
 }
 
 #[tokio::test]
@@ -715,7 +822,6 @@ async fn a_transient_accept_failure_pauses_accepting_and_keeps_the_listener() {
         FamilyCaps {
             udp_payload_max: None,
             inbound: Some((addr, AddressSource::Forwarded)),
-            ..Default::default()
         },
     ));
     let (wire, key) = identity(&mut env, Some(addr));

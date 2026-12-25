@@ -270,7 +270,7 @@ pub fn parse_ip_or_cidr(value: &str) -> Option<IpNet> {
 // All-or-nothing — one bad entry rejects the list, because trust is the one
 // place a partial parse must not quietly admit less (or more) than intended.
 pub fn parse_trusted_networks_json(json: &str) -> Result<Vec<IpNet>, SecurityConfigError> {
-    let entries: Vec<String> = serde_json::from_str(json).map_err(|error| {
+    let entries: Vec<String> = weaver_json::from_str(json).map_err(|error| {
         SecurityConfigError::new(format!(
             "{SETTING_TRUSTED_NETWORKS} must be a JSON array of CIDR strings: {error}"
         ))

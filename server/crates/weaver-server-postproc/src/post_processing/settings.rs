@@ -922,11 +922,11 @@ fn stored_settings(raw: Option<&str>) -> PostProcessingSettings {
 }
 
 pub fn to_json<T: Serialize>(value: &T) -> Result<String, StateError> {
-    serde_json::to_string(value).map_err(state_err)
+    weaver_json::to_string(value).map_err(state_err)
 }
 
 fn from_json<T: for<'de> Deserialize<'de>>(value: &str) -> Result<T, StateError> {
-    serde_json::from_str(value).map_err(state_err)
+    weaver_json::from_str(value).map_err(state_err)
 }
 
 fn state_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {

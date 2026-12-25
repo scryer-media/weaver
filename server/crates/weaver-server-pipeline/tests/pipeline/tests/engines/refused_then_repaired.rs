@@ -178,8 +178,8 @@ fn assert_compressible(files: &BTreeMap<String, Vec<u8>>) {
         files.keys().cloned().collect::<Vec<_>>(),
         [delivered("compressible.txt")]
     );
-    let oracle: serde_json::Value =
-        serde_json::from_str(&String::from_utf8(profile("expected.json")).unwrap()).unwrap();
+    let oracle: weaver_json::Value =
+        weaver_json::from_str(&String::from_utf8(profile("expected.json")).unwrap()).unwrap();
     let expected = &oracle["archives"]["rar5_lz_four"]["compressible.txt"];
     assert_eq!(
         hex::encode(sha2::Sha256::digest(&files[&delivered("compressible.txt")])),

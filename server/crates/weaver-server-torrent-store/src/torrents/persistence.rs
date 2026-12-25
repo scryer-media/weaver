@@ -1240,7 +1240,7 @@ async fn save_file_names(
 
 fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
-        .map(|policy| serde_json::to_string(&policy))
+        .map(|policy| weaver_json::to_string(&policy))
         .transpose()
         .map_err(TorrentRowFault::PolicyUnwritable)?;
     Ok(vec![
@@ -1651,7 +1651,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         policy_override: Option<SeedingPolicy>,
     ) -> Result<bool, StateError> {
         let policy_override = SeedingPolicy::kept(policy_override)
-            .map(|policy| serde_json::to_string(&policy))
+            .map(|policy| weaver_json::to_string(&policy))
             .transpose()
             .map_err(TorrentRowFault::PolicyUnwritable)?;
         let args = vec![
@@ -3452,7 +3452,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 "policy_override",
                 column(&rows.policy_override, |policy| {
                     SeedingPolicy::kept(*policy)
-                        .map(|policy| serde_json::to_string(&policy))
+                        .map(|policy| weaver_json::to_string(&policy))
                         .transpose()
                         .map(SqlArg::OptText)
                         .map_err(|error| TorrentRowFault::PolicyUnwritable(error).into())

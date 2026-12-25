@@ -4335,6 +4335,7 @@ impl TrackerProtocol for UdpTracker {
                 | UdpFault::Closed(_)
                 | UdpFault::Busy
                 | UdpFault::NoPlace
+                | UdpFault::Unwritten(_)
                 | UdpFault::Random => None,
             };
         }

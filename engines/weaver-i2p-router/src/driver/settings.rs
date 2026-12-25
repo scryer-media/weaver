@@ -120,7 +120,7 @@ impl Configured {
     ) -> Result<Self> {
         settings.validate()?;
         let budget = Budget::configured(settings.memory_mib)?;
-        let router = Router::with_settings(net, port, store, budget, Some(settings))?;
+        let router = Router::with_settings(net, port, store, budget, settings)?;
         Ok(Self { router, settings })
     }
 
@@ -129,21 +129,11 @@ impl Configured {
         self.router.budget.clone()
     }
 
-    /// Staying idle opens no sockets, fetches no source and performs no
-    /// database writes. Resets are explicit even with no active torrents.
-    pub(crate) async fn activate(
-        &mut self,
-        env: &mut impl Env,
-        demand: Demand,
-        reset: bool,
-    ) -> Result<Option<Active<'_>>> {
+    /// Start one generation from the saved settings.
+    pub(crate) async fn activate(&mut self, env: &mut impl Env, reset: bool) -> Result<Active<'_>> {
         let s = self.settings;
-        if !reset && !demand.active() && s.relay.is_none() {
-            return Ok(None);
-        }
         self.router
             .start_with_relay(env, s.limits, reset, s.relay)
             .await
-            .map(Some)
     }
 }
