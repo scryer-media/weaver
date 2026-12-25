@@ -8986,7 +8986,6 @@ dependencies = [
  "blake3-scryer-media",
  "chrono",
  "clap",
- "criterion",
  "flate2",
  "getrandom 0.4.4",
  "hex",
