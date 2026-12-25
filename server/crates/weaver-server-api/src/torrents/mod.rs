@@ -2,15 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod cross_seed;
-mod indexers;
 pub(crate) mod mutation;
 pub(crate) mod query;
+pub(crate) mod search_sources;
 pub(crate) mod subscription;
 pub mod types;
 
-pub use indexers::{CrossSeedIndexersMutation, CrossSeedIndexersQuery};
 pub use mutation::TorrentsMutation;
 pub use query::TorrentsQuery;
+pub use search_sources::{CrossSeedSearchSourcesMutation, CrossSeedSearchSourcesQuery};
 pub use subscription::TorrentsSubscription;
 
 use std::collections::HashMap;

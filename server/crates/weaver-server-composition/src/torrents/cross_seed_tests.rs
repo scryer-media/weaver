@@ -454,10 +454,10 @@ fn what_is_not_decided_is_read_by_page() {
         .unwrap();
     db.decide_snatch(snatch_key(1, 4), SnatchDecision::NoMatch, None)
         .unwrap();
-    // One an indexer gave is among them, and one of an origin no build here
+    // One a search gave is among them, and one of an origin no build here
     // knows is passed over without ending the pages.
     let searched = SnatchKey {
-        origin: CrossSeedOrigin::Indexer,
+        origin: CrossSeedOrigin::Search,
         ..snatch_key(1, 8)
     };
     for key in [searched, snatch_key(1, 9)] {

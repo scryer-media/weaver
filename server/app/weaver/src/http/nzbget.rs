@@ -405,7 +405,7 @@ fn method_required_scope(method: &str) -> Option<RequiredScope> {
             Some(RequiredScope::Read)
         }
         // viewfeed/previewfeed return RSS item download URLs, which routinely
-        // embed indexer API keys — privileged, not read-only.
+        // embed a site's API keys — privileged, not read-only.
         "append" | "appendurl" | "editqueue" | "pausedownload" | "resumedownload"
         | "pausedownload2" | "resumedownload2" | "pausepost" | "resumepost" | "pausescan"
         | "resumescan" | "scheduleresume" | "rate" | "writelog" | "fetchfeeds" | "viewfeed"
@@ -418,7 +418,7 @@ fn method_required_scope(method: &str) -> Option<RequiredScope> {
 fn facade_method_allowed(scope: CallerScope, method: &str, required: RequiredScope) -> bool {
     if scope == CallerScope::ScriptRun {
         // Callback credentials retain queue compatibility without inheriting
-        // feed access (including URLs containing indexer credentials).
+        // feed access (including URLs containing a site's credentials).
         return matches!(
             method,
             "version"
@@ -797,7 +797,7 @@ fn read_xml_text_until_end(
             }
             // quick-xml tokenizes each entity reference (&amp; &lt; &#65; …)
             // as its own event; without this arm the catch-all below faults the
-            // whole call on any typed value containing an entity — real indexer
+            // whole call on any typed value containing an entity — real download
             // URLs (`&`), filenames, and passwords with & < > ".
             quick_xml::events::Event::GeneralRef(event) => {
                 let raw = format!("&{};", event.as_ref());
@@ -1411,7 +1411,7 @@ mod append_rejection_tests {
     fn parse_xmlrpc_call_resolves_entity_references() {
         // quick-xml 0.41 tokenizes each XML entity (&amp; &lt; &#65; …) as its own
         // event; the parser must resolve them, not fault. Real payloads this
-        // guards: indexer URLs (with `&`), filenames, and unpack passwords with
+        // guards: download URLs (with `&`), filenames, and unpack passwords with
         // & < > ". Covers a typed <string> and the untyped <value> form.
         let body = concat!(
             r#"<?xml version="1.0"?><methodCall><methodName>editqueue</methodName><params>"#,
@@ -2809,7 +2809,7 @@ async fn config(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
     // contiguous after a feed is deleted, so a client enumerating Feed1, Feed2…
     // would stop at the first gap and never see later feeds. viewfeed resolves
     // the same 1-based number back to the db id. The feed URL is deliberately
-    // NOT emitted: it embeds the indexer API key and config/loadconfig are
+    // NOT emitted: it embeds the site's API key and config/loadconfig are
     // reachable with a read-scoped key.
     let db = ctx.db.clone();
     let mut feeds = tokio::task::spawn_blocking(move || db.list_rss_feeds())

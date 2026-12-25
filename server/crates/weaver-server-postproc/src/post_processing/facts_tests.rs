@@ -73,7 +73,7 @@ fn sample(event: QueueEvent) -> EventFacts {
             Some(DeliveredFiles::of(["a.iso".into(), "b.iso".into()])),
         ),
         QueueEvent::UrlCompleted => EventFacts::jobless().url(UrlFacts {
-            url: origin("https://user:word@indexer.example/get?apikey=hidden"),
+            url: origin("https://user:word@files.example/get?apikey=hidden"),
             status: UrlStatus::ScanFailure,
             category: None,
         }),
@@ -206,9 +206,7 @@ fn an_address_is_told_as_its_origin_alone() {
     let told = sample(QueueEvent::UrlCompleted).told().unwrap();
     assert_eq!(
         message(QueueEvent::UrlCompleted, &told).fact("url"),
-        Some(FactValue::Text(Cow::Borrowed(
-            "https://indexer.example:443"
-        )))
+        Some(FactValue::Text(Cow::Borrowed("https://files.example:443")))
     );
     let kept = serde_json::to_string(&told).unwrap();
     for secret in ["user", "word", "get", "apikey", "hidden"] {

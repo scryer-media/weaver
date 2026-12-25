@@ -234,10 +234,9 @@ torrent_columns! {
     ActiveDurationS => "active_duration_s",
     Attempts => "attempts",
     Bytes => "bytes",
-    Category => "category",
     CategoryId => "category_id",
     ConsecutiveSeedingS => "consecutive_seeding_s",
-    LastIndexerIdSetting => "cross_seed_last_indexer_id",
+    LastSearchSourceIdSetting => "cross_seed_last_search_source_id",
     DownloadEnds => "download_ends",
     DownloadLimit => "download_limit",
     DownloadedBytes => "downloaded_bytes",
@@ -247,8 +246,9 @@ torrent_columns! {
     FinishedDurationS => "finished_duration_s",
     GuidHash => "guid_hash",
     Id => "id",
-    NewIndexerId => "indexer id",
-    IndexerId => "indexer_id",
+    NewSearchSourceId => "search source id",
+    SearchMethod => "method",
+    SearchSourceId => "search_source_id",
     InfoHashV1 => "info_hash_v1",
     InfoHashV2 => "info_hash_v2",
     InfohashV1 => "infohash_v1",
@@ -340,8 +340,8 @@ impl From<TorrentRowStoreFault> for StateError {
 pub enum SecretUnopened {
     #[error("no instance key to decrypt a tracker URL")]
     NoUrlKey,
-    #[error("no instance key to decrypt an API key")]
-    NoApiKeyKey,
+    #[error("no instance key to decrypt a search source's secret")]
+    NoSearchSecretKey,
     #[error("no instance key to decrypt a metainfo")]
     NoMetainfoKey,
     #[error("{0}")]

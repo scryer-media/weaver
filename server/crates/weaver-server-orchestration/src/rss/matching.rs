@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// An item a `Match` rule takes, or an indexer gives for a torrent held here,
+// An item a `Match` rule takes, or a source gives for a torrent held here,
 // or another program announces: its .torrent is fetched once and handed to
 // the torrents to be a cross-seed of one held here, or nothing. No text here
 // carries the item's link or guid: either may hold a passkey.
@@ -13,7 +13,7 @@ use reqwest::StatusCode;
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
-use super::searching::{IndexerFault, rung};
+use super::searching::{SearchSourceFault, rung};
 use super::service::{ItemFault, NotAdded, RequestFault, RssService};
 use crate::ingest::{Kind, TorrentFetchError, classify};
 use crate::jobs::JobId;
@@ -331,7 +331,7 @@ pub enum FetchFault {
     Status(StatusCode),
     Broken(BodyError),
     Torrent(TorrentFetchError),
-    Indexer(IndexerFault),
+    Search(SearchSourceFault),
 }
 
 impl FetchFault {
@@ -342,8 +342,8 @@ impl FetchFault {
             Self::NoRoute | Self::Refused(_) => true,
             Self::Transport(failure) => failure.never_left(),
             Self::Torrent(error) => error.never_left(),
-            // An indexer's says so itself: see `Unanswered`.
-            Self::Url | Self::Status(_) | Self::Broken(_) | Self::Indexer(_) => false,
+            // A source's says so itself: see `Unanswered`.
+            Self::Url | Self::Status(_) | Self::Broken(_) | Self::Search(_) => false,
         }
     }
 }
@@ -368,7 +368,7 @@ impl std::fmt::Display for FetchFault {
             Self::Status(status) => write!(f, "HTTP {status}"),
             Self::Broken(error) => error.fmt(f),
             Self::Torrent(error) => error.fmt(f),
-            Self::Indexer(fault) => fault.fmt(f),
+            Self::Search(fault) => fault.fmt(f),
         }
     }
 }
@@ -376,7 +376,7 @@ impl std::fmt::Display for FetchFault {
 /// What came of a link instead of its bytes.
 #[derive(Debug)]
 pub(super) enum BodyFailure {
-    /// Nothing was sent, or the indexer asked to be left alone: it counts as
+    /// Nothing was sent, or the source asked to be left alone: it counts as
     /// no request.
     Unsent(FetchFault),
     /// The request got no .torrent, and another may.
@@ -791,7 +791,7 @@ impl RssService {
         };
         let asker = match key.origin {
             CrossSeedOrigin::Feed => CrossSeedAsker::feed(key.origin_id),
-            CrossSeedOrigin::Indexer => CrossSeedAsker::indexer(key.origin_id),
+            CrossSeedOrigin::Search => CrossSeedAsker::search(key.origin_id),
             CrossSeedOrigin::Announce => CrossSeedAsker::ANNOUNCE,
             // What the operator hands over is not fetched, and has no row.
             CrossSeedOrigin::Operator => CrossSeedAsker::OPERATOR,

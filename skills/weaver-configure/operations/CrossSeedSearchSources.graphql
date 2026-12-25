@@ -1,0 +1,22 @@
+# Read. The sources searched for cross-seeds, and whether searching is on.
+# snoozedUntil: when it may be asked again after it named a limit; null when
+# it may be asked now. lastSweepAt: when the last daily pass began on it. The
+# secret is never returned; hasSecret says whether one is stored. Its headers
+# and body: CrossSeedSearchSource. Scope: ADMIN.
+query CrossSeedSearchSources {
+  crossSeedSearchSources {
+    id
+    name
+    enabled
+    method
+    url
+    hasSecret
+    snoozedUntil
+    lastSweepAt
+  }
+  settings {
+    torrent {
+      crossSeedSearch
+    }
+  }
+}

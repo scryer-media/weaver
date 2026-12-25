@@ -1,6 +1,6 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, TLS, connections, priority, backfill, speed cap, quota, posting), tests one, switches Usenet posting, adds or edits categories, adds, edits, tests or deletes SMB shares finished jobs are sent to, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed, sets up indexers searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, manages webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, disable or test a news server, add or edit a download category, send finished downloads to a NAS or SMB share, see or revoke a connected app, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install Python or Go for scripts.
+description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, TLS, connections, priority, backfill, speed cap, quota, posting), tests one, switches Usenet posting, adds or edits categories, adds, edits, tests or deletes SMB shares finished jobs are sent to, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed, sets up sources searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, manages webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, disable or test a news server, add or edit a download category, send finished downloads to a NAS or SMB share, see or revoke a connected app, cross-seed a .torrent, have other sources searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install Python or Go for scripts.
 ---
 
 # Configure news servers, categories, SMB shares, webhooks and script toolchains, add cross-seeds, write rules
@@ -37,11 +37,12 @@ is shown to the operator first and waits for a yes.
 | `ListConnectedApps` | `oauthConnectedApps` | ADMIN |
 | `RevokeConnectedApp` | `revokeOauthApp` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
-| `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
-| `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
-| `UpdateCrossSeedIndexer` | `updateCrossSeedIndexer` | ADMIN |
-| `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
-| `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
+| `CrossSeedSearchSources` | `crossSeedSearchSources`, `settings` | ADMIN |
+| `CrossSeedSearchSource` | `crossSeedSearchSource` | ADMIN |
+| `AddCrossSeedSearchSource` | `addCrossSeedSearchSource` | ADMIN |
+| `UpdateCrossSeedSearchSource` | `updateCrossSeedSearchSource` | ADMIN |
+| `DeleteCrossSeedSearchSource` | `deleteCrossSeedSearchSource` | ADMIN |
+| `TestCrossSeedSearchSource` | `testCrossSeedSearchSource` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 | `ListRules` | `rules` | ADMIN |
 | `ReadRule` | `rule` | ADMIN |
@@ -105,7 +106,7 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing"). An SMB share, an indexer, a rule or a webhook is
+  (references, "Removing"). An SMB share, a search source, a rule or a webhook is
   removed only when the operator asks for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
@@ -229,18 +230,18 @@ with its files leaves those the other lists; the last one takes them. One
 moved gets copies. A file both list is not renamed, and neither torrent moves
 to a folder that does not keep that file's name (`SHARED_FILE`).
 
-## Search indexers for cross-seeds
+## Search sources for cross-seeds
 
 Off until switched on. On, every complete torrent that is no cross-seed itself
-is searched for, by its name, on each enabled Torznab indexer: at once when
+is searched for, by its name, on each enabled search source: at once when
 its download ends, and in a pass once a day. What is found is added as a
 cross-seed only if it is of about the size of the torrent searched for and
 its files match and are proven, as for a `MATCH` rule below.
 
-An indexer is asked for one thing every 30 seconds, be it a search, a test or
+A source is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
-the first time. An indexer that answers with a rate limit is left alone for as
+the first time. A source that answers with a rate limit is left alone for as
 long as it says, or 1 hour (`snoozedUntil`). So is one that found a .torrent
 whose host answers so, be that its own host or not: the torrent searched for
 is searched for again once that is over. For a feed's item or an announced
@@ -249,11 +250,19 @@ release a rate limit is a failed request like any other.
 1. The searches have a route of their own, **Cross-seed search** under
    **Settings → Networking → Routes** in the web UI. It is closed until the
    operator saves it there, and nothing is asked before that.
-2. `AddCrossSeedIndexer`, after a yes naming the host. The API key goes in
-   with `sh "$S"/scripts/add-secret.sh vars.json apiKey vars.json --file <path>`,
-   never in the URL. `show-change.sh` shows the rest.
-3. `TestCrossSeedIndexer`, after a yes naming the host. `status` is `OK` or
-   the cause: `references/refusal-codes.md`, "Indexers".
+2. `AddCrossSeedSearchSource`, after a yes naming the host. The operator says
+   what request the source takes: `method`, `url`, `headers` and `body` are
+   sent as written, and Weaver adds nothing to them but a user agent when no
+   header names one. `{query}` stands for the words searched for and `{key}`
+   for the secret, escaped for where each stands; no other word stands in
+   braces but in a body. The secret goes in with
+   `sh "$S"/scripts/add-secret.sh vars.json secret vars.json --file <path>`,
+   never in the URL, a header or the body: write `{key}` there.
+   `show-change.sh` shows the rest. The source answers with a feed: items with
+   a title, a link or enclosure to the .torrent, and a size.
+3. `TestCrossSeedSearchSource`, after a yes naming the host: one search for a
+   fixed word. `status` is `OK`, with how many `items` came, or the cause:
+   `references/refusal-codes.md`, "Search sources".
 4. `SetCrossSeedSearch` with `{"enabled": true}`, after a yes: what is found
    is added and announced without asking again.
 
@@ -313,11 +322,11 @@ item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a
 `PARTIAL` match lacks). A cross-seed made by a `MATCH` rule, a search or an
-announce in category `tv` is stored in `tv`, and is reported in `tv.cross-seed`
-by the qBittorrent and NZBGet APIs and as `category` in the queue and history
-here, one made in no category in `cross-seed`, and one stored in a category
+announce in category `software` is stored in `software`, and is reported in
+`software.cross-seed` by the qBittorrent and NZBGet APIs and as `category` in
+the queue and history here, one made in no category in `cross-seed`, and one stored in a category
 whose own name ends in `.cross-seed` in that; one added with `SubmitCrossSeed`
-is reported in `tv`.
+is reported in `software`.
 
 ## Rules
 

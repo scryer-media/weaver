@@ -98,7 +98,7 @@ impl From<Unopened> for SecretUnopened {
     fn from(error: Unopened) -> Self {
         match error {
             Unopened::NoUrlKey => Self::NoUrlKey,
-            Unopened::NoApiKeyKey => Self::NoApiKeyKey,
+            Unopened::NoSearchSecretKey => Self::NoSearchSecretKey,
             Unopened::NoMetainfoKey => Self::NoMetainfoKey,
             Unopened::Undecrypted(fault) => Self::Undecrypted(fault),
             Unopened::NotText(error) => Self::NotText(error),

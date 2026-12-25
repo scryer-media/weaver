@@ -197,7 +197,7 @@ impl RssService {
     //
     // Spawns a background sync and returns immediately. Concurrent callers
     // are coalesced: if a sync is already running, this drops the request
-    // instead of queueing another full indexer sweep behind `sync_lock`.
+    // instead of queueing another full feed sweep behind `sync_lock`.
     pub fn request_background_sync(&self) {
         let service = self.clone();
         tokio::spawn(async move {

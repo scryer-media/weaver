@@ -584,6 +584,53 @@ type ClassResume {
 	resumeAtEpochMs: Int!
 }
 
+type ClientConfigApplied {
+	sections: [ImportSectionResult!]!
+}
+
+"""
+Another client's config file. No `Debug`: it holds the client's passwords.
+"""
+input ClientConfigInput {
+	"""
+	The client the file is from. Left out, the file tells.
+	"""
+	client: ImportClient
+	"""
+	The config file, 4 MiB at most.
+	"""
+	configBase64: String!
+	"""
+	qBittorrent's `categories.json`, 4 MiB at most.
+	"""
+	categoriesBase64: String
+	"""
+	Where the client's folders are on this server, when they are elsewhere:
+	64 pairs at most. A folder is under the pair that names the most of its
+	path; one under none is where the config says.
+	"""
+	pathMap: [ImportPathPairInput!]
+}
+
+"""
+What a config holds that Weaver can take. No password, script option or
+command line is in it.
+"""
+type ClientConfigPreview {
+	client: ImportClient!
+	servers: [ImportServerPreview!]!
+	folders: [ImportFolderPreview!]!
+	categories: [ImportCategoryPreview!]!
+	limits: ImportLimitsPreview!
+	schedules: [ImportSchedulePreview!]!
+	scripts: [ImportScriptPreview!]!
+	torrentSettings: [ImportTorrentSettingPreview!]!
+	"""
+	How many of the config's settings are left out, once for each reason.
+	"""
+	skipped: [ImportSkippedCount!]!
+}
+
 """
 One file a finished job delivered whole.
 """
@@ -660,6 +707,22 @@ type CreateApiKeyResult {
 }
 
 """
+A rule to create.
+"""
+input CreateRuleInput {
+	name: String!
+	source: RuleSourceInput!
+	"""
+	The jobs it may act on in one turn, at least 1.
+	"""
+	maxActionsPerRun: Int!
+	"""
+	How long a job must match before the rule acts on it.
+	"""
+	graceSeconds: Int!
+}
+
+"""
 A cross-seed that was added.
 """
 type CrossSeedAdded {
@@ -688,143 +751,6 @@ type CrossSeedAdded {
 	other torrent lacks has a part in.
 	"""
 	bytesLeft: Int!
-}
-
-"""
-An indexer searched for cross-seeds.
-"""
-type CrossSeedIndexer {
-	id: Int!
-	name: String!
-	"""
-	Where it is asked, without its API key.
-	"""
-	url: String!
-	"""
-	Whether it is asked with an API key.
-	"""
-	hasApiKey: Boolean!
-	enabled: Boolean!
-	"""
-	The categories a search is limited to; none for all.
-	"""
-	categories: [Int!]!
-	"""
-	Until when it is not asked anything, as it said itself; null when it
-	may be asked now.
-	"""
-	snoozedUntil: DateTime
-	"""
-	When the last daily pass over the torrents began on it; null before
-	the first.
-	"""
-	lastSweepAt: DateTime
-}
-
-"""
-An indexer to search for cross-seeds.
-"""
-input CrossSeedIndexerInput {
-	name: String!
-	"""
-	Its Torznab address, http or https, with no query: the API key is
-	given apart.
-	"""
-	url: String!
-	"""
-	Null for none; on an update, the stored one is kept when this is not
-	given.
-	"""
-	apiKey: String
-	enabled: Boolean!
-	"""
-	The categories a search is limited to; none for all.
-	"""
-	categories: [Int!]! = []
-}
-
-"""
-What an indexer was found to be when it was asked.
-"""
-enum CrossSeedIndexerStatus {
-	"""
-	It answers searches.
-	"""
-	OK
-	"""
-	Its stored API key does not open with this instance's key.
-	"""
-	KEY_SEALED
-	"""
-	It asked not to be asked anything for now, and was not.
-	"""
-	SNOOZED
-	"""
-	It said that too much was asked of it.
-	"""
-	RATE_LIMITED
-	"""
-	The cross-seed search route is closed or down.
-	"""
-	NO_ROUTE
-	"""
-	The routes are being changed.
-	"""
-	ROUTES_CHANGING
-	"""
-	Its name does not resolve.
-	"""
-	NAME_UNRESOLVED
-	"""
-	Its address is not one Weaver may ask.
-	"""
-	ADDRESS_REFUSED
-	TLS_FAILED
-	TIMED_OUT
-	CONNECTION_FAILED
-	"""
-	Its URL, or one it redirects to, cannot be asked.
-	"""
-	BAD_URL
-	"""
-	It does not take the API key.
-	"""
-	UNAUTHORIZED
-	"""
-	It answered with an HTTP error.
-	"""
-	HTTP_ERROR
-	"""
-	Its answer is over the bound of one.
-	"""
-	TOO_LARGE
-	"""
-	Its answer is not one of a Torznab indexer.
-	"""
-	NOT_TORZNAB
-	"""
-	It refused the request.
-	"""
-	REFUSED
-	"""
-	It answers no search.
-	"""
-	NO_SEARCH
-}
-
-"""
-What came of asking an indexer what it answers.
-"""
-type CrossSeedIndexerTest {
-	status: CrossSeedIndexerStatus!
-	"""
-	The HTTP status of an HTTP error.
-	"""
-	httpStatus: Int
-	"""
-	Until when it is not asked anything.
-	"""
-	snoozedUntil: DateTime
 }
 
 """
@@ -863,9 +789,9 @@ enum CrossSeedOrigin {
 	"""
 	FEED
 	"""
-	An indexer, by a search of it.
+	A search source, by a search of it.
 	"""
-	INDEXER
+	SEARCH
 	"""
 	A program that announced a release to `POST /api/announce`.
 	"""
@@ -1175,6 +1101,190 @@ enum CrossSeedRefusalReason {
 }
 
 """
+A header a search source is asked with.
+"""
+type CrossSeedSearchHeader {
+	name: String!
+	"""
+	Its value as written, with `{key}` where the secret goes.
+	"""
+	value: String!
+}
+
+"""
+A header to ask a search source with.
+"""
+input CrossSeedSearchHeaderInput {
+	"""
+	A name of at most 128 bytes, given once, and none the connection or a
+	proxy sets.
+	"""
+	name: String!
+	"""
+	At most 2000 bytes, on one line.
+	"""
+	value: String!
+}
+
+"""
+How a search source is asked.
+"""
+enum CrossSeedSearchMethod {
+	GET
+	POST
+}
+
+"""
+A source searched for cross-seeds, and the request it is asked with.
+`{query}` in the URL, a header value or the body stands for the words
+searched for, and `{key}` for the secret.
+"""
+type CrossSeedSearchSource {
+	id: Int!
+	name: String!
+	enabled: Boolean!
+	method: CrossSeedSearchMethod!
+	url: String!
+	headers: [CrossSeedSearchHeader!]!
+	"""
+	Null for a request with none.
+	"""
+	body: String
+	"""
+	Whether a secret is stored.
+	"""
+	hasSecret: Boolean!
+	"""
+	Until when it is not asked anything, as it said itself; null when it
+	may be asked now.
+	"""
+	snoozedUntil: DateTime
+	"""
+	When the last daily pass over the torrents began on it; null before
+	the first.
+	"""
+	lastSweepAt: DateTime
+}
+
+"""
+A source to search for cross-seeds, and the request it is asked with.
+`{query}` stands for the words searched for and `{key}` for the secret,
+in the URL, a header value or the body: `{query}` at least once.
+"""
+input CrossSeedSearchSourceInput {
+	name: String!
+	enabled: Boolean!
+	method: CrossSeedSearchMethod! = GET
+	"""
+	An http or https address, its query included, with no user name,
+	password or fragment.
+	"""
+	url: String!
+	"""
+	At most 16.
+	"""
+	headers: [CrossSeedSearchHeaderInput!]! = []
+	"""
+	What a POST sends, of at most 8 KiB, with a Content-Type header that
+	says what it is. Braces of no placeholder are sent as they are.
+	"""
+	body: String
+	"""
+	Null for none; on an update, the stored one is kept when this is not
+	given.
+	"""
+	secret: String
+}
+
+"""
+What a search source was found to be when it was asked.
+"""
+enum CrossSeedSearchSourceStatus {
+	"""
+	It answered a search with a feed.
+	"""
+	OK
+	"""
+	Its stored secret does not open with this instance's key.
+	"""
+	SECRET_SEALED
+	"""
+	Its request holds a secret, and none is stored.
+	"""
+	SECRET_MISSING
+	"""
+	It asked not to be asked anything for now, and was not.
+	"""
+	SNOOZED
+	"""
+	It said that too much was asked of it.
+	"""
+	RATE_LIMITED
+	"""
+	The cross-seed search route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	"""
+	Its name does not resolve.
+	"""
+	NAME_UNRESOLVED
+	"""
+	Its address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	Its request, or one it redirects to, cannot be made.
+	"""
+	BAD_URL
+	"""
+	It does not take the secret.
+	"""
+	UNAUTHORIZED
+	"""
+	It answered with an HTTP error.
+	"""
+	HTTP_ERROR
+	"""
+	Its answer is over the bound of one.
+	"""
+	TOO_LARGE
+	"""
+	Its answer is not a feed.
+	"""
+	NOT_A_FEED
+	"""
+	It refused the request.
+	"""
+	REFUSED
+}
+
+"""
+What came of searching a source for one fixed word.
+"""
+type CrossSeedSearchSourceTest {
+	status: CrossSeedSearchSourceStatus!
+	"""
+	How many results its feed held; null for no feed.
+	"""
+	items: Int
+	"""
+	The HTTP status of an HTTP error.
+	"""
+	httpStatus: Int
+	"""
+	Until when it is not asked anything.
+	"""
+	snoozedUntil: DateTime
+}
+
+"""
 One item a cross-seed was asked for.
 """
 type CrossSeedSnatch {
@@ -1199,9 +1309,9 @@ type CrossSeedSnatch {
 	"""
 	feedId: Int
 	"""
-	The indexer whose search found it; null for one none did.
+	The search source whose search found it; null for one none did.
 	"""
-	indexerId: Int
+	searchSourceId: Int
 	"""
 	How many times its .torrent was asked for.
 	"""
@@ -3144,6 +3254,354 @@ input I2pTunnelsInput {
 	outboundLengthVariance: Int! = 0
 }
 
+type ImportCategoryPreview {
+	name: String!
+	folder: String
+	"""
+	Where `pathMap` puts the folder, which is what is looked for and saved.
+	Null when no pair is for it.
+	"""
+	mappedFolder: String
+	"""
+	Null when the category has no folder.
+	"""
+	folderState: ImportFolderState
+	alreadySaved: Boolean!
+}
+
+enum ImportClient {
+	SABNZBD
+	NZBGET
+	QBITTORRENT
+}
+
+enum ImportFolderKind {
+	COMPLETE
+	INCOMPLETE
+	SCRIPTS
+	WATCH
+}
+
+type ImportFolderPreview {
+	kind: ImportFolderKind!
+	path: String!
+	"""
+	Where `pathMap` puts it, which is what is looked for and saved. Null
+	when no pair is for it.
+	"""
+	mappedPath: String
+	state: ImportFolderState!
+}
+
+enum ImportFolderState {
+	USABLE
+	"""
+	Not on this server, or not a full path.
+	"""
+	MISSING
+	NOT_A_FOLDER
+	"""
+	Weaver's setting holds another folder, which is kept.
+	"""
+	ALREADY_SET
+}
+
+"""
+Bytes per second; null for no limit.
+"""
+type ImportLimitsPreview {
+	downloadBytesPerSecond: Int
+	uploadBytesPerSecond: Int
+}
+
+"""
+A folder as the other client saw it, and the same one on this server.
+"""
+input ImportPathPairInput {
+	from: String!
+	to: String!
+}
+
+type ImportRefusal {
+	"""
+	The server's host, the folder's path, the category's or script's name,
+	the port, or what a schedule does or is for.
+	"""
+	name: String!
+	code: ImportRefusalCode!
+	"""
+	How many scripts have the name, under `SCRIPT_AMBIGUOUS`.
+	"""
+	candidates: Int
+}
+
+"""
+Why something of the config was not saved.
+"""
+enum ImportRefusalCode {
+	SERVER_NOT_VALID
+	"""
+	Not on this server, or not a full path. A category it belongs to is
+	saved without a folder.
+	"""
+	FOLDER_MISSING
+	NOT_A_FOLDER
+	FOLDER_UNREADABLE
+	"""
+	Weaver takes scripts from one folder; another of the config's was
+	saved.
+	"""
+	ONE_SCRIPTS_FOLDER
+	"""
+	Weaver's setting holds another folder, which is kept.
+	"""
+	FOLDER_ALREADY_SET
+	CATEGORY_NAME_INVALID
+	SCRIPT_MISSING
+	SCRIPT_NOT_VALID
+	"""
+	More than one script has the name, and NZBGet takes them in no fixed
+	order.
+	"""
+	SCRIPT_AMBIGUOUS
+	"""
+	The config does not say which queue event starts the script.
+	"""
+	QUEUE_EVENT_NOT_NAMED
+	"""
+	A script job has one trigger; the script's job was made with another.
+	"""
+	ONE_TRIGGER_PER_JOB
+	"""
+	The environment sets the port.
+	"""
+	LISTEN_PORT_PINNED
+	"""
+	No schedule of Weaver's does the same.
+	"""
+	NO_WEAVER_ACTION
+	"""
+	The server a schedule is for is not saved.
+	"""
+	SERVER_NOT_SAVED
+}
+
+"""
+What a client does on a schedule.
+"""
+enum ImportScheduleAction {
+	PAUSE_DOWNLOAD
+	RESUME_DOWNLOAD
+	PAUSE_POST_PROCESSING
+	RESUME_POST_PROCESSING
+	DOWNLOAD_LIMIT
+	UPLOAD_LIMIT
+	SERVER_ON
+	SERVER_OFF
+	"""
+	Downloads, the watch folder and feeds.
+	"""
+	PAUSE_ALL
+	RESUME_ALL
+	PAUSE_WATCH_FOLDER
+	RESUME_WATCH_FOLDER
+	SCAN_WATCH_FOLDER
+	FETCH_FEEDS
+	RUN_SCRIPT
+	QUOTA_ON
+	QUOTA_OFF
+	"""
+	Removes failed jobs from the history, with their files.
+	"""
+	REMOVE_FAILED
+	"""
+	Removes finished jobs from the history. Their files stay.
+	"""
+	REMOVE_COMPLETED
+}
+
+"""
+One thing the client does at one time of day.
+"""
+type ImportSchedulePreview {
+	"""
+	`mon` to `sun`; empty for every day.
+	"""
+	days: [String!]!
+	"""
+	`HH:MM`, in 24-hour time.
+	"""
+	time: String!
+	enabled: Boolean!
+	action: ImportScheduleAction!
+	"""
+	A limit in bytes per second, null for no limit; the server's name; or
+	the script's file name.
+	"""
+	detail: String
+	state: ImportScheduleState!
+}
+
+"""
+What saving a schedule comes to, once the config's other parts are saved.
+"""
+enum ImportScheduleState {
+	CAN_ADD
+	"""
+	A schedule with the same days, time and action is saved.
+	"""
+	ALREADY_SAVED
+	"""
+	No schedule of Weaver's does the same.
+	"""
+	NO_WEAVER_ACTION
+	"""
+	The server it is for is neither saved nor in the config.
+	"""
+	SERVER_NOT_SAVED
+	SCRIPT_MISSING
+	SCRIPT_NOT_VALID
+	"""
+	More than one script has the name.
+	"""
+	SCRIPT_AMBIGUOUS
+}
+
+type ImportScriptPreview {
+	"""
+	The script's name in the scripts folder; as the config writes it when
+	it leads to no one script.
+	"""
+	fileName: String!
+	"""
+	What the config runs the script on, in Weaver's terms.
+	"""
+	triggers: [ScriptKind!]!
+	optionCount: Int!
+	state: ImportScriptState!
+}
+
+enum ImportScriptState {
+	"""
+	In the scripts folder.
+	"""
+	FOUND
+	MISSING
+	"""
+	In the scripts folder, and not a script Weaver can use.
+	"""
+	NOT_VALID
+	"""
+	More than one script has the name.
+	"""
+	AMBIGUOUS
+	"""
+	A script job has the script's name already.
+	"""
+	ALREADY_ADDED
+}
+
+"""
+A part of a config, saved as one. Sections are saved in this order.
+"""
+enum ImportSection {
+	SERVERS
+	FOLDERS
+	CATEGORIES
+	LIMITS
+	SCHEDULES
+	SCRIPTS
+	TORRENT_SETTINGS
+}
+
+type ImportSectionResult {
+	section: ImportSection!
+	"""
+	How many were saved.
+	"""
+	applied: Int!
+	"""
+	How many Weaver had already, and kept as they were.
+	"""
+	alreadySaved: Int!
+	refused: [ImportRefusal!]!
+}
+
+type ImportServerPreview {
+	displayName: String!
+	host: String!
+	port: Int!
+	tls: Boolean!
+	userName: String
+	hasPassword: Boolean!
+	connections: Int!
+	enabled: Boolean!
+	"""
+	A server with the same host, port and user name is saved.
+	"""
+	alreadySaved: Boolean!
+}
+
+"""
+Why a setting of the config is left out.
+"""
+enum ImportSkipReason {
+	QUEUE_OR_HISTORY
+	OWN_INTERFACE
+	RSS
+	SCHEDULE
+	NOTIFICATION
+	NO_PLAN_FIELD
+	NO_MATCHING_TRIGGER
+	INCOMPLETE
+	IGNORED_BY_CLIENT
+	NOT_A_SETTING
+	UNKNOWN_KEY
+	UNSUPPORTED_VALUE
+	"""
+	A command line the client runs, which is not made a script job.
+	"""
+	EXTERNAL_COMMAND
+	"""
+	Weaver has no setting that does the same.
+	"""
+	NO_WEAVER_SETTING
+}
+
+type ImportSkippedCount {
+	reason: ImportSkipReason!
+	count: Int!
+}
+
+"""
+A torrent setting Weaver has too.
+"""
+enum ImportTorrentSetting {
+	LISTEN_PORT
+	RATIO_LIMIT
+	SEEDING_MINUTES_LIMIT
+	INACTIVE_SEEDING_MINUTES_LIMIT
+	LIMIT_ACTION
+	LIMIT_MATCH
+	TEMP_PATH
+	MAX_CONNECTIONS
+	MAX_UPLOADS
+	DHT
+	PEX
+	LSD
+	ENCRYPTION
+}
+
+type ImportTorrentSettingPreview {
+	setting: ImportTorrentSetting!
+	value: String!
+	"""
+	Where `pathMap` puts a value that is a folder, which is what is looked
+	for and saved. Null when no pair is for it.
+	"""
+	mappedPath: String
+}
+
 type IntegrityHistory {
 	"""
 	This host's local date, `YYYY-MM-DD`.
@@ -3334,7 +3792,8 @@ type JobOutputResult {
 	"""
 	nextCursor: String
 	"""
-	This page of the files, in file name order.
+	This page of the files, in file name order; in path order for a job
+	sent to an SMB share.
 	"""
 	files: [JobOutputFile!]!
 }
@@ -4264,6 +4723,24 @@ type MutationRoot {
 	"""
 	removeCategory(id: Int!): [Category!]!
 	"""
+	What another client's config file holds that Weaver can take. Nothing
+	is saved. The file is refused under `CLIENT_CONFIG_TOO_LARGE`,
+	`CLIENT_CONFIG_NOT_RECOGNISED`, `CLIENT_CONFIG_WRONG_CLIENT` or
+	`CLIENT_CONFIG_INVALID`; the last says why in `reason`, and gives the
+	`line` when it is one line's. A path map that is not valid is refused
+	under `CLIENT_CONFIG_PATH_MAP_INVALID`, with its own `reason`.
+	"""
+	previewClientConfig(input: ClientConfigInput!): ClientConfigPreview!
+	"""
+	Saves the named sections of another client's config file. What is
+	saved already is left as it is, so the same file can be applied again;
+	a folder is saved only where Weaver's setting holds none. Servers are
+	not tested, script jobs are made disabled, and a schedule is on or off
+	as it was in the client. Saving a scripts folder or script jobs needs a
+	recent sign-in.
+	"""
+	applyClientConfig(input: ClientConfigInput!, sections: [ImportSection!]!): ClientConfigApplied!
+	"""
 	Analyze an NZB without submitting it. Reads nothing and changes
 	nothing, so read access suffices; it is a mutation only because file
 	uploads travel as mutations.
@@ -4819,25 +5296,69 @@ type MutationRoot {
 	"""
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
 	"""
-	Add an indexer to search for cross-seeds. It is searched once the
+	Add a source to search for cross-seeds. It is searched once the
 	`crossSeedSearch` setting is on.
 	"""
-	addCrossSeedIndexer(input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
-	Change an indexer. One given another URL or API key is asked anew
-	what it answers, and is no longer snoozed.
+	Change a search source. One given another request or secret is no
+	longer snoozed.
 	"""
-	updateCrossSeedIndexer(id: Int!, input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	updateCrossSeedSearchSource(id: Int!, input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
-	Delete an indexer, with what was asked of it. The cross-seeds it
+	Delete a search source, with what was asked of it. The cross-seeds it
 	found stay.
 	"""
-	deleteCrossSeedIndexer(id: Int!): Boolean!
+	deleteCrossSeedSearchSource(id: Int!): Boolean!
 	"""
-	Ask an indexer what it answers, on the cross-seed search route. One
-	that asked not to be asked anything for now is not asked.
+	Search a source for one fixed word, on the cross-seed search route.
+	Nothing found is fetched. One that asked not to be asked anything for
+	now is not asked.
 	"""
-	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
+	testCrossSeedSearchSource(id: Int!): CrossSeedSearchSourceTest!
+	"""
+	Checks a rule without storing it. What is wrong with it is in the
+	answer.
+	"""
+	checkRule(source: RuleSourceInput!): RuleCheck!
+	"""
+	Stores a new rule, last and in a dry run. One that does not pass its
+	check is not stored, and the answer says why.
+	"""
+	createRule(input: CreateRuleInput!): RuleSaveResult!
+	"""
+	Stores a new text of a rule still at `expectedRevision`. An enabled
+	rule goes back to a dry run.
+	"""
+	saveRule(id: Int!, expectedRevision: Int!, source: RuleSourceInput!): RuleSaveResult!
+	renameRule(id: Int!, name: String!): Rule!
+	"""
+	Sets how much a rule may do.
+	"""
+	setRuleLimits(id: Int!, maxActionsPerRun: Int!, graceSeconds: Int!): Rule!
+	"""
+	Moves a rule to a place among the rules, from 0. Answers every rule in
+	the new order.
+	"""
+	moveRule(id: Int!, position: Int!): [Rule!]!
+	"""
+	Deletes a rule with its texts, its matches and its action log.
+	"""
+	deleteRule(id: Int!): Boolean!
+	"""
+	Turns a rule off, or has it only record its matches.
+	`confirmEnableRule` enables one.
+	"""
+	setRuleMode(id: Int!, mode: RuleSettableMode!): Rule!
+	"""
+	Enables a rule still at `revision` that matches `matches` jobs, as
+	`ruleEnableCounts` gave them.
+	"""
+	confirmEnableRule(id: Int!, revision: Int!, matches: Int!): Rule!
+	"""
+	Judges one job by a rule. Nothing is stored and nothing is done.
+	"""
+	tryRule(source: RuleSourceInput!, jobId: Int!): RuleTryResult!
 	"""
 	Download and install a toolchain, and return at once. Without a line
 	it is the newest stable version.
@@ -5523,6 +6044,18 @@ type PostProcessingSettingsGql {
 	script jobs of its own.
 	"""
 	globalScriptsRun: GlobalScriptsRun!
+	"""
+	Whether scripts are sandboxed where the kernel can.
+	"""
+	confineScripts: Boolean!
+	"""
+	Whether a script that cannot be sandboxed is refused instead of run.
+	"""
+	requireConfinement: Boolean!
+	"""
+	Folders every script may write, beside the ones its run brings.
+	"""
+	confinementPaths: [String!]!
 }
 
 input PostProcessingSettingsInput {
@@ -5553,6 +6086,20 @@ input PostProcessingSettingsInput {
 	Omission keeps the present choice.
 	"""
 	globalScriptsRun: GlobalScriptsRun
+	"""
+	Omission keeps the present choice.
+	"""
+	confineScripts: Boolean
+	"""
+	Refused while `confineScripts` is off. Omission keeps the present
+	choice.
+	"""
+	requireConfinement: Boolean
+	"""
+	Absolute paths, at most 32, none of them holding or inside Weaver's
+	data or config folder. A supplied list replaces the saved one; omission keeps it.
+	"""
+	confinementPaths: [String!]
 }
 
 """
@@ -6670,6 +7217,10 @@ type QueryRoot {
 	"""
 	version: String!
 	"""
+	Whether this server offers scripts. Fixed for as long as it runs.
+	"""
+	scriptOffer: ScriptOffer!
+	"""
 	Latest stable Weaver release information observed by the background checker.
 	"""
 	updateStatus: UpdateStatus!
@@ -6806,9 +7357,13 @@ type QueryRoot {
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
 	"""
-	Every indexer searched for cross-seeds: at most 100.
+	Every source searched for cross-seeds: at most 100.
 	"""
-	crossSeedIndexers: [CrossSeedIndexer!]!
+	crossSeedSearchSources: [CrossSeedSearchSource!]!
+	"""
+	One source searched for cross-seeds; null when there is none of `id`.
+	"""
+	crossSeedSearchSource(id: Int!): CrossSeedSearchSource
 	"""
 	The webhooks, in the order they were added; at most 100 a page.
 	"""
@@ -6920,6 +7475,37 @@ type QueryRoot {
 	The proxies made from an account's servers, or from any account's.
 	"""
 	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
+	"""
+	Every rule, in the order they are heard.
+	"""
+	rules: [Rule!]!
+	"""
+	One rule with its text; null when there is none.
+	"""
+	rule(id: Int!): RuleDetail
+	"""
+	What a form for a rule offers.
+	"""
+	ruleSchema: RuleSchema!
+	"""
+	The rules offered to start from.
+	"""
+	ruleTemplates: [RuleTemplate!]!
+	"""
+	The jobs that match a rule, by job id: `limit` of them (200 when not
+	given, and at most) with an id over `after`.
+	"""
+	ruleCandidates(ruleId: Int!, after: Int, limit: Int): RuleCandidatePage!
+	"""
+	What rules did, newest first: `limit` rows (200 when not given, and at
+	most) after the page that gave `before`. Of one rule, of one job, or
+	of all; a rule and a job together are refused.
+	"""
+	ruleActions(ruleId: Int, jobId: Int, before: String, limit: Int): RuleActionPage!
+	"""
+	What enabling a rule would be about, for `confirmEnableRule`.
+	"""
+	ruleEnableCounts(id: Int!): RuleEnableCounts!
 	"""
 	The Python and Go toolchains Weaver can install for scripts, and what
 	the last check found. Contacts nobody.
@@ -7695,6 +8281,961 @@ type RssSyncReport {
 	feedResults: [RssFeedSyncResult!]!
 }
 
+"""
+A rule. `matches`, `lastActionAt`, `health` and `held` are read when
+selected, once for all the rules of an answer.
+"""
+type Rule {
+	id: Int!
+	name: String!
+	mode: RuleMode!
+	"""
+	Set while the rule is in a dry run it was put back to.
+	"""
+	dryRunReason: RuleDryRunReason
+	"""
+	The number of its text, one more at each save.
+	"""
+	revision: Int!
+	"""
+	Its place among the rules, from 0. The first rule to decide something
+	of a job is the one heard.
+	"""
+	position: Int!
+	"""
+	The jobs it may act on in one turn.
+	"""
+	maxActionsPerRun: Int!
+	"""
+	How long a job must match before the rule acts on it.
+	"""
+	graceSeconds: Int!
+	confirmed: RuleConfirmation
+	createdAt: DateTime
+	updatedAt: DateTime
+	"""
+	The jobs that match it, as last counted.
+	"""
+	matches: Int!
+	lastActionAt: DateTime
+	health: RuleHealth!
+	"""
+	How often it was not judged for a fact that was unknown, since its
+	text or its mode was last set.
+	"""
+	held: [RuleHeldCount!]!
+}
+
+"""
+One thing a rule did.
+"""
+type RuleAction {
+	id: Int!
+	ruleId: Int!
+	"""
+	The text of the rule that did it.
+	"""
+	revision: Int!
+	jobId: Int!
+	kind: RuleActionKind!
+	"""
+	The tag, or the name of the script.
+	"""
+	text: String
+	"""
+	The limit; 0 takes it away.
+	"""
+	bytesPerSecond: Int
+	result: RuleActionOutcome!
+	at: DateTime
+}
+
+"""
+What a rule does to a job.
+"""
+enum RuleActionKind {
+	ADD_TAG
+	REMOVE_TAG
+	SET_UPLOAD_LIMIT
+	SET_DOWNLOAD_LIMIT
+	PAUSE
+	RESUME
+	STOP_SEEDING
+	RUN_SCRIPT
+}
+
+"""
+How an action came out.
+"""
+enum RuleActionOutcome {
+	"""
+	It was done. For a script: it was started.
+	"""
+	APPLIED
+	"""
+	The job no longer matched when its turn came.
+	"""
+	NO_MATCH_AT_EXECUTION
+	"""
+	A fact the rule reads was unknown when its turn came.
+	"""
+	UNKNOWN_AT_EXECUTION
+	"""
+	The action does not apply to this kind of job.
+	"""
+	NOT_APPLICABLE
+	JOB_GONE
+	FAILED
+}
+
+"""
+What rules did, newest first.
+"""
+type RuleActionPage {
+	items: [RuleAction!]!
+	"""
+	The `before` of the next page; null when this one is not full.
+	"""
+	nextBefore: String
+}
+
+"""
+A job that matches a rule.
+"""
+type RuleCandidate {
+	jobId: Int!
+	"""
+	The text of the rule it matched.
+	"""
+	revision: Int!
+	state: RuleCandidateState!
+	firstMatchAt: DateTime
+	"""
+	When its grace period ends, while it waits.
+	"""
+	dueAt: DateTime
+}
+
+"""
+Jobs that match a rule, by job id.
+"""
+type RuleCandidatePage {
+	items: [RuleCandidate!]!
+	"""
+	The `after` of the next page; null when this one is not full.
+	"""
+	nextAfter: Int
+}
+
+"""
+Where a job that matches a rule stands.
+"""
+enum RuleCandidateState {
+	MATCHED
+	"""
+	Its grace period is running.
+	"""
+	WAITING
+	ACTED
+}
+
+"""
+What the check of a rule found. Nothing is stored.
+"""
+type RuleCheck {
+	passed: Boolean!
+	"""
+	The text of the rule. A form is written as one; absent when it cannot
+	be.
+	"""
+	rego: String
+	reads: RuleReads
+	"""
+	Set when it did not pass.
+	"""
+	refusal: RuleRefusal
+}
+
+"""
+What a condition asks of a value.
+"""
+enum RuleComparison {
+	IS_TRUE
+	IS_FALSE
+	EQUALS
+	NOT_EQUALS
+	GREATER_THAN
+	GREATER_OR_EQUAL
+	LESS_THAN
+	LESS_OR_EQUAL
+	IS_ONE_OF
+	IS_NOT_ONE_OF
+	"""
+	A text has this part, or a list has this item.
+	"""
+	CONTAINS
+	NOT_CONTAINS
+	CONTAINS_ANY
+	CONTAINS_NONE
+	IS_EMPTY
+	IS_NOT_EMPTY
+	HAS_VALUE
+	HAS_NO_VALUE
+}
+
+"""
+One condition of a form. It reads `field` or `fact`: exactly one is set.
+"""
+type RuleCondition {
+	field: RuleFieldName
+	fact: RuleFactName
+	comparison: RuleComparison!
+	"""
+	What a number or a text is compared to, as typed.
+	"""
+	value: String!
+	"""
+	What a set is compared to.
+	"""
+	values: [String!]!
+}
+
+"""
+One condition of a form. It reads `field` or `fact`: exactly one is set.
+"""
+input RuleConditionInput {
+	field: RuleFieldName
+	fact: RuleFactName
+	comparison: RuleComparison!
+	"""
+	What a number or a text is compared to, as typed.
+	"""
+	value: String! = ""
+	"""
+	What a set is compared to.
+	"""
+	values: [String!]! = []
+}
+
+"""
+The matches an operator confirmed when they enabled a rule.
+"""
+type RuleConfirmation {
+	revision: Int!
+	matches: Int!
+}
+
+"""
+One thing a rule would do.
+"""
+type RuleDecidedAction {
+	kind: RuleActionKind!
+	"""
+	The tag, or the name of the script.
+	"""
+	text: String
+	"""
+	The limit; 0 takes it away.
+	"""
+	bytesPerSecond: Int
+}
+
+"""
+A rule with its text.
+"""
+type RuleDetail {
+	rule: Rule!
+	rego: String!
+	form: RuleForm!
+	"""
+	One of the rule's texts by its number; null when it is no longer kept.
+	The newest `keptRevisions` of `ruleSchema` are.
+	"""
+	revision(number: Int!): RuleRevision
+}
+
+"""
+One thing wrong with the text of a rule.
+"""
+type RuleDiagnostic {
+	code: RuleDiagnosticCode!
+	"""
+	From 1.
+	"""
+	line: Int
+	"""
+	The character in the line, from 1.
+	"""
+	column: Int
+	"""
+	To show. Decide on `code`.
+	"""
+	text: String!
+}
+
+"""
+What is wrong with the text of a rule.
+"""
+enum RuleDiagnosticCode {
+	SYNTAX
+	"""
+	Over a limit on the text.
+	"""
+	TOO_LARGE
+	"""
+	Imports `input` or part of it.
+	"""
+	INPUT_IMPORT
+	"""
+	Reads `input` as a whole.
+	"""
+	WHOLE_INPUT
+	"""
+	Reads the job as a whole.
+	"""
+	WHOLE_SUBJECT
+	"""
+	Reads the facts as a whole.
+	"""
+	WHOLE_FACTS
+	"""
+	Reads a field by a computed name.
+	"""
+	DYNAMIC_FIELD
+	"""
+	Reads a fact by a computed name.
+	"""
+	DYNAMIC_FACT
+	UNKNOWN_SECTION
+	UNKNOWN_FIELD
+	UNKNOWN_FACT
+	"""
+	Reads `data` outside the rule's own package.
+	"""
+	OUTSIDE_DATA
+	"""
+	Nests or recurses too deep.
+	"""
+	TOO_DEEP
+	"""
+	Matches a regular expression that is not a literal text.
+	"""
+	DYNAMIC_PATTERN
+	"""
+	Calls a function rules may not call.
+	"""
+	UNSUPPORTED_BUILTIN
+	DUPLICATE_RULE
+}
+
+"""
+Why a rule was put back to a dry run.
+"""
+enum RuleDryRunReason {
+	"""
+	Its text was saved.
+	"""
+	EDITED
+	"""
+	It matched more jobs than were confirmed.
+	"""
+	MASS_MATCH
+	"""
+	It was enabled in a backup that was restored.
+	"""
+	RESTORED
+}
+
+"""
+What enabling a rule would be about, to show and then to confirm.
+"""
+type RuleEnableCounts {
+	revision: Int!
+	matches: Int!
+	"""
+	Of those, the private torrents.
+	"""
+	private: Int!
+	"""
+	Of those, the ones known to be short of their seeding goal.
+	"""
+	shortOfGoal: Int!
+}
+
+"""
+What a condition may read of a job that may be unknown. A Rego text calls
+it by the same name in lower case, under `input.facts`.
+"""
+enum RuleFactName {
+	RATIO
+	UPLOADED_BYTES
+	DOWNLOADED_BYTES
+	RUN_UPLOADED_BYTES
+	RUN_DOWNLOADED_BYTES
+	WASTED_BYTES
+	HAVE_BYTES
+	WANTED_BYTES
+	REMAINING_BYTES
+	UPLOAD_BPS
+	DOWNLOAD_BPS
+	UPLOAD_AVG_BPS
+	DOWNLOAD_AVG_BPS
+	ETA_SECONDS
+	UPLOAD_LIMIT
+	DOWNLOAD_LIMIT
+	PEERS
+	PEERS_SEEDING
+	PEERS_LEECHING
+	MAX_PEERS
+	SWARM_SEEDS
+	SWARM_LEECHERS
+	ACTIVE_HOURS
+	SEEDING_HOURS
+	CONSECUTIVE_SEEDING_HOURS
+	IDLE_HOURS
+	COMPLETED_HOURS
+	LAST_SEEN_COMPLETE_HOURS
+	SEEDING_GOAL_MET
+	FORCED
+	CROSS_SEED
+	SOURCE
+	VERSION
+	INFOHASH
+	ORIGINAL_NAME
+	COMMENT
+	CREATED_BY
+	TRACKER_HOSTS
+	TRACKER_STATUSES
+	TRACKER_RULE
+	QUEUE_POSITION
+	PAUSED_BY
+	STORAGE_DIR
+	DISK_FREE_BYTES
+	HEALTH
+	FAILED_BYTES
+	TOTAL_FILES
+	COMPLETED_FILES
+	REMAINING_PAR_FILES
+	HAS_PASSWORD
+	TOTAL_ARTICLES
+	POSTED_ARTICLES
+	ACCEPTED_ARTICLES
+	FAILED_TRIES
+	REPOSTS
+	PROFILE
+	ERROR_CODE
+}
+
+"""
+A rule that failed for a job.
+"""
+type RuleFailure {
+	kind: RuleFailureKind!
+	output: RuleOutputName
+	outputProblem: RuleOutputProblem
+	sizeBytes: Int
+	limitBytes: Int
+}
+
+"""
+How a rule failed.
+"""
+enum RuleFailureKind {
+	TIME_LIMIT
+	RUNTIME
+	"""
+	An output it set is not one it may set.
+	"""
+	OUTPUT
+	"""
+	The job has more to read than a rule is given.
+	"""
+	INPUT_TOO_LARGE
+}
+
+"""
+A field or fact a condition may read: exactly one of `field` and `fact` is
+set.
+"""
+type RuleField {
+	field: RuleFieldName
+	fact: RuleFactName
+	kind: RuleValueKind!
+	"""
+	Every text it may hold. Empty when any text will do.
+	"""
+	choices: [String!]!
+	comparisons: [RuleFieldComparison!]!
+}
+
+"""
+A comparison a field takes, and what it is compared to.
+"""
+type RuleFieldComparison {
+	comparison: RuleComparison!
+	operand: RuleOperandKind!
+}
+
+"""
+What a condition may read of any job, always known. A Rego text calls it
+by the same name in lower case, under `input.job`.
+"""
+enum RuleFieldName {
+	KIND
+	NAME
+	CATEGORY
+	TAGS
+	STATE
+	PRIVATE
+	SIZE_BYTES
+	PROGRESS_PERCENT
+	AGE_HOURS
+}
+
+"""
+The form a rule was made with, or why there is none. Exactly one is set.
+"""
+type RuleForm {
+	model: RuleModel
+	missing: RuleFormMissing
+}
+
+"""
+Why a rule cannot be shown as a form.
+"""
+enum RuleFormMissing {
+	"""
+	It was written as text.
+	"""
+	WRITTEN_AS_TEXT
+	"""
+	Its form was stored by another version of Weaver.
+	"""
+	UNKNOWN_VERSION
+	TRUNCATED
+	TOO_LARGE
+	UNKNOWN_CODE
+	NOT_TEXT
+	TRAILING
+}
+
+"""
+What is wrong with a row of a form.
+"""
+enum RuleFormProblem {
+	"""
+	Nothing is picked or typed yet, or what is picked is not offered.
+	"""
+	UNFINISHED
+	NOT_A_NUMBER
+	NOT_WHOLE
+	NEGATIVE
+	TOO_LARGE
+	TOO_LONG
+	TOO_MANY
+	EMPTY
+	NOT_A_CHOICE
+	"""
+	A rule cannot hold this text.
+	"""
+	UNREPRESENTABLE
+	DUPLICATE
+}
+
+"""
+What is wrong with a form.
+"""
+type RuleFormProblems {
+	conditions: [RuleRowProblem!]!
+	outputs: [RuleRowProblem!]!
+	"""
+	What is wrong with the form as a whole.
+	"""
+	whole: RuleFormProblem
+}
+
+"""
+Whether a rule works, and if not, why.
+"""
+type RuleHealth {
+	state: RuleHealthState!
+	"""
+	What its check refused, while refused.
+	"""
+	diagnostics: [RuleDiagnostic!]!
+	"""
+	Its last failure, while failing.
+	"""
+	failure: RuleFailure
+	"""
+	How many failures there were since its text or its mode was last set.
+	"""
+	failures: Int!
+}
+
+"""
+Whether a rule works.
+"""
+enum RuleHealthState {
+	HEALTHY
+	"""
+	It did not pass its check and judges nothing.
+	"""
+	REFUSED
+	FAILING
+}
+
+"""
+How often a rule was held for one reason.
+"""
+type RuleHeldCount {
+	reason: RuleUnknownReason!
+	count: Int!
+}
+
+"""
+How the conditions of a form combine.
+"""
+enum RuleJoin {
+	ALL
+	ANY
+}
+
+"""
+What a rule does with the jobs it matches.
+"""
+enum RuleMode {
+	"""
+	It judges nothing.
+	"""
+	DISABLED
+	"""
+	Its matches are recorded and nothing is done.
+	"""
+	DRY_RUN
+	"""
+	It acts once on each match.
+	"""
+	ENABLED
+}
+
+"""
+A rule as a form.
+"""
+type RuleModel {
+	join: RuleJoin!
+	conditions: [RuleCondition!]!
+	outputs: [RuleOutput!]!
+}
+
+"""
+A rule as a form.
+"""
+input RuleModelInput {
+	join: RuleJoin!
+	conditions: [RuleConditionInput!]!
+	outputs: [RuleOutputInput!]!
+}
+
+"""
+What a comparison takes beside the value it looks at.
+"""
+enum RuleOperandKind {
+	NONE
+	"""
+	A number, typed in `value`.
+	"""
+	NUMBER
+	"""
+	A text, in `value`.
+	"""
+	TEXT
+	"""
+	Texts, in `values`.
+	"""
+	TEXT_SET
+}
+
+"""
+One output of a form.
+"""
+type RuleOutput {
+	name: RuleOutputName!
+	"""
+	What a number or a text is set to, as typed.
+	"""
+	value: String!
+	"""
+	What a list is set to.
+	"""
+	values: [String!]!
+}
+
+"""
+One output of a form.
+"""
+input RuleOutputInput {
+	name: RuleOutputName!
+	"""
+	What a number or a text is set to, as typed.
+	"""
+	value: String! = ""
+	"""
+	What a list is set to.
+	"""
+	values: [String!]! = []
+}
+
+"""
+What an output takes.
+"""
+enum RuleOutputKind {
+	"""
+	Nothing: naming it sets it.
+	"""
+	FLAG
+	"""
+	A whole number, in `value`.
+	"""
+	UINT
+	"""
+	A text, in `value`.
+	"""
+	TEXT
+	"""
+	Texts, in `values`.
+	"""
+	TEXT_LIST
+}
+
+"""
+An output a rule may set. A Rego text calls it by the same name in lower
+case.
+"""
+enum RuleOutputName {
+	ADD_TAGS
+	REMOVE_TAGS
+	SET_UPLOAD_LIMIT
+	SET_DOWNLOAD_LIMIT
+	PAUSE
+	RESUME
+	STOP_SEEDING
+	RUN_SCRIPT
+}
+
+"""
+What is wrong with an output a rule set.
+"""
+enum RuleOutputProblem {
+	WRONG_KIND
+	NEGATIVE
+	NOT_WHOLE
+	TOO_LARGE
+	TOO_LONG
+	TOO_MANY
+	REFUSED
+}
+
+"""
+An output a rule may set, with its bounds.
+"""
+type RuleOutputSpec {
+	name: RuleOutputName!
+	kind: RuleOutputKind!
+	"""
+	Whether what it asks for cannot be undone.
+	"""
+	destructive: Boolean!
+	"""
+	The largest number.
+	"""
+	max: Int
+	maxItems: Int
+	"""
+	The longest text, or item of a list, in bytes.
+	"""
+	maxBytes: Int
+}
+
+"""
+What a rule reads of a job.
+"""
+type RuleReads {
+	fields: [RuleFieldName!]!
+	facts: [RuleFactName!]!
+}
+
+"""
+Why a rule was not taken: its text or its form, whichever was given.
+"""
+type RuleRefusal {
+	diagnostics: [RuleDiagnostic!]!
+	form: RuleFormProblems
+}
+
+"""
+An older text of a rule, or the one in force.
+"""
+type RuleRevision {
+	revision: Int!
+	rego: String!
+	form: RuleForm!
+	createdAt: DateTime
+}
+
+"""
+What is wrong with one row of a form.
+"""
+type RuleRowProblem {
+	"""
+	From 0.
+	"""
+	row: Int!
+	problem: RuleFormProblem!
+}
+
+"""
+A rule that was stored, or why it was not. Exactly one is set.
+"""
+type RuleSaveResult {
+	rule: Rule
+	refusal: RuleRefusal
+}
+
+"""
+What a form for a rule offers, and the bounds on rules.
+"""
+type RuleSchema {
+	fields: [RuleField!]!
+	outputs: [RuleOutputSpec!]!
+	maxConditions: Int!
+	"""
+	The most texts a condition is compared to.
+	"""
+	maxSetItems: Int!
+	"""
+	The longest value of a condition, in bytes.
+	"""
+	maxOperandBytes: Int!
+	maxNameBytes: Int!
+	maxRules: Int!
+	"""
+	The newest texts of a rule that are kept.
+	"""
+	keptRevisions: Int!
+	"""
+	The most rows of a page of matches or actions.
+	"""
+	maxPage: Int!
+}
+
+"""
+A mode set without a count to confirm.
+"""
+enum RuleSettableMode {
+	DISABLED
+	DRY_RUN
+}
+
+"""
+What a rule says: exactly one of a form or a text.
+"""
+input RuleSourceInput @oneOf {
+	"""
+	A form. Its text is written from it.
+	"""
+	model: RuleModelInput
+	"""
+	A Rego text.
+	"""
+	rego: String
+}
+
+"""
+A rule to start from.
+"""
+type RuleTemplate {
+	id: RuleTemplateId!
+	model: RuleModel!
+}
+
+"""
+Which rule to start from it is.
+"""
+enum RuleTemplateId {
+	TAG_PRIVATE
+	LIMIT_UPLOAD_AFTER_RATIO
+	STOP_IDLE_SEEDS
+	PAUSE_STALLED
+	TAG_FAILED_UPLOADS
+}
+
+"""
+How a rule judged a job.
+"""
+enum RuleTryOutcome {
+	NO_MATCH
+	"""
+	It matched; `actions` is what it would do.
+	"""
+	DECIDED
+	"""
+	It reads facts that are unknown.
+	"""
+	HELD
+	FAILED
+	NO_SUCH_JOB
+	"""
+	The rule did not pass its check.
+	"""
+	REFUSED
+}
+
+"""
+What a rule would do with one job. Nothing is done.
+"""
+type RuleTryResult {
+	outcome: RuleTryOutcome!
+	actions: [RuleDecidedAction!]!
+	unknownFacts: [RuleUnknownFact!]!
+	failure: RuleFailure
+	refusal: RuleRefusal
+}
+
+"""
+A fact a rule reads that is unknown.
+"""
+type RuleUnknownFact {
+	name: RuleFactName!
+	reason: RuleUnknownReason!
+}
+
+"""
+Why a fact is unknown.
+"""
+enum RuleUnknownReason {
+	"""
+	No tracker has answered yet.
+	"""
+	NO_TRACKER_ANSWER
+	"""
+	Its source could not be read.
+	"""
+	NOT_READ
+}
+
+"""
+What a field or fact holds.
+"""
+enum RuleValueKind {
+	BOOL
+	INT
+	UINT
+	FLOAT
+	TEXT
+	TEXT_LIST
+}
+
 enum RungKind {
 	PROXY
 	POOL
@@ -7883,6 +9424,24 @@ enum ScriptAdapterGql {
 }
 
 """
+Whether a script run was sandboxed.
+"""
+enum ScriptConfinement {
+	"""
+	The kernel kept the script to its own folders.
+	"""
+	ENFORCED
+	"""
+	The script could reach whatever Weaver can, or was refused for it.
+	"""
+	UNCONFINED
+	"""
+	Not known: an older run, or one that ended before its script started.
+	"""
+	NOT_RECORDED
+}
+
+"""
 How a download a scan script is naming is weighed against others like it.
 """
 enum ScriptDuplicateMode {
@@ -7963,7 +9522,8 @@ input ScriptInstanceInput {
 	script: String!
 	trigger: ScriptKind!
 	"""
-	Required when `trigger` is `QUEUE`, ignored otherwise.
+	Required when `trigger` is `QUEUE`, refused when it is `RULE`, ignored
+	otherwise.
 	"""
 	queueEvent: ScriptQueueEvent
 	inputs: [ScriptInstanceValueInput!]! = []
@@ -7975,7 +9535,8 @@ input ScriptInstanceInput {
 	blocking: Boolean! = true
 	timeoutSeconds: Int
 	"""
-	When a schedule script job runs; ignored for every other trigger.
+	When a schedule script job runs; refused when `trigger` is `RULE`,
+	ignored for every other one.
 	Omitted on an update, the saved one is kept.
 	"""
 	schedule: ScriptInstanceScheduleInput
@@ -8073,6 +9634,10 @@ enum ScriptKind {
 	SCAN
 	SCHEDULER
 	FEED
+	"""
+	Runs only when a rule names it.
+	"""
+	RULE
 }
 
 type ScriptListingGql {
@@ -8090,6 +9655,21 @@ enum ScriptLogLevel {
 	INFO
 	WARNING
 	ERROR
+}
+
+"""
+Whether this server offers scripts.
+"""
+enum ScriptOffer {
+	"""
+	Scripts can be set up and run.
+	"""
+	OFFERED
+	"""
+	This platform has no scripts: none is started, and changes to the
+	script settings are refused.
+	"""
+	NOT_OFFERED_ON_PLATFORM
 }
 
 type ScriptOptionGql {
@@ -8209,6 +9789,14 @@ type ScriptResultGql {
 	outputTruncated: Boolean!
 	errorMessage: String
 	finishedAtEpochMs: Int!
+	"""
+	Whether the run was kept to its own folders.
+	"""
+	confinement: ScriptConfinement!
+	"""
+	Why it was not, when `confinement` is `UNCONFINED`.
+	"""
+	unconfinedCause: ScriptUnconfinedCause
 }
 
 """
@@ -8248,6 +9836,14 @@ type ScriptRun {
 	outputRetained: Boolean!
 	errorMessage: String
 	finishedAtEpochMs: Int!
+	"""
+	Whether the run was kept to its own folders.
+	"""
+	confinement: ScriptConfinement!
+	"""
+	Why it was not, when `confinement` is `UNCONFINED`.
+	"""
+	unconfinedCause: ScriptUnconfinedCause
 }
 
 type ScriptRunActions {
@@ -8499,7 +10095,7 @@ type ScriptRuntimeOffer {
 
 enum ScriptRuntimeState {
 	"""
-	Weaver installs toolchains on Linux only.
+	Weaver installs toolchains in a Linux container only.
 	"""
 	UNSUPPORTED
 	"""
@@ -8559,6 +10155,14 @@ type ScriptTestRun {
 	durationMs: Int
 	errorMessage: String
 	"""
+	Whether the run was kept to its own folders, once it has ended.
+	"""
+	confinement: ScriptConfinement
+	"""
+	Why it was not, when `confinement` is `UNCONFINED`.
+	"""
+	unconfinedCause: ScriptUnconfinedCause
+	"""
 	What the script has printed so far, or all of it once the run has ended.
 	"""
 	log: String!
@@ -8577,6 +10181,32 @@ type ScriptTestRun {
 	"""
 	commands: [String!]!
 	commandsTruncated: Boolean!
+}
+
+"""
+Why a script run could not be sandboxed.
+"""
+enum ScriptUnconfinedCause {
+	"""
+	Only Linux can.
+	"""
+	NOT_LINUX
+	"""
+	The kernel has no Landlock support.
+	"""
+	KERNEL_TOO_OLD
+	"""
+	Landlock is turned off in this kernel.
+	"""
+	DISABLED
+	"""
+	The kernel answered with another error.
+	"""
+	REFUSED
+	"""
+	`confineScripts` is off.
+	"""
+	TURNED_OFF
 }
 
 """
@@ -11712,7 +13342,7 @@ type TorrentSettings {
 	"""
 	crossSeedMatch: TorrentCrossSeedMatch!
 	"""
-	Whether the indexers are searched for cross-seeds of the torrents held
+	Whether the search sources are searched for cross-seeds of the torrents held
 	here.
 	"""
 	crossSeedSearch: Boolean!

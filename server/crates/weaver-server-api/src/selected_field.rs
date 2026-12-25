@@ -77,6 +77,7 @@ mod tests {
     use crate::torrents::cross_seed::CrossSeedPageField;
     use crate::torrents::mutation::SubmitTorrentField;
     use crate::torrents::query::TorrentPageField;
+    use crate::torrents::search_sources::SearchSourceField;
     use crate::torrents::subscription::TorrentChangesField;
     use crate::torrents::{SharedTorrentField, TorrentField, TorrentUnpackingField};
     use crate::vpn_providers::VpnServerPageField;
@@ -130,6 +131,7 @@ mod tests {
             QueuePageField,
             QueueSnapshotField,
             ScriptRunQuery,
+            SearchSourceField,
             ServerHealthField,
             SharedTorrentField,
             StandingField,

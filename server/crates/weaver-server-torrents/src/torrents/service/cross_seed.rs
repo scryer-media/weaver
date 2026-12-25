@@ -586,7 +586,7 @@ impl TorrentService {
             CrossSeedOrigin::Operator if !parsed.private => parsed.trackers.clone(),
             CrossSeedOrigin::Operator
             | CrossSeedOrigin::Feed
-            | CrossSeedOrigin::Indexer
+            | CrossSeedOrigin::Search
             | CrossSeedOrigin::Announce => Vec::new(),
         };
         let links = Arc::new(OnMount);

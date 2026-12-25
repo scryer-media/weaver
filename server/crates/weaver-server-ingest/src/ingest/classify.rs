@@ -121,7 +121,7 @@ mod tests {
                 BASE32.to_ascii_uppercase()
             ))
         );
-        let url = "https://indexer.invalid/get?id=1&apikey=k";
+        let url = "https://files.invalid/get?id=1&apikey=k";
         assert_eq!(
             classify(url.as_bytes()),
             Kind::Url(url::Url::parse(url).unwrap())
@@ -191,7 +191,7 @@ mod tests {
             Kind::Magnet("magnet:?xt=urn:btih:a".into()).protocol(),
             Some(Protocol::Torrent)
         );
-        let url = url::Url::parse("https://indexer.invalid/a").unwrap();
+        let url = url::Url::parse("https://files.invalid/a").unwrap();
         assert_eq!(Kind::Url(url).protocol(), None);
     }
 }

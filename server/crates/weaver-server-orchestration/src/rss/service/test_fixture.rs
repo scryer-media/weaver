@@ -61,8 +61,8 @@ pub fn route_feeds(service: &RssService, db: &Database) {
     );
 }
 
-// Switches the search of the indexers for cross-seeds on.
-pub async fn search_indexers(service: &RssService) {
+// Switches the search of the sources for cross-seeds on.
+pub async fn search_sources(service: &RssService) {
     service.inner.config.write().await.torrent.cross_seed_search = true;
 }
 

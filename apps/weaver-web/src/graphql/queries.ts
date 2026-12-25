@@ -2411,56 +2411,67 @@ export const CROSS_SEED_SNATCHES_QUERY = gql`
   }
 `;
 
-const CROSS_SEED_INDEXER_FIELDS = gql`
-  fragment CrossSeedIndexerFields on CrossSeedIndexer {
-    id
-    name
-    url
-    hasApiKey
-    enabled
-    categories
-    snoozedUntil
-    lastSweepAt
-  }
-`;
-
-/** The indexers searched for cross-seeds. */
-export const CROSS_SEED_INDEXERS_QUERY = gql`
-  query CrossSeedIndexers {
-    crossSeedIndexers {
-      ...CrossSeedIndexerFields
+/** The sources searched for cross-seeds. */
+export const CROSS_SEED_SEARCH_SOURCES_QUERY = gql`
+  query CrossSeedSearchSources {
+    crossSeedSearchSources {
+      id
+      name
+      enabled
+      method
+      url
+      hasSecret
+      snoozedUntil
+      lastSweepAt
     }
   }
-  ${CROSS_SEED_INDEXER_FIELDS}
 `;
 
-export const ADD_CROSS_SEED_INDEXER_MUTATION = gql`
-  mutation AddCrossSeedIndexer($input: CrossSeedIndexerInput!) {
-    addCrossSeedIndexer(input: $input) {
+/** What of a source's request only its editor reads. */
+export const CROSS_SEED_SEARCH_PARTS_QUERY = gql`
+  query CrossSeedSearchParts($id: Int!) {
+    crossSeedSearchSource(id: $id) {
+      id
+      headers {
+        name
+        value
+      }
+      body
+    }
+  }
+`;
+
+export const ADD_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation AddCrossSeedSearchSource($input: CrossSeedSearchSourceInput!) {
+    addCrossSeedSearchSource(input: $input) {
       id
     }
   }
 `;
 
-export const UPDATE_CROSS_SEED_INDEXER_MUTATION = gql`
-  mutation UpdateCrossSeedIndexer($id: Int!, $input: CrossSeedIndexerInput!) {
-    updateCrossSeedIndexer(id: $id, input: $input) {
+export const UPDATE_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation UpdateCrossSeedSearchSource(
+    $id: Int!
+    $input: CrossSeedSearchSourceInput!
+  ) {
+    updateCrossSeedSearchSource(id: $id, input: $input) {
       id
     }
   }
 `;
 
-export const DELETE_CROSS_SEED_INDEXER_MUTATION = gql`
-  mutation DeleteCrossSeedIndexer($id: Int!) {
-    deleteCrossSeedIndexer(id: $id)
+export const DELETE_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation DeleteCrossSeedSearchSource($id: Int!) {
+    deleteCrossSeedSearchSource(id: $id)
   }
 `;
 
-/** Asks an indexer what it offers, on the route its searches take. */
-export const TEST_CROSS_SEED_INDEXER_MUTATION = gql`
-  mutation TestCrossSeedIndexer($id: Int!) {
-    testCrossSeedIndexer(id: $id) {
+/** Searches a source for one fixed word, on the route its searches take. */
+export const TEST_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation TestCrossSeedSearchSource($id: Int!) {
+    testCrossSeedSearchSource(id: $id) {
       status
+      items
       httpStatus
       snoozedUntil
     }

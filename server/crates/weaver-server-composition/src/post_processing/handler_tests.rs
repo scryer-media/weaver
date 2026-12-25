@@ -845,7 +845,7 @@ async fn an_added_url_is_told_without_what_it_was_asked_with() {
     let mut told = ToldEvents::of(&db);
     url_completed(
         &db,
-        "https://someone:word@indexer.example:8443/get?apikey=hidden",
+        "https://someone:word@files.example:8443/get?apikey=hidden",
         Some("linux"),
         UrlStatus::Failure,
     )
@@ -857,7 +857,7 @@ async fn an_added_url_is_told_without_what_it_was_asked_with() {
     assert_eq!(
         told.facts,
         serde_json::json!({
-            "url": "https://indexer.example:8443",
+            "url": "https://files.example:8443",
             "status": "failure",
             "category": "linux",
         })

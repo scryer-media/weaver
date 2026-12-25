@@ -40,8 +40,8 @@ pub enum CrossSeedOriginGql {
     Operator,
     /// An RSS feed, by a rule with the `MATCH` action.
     Feed,
-    /// An indexer, by a search of it.
-    Indexer,
+    /// A search source, by a search of it.
+    Search,
     /// A program that announced a release to `POST /api/announce`.
     Announce,
 }
@@ -51,7 +51,7 @@ impl From<CrossSeedOrigin> for CrossSeedOriginGql {
         match origin {
             CrossSeedOrigin::Operator => Self::Operator,
             CrossSeedOrigin::Feed => Self::Feed,
-            CrossSeedOrigin::Indexer => Self::Indexer,
+            CrossSeedOrigin::Search => Self::Search,
             CrossSeedOrigin::Announce => Self::Announce,
         }
     }
@@ -331,8 +331,8 @@ pub struct CrossSeedSnatchGql {
     pub origin: Option<CrossSeedOriginGql>,
     /// The RSS feed that asked for it; null for one no feed did.
     pub feed_id: Option<u32>,
-    /// The indexer whose search found it; null for one none did.
-    pub indexer_id: Option<u32>,
+    /// The search source whose search found it; null for one none did.
+    pub search_source_id: Option<u32>,
     /// How many times its .torrent was asked for.
     pub attempts: u32,
 }
@@ -347,14 +347,12 @@ impl From<&ListedSnatch> for CrossSeedSnatchGql {
             feed_id: match listed.origin {
                 Some(CrossSeedOrigin::Feed) => Some(listed.origin_id),
                 Some(
-                    CrossSeedOrigin::Operator
-                    | CrossSeedOrigin::Indexer
-                    | CrossSeedOrigin::Announce,
+                    CrossSeedOrigin::Operator | CrossSeedOrigin::Search | CrossSeedOrigin::Announce,
                 )
                 | None => None,
             },
-            indexer_id: match listed.origin {
-                Some(CrossSeedOrigin::Indexer) => Some(listed.origin_id),
+            search_source_id: match listed.origin {
+                Some(CrossSeedOrigin::Search) => Some(listed.origin_id),
                 Some(
                     CrossSeedOrigin::Operator | CrossSeedOrigin::Feed | CrossSeedOrigin::Announce,
                 )

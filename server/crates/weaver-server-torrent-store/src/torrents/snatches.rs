@@ -16,11 +16,11 @@ use weaver_server_db::persistence::sql_runtime::{
 use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::indexers::AskedIndexer;
 use super::model::CrossSeedOrigin;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, corrupt, count, hash};
 use super::sealed::{open_metainfo, seal_metainfo};
+use super::search_sources::AskedSource;
 
 /// The most of a .torrent that is fetched and kept.
 pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
@@ -325,13 +325,13 @@ pub struct ListedSnatch {
     pub snatch: Snatch,
 }
 
-/// Whether the .torrent of an indexer's result is the caller's to fetch.
+/// Whether the .torrent of a search's result is the caller's to fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BegunSnatch {
     Begun,
     /// Its row says it is not.
     Not,
-    /// The indexer was edited, or is gone.
+    /// The search source was edited, or is gone.
     Changed,
 }
 
@@ -479,11 +479,11 @@ pub trait CrossSeedSnatches {
     /// None when it is the caller's to fetch; else the row that says it is
     /// not.
     fn begin_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<Snatch>, StateError>;
-    /// The same for a result of an indexer, while it is still asked where it
+    /// The same for a result of a search source, while it is still asked where it
     /// gave it.
-    fn begin_indexer_snatch(
+    fn begin_search_snatch(
         &self,
-        indexer: AskedIndexer,
+        source: AskedSource,
         guid_hash: [u8; 32],
         at: i64,
     ) -> Result<BegunSnatch, StateError>;
@@ -562,30 +562,30 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         })
     }
 
-    fn begin_indexer_snatch(
+    fn begin_search_snatch(
         &self,
-        indexer: AskedIndexer,
+        source: AskedSource,
         guid_hash: [u8; 32],
         at: i64,
     ) -> Result<BegunSnatch, StateError> {
         let key = SnatchKey {
-            origin: CrossSeedOrigin::Indexer,
-            origin_id: indexer.id,
+            origin: CrossSeedOrigin::Search,
+            origin_id: source.id,
             guid_hash,
         };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, WriteLabel::BeginIndexerSnatch, |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::BeginSearchSnatch, |tx| {
                 Box::pin(async move {
-                    // Holds the indexer's row to the end of the transaction:
+                    // Holds the source's row to the end of the transaction:
                     // no edit of it comes between.
                     let asked = tx
                         .execute(
-                            "UPDATE cross_seed_indexers SET generation = generation \
+                            "UPDATE cross_seed_search_sources SET generation = generation \
                               WHERE id = {} AND generation = {}",
                             &[
-                                SqlArg::I64(i64::from(indexer.id)),
-                                SqlArg::I64(indexer.generation),
+                                SqlArg::I64(i64::from(source.id)),
+                                SqlArg::I64(source.generation),
                             ],
                         )
                         .await?;

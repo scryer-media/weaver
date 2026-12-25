@@ -11,9 +11,9 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCategory`, `UpdateCategory`: empty name, or a name that is not one safe folder name and no `destDir` | Ask for the name, or set `destDir` (`categories.md`). |
 | `INVALID_INPUT` | `AddCategory`, `UpdateCategory`: `destDir` starts with `/smb/` and names no share folder, or its share is not set up or does not answer | Nothing saved. Report the message; the share is the operator's to fix. |
 | `NAME_TAKEN` | `AddCategory`, `UpdateCategory`: the name exists, ignoring letter case | Pick another, or update the existing one. |
-| `INVALID_INPUT` | `AddCrossSeedIndexer`, `UpdateCrossSeedIndexer`: empty or long name, a URL that is not http or https or holds a login or a query, a long API key, over 200 categories | Fix what the message names. A key in the URL goes in `apiKey` instead. |
+| `INVALID_INPUT` | `AddCrossSeedSearchSource`, `UpdateCrossSeedSearchSource`: `extensions.reason` names what is wrong | See "Search sources" below. |
 | `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |
-| `NOT_FOUND` | A server, category or indexer id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedIndexers`. |
+| `NOT_FOUND` | A server, category or search source id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedSearchSources`. |
 | `NAME_TAKEN` | `AddSmbShare`, `UpdateSmbShare`: another share has the name | Pick another. |
 | `SMB_SHARE_NAME_REQUIRED`, `SMB_SHARE_HOST_REQUIRED`, `SMB_SHARE_SHARE_REQUIRED`, `SMB_SHARE_USERNAME_REQUIRED` | `AddSmbShare`, `UpdateSmbShare`: that field is empty | Ask for it. |
 | `SMB_SHARE_HOST_INVALID`, `SMB_SHARE_PORT_INVALID`, `SMB_SHARE_SHARE_INVALID` | `AddSmbShare`, `UpdateSmbShare`: the host has a scheme, a path or a space; the port is 0; the share name has a `/` or `\` | Fix the field (`shares.md`). |
@@ -55,26 +55,47 @@ and `reason` the exact cause.
 | `NOT_PROVEN` | Its files were paired, but not shown to be the same | `SOURCE_UNCHECKED`: the operator rechecks `torrentId`, then try again. `SOURCE_NOT_RESTORED`: `torrentId` is still loading, so try again later; still so, the operator resumes it. Else report `reason`. |
 | `NOT_PLACED` | Its files could not be placed | Report `reason`; `DESTINATION_UNREAD`: which torrent the folder there is of could not be read just now, so try again later. `LINKS_NOT_SUPPORTED`: the disk can make no link there, and it lacks a file or has one whose name cannot be kept, so it cannot seed the files where they are. `SOURCE_FILES_CLOSED`: `torrentId` is being moved, renamed or removed, so try again later. `PATH_TAKEN`: the disk takes the names of two of its files for one. `SHARED_PIECE`: `file` would be a hard link and shares a piece with `missingFile`, so downloading that would write to it; a disk that clones files takes it. |
 
-## Indexers
+## Search sources
 
-`TestCrossSeedIndexer` answers its result as data, with exit 0. A refusal
-names the cause alone, never the URL or the key.
+A source not saved is refused with `INVALID_INPUT` and one
+`extensions.reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `NAME_INVALID` | The name is empty or over 200 characters |
+| `TOO_MANY_SOURCES` | There are as many sources as Weaver keeps |
+| `SECRET_INVALID` | The secret is over 2,000 characters or holds a control character |
+| `SECRET_MISSING` | `{key}` is used and no secret is stored or given |
+| `URL_INVALID` | The URL is not http or https, has no host, holds a placeholder in its host, or is over 2,000 bytes |
+| `URL_HAS_CREDENTIALS`, `URL_HAS_FRAGMENT` | The URL holds a user name or password, or a `#` |
+| `PLACEHOLDER_UNKNOWN` | The URL or a header value holds a brace that is not of `{query}` or `{key}` |
+| `QUERY_MISSING` | `{query}` is in none of the URL, the headers and the body |
+| `TOO_MANY_HEADERS` | Over 16 headers |
+| `HEADER_NAME_INVALID`, `HEADER_VALUE_INVALID` | A name that is no header name or over 128 bytes; a value over 2,000 bytes or with a character no header takes |
+| `HEADER_NAME_REFUSED` | Weaver or the connection sets that header, such as `Host` or `Content-Length` |
+| `HEADER_REPEATED` | A header is given twice, letter case ignored |
+| `BODY_WITHOUT_POST` | A body with `GET` |
+| `BODY_TOO_LONG` | The body is over 8 KiB |
+| `CONTENT_TYPE_MISSING` | A body with no `Content-Type` header |
+
+`TestCrossSeedSearchSource` answers its result as data, with exit 0. A
+refusal names the cause alone, never the request or the secret.
 
 | `status` | Meaning | Do |
 |---|---|---|
-| `OK` | It answered with what it searches | Nothing |
+| `OK` | It answered with a feed of `items` results | Nothing |
 | `NO_ROUTE` | The cross-seed search route is closed or down | The operator saves or repairs **Cross-seed search** under **Settings → Networking → Routes**. |
 | `ROUTES_CHANGING` | The routes are being saved | Test again. |
 | `SNOOZED`, `RATE_LIMITED` | It asked not to be asked for now | Wait until `snoozedUntil`. |
-| `UNAUTHORIZED` | It does not take the key | The operator checks the key; `UpdateCrossSeedIndexer` with a new one. |
-| `KEY_SEALED` | The stored key cannot be read | Set it again. |
+| `UNAUTHORIZED` | It does not take the secret | The operator checks the secret; `UpdateCrossSeedSearchSource` with a new one. |
+| `SECRET_SEALED` | The stored secret cannot be read | Set it again. |
+| `SECRET_MISSING` | The request holds `{key}` and no secret is stored | Set one. |
 | `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
 | `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
 | `BAD_URL` | Its URL, or one it redirects to, cannot be asked | Check the URL. |
-| `HTTP_ERROR` | It answered `httpStatus` | Check the path of the URL; else report it. |
-| `NOT_TORZNAB`, `TOO_LARGE` | What answered is no Torznab indexer | Check the path of the URL. |
+| `HTTP_ERROR` | It answered `httpStatus` | Check the request; else report it. |
+| `NOT_A_FEED`, `TOO_LARGE` | What answered is no feed, or is too long to read | Check the request with the operator. |
 | `REFUSED` | It refused the request | Report it. |
-| `NO_SEARCH` | It offers no search | It cannot be used. |
 
 ## Toolchains
 

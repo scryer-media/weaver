@@ -4144,12 +4144,12 @@ mod tests {
         pool.close().await;
     }
 
-    // The torrents to search an indexer for are read by page: those never
+    // The torrents to search a source for are read by page: those never
     // searched for past an id, those searched for before by when, and none
     // of either is sorted. When it was last searched is one step.
     #[tokio::test]
     async fn the_torrents_to_search_for_are_read_in_an_index() {
-        use crate::torrents::indexers::{
+        use crate::torrents::search_sources::{
             LAST_SEARCH_SQL, never_searched_sql, search_again_sql, searchee_sql,
         };
         let temp = tempfile::tempdir().unwrap();

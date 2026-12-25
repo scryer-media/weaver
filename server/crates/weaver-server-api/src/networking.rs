@@ -1161,7 +1161,7 @@ pub enum NetworkConsumerKind {
     Rss,
     // Default outbound. There is one, so its id is ignored.
     Outbound,
-    // Everything asked of the indexers searched for cross-seeds; closed until
+    // Everything asked of the search sources for cross-seeds; closed until
     // a route is saved. There is one, so its id is ignored.
     CrossSeedSearch,
     // The torrent route every category without its own takes. There is one,

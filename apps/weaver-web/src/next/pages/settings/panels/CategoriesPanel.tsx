@@ -65,7 +65,7 @@ import {
 import { TvCategoryScreen } from "./TvCategory";
 
 /**
- * Categories: where a release lands, and the names an indexer may call it.
+ * Categories: where a release lands, and the other names it may be called by.
  *
  * Destinations are shown as the daemon stores them — blank means "the
  * completed folder, under the category's own name" — so the table's note

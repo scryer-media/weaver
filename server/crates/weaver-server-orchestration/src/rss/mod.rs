@@ -12,7 +12,7 @@ mod searching;
 pub mod service;
 
 pub use announcing::{AnnounceRefusal, Announced, Announcement};
-pub use searching::IndexerFault;
+pub use searching::SearchSourceFault;
 pub use service::{
     FeedUnfetched, FeedUnread, ItemFault, RssFeedSyncReport, RssService, RssServiceError,
     RssSyncReport, SyncFault,

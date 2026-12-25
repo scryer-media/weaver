@@ -1605,7 +1605,7 @@ mod tests {
         assert!(!format!("{fetched:?}").contains("first-key"));
     }
 
-    // An indexer's protection flag in the header is not a password: it takes
+    // A protection flag in the header is not a password: it takes
     // no header slot, and a response carrying only flags fills none.
     #[tokio::test]
     async fn fetch_nzb_drops_protection_flags_from_dnzb_password_headers() {

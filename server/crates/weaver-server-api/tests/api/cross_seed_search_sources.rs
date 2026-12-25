@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The sources searched for cross-seeds, as the API sets them up.
+
+use serde_json::json;
+use weaver_server_core::auth::CallerScope;
+use weaver_server_core::settings::service::SettingsServiceQueries;
+use weaver_server_core::torrents::search_sources::{CrossSeedSearchSources, SourceSecret};
+
+use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+
+fn extension(response: &async_graphql::Response, name: &str) -> Option<String> {
+    match response.errors.first()?.extensions.as_ref()?.get(name)? {
+        async_graphql::Value::String(said) => Some(said.clone()),
+        async_graphql::Value::Enum(said) => Some(said.to_string()),
+        _ => None,
+    }
+}
+
+const KEY: &str = "s0urcesecret";
+const URL: &str = "https://files.test/api?t=x&q={query}&k={key}";
+const FIELDS: &str = "id name enabled method url headers { name value } body hasSecret \
+                      snoozedUntil lastSweepAt";
+
+fn add(input: &str) -> String {
+    format!(
+        r#"mutation {{ addCrossSeedSearchSource(input: {{ name: " A source ", enabled: true,
+           {input} }}) {{ {FIELDS} }} }}"#
+    )
+}
+
+fn add_url(url: &str) -> String {
+    add(&format!(r#"url: "{url}", secret: "{KEY}""#))
+}
+
+fn update(input: &str) -> String {
+    format!(
+        r#"mutation {{ updateCrossSeedSearchSource(id: 1, input: {{ name: "Other",
+           enabled: false, {input} }}) {{ {FIELDS} }} }}"#
+    )
+}
+
+fn update_url() -> String {
+    update(&format!(r#"url: "{URL}""#))
+}
+
+// A source is added, listed, edited and removed; its secret goes in and
+// never comes out, an edit that gives none keeps it, and a null takes it
+// away.
+#[tokio::test]
+async fn a_source_is_set_up_and_its_secret_is_not_shown() {
+    let h = TestHarness::new().await;
+    let made = h.execute(&add_url(URL)).await;
+    assert_no_errors(&made);
+    let mut shown = json!({
+        "id": 1, "name": "A source", "enabled": true, "method": "GET", "url": URL,
+        "headers": [], "body": null, "hasSecret": true,
+        "snoozedUntil": null, "lastSweepAt": null,
+    });
+    assert_eq!(response_data(&made)["addCrossSeedSearchSource"], shown);
+    let secret = || h.db.cross_seed_search_source(1).unwrap().unwrap().secret;
+    assert_eq!(secret(), SourceSecret::Open(KEY.to_owned()));
+
+    let edited = h.execute(&update_url()).await;
+    assert_no_errors(&edited);
+    shown["name"] = json!("Other");
+    shown["enabled"] = json!(false);
+    assert_eq!(response_data(&edited)["updateCrossSeedSearchSource"], shown);
+    assert_eq!(secret(), SourceSecret::Open(KEY.to_owned()));
+    // A request that holds it is not left without it.
+    let clear = |url: &str| update(&format!(r#"url: "{url}", secret: null"#));
+    let refused = h.execute(&clear(URL)).await;
+    assert_eq!(
+        extension(&refused, "reason").as_deref(),
+        Some("SECRET_MISSING")
+    );
+    assert_eq!(secret(), SourceSecret::Open(KEY.to_owned()));
+    let cleared = h.execute(&clear("https://files.test/{query}")).await;
+    assert_no_errors(&cleared);
+    assert_eq!(secret(), SourceSecret::None);
+
+    // A pass begun and a snooze over are told apart from none.
+    let asked = h.db.cross_seed_search_source(1).unwrap().unwrap().asked();
+    h.db.begin_cross_seed_sweep(asked, 1_700_000_000).unwrap();
+    h.db.snooze_cross_seed_search_source(asked, 1_700_000_000)
+        .unwrap();
+    let listed = h
+        .execute(&format!("{{ crossSeedSearchSources {{ {FIELDS} }} }}"))
+        .await;
+    assert_no_errors(&listed);
+    let listed = &response_data(&listed)["crossSeedSearchSources"];
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["hasSecret"], false);
+    assert_eq!(listed[0]["snoozedUntil"], json!(null));
+    assert!(listed[0]["lastSweepAt"].is_string());
+
+    let remove = "mutation { deleteCrossSeedSearchSource(id: 1) }";
+    assert_no_errors(&h.execute(remove).await);
+    assert!(h.db.cross_seed_search_sources().unwrap().is_empty());
+    for gone in [
+        remove,
+        &update_url(),
+        "mutation { testCrossSeedSearchSource(id: 1) { status } }",
+    ] {
+        let refused = h.execute(gone).await;
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("NOT_FOUND"),
+            "{gone}"
+        );
+    }
+    let gone = h.execute("{ crossSeedSearchSource(id: 1) { id } }").await;
+    assert_no_errors(&gone);
+    assert_eq!(response_data(&gone)["crossSeedSearchSource"], json!(null));
+}
+
+// A request is shown as it was written: its method, its headers in their
+// order, and its body with the braces that are no placeholder's.
+#[tokio::test]
+async fn a_request_is_kept_as_written() {
+    let h = TestHarness::new().await;
+    let post = r#"method: POST, url: "https://files.test/find", secret: "s0urcesecret",
+        headers: [{ name: "X-Key", value: "Bearer {key}" },
+                  { name: "Content-Type", value: "application/json" }],
+        body: "{\"q\":\"{query}\",\"in\":{\"size\":{n}}}""#;
+    let made = h.execute(&add(post)).await;
+    assert_no_errors(&made);
+    let headers = json!([
+        { "name": "X-Key", "value": "Bearer {key}" },
+        { "name": "Content-Type", "value": "application/json" },
+    ]);
+    let body = r#"{"q":"{query}","in":{"size":{n}}}"#;
+    for query in [
+        format!("{{ crossSeedSearchSource(id: 1) {{ {FIELDS} }} }}"),
+        format!("{{ crossSeedSearchSource: crossSeedSearchSources {{ {FIELDS} }} }}"),
+    ] {
+        let read = h.execute(&query).await;
+        assert_no_errors(&read);
+        let read = &response_data(&read)["crossSeedSearchSource"];
+        let read = if read.is_array() { &read[0] } else { read };
+        assert_eq!(read["method"], "POST");
+        assert_eq!(read["headers"], headers);
+        assert_eq!(read["body"], body);
+    }
+    // An edit gives all of them anew.
+    let edited = h.execute(&update_url()).await;
+    assert_no_errors(&edited);
+    let edited = &response_data(&edited)["updateCrossSeedSearchSource"];
+    assert_eq!(edited["method"], "GET");
+    assert_eq!(
+        (&edited["headers"], &edited["body"]),
+        (&json!([]), &json!(null))
+    );
+}
+
+// What is refused says why by a code, without a word of the request, which
+// may hold the secret.
+#[tokio::test]
+async fn a_refused_source_says_why_and_repeats_nothing_of_it() {
+    let h = TestHarness::new().await;
+    let url = |url: &str| format!(r#"url: "{url}", secret: "{KEY}""#);
+    let headers = |headers: &str| format!("{}, headers: [{headers}]", url(URL));
+    let header =
+        |name: &str, value: &str| headers(&format!(r#"{{ name: "{name}", value: "{value}" }}"#));
+    let json_type = r#"{ name: "Content-Type", value: "application/json" }"#;
+    let body = |method: &str, headers: &str, body: &str| {
+        format!(
+            r#"{}, method: {method}, headers: [{headers}], body: "{body}""#,
+            url(URL)
+        )
+    };
+    let many = r#"{ name: "X-A", value: "s0urcesecret" }"#.repeat(17);
+    let long = format!("s0urcesecret{}", "a".repeat(8 * 1024));
+    for (input, reason) in [
+        (url("ftp://files.test/s0urcesecret/{query}"), "URL_INVALID"),
+        (url("s0urcesecret"), "URL_INVALID"),
+        (url(""), "URL_INVALID"),
+        (url("https://{key}.files.test/{query}"), "URL_INVALID"),
+        (
+            url("https://me:s0urcesecret@files.test/{query}"),
+            "URL_HAS_CREDENTIALS",
+        ),
+        (
+            url("https://files.test/{query}#s0urcesecret"),
+            "URL_HAS_FRAGMENT",
+        ),
+        (
+            url("https://files.test/{query}/{s0urcesecret}"),
+            "PLACEHOLDER_UNKNOWN",
+        ),
+        (url("https://files.test/?k=s0urcesecret"), "QUERY_MISSING"),
+        (headers(&many), "TOO_MANY_HEADERS"),
+        (header("s0urcesecret:", "a"), "HEADER_NAME_INVALID"),
+        (header("Host", "s0urcesecret"), "HEADER_NAME_REFUSED"),
+        (
+            headers(r#"{ name: "X-A", value: "a" }, { name: "x-a", value: "s0urcesecret" }"#),
+            "HEADER_REPEATED",
+        ),
+        (
+            header("X-A", r"s0urcesecret\r\nX-B: b"),
+            "HEADER_VALUE_INVALID",
+        ),
+        (header("X-A", "{s0urcesecret}"), "PLACEHOLDER_UNKNOWN"),
+        (body("GET", json_type, "s0urcesecret"), "BODY_WITHOUT_POST"),
+        (body("POST", json_type, &long), "BODY_TOO_LONG"),
+        (body("POST", "", "s0urcesecret"), "CONTENT_TYPE_MISSING"),
+        (format!(r#"url: "{URL}""#), "SECRET_MISSING"),
+        (
+            format!(r#"url: "{URL}", secret: "s0urcesecret\nb""#),
+            "SECRET_INVALID",
+        ),
+        (
+            format!(r#"url: "{URL}", secret: "{}""#, KEY.repeat(200)),
+            "SECRET_INVALID",
+        ),
+    ] {
+        let refused = h.execute(&add(&input)).await;
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("INVALID_INPUT"),
+            "{reason}: {refused:?}"
+        );
+        assert_eq!(extension(&refused, "reason").as_deref(), Some(reason));
+        let said = serde_json::to_string(&refused).unwrap();
+        assert!(
+            !said.contains(KEY) && !said.contains("files.test"),
+            "{said}"
+        );
+    }
+    let nameless = format!(
+        r#"mutation {{ addCrossSeedSearchSource(input: {{ name: " ", enabled: true, url: "{URL}" }})
+           {{ id }} }}"#
+    );
+    let refused = h.execute(&nameless).await;
+    assert_eq!(
+        extension(&refused, "reason").as_deref(),
+        Some("NAME_INVALID")
+    );
+    assert!(h.db.cross_seed_search_sources().unwrap().is_empty());
+}
+
+// A key that may only control downloads sets up and reads none of it.
+#[tokio::test]
+async fn the_search_sources_are_an_administrators() {
+    let h = TestHarness::new().await;
+    assert_no_errors(&h.execute(&add_url(URL)).await);
+    for query in [
+        "{ crossSeedSearchSources { id } }".to_owned(),
+        "{ crossSeedSearchSource(id: 1) { id } }".to_owned(),
+        add_url("https://other.test/{query}"),
+        update_url(),
+        "mutation { testCrossSeedSearchSource(id: 1) { status } }".to_owned(),
+        "mutation { deleteCrossSeedSearchSource(id: 1) }".to_owned(),
+    ] {
+        assert_has_errors(&h.execute_as(&query, CallerScope::Control).await);
+    }
+    let kept = h.db.cross_seed_search_sources().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].name, "A source");
+}
+
+// Until its route is saved a source is asked nothing, and a test says so;
+// one that asked to be left alone is not asked either.
+#[tokio::test]
+async fn a_test_says_what_is_in_the_way() {
+    let h = TestHarness::new().await;
+    assert_no_errors(&h.execute(&add_url(URL)).await);
+    let test = "mutation { testCrossSeedSearchSource(id: 1) \
+                { status items httpStatus snoozedUntil } }";
+    let said = h.execute(test).await;
+    assert_no_errors(&said);
+    assert_eq!(
+        response_data(&said)["testCrossSeedSearchSource"],
+        json!({
+            "status": "NO_ROUTE", "items": null, "httpStatus": null, "snoozedUntil": null,
+        })
+    );
+    let asked = h.db.cross_seed_search_source(1).unwrap().unwrap().asked();
+    h.db.snooze_cross_seed_search_source(asked, 4_000_000_000)
+        .unwrap();
+    let said = h.execute(test).await;
+    assert_no_errors(&said);
+    let said = &response_data(&said)["testCrossSeedSearchSource"];
+    assert_eq!(said["status"], "SNOOZED");
+    assert!(said["snoozedUntil"].is_string());
+}
+
+#[tokio::test]
+async fn searching_is_off_until_it_is_switched_on() {
+    let h = TestHarness::new().await;
+    let read = "{ settings { torrent { crossSeedSearch } } }";
+    let shown = h.execute(read).await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["settings"]["torrent"]["crossSeedSearch"],
+        false
+    );
+    let saved = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { crossSeedSearch: true } }) \
+             { torrent { crossSeedSearch } } }",
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["crossSeedSearch"],
+        true
+    );
+    assert!(h.db.load_config().unwrap().torrent.cross_seed_search);
+    assert!(h.config.read().await.torrent.cross_seed_search);
+}

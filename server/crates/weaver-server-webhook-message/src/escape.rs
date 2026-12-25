@@ -19,11 +19,25 @@ pub enum Escape {
     None,
     /// For the inside of a JSON string.
     Json,
-    /// For a URL path segment or query value.
+    /// For a URL path segment or query value, and for a form's value.
     Url,
+    /// For the text or a quoted attribute of an XML element.
+    Xml,
 }
 
 impl Escape {
+    /// `text`, escaped.
+    pub fn text(self, text: &str) -> String {
+        let mut escaped = String::with_capacity(text.len());
+        for ch in text.chars() {
+            let Ok(()) = self.char(ch, |piece| {
+                escaped.push_str(piece);
+                Ok::<_, std::convert::Infallible>(())
+            });
+        }
+        escaped
+    }
+
     /// Hands `emit` the escaped form of `ch`, in one or more pieces.
     pub(crate) fn char<E>(
         self,
@@ -37,6 +51,14 @@ impl Escape {
                 '"' => emit("\\\""),
                 '\\' => emit("\\\\"),
                 '\0'..='\u{1f}' => emit(&format!("\\u{:04x}", u32::from(ch))),
+                _ => emit(ch.encode_utf8(&mut utf8)),
+            },
+            Escape::Xml => match ch {
+                '&' => emit("&amp;"),
+                '<' => emit("&lt;"),
+                '>' => emit("&gt;"),
+                '"' => emit("&quot;"),
+                '\'' => emit("&apos;"),
                 _ => emit(ch.encode_utf8(&mut utf8)),
             },
             Escape::Url => {

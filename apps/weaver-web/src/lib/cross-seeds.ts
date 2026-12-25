@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import { refusalMessage, type FailedRequest } from "./refusal.ts";
 import { statusI18nKey } from "./status-tokens.ts";
 import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
 
@@ -18,12 +19,12 @@ export const crossSeedMatchOptions = (t: Translate) =>
   CROSS_SEED_MATCHES.map((match) => ({ ...match, label: t(match.label) }));
 
 /** What asked for a cross-seed. */
-export type CrossSeedOrigin = "OPERATOR" | "FEED" | "INDEXER" | "ANNOUNCE";
+export type CrossSeedOrigin = "OPERATOR" | "FEED" | "SEARCH" | "ANNOUNCE";
 
 const ORIGIN_LABELS: Record<CrossSeedOrigin, string> = {
   OPERATOR: "next.backup.triggerManual",
   FEED: "next.rss.feed",
-  INDEXER: "next.crossSeed.indexer",
+  SEARCH: "next.crossSeed.searchSource",
   ANNOUNCE: "next.crossSeed.announce",
 };
 
@@ -125,23 +126,37 @@ const STATE_LABELS: Record<SnatchState, string> = {
 export const snatchStateKey = (state: SnatchState): string =>
   STATE_LABELS[state];
 
-/** An indexer searched for cross-seeds. */
-export interface CrossSeedIndexer {
+/** How a search source is asked. */
+export type CrossSeedSearchMethod = "GET" | "POST";
+
+export const CROSS_SEED_SEARCH_METHODS: readonly CrossSeedSearchMethod[] = [
+  "GET",
+  "POST",
+];
+
+/** A source searched for cross-seeds, as the list shows it. */
+export interface CrossSeedSearchSource {
   id: number;
   name: string;
-  /** Without its API key, which is never read back. */
-  url: string;
-  hasApiKey: boolean;
   enabled: boolean;
-  /** The Torznab categories searched; none is all of them. */
-  categories: number[];
+  method: CrossSeedSearchMethod;
+  /** As written: `{key}` stands for the secret, which is never read back. */
+  url: string;
+  hasSecret: boolean;
   snoozedUntil: string | null;
   lastSweepAt: string | null;
 }
 
-export type CrossSeedIndexerStatus =
+/** What of a source's request only its editor reads. */
+export interface CrossSeedSearchParts {
+  headers: { name: string; value: string }[];
+  body: string | null;
+}
+
+export type CrossSeedSearchSourceStatus =
   | "OK"
-  | "KEY_SEALED"
+  | "SECRET_SEALED"
+  | "SECRET_MISSING"
   | "SNOOZED"
   | "RATE_LIMITED"
   | "NO_ROUTE"
@@ -155,23 +170,25 @@ export type CrossSeedIndexerStatus =
   | "UNAUTHORIZED"
   | "HTTP_ERROR"
   | "TOO_LARGE"
-  | "NOT_TORZNAB"
-  | "REFUSED"
-  | "NO_SEARCH";
+  | "NOT_A_FEED"
+  | "REFUSED";
 
-/** What an indexer answered when asked what it offers. */
-export interface CrossSeedIndexerTest {
-  status: CrossSeedIndexerStatus;
+/** What came of searching a source for one fixed word. */
+export interface CrossSeedSearchSourceTest {
+  status: CrossSeedSearchSourceStatus;
+  /** How many results its feed held; null for no feed. */
+  items: number | null;
   httpStatus: number | null;
   snoozedUntil: string | null;
 }
 
-const INDEXER_STATUS_LABELS: Record<
-  Exclude<CrossSeedIndexerStatus, "HTTP_ERROR">,
+const SOURCE_STATUS_LABELS: Record<
+  Exclude<CrossSeedSearchSourceStatus, "HTTP_ERROR">,
   string
 > = {
   OK: "next.crossSeed.status.OK",
-  KEY_SEALED: "next.crossSeed.status.KEY_SEALED",
+  SECRET_SEALED: "next.crossSeed.status.SECRET_SEALED",
+  SECRET_MISSING: "next.crossSeed.status.SECRET_MISSING",
   SNOOZED: "next.crossSeed.status.RATE_LIMITED",
   RATE_LIMITED: "next.crossSeed.status.RATE_LIMITED",
   NO_ROUTE: "next.crossSeed.reason.NO_NETWORK",
@@ -184,35 +201,73 @@ const INDEXER_STATUS_LABELS: Record<
   BAD_URL: "next.crossSeed.status.BAD_URL",
   UNAUTHORIZED: "next.crossSeed.status.UNAUTHORIZED",
   TOO_LARGE: "next.crossSeed.status.TOO_LARGE",
-  NOT_TORZNAB: "next.crossSeed.status.NOT_TORZNAB",
+  NOT_A_FEED: "next.crossSeed.status.NOT_A_FEED",
   REFUSED: "next.crossSeed.status.REFUSED",
-  NO_SEARCH: "next.crossSeed.status.NO_SEARCH",
 };
 
-/** What a test found, and until when the indexer asked to be left alone. */
-export function indexerTestText(
+/** What a request template may hold in braces, for the texts that name one. */
+const PLACEHOLDERS = { query: "{query}", key: "{key}" };
+
+/** What a test found, and until when the source asked to be left alone. */
+export function searchSourceTestText(
   t: Translate,
   formatTime: (at: string) => string,
-  said: CrossSeedIndexerTest,
+  said: CrossSeedSearchSourceTest,
 ): string {
   const status =
     said.status === "HTTP_ERROR"
       ? `HTTP ${said.httpStatus ?? ""}`.trim()
-      : t(INDEXER_STATUS_LABELS[said.status]);
-  return said.snoozedUntil === null
-    ? status
-    : `${status} · ${t("next.crossSeed.snoozedUntil", { time: formatTime(said.snoozedUntil) })}`;
+      : t(SOURCE_STATUS_LABELS[said.status], PLACEHOLDERS);
+  return [
+    status,
+    said.items === null
+      ? null
+      : t("next.crossSeed.results", { count: said.items }),
+    said.snoozedUntil === null
+      ? null
+      : t("next.crossSeed.snoozedUntil", {
+          time: formatTime(said.snoozedUntil),
+        }),
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
 }
 
-/** The category numbers typed, or null when something typed is not one. */
-export function categoryNumbers(text: string): number[] | null {
-  const typed = text
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  return typed.every((entry) => /^\d{1,9}$/.test(entry))
-    ? typed.map(Number)
-    : null;
+/** Why a search source was not saved. */
+const SOURCE_REASON_LABELS = {
+  NAME_INVALID: "next.crossSeed.sourceReason.NAME_INVALID",
+  TOO_MANY_SOURCES: "next.crossSeed.sourceReason.TOO_MANY_SOURCES",
+  SECRET_INVALID: "next.crossSeed.sourceReason.SECRET_INVALID",
+  SECRET_MISSING: "next.crossSeed.status.SECRET_MISSING",
+  URL_INVALID: "next.crossSeed.status.BAD_URL",
+  URL_HAS_CREDENTIALS: "next.crossSeed.sourceReason.URL_HAS_CREDENTIALS",
+  URL_HAS_FRAGMENT: "next.crossSeed.sourceReason.URL_HAS_FRAGMENT",
+  PLACEHOLDER_UNKNOWN: "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN",
+  QUERY_MISSING: "next.crossSeed.sourceReason.QUERY_MISSING",
+  TOO_MANY_HEADERS: "next.crossSeed.sourceReason.TOO_MANY_HEADERS",
+  HEADER_NAME_INVALID: "next.crossSeed.sourceReason.HEADER_NAME_INVALID",
+  HEADER_NAME_REFUSED: "next.webhooks.header.SET_BY_SENDER",
+  HEADER_REPEATED: "next.webhooks.header.DUPLICATE",
+  HEADER_VALUE_INVALID: "next.crossSeed.sourceReason.HEADER_VALUE_INVALID",
+  BODY_WITHOUT_POST: "next.crossSeed.sourceReason.BODY_WITHOUT_POST",
+  BODY_TOO_LONG: "next.crossSeed.sourceReason.BODY_TOO_LONG",
+  CONTENT_TYPE_MISSING: "next.crossSeed.sourceReason.CONTENT_TYPE_MISSING",
+} as const;
+
+export type CrossSeedSearchSourceReason = keyof typeof SOURCE_REASON_LABELS;
+
+const isSourceReason = (value: unknown): value is CrossSeedSearchSourceReason =>
+  typeof value === "string" && Object.hasOwn(SOURCE_REASON_LABELS, value);
+
+/** What to show for a source the daemon would not save: its reason, or else its code. */
+export function searchSourceRefusalText(
+  t: Translate,
+  error: FailedRequest,
+): string {
+  const reason = error.graphQLErrors[0]?.extensions?.reason;
+  return isSourceReason(reason)
+    ? t(SOURCE_REASON_LABELS[reason], PLACEHOLDERS)
+    : refusalMessage(t, error);
 }
 
 /** An item a cross-seed was asked for, as the activity page lists it. */

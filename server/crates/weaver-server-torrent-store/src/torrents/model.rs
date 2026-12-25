@@ -405,20 +405,20 @@ pub enum CrossSeedOrigin {
     Operator,
     /// An RSS feed, by its rule that matches items to torrents held here.
     Feed,
-    /// An indexer searched for torrents held here.
-    Indexer,
+    /// A source searched for torrents held here.
+    Search,
     /// A program that announced a release over the API.
     Announce,
 }
 
 impl CrossSeedOrigin {
-    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Indexer, Self::Announce];
+    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Search, Self::Announce];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::Operator => "operator",
             Self::Feed => "feed",
-            Self::Indexer => "indexer",
+            Self::Search => "search",
             Self::Announce => "announce",
         }
     }

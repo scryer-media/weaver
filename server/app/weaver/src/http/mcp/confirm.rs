@@ -494,14 +494,14 @@ mod tests {
     #[test]
     fn summaries_show_only_the_origin_of_urls() {
         let shown = redacted(&json!({
-            "url": "https://indexer.fixture.invalid/api?apikey=fixture-secret",
+            "url": "https://files.fixture.invalid/api?apikey=fixture-secret",
             "urls": ["http://user:fixture-pass@feed.fixture.invalid:8080/rss", "not a url"],
             "nzbUrl": "https://nzb.fixture.invalid/get/1?r=fixture-secret",
             "feedUrls": ["https://[::1]/x?k=fixture-secret"],
             "webhookurl": 42,
             "input": {"iconUrl": "mailto:fixture-secret@fixture.invalid", "url": null},
         }));
-        assert_eq!(shown["url"], "https://indexer.fixture.invalid:443");
+        assert_eq!(shown["url"], "https://files.fixture.invalid:443");
         assert_eq!(
             shown["urls"],
             json!(["http://feed.fixture.invalid:8080", "<redacted>"])

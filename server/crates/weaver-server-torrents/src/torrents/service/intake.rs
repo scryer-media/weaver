@@ -558,12 +558,12 @@ struct Written {
 
 /// The longest magnet link an add takes, in bytes: the bound on any text a
 /// submission gives, so every intake takes the same links. The links
-/// indexers and trackers write run to a few kilobytes.
+/// sites and trackers write run to a few kilobytes.
 pub const MAX_MAGNET_LINK_BYTES: usize =
     weaver_server_composition::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
 
 /// The most trackers (`tr=`) an added magnet keeps, the first in its link's
-/// order. Indexers write a few tens.
+/// order. Sites write a few tens.
 pub const MAX_MAGNET_TRACKERS: usize = 1_000;
 
 // The trackers a magnet's link names (`tr=`), as its add keeps them: the

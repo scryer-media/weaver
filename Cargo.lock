@@ -7728,6 +7728,7 @@ dependencies = [
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
+ "weaver-server-webhook-message",
  "weaver-torrent",
  "weaver-tunnel",
  "weaver-yenc",

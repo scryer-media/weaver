@@ -980,7 +980,7 @@ pub struct TorrentConfig {
     // How the files of a torrent made from one held here are matched to that
     // one's, when what asked for it does not say.
     pub cross_seed_match: CrossSeedMatch,
-    // Whether the indexers are searched for cross-seeds of the torrents held
+    // Whether the search sources are searched for cross-seeds of the torrents held
     // here.
     pub cross_seed_search: bool,
 }

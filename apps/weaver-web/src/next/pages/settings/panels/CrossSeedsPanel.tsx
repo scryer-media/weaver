@@ -14,13 +14,13 @@ import {
   usePanelStatus,
   type SettingsBlock,
 } from "../framework";
-import { useCrossSeedIndexers } from "./CrossSeedIndexers";
+import { useCrossSeedSearchSources } from "./CrossSeedSearchSources";
 
 /** The cross-seed settings kept with the torrents' own. */
 interface CrossSeedSettings {
   /** How closely a cross-seed's files must be named as those here. */
   crossSeedMatch: CrossSeedMatch;
-  /** Whether the indexers are searched for cross-seeds. */
+  /** Whether the search sources are searched for cross-seeds. */
   crossSeedSearch: boolean;
 }
 
@@ -30,7 +30,7 @@ interface Answer {
 
 /**
  * Cross-seeds: how a torrent's files are matched to those held, whether the
- * indexers are searched for more, and the indexers themselves. Each change
+ * search sources are asked for more, and the sources themselves. Each change
  * saves as it is made.
  */
 export function CrossSeedsPanel() {
@@ -41,7 +41,7 @@ export function CrossSeedsPanel() {
   const [, updateSettings] = useMutation<{ updateSettings: Answer | null }>(
     UPDATE_CROSS_SEED_SETTINGS_MUTATION,
   );
-  const indexers = useCrossSeedIndexers(t);
+  const sources = useCrossSeedSearchSources(t);
   // What the form shows: the daemon's copy, under what was changed here.
   const [changed, setChanged] = useState<Partial<CrossSeedSettings>>({});
   const [saving, setSaving] = useState(0);
@@ -99,7 +99,7 @@ export function CrossSeedsPanel() {
             {
               id: "crossSeedSearch",
               label: t("next.crossSeed.search"),
-              keywords: "cross seed search indexer torznab",
+              keywords: "cross seed search source feed",
               control: {
                 kind: "toggle",
                 value: values.crossSeedSearch,
@@ -108,14 +108,14 @@ export function CrossSeedsPanel() {
             },
           ],
         },
-        indexers.block,
+        sources.block,
       ]
     : [];
 
   return (
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
-      {indexers.overlays}
+      {sources.overlays}
     </>
   );
 }

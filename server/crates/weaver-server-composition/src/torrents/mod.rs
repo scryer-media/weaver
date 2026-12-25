@@ -8,9 +8,9 @@ pub use weaver_server_torrent_store::torrents::availability;
 pub use weaver_server_torrent_store::torrents::cross_seed;
 pub use weaver_server_torrent_store::torrents::file_index;
 pub use weaver_server_torrent_store::torrents::file_paths;
-pub use weaver_server_torrent_store::torrents::indexers;
 pub use weaver_server_torrent_store::torrents::metrics;
 pub use weaver_server_torrent_store::torrents::model;
+pub use weaver_server_torrent_store::torrents::search_sources;
 pub mod persistence;
 pub mod queries;
 pub use weaver_server_torrent_store::torrents::protected;
@@ -51,7 +51,7 @@ mod file_index_tests;
 #[cfg(test)]
 mod file_paths_tests;
 #[cfg(test)]
-mod indexers_tests;
+mod search_sources_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_fixture;
 #[cfg(test)]

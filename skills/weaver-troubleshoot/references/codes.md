@@ -267,17 +267,17 @@ little of its content: it is checked whole while `PAUSED`, then downloads the
 rest by itself, or stays paused until resumed when over 50 MiB is left.
 `crossSeedOrigin` is `OPERATOR` (added by
 the operator or an app), `FEED` (an RSS rule with the `MATCH` action),
-`INDEXER` (a search of an indexer) or `ANNOUNCE` (another program announced
+`SEARCH` (a search of a source) or `ANNOUNCE` (another program announced
 it); null on any other torrent. `crossSeedOf` is the torrent it was made
 from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
 blocks), `HARD_LINKED` (the same files under other names), `IN_PLACE` (the
 very files of the other torrent, where they are), `COPIED` (either of the
 last two once, copied since by a move).
 
-One from a feed, a search or an announce in category `tv` is reported in
-`tv.cross-seed`, so an app that watches `tv` does not import it: by the
-qBittorrent and NZBGet APIs, and as `category` of a queue or history item
-here, where `automaticCrossSeed` is true. It is stored in `tv`: that is
+One from a feed, a search or an announce in category `software` is reported
+in `software.cross-seed`, so an app that watches `software` does not import it:
+by the qBittorrent and NZBGet APIs, and as `category` of a queue or history item
+here, where `automaticCrossSeed` is true. It is stored in `software`: that is
 `storedCategory`, the `category` of the torrent and what filters go by, and
 its folder, route and seeding goals are that category's. One in no category is
 reported in `cross-seed`.
@@ -286,8 +286,7 @@ A `MATCH` rule adds no download: it asks for an item's .torrent only when the
 item says a size within 2 percent of a complete torrent held here, then adds
 it as a cross-seed if its files match and are proven.
 
-A search of the indexers (`weaver-configure`) treats each result as such an
-item, against the torrent it searched for alone.
+A search (`weaver-configure`) treats each result as such an item, against the torrent it searched for alone.
 
 A release announced to `POST /api/announce` (`weaver-configure`) is asked for
 only when its name has the same letters and digits, in order, as that of a

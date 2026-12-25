@@ -1,0 +1,7 @@
+# Write. Removes a search source, its stored secret and the record of its searches.
+# The torrents it led to stay. It cannot be undone. Needs the operator's yes
+# naming the source. Scope: ADMIN.
+# Variables: {"id": 1}
+mutation DeleteCrossSeedSearchSource($id: Int!) {
+  deleteCrossSeedSearchSource(id: $id)
+}

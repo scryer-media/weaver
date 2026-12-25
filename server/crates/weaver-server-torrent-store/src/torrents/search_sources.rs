@@ -1,0 +1,1003 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// The sources searched for cross-seeds of the torrents held here, how each is
+// asked, and when which torrent was searched for on it. A row of a search goes
+// with its torrent or its source, and is what keeps a source from being asked
+// the same thing again after a restart.
+
+use std::collections::{BTreeMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
+
+use weaver_server_base::jobs::ids::JobId;
+use weaver_server_db::persistence::encryption::EncryptionKey;
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
+};
+use weaver_server_db::persistence::{StateError, TorrentColumn};
+
+use super::model::CrossSeedOrigin;
+use super::persistence::stored;
+use super::queries::{TorrentDatabase, corrupt, count, hash};
+use super::sealed::{open_search_secret, seal_search_secret};
+use super::snatches::{forget_origin, forget_origin_tx};
+use super::title_key::searched_name;
+
+/// The most search sources kept.
+pub const MAX_SEARCH_SOURCES: usize = 100;
+// The id last given to a search source, in the settings table: one that is
+// deleted leaves its id to no other.
+const LAST_ID_KEY: &str = "cross_seed_last_search_source_id";
+
+/// How a search source is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchMethod {
+    Get,
+    Post,
+}
+
+impl SearchMethod {
+    pub const ALL: [Self; 2] = [Self::Get, Self::Post];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|method| method.code() == code)
+    }
+}
+
+/// The secret a search source is asked with.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SourceSecret {
+    /// It takes none.
+    None,
+    Open(String),
+    /// One is stored that the instance key does not open.
+    Sealed,
+}
+
+// Never the secret itself.
+impl std::fmt::Debug for SourceSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Open(_) => "Open(..)",
+            Self::Sealed => "Sealed",
+        })
+    }
+}
+
+/// A header a search source is asked with: its value is a template.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SearchHeader {
+    pub name: String,
+    pub value: String,
+}
+
+// The name alone: the operator may have written a secret in the value.
+impl std::fmt::Debug for SearchHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchHeader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a request to a search source is made of beside its method and URL.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SearchParts {
+    /// Another once the source is asked another way: as its
+    /// [`SearchSource::generation`].
+    pub generation: i64,
+    /// In the operator's order.
+    pub headers: Vec<SearchHeader>,
+    /// A template; None sends none.
+    pub body: Option<String>,
+}
+
+// Never the body.
+impl std::fmt::Debug for SearchParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchParts")
+            .field("generation", &self.generation)
+            .field("headers", &self.headers)
+            .field("body", &self.body.is_some())
+            .finish()
+    }
+}
+
+/// A search source as it is stored, but for its [`SearchParts`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct SearchSource {
+    pub id: u32,
+    /// Another once it is asked another way, or with another secret.
+    pub generation: i64,
+    pub name: String,
+    pub method: SearchMethod,
+    /// Where it is asked: a template past its host and port.
+    pub url: String,
+    pub secret: SourceSecret,
+    pub enabled: bool,
+}
+
+// Never the URL: the operator may have written a secret in it.
+impl std::fmt::Debug for SearchSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchSource")
+            .field("id", &self.id)
+            .field("generation", &self.generation)
+            .field("name", &self.name)
+            .field("method", &self.method)
+            .field("secret", &self.secret)
+            .field("enabled", &self.enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SearchSource {
+    pub fn asked(&self) -> AskedSource {
+        AskedSource {
+            id: self.id,
+            generation: self.generation,
+        }
+    }
+}
+
+/// A search source as it was when it was asked. What it answered is written
+/// only while it is still asked so: nothing is, of one edited or gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AskedSource {
+    pub id: u32,
+    pub generation: i64,
+}
+
+impl AskedSource {
+    fn args(self) -> [SqlArg; 2] {
+        [
+            SqlArg::I64(i64::from(self.id)),
+            SqlArg::I64(self.generation),
+        ]
+    }
+}
+
+/// What an edit makes of a search source's secret.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SecretEdit {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+// Never the secret itself.
+impl std::fmt::Debug for SecretEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Keep => "Keep",
+            Self::Clear => "Clear",
+            Self::Set(_) => "Set(..)",
+        })
+    }
+}
+
+/// What the operator says of a search source.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SearchSourceEdit {
+    pub name: String,
+    pub enabled: bool,
+    pub method: SearchMethod,
+    pub url: String,
+    pub headers: Vec<SearchHeader>,
+    pub body: Option<String>,
+    pub secret: SecretEdit,
+    /// Whether the request holds the secret: it is not saved without one.
+    pub needs_secret: bool,
+}
+
+/// What came of adding a search source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddedSource {
+    /// It has this id.
+    Added(u32),
+    /// As many are kept as may be.
+    Full,
+    /// Its request holds a secret, and none is given.
+    NoSecret,
+}
+
+/// What came of an edit of a search source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditedSource {
+    Edited,
+    /// There is none of that id.
+    Gone,
+    /// Its request holds a secret, and none is given or stored.
+    NoSecret,
+}
+
+/// What was learned of a search source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchSourceState {
+    /// Until when it is not asked anything.
+    pub snoozed_until: Option<i64>,
+    /// When the last pass over the torrents began.
+    pub swept_at: Option<i64>,
+}
+
+/// A torrent to search for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Searchee {
+    pub job_id: JobId,
+    /// What to search for it by: its name, without its ending when it is of
+    /// one file and named as the file is.
+    pub name: String,
+    /// The bytes of all its files but padding.
+    pub total: u64,
+}
+
+/// When a torrent searched for before is searched for again: it was last at
+/// `last_by` or before, and first at `first_from` or after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchAgain {
+    pub last_by: i64,
+    pub first_from: i64,
+}
+
+/// Where a page of those searched for before begins: past this row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchedPlace {
+    pub last_at: i64,
+    pub job_id: JobId,
+}
+
+// One whose download ended, that is not on its way out, whose size is known
+// and that was not itself made from another's files.
+const SEARCHED_FOR: &str = "t.completed_at_ms IS NOT NULL AND t.retiring IS NULL \
+        AND t.total_length > 0 \
+        AND NOT EXISTS (SELECT 1 FROM torrent_cross_seeds p WHERE p.job_id = t.job_id)";
+
+/// The torrents never searched for on a source, in order past one: the
+/// torrent, the source and the most to read.
+pub fn never_searched_sql() -> String {
+    format!(
+        "SELECT t.job_id AS job_id, t.name AS name, t.title_key_bare AS title_key_bare, \
+                t.total_length AS total_length \
+           FROM torrents t \
+          WHERE t.job_id > {{}} AND {SEARCHED_FOR} \
+            AND NOT EXISTS (SELECT 1 FROM cross_seed_searches s \
+                             WHERE s.job_id = t.job_id AND s.search_source_id = {{}}) \
+          ORDER BY t.job_id LIMIT {{}}"
+    )
+}
+
+/// The torrents to search for on a source again, those longest ago first:
+/// the source, the least and the greatest time of the last search, the least
+/// of the first, the row to begin past, and the most to read. The last search
+/// is never before the first, which bounds the range below.
+pub fn search_again_sql() -> String {
+    format!(
+        "SELECT s.job_id AS job_id, s.last_at AS last_at, t.name AS name, \
+                t.title_key_bare AS title_key_bare, \
+                t.total_length AS total_length \
+           FROM cross_seed_searches s JOIN torrents t ON t.job_id = s.job_id \
+          WHERE s.search_source_id = {{}} AND s.last_at >= {{}} AND s.last_at <= {{}} \
+            AND s.first_at >= {{}} AND (s.last_at, s.job_id) > ({{}}, {{}}) \
+            AND {SEARCHED_FOR} \
+          ORDER BY s.last_at, s.job_id LIMIT {{}}"
+    )
+}
+
+/// One torrent, when it is to be searched for on a source.
+pub fn searchee_sql() -> String {
+    format!(
+        "SELECT t.job_id AS job_id, t.name AS name, t.title_key_bare AS title_key_bare, \
+                t.total_length AS total_length \
+           FROM torrents t \
+           LEFT JOIN cross_seed_searches s ON s.job_id = t.job_id AND s.search_source_id = {{}} \
+          WHERE t.job_id = {{}} AND {SEARCHED_FOR} \
+            AND (s.job_id IS NULL OR (s.last_at <= {{}} AND s.first_at >= {{}}))"
+    )
+}
+
+/// When a source was last searched.
+pub const LAST_SEARCH_SQL: &str =
+    "SELECT MAX(last_at) AS last_at FROM cross_seed_searches WHERE search_source_id = {}";
+
+const SOURCES_SQL: &str = "SELECT id, generation, name, method, url, secret, enabled \
+      FROM cross_seed_search_sources";
+const STATE_SQL: &str = "SELECT search_source_id, snoozed_until, swept_at \
+      FROM cross_seed_search_source_state";
+// The position a source's body is read at, before its headers.
+const BODY_POSITION: i64 = -1;
+
+fn id_of(row: &SqlRow, column: TorrentColumn) -> Result<u32, StateError> {
+    let id = row.i64(column.as_str())?;
+    u32::try_from(id).map_err(|_| corrupt(column, id))
+}
+
+fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
+    Ok(Searchee {
+        job_id: JobId(count(row, TorrentColumn::JobId)?),
+        name: searched_name(
+            &row.text("name")?,
+            row.opt_bytes("title_key_bare")?.as_deref(),
+        ),
+        total: count(row, TorrentColumn::TotalLength)?,
+    })
+}
+
+fn state_from_row(row: &SqlRow) -> Result<SearchSourceState, StateError> {
+    Ok(SearchSourceState {
+        snoozed_until: row.opt_i64("snoozed_until")?,
+        swept_at: row.opt_i64("swept_at")?,
+    })
+}
+
+// The secret of a stored search source, opened.
+fn secret_from(key: Option<&EncryptionKey>, id: u32, stored: Option<String>) -> SourceSecret {
+    match stored {
+        None => SourceSecret::None,
+        Some(stored) => open_search_secret(key, &stored).map_or_else(
+            |error| {
+                tracing::warn!(search_source_id = id, %error, "a search source's secret does not open");
+                SourceSecret::Sealed
+            },
+            SourceSecret::Open,
+        ),
+    }
+}
+
+fn source_from_row(row: &SqlRow, key: Option<&EncryptionKey>) -> Result<SearchSource, StateError> {
+    let id = id_of(row, TorrentColumn::Id)?;
+    let method = row.text(TorrentColumn::SearchMethod.as_str())?;
+    Ok(SearchSource {
+        id,
+        generation: row.i64("generation")?,
+        name: row.text("name")?,
+        method: SearchMethod::of_code(&method)
+            .ok_or_else(|| corrupt(TorrentColumn::SearchMethod, method))?,
+        url: row.text("url")?,
+        secret: secret_from(key, id, row.opt_text("secret")?),
+        enabled: row.bool("enabled")?,
+    })
+}
+
+async fn write_headers_tx(
+    tx: &mut SqlTx<'_>,
+    id: u32,
+    headers: Vec<SearchHeader>,
+) -> Result<(), StateError> {
+    let rows: Vec<_> = (0_i64..).zip(headers).collect();
+    for chunk in rows.chunks(max_rows_for_tx(tx, 4)) {
+        let values = vec!["({}, {}, {}, {})"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .flat_map(|(position, header)| {
+                [
+                    SqlArg::I64(i64::from(id)),
+                    SqlArg::I64(*position),
+                    SqlArg::Text(header.name.clone()),
+                    SqlArg::Text(header.value.clone()),
+                ]
+            })
+            .collect();
+        tx.execute(
+            &format!(
+                "INSERT INTO cross_seed_search_source_headers \
+                    (search_source_id, position, name, value) VALUES {values}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn headers_tx(tx: &mut SqlTx<'_>, id: u32) -> Result<Vec<SearchHeader>, StateError> {
+    tx.fetch_all(
+        "SELECT name, value FROM cross_seed_search_source_headers \
+          WHERE search_source_id = {} ORDER BY position",
+        &[SqlArg::I64(i64::from(id))],
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(SearchHeader {
+            name: row.text("name")?,
+            value: row.text("value")?,
+        })
+    })
+    .collect()
+}
+
+pub trait CrossSeedSearchSources {
+    /// Every search source, by id: at most [`MAX_SEARCH_SOURCES`].
+    fn cross_seed_search_sources(&self) -> Result<Vec<SearchSource>, StateError>;
+    fn cross_seed_search_source(&self, id: u32) -> Result<Option<SearchSource>, StateError>;
+    /// The headers and the body of each of `ids` that is there, by its id:
+    /// one read, of at most [`MAX_SEARCH_SOURCES`].
+    fn cross_seed_search_parts(
+        &self,
+        ids: &[u32],
+    ) -> Result<BTreeMap<u32, SearchParts>, StateError>;
+    fn add_cross_seed_search_source(
+        &self,
+        new: SearchSourceEdit,
+    ) -> Result<AddedSource, StateError>;
+    /// One asked another way, or with another secret, is asked anew: it is
+    /// not snoozed.
+    fn edit_cross_seed_search_source(
+        &self,
+        id: u32,
+        edit: SearchSourceEdit,
+    ) -> Result<EditedSource, StateError>;
+    /// Whether there was one of `id`: every row of it goes, and the torrents
+    /// it found forget which one found them.
+    fn delete_cross_seed_search_source(&self, id: u32) -> Result<bool, StateError>;
+
+    /// What was learned of each search source, by its id.
+    fn cross_seed_search_source_states(
+        &self,
+    ) -> Result<BTreeMap<u32, SearchSourceState>, StateError>;
+    fn cross_seed_search_source_state(&self, id: u32) -> Result<SearchSourceState, StateError>;
+    /// It is not to be asked anything before `until`.
+    fn snooze_cross_seed_search_source(
+        &self,
+        source: AskedSource,
+        until: i64,
+    ) -> Result<(), StateError>;
+    /// A pass over the torrents began at `at`. A search made later than that
+    /// was made by a clock since set back: it counts as made at `at`.
+    fn begin_cross_seed_sweep(&self, source: AskedSource, at: i64) -> Result<(), StateError>;
+
+    /// `job_id`, when it is to be searched for on `source`.
+    fn cross_seed_searchee(
+        &self,
+        source: u32,
+        job_id: JobId,
+        again: SearchAgain,
+    ) -> Result<Option<Searchee>, StateError>;
+    /// At most `limit` torrents never searched for on `source`, past
+    /// `after`, in order.
+    fn cross_seed_never_searched(
+        &self,
+        source: u32,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<Searchee>, StateError>;
+    /// At most `limit` torrents to search for on `source` again past
+    /// `after`, those longest ago first, each with its place.
+    fn cross_seed_search_again(
+        &self,
+        source: u32,
+        again: SearchAgain,
+        after: Option<SearchedPlace>,
+        limit: usize,
+    ) -> Result<Vec<(SearchedPlace, Searchee)>, StateError>;
+    /// `job_id` was searched for on `source` at `at`. Nothing is written of
+    /// a torrent or a source that is gone.
+    fn note_cross_seed_search(
+        &self,
+        source: AskedSource,
+        job_id: JobId,
+        at: i64,
+    ) -> Result<(), StateError>;
+    /// When a torrent was last searched for on `source`.
+    fn last_cross_seed_search(&self, source: u32) -> Result<Option<i64>, StateError>;
+
+    /// Those of `hashes` a torrent held here has as its v1 hash: one read
+    /// per bind-sized chunk.
+    fn held_v1_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError>;
+}
+
+// Sets `column` of the state of `source`, making its row; nothing is
+// written of one edited or gone.
+fn set_state<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    source: AskedSource,
+    column: &'static str,
+    value: i64,
+) -> Result<(), StateError> {
+    let datastore = db.borrow().datastore();
+    let [id, generation] = source.args();
+    db.borrow().run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            &format!(
+                "INSERT INTO cross_seed_search_source_state (search_source_id, {column}) \
+                 SELECT id, CAST({{}} AS BIGINT) FROM cross_seed_search_sources \
+                  WHERE id = {{}} AND generation = {{}} \
+                 ON CONFLICT (search_source_id) DO UPDATE SET {column} = excluded.{column}"
+            ),
+            &[SqlArg::I64(value), id, generation],
+        )
+        .await
+        .map(drop)
+    })
+}
+
+fn read_sources<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    only: Option<u32>,
+) -> Result<Vec<SearchSource>, StateError> {
+    let key = db.borrow().encryption_key().cloned();
+    let datastore = db.borrow().datastore();
+    db.borrow().run_sql_blocking_read(async move {
+        let (one, args) = match only {
+            Some(id) => (" WHERE id = {}", vec![SqlArg::I64(i64::from(id))]),
+            None => ("", Vec::new()),
+        };
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            &format!("{SOURCES_SQL}{one} ORDER BY id"),
+            &args,
+        )
+        .await?
+        .iter()
+        .map(|row| source_from_row(row, key.as_ref()))
+        .collect()
+    })
+}
+
+impl<T: TorrentDatabase> CrossSeedSearchSources for T {
+    fn cross_seed_search_sources(&self) -> Result<Vec<SearchSource>, StateError> {
+        read_sources(self, None)
+    }
+
+    fn cross_seed_search_source(&self, id: u32) -> Result<Option<SearchSource>, StateError> {
+        Ok(read_sources(self, Some(id))?.pop())
+    }
+
+    fn cross_seed_search_parts(
+        &self,
+        ids: &[u32],
+    ) -> Result<BTreeMap<u32, SearchParts>, StateError> {
+        let mut parts: BTreeMap<u32, SearchParts> = BTreeMap::new();
+        if ids.is_empty() {
+            return Ok(parts);
+        }
+        let ids: Vec<_> = ids.iter().map(|id| SqlArg::I64(i64::from(*id))).collect();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            // Each chunk is bound twice.
+            for ids in ids.chunks(max_rows_for_engine(datastore.engine(), 2)) {
+                let listed = vec!["{}"; ids.len()].join(", ");
+                // One statement: the body and the headers are of one edit.
+                let sql = format!(
+                    "SELECT id AS search_source_id, generation, {BODY_POSITION} AS position, \
+                            '' AS name, body AS value \
+                       FROM cross_seed_search_sources WHERE id IN ({listed}) \
+                      UNION ALL \
+                     SELECT search_source_id, 0, position, name, value \
+                       FROM cross_seed_search_source_headers \
+                      WHERE search_source_id IN ({listed}) \
+                      ORDER BY 1, 3"
+                );
+                let args = [ids, ids].concat();
+                for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
+                    let id = id_of(&row, TorrentColumn::SearchSourceId)?;
+                    let of = parts.entry(id).or_default();
+                    if row.i64("position")? == BODY_POSITION {
+                        of.generation = row.i64("generation")?;
+                        of.body = row.opt_text("value")?;
+                    } else {
+                        of.headers.push(SearchHeader {
+                            name: row.text("name")?,
+                            value: row.text("value")?,
+                        });
+                    }
+                }
+            }
+            Ok(parts)
+        })
+    }
+
+    fn add_cross_seed_search_source(
+        &self,
+        new: SearchSourceEdit,
+    ) -> Result<AddedSource, StateError> {
+        let sealed = match &new.secret {
+            SecretEdit::Keep | SecretEdit::Clear if new.needs_secret => {
+                return Ok(AddedSource::NoSecret);
+            }
+            SecretEdit::Keep | SecretEdit::Clear => None,
+            SecretEdit::Set(secret) => {
+                Some(seal_search_secret(self.borrow().encryption_key(), secret)?)
+            }
+        };
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::AddCrossSeedSearchSource, |tx| {
+                let (new, sealed) = (new.clone(), sealed.clone());
+                Box::pin(async move {
+                    let kept = tx
+                        .fetch_optional(
+                            "SELECT COUNT(*) AS kept, MAX(id) AS last \
+                               FROM cross_seed_search_sources",
+                            &[],
+                        )
+                        .await?;
+                    let (kept, last) = match kept {
+                        Some(row) => (row.i64("kept")?, row.opt_i64("last")?.unwrap_or(0)),
+                        None => (0, 0),
+                    };
+                    if kept >= MAX_SEARCH_SOURCES as i64 {
+                        return Ok(AddedSource::Full);
+                    }
+                    let given = tx
+                        .fetch_optional(
+                            "SELECT value FROM settings WHERE key = {}",
+                            &[SqlArg::Text(LAST_ID_KEY.to_owned())],
+                        )
+                        .await?
+                        .map(|row| {
+                            let value = row.text("value")?;
+                            value.parse().map_err(|_| {
+                                corrupt(TorrentColumn::LastSearchSourceIdSetting, value)
+                            })
+                        })
+                        .transpose()?
+                        .unwrap_or(0);
+                    let id = last.max(given).saturating_add(1);
+                    let id = u32::try_from(id)
+                        .map_err(|_| corrupt(TorrentColumn::NewSearchSourceId, id))?;
+                    tx.execute(
+                        "INSERT INTO settings (key, value) VALUES ({}, {}) \
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        &[
+                            SqlArg::Text(LAST_ID_KEY.to_owned()),
+                            SqlArg::Text(id.to_string()),
+                        ],
+                    )
+                    .await?;
+                    tx.execute(
+                        "INSERT INTO cross_seed_search_sources \
+                            (id, name, method, url, body, secret, enabled) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {})",
+                        &[
+                            SqlArg::I64(i64::from(id)),
+                            SqlArg::Text(new.name),
+                            SqlArg::Text(new.method.code().to_owned()),
+                            SqlArg::Text(new.url),
+                            SqlArg::OptText(new.body),
+                            SqlArg::OptText(sealed),
+                            SqlArg::I64(i64::from(new.enabled)),
+                        ],
+                    )
+                    .await?;
+                    write_headers_tx(tx, id, new.headers).await?;
+                    Ok(AddedSource::Added(id))
+                })
+            })
+            .await
+        })
+    }
+
+    fn edit_cross_seed_search_source(
+        &self,
+        id: u32,
+        edit: SearchSourceEdit,
+    ) -> Result<EditedSource, StateError> {
+        let sealed = match &edit.secret {
+            SecretEdit::Keep => None,
+            SecretEdit::Clear => Some(None),
+            SecretEdit::Set(secret) => Some(Some(seal_search_secret(
+                self.borrow().encryption_key(),
+                secret,
+            )?)),
+        };
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            let label = WriteLabel::EditCrossSeedSearchSource;
+            SqlRuntime::run_in_transaction(&datastore, label, |tx| {
+                let (edit, sealed) = (edit.clone(), sealed.clone());
+                Box::pin(async move {
+                    let id_arg = || SqlArg::I64(i64::from(id));
+                    let Some(was) = tx
+                        .fetch_optional(
+                            "SELECT method, url, body, secret FROM cross_seed_search_sources \
+                              WHERE id = {}",
+                            &[id_arg()],
+                        )
+                        .await?
+                    else {
+                        return Ok(EditedSource::Gone);
+                    };
+                    let rekeyed = sealed.is_some();
+                    let secret = match sealed {
+                        Some(sealed) => sealed,
+                        None => was.opt_text("secret")?,
+                    };
+                    if edit.needs_secret && secret.is_none() {
+                        return Ok(EditedSource::NoSecret);
+                    }
+                    let reheaded = headers_tx(tx, id).await? != edit.headers;
+                    let otherwise = rekeyed
+                        || reheaded
+                        || was.text("method")? != edit.method.code()
+                        || was.text("url")? != edit.url
+                        || was.opt_text("body")? != edit.body;
+                    tx.execute(
+                        "UPDATE cross_seed_search_sources \
+                            SET name = {}, enabled = {}, method = {}, url = {}, body = {}, \
+                                secret = {}, generation = generation + {} \
+                          WHERE id = {}",
+                        &[
+                            SqlArg::Text(edit.name),
+                            SqlArg::I64(i64::from(edit.enabled)),
+                            SqlArg::Text(edit.method.code().to_owned()),
+                            SqlArg::Text(edit.url),
+                            SqlArg::OptText(edit.body),
+                            SqlArg::OptText(secret),
+                            SqlArg::I64(i64::from(otherwise)),
+                            id_arg(),
+                        ],
+                    )
+                    .await?;
+                    if reheaded {
+                        tx.execute(
+                            "DELETE FROM cross_seed_search_source_headers \
+                              WHERE search_source_id = {}",
+                            &[id_arg()],
+                        )
+                        .await?;
+                        write_headers_tx(tx, id, edit.headers).await?;
+                    }
+                    if otherwise {
+                        tx.execute(
+                            "UPDATE cross_seed_search_source_state SET snoozed_until = NULL \
+                              WHERE search_source_id = {}",
+                            &[id_arg()],
+                        )
+                        .await?;
+                    }
+                    Ok(EditedSource::Edited)
+                })
+            })
+            .await
+        })
+    }
+
+    fn delete_cross_seed_search_source(&self, id: u32) -> Result<bool, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            forget_origin(&datastore, CrossSeedOrigin::Search, id).await?;
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::DeleteCrossSeedSearchSource,
+                |tx| {
+                    Box::pin(async move {
+                        let gone = tx
+                            .execute(
+                                "DELETE FROM cross_seed_search_sources WHERE id = {}",
+                                &[SqlArg::I64(i64::from(id))],
+                            )
+                            .await?;
+                        forget_origin_tx(tx, CrossSeedOrigin::Search, id).await?;
+                        Ok(gone > 0)
+                    })
+                },
+            )
+            .await
+        })
+    }
+
+    fn cross_seed_search_source_states(
+        &self,
+    ) -> Result<BTreeMap<u32, SearchSourceState>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), STATE_SQL, &[])
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok((
+                        id_of(row, TorrentColumn::SearchSourceId)?,
+                        state_from_row(row)?,
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    fn cross_seed_search_source_state(&self, id: u32) -> Result<SearchSourceState, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            Ok(SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                &format!("{STATE_SQL} WHERE search_source_id = {{}}"),
+                &[SqlArg::I64(i64::from(id))],
+            )
+            .await?
+            .as_ref()
+            .map(state_from_row)
+            .transpose()?
+            .unwrap_or_default())
+        })
+    }
+
+    fn snooze_cross_seed_search_source(
+        &self,
+        source: AskedSource,
+        until: i64,
+    ) -> Result<(), StateError> {
+        set_state(self, source, "snoozed_until", until)
+    }
+
+    fn begin_cross_seed_sweep(&self, source: AskedSource, at: i64) -> Result<(), StateError> {
+        set_state(self, source, "swept_at", at)?;
+        let at = SqlArg::I64(at);
+        let args = [
+            at.clone(),
+            at.clone(),
+            at.clone(),
+            SqlArg::I64(i64::from(source.id)),
+            at,
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "UPDATE cross_seed_searches \
+                    SET last_at = {}, first_at = CASE WHEN first_at > {} THEN {} ELSE first_at END \
+                  WHERE search_source_id = {} AND last_at > {}",
+                &args,
+            )
+            .await
+            .map(drop)
+        })
+    }
+
+    fn cross_seed_searchee(
+        &self,
+        source: u32,
+        job_id: JobId,
+        again: SearchAgain,
+    ) -> Result<Option<Searchee>, StateError> {
+        let args = [
+            SqlArg::I64(i64::from(source)),
+            SqlArg::I64(stored(job_id.0)?),
+            SqlArg::I64(again.last_by),
+            SqlArg::I64(again.first_from),
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(datastore.read_exec(), &searchee_sql(), &args)
+                .await?
+                .as_ref()
+                .map(searchee_from_row)
+                .transpose()
+        })
+    }
+
+    fn cross_seed_never_searched(
+        &self,
+        source: u32,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<Searchee>, StateError> {
+        let args = [
+            // Before every torrent: no job id is negative.
+            SqlArg::I64(after.map_or(Ok(-1), |after| stored(after.0))?),
+            SqlArg::I64(i64::from(source)),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), &never_searched_sql(), &args)
+                .await?
+                .iter()
+                .map(searchee_from_row)
+                .collect()
+        })
+    }
+
+    fn cross_seed_search_again(
+        &self,
+        source: u32,
+        again: SearchAgain,
+        after: Option<SearchedPlace>,
+        limit: usize,
+    ) -> Result<Vec<(SearchedPlace, Searchee)>, StateError> {
+        let (last_at, job_id) = match after {
+            Some(after) => (after.last_at, stored(after.job_id.0)?),
+            None => (i64::MIN, -1),
+        };
+        let args = [
+            SqlArg::I64(i64::from(source)),
+            SqlArg::I64(again.first_from),
+            SqlArg::I64(again.last_by),
+            SqlArg::I64(again.first_from),
+            SqlArg::I64(last_at),
+            SqlArg::I64(job_id),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), &search_again_sql(), &args)
+                .await?
+                .iter()
+                .map(|row| {
+                    let searchee = searchee_from_row(row)?;
+                    let place = SearchedPlace {
+                        last_at: row.i64("last_at")?,
+                        job_id: searchee.job_id,
+                    };
+                    Ok((place, searchee))
+                })
+                .collect()
+        })
+    }
+
+    fn note_cross_seed_search(
+        &self,
+        source: AskedSource,
+        job_id: JobId,
+        at: i64,
+    ) -> Result<(), StateError> {
+        let [id, generation] = source.args();
+        let args = [
+            SqlArg::I64(at),
+            SqlArg::I64(at),
+            SqlArg::I64(stored(job_id.0)?),
+            id,
+            generation,
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "INSERT INTO cross_seed_searches (job_id, search_source_id, first_at, last_at) \
+                 SELECT t.job_id, s.id, CAST({} AS BIGINT), CAST({} AS BIGINT) \
+                   FROM torrents t, cross_seed_search_sources s \
+                  WHERE t.job_id = {} AND s.id = {} AND s.generation = {} \
+                 ON CONFLICT (job_id, search_source_id) DO UPDATE SET last_at = excluded.last_at",
+                &args,
+            )
+            .await
+            .map(drop)
+        })
+    }
+
+    fn last_cross_seed_search(&self, source: u32) -> Result<Option<i64>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                LAST_SEARCH_SQL,
+                &[SqlArg::I64(i64::from(source))],
+            )
+            .await?
+            .map_or(Ok(None), |row| row.opt_i64("last_at"))
+        })
+    }
+
+    fn held_v1_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError> {
+        let mut held = HashSet::new();
+        if hashes.is_empty() {
+            return Ok(held);
+        }
+        let hashes = hashes.to_vec();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            for hashes in hashes.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let args: Vec<_> = hashes
+                    .iter()
+                    .map(|hash| SqlArg::Bytes(hash.to_vec()))
+                    .collect();
+                let sql = format!(
+                    "SELECT infohash_v1 FROM torrents WHERE infohash_v1 IN ({})",
+                    vec!["{}"; hashes.len()].join(", ")
+                );
+                for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
+                    held.extend(hash::<20>(&row, TorrentColumn::InfohashV1)?);
+                }
+            }
+            Ok(held)
+        })
+    }
+}

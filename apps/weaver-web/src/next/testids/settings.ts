@@ -283,6 +283,13 @@ export const settingsIds = {
   webhookHeaderName: (index: number) => `webhook-header-${index}-name`,
   webhookHeaderValue: (index: number) => `webhook-header-${index}-value`,
   webhookHeaderRemove: (index: number) => `webhook-header-${index}-remove`,
+  searchSourceHeaderAdd: "search-source-header-add",
+  searchSourceHeaderName: (index: number) =>
+    `search-source-header-${index}-name`,
+  searchSourceHeaderValue: (index: number) =>
+    `search-source-header-${index}-value`,
+  searchSourceHeaderRemove: (index: number) =>
+    `search-source-header-${index}-remove`,
   webhookTestSend: "webhook-test-send",
   webhookDeliveriesOf: "webhook-deliveries-of",
 
